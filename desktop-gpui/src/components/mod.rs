@@ -1,0 +1,13 @@
+pub mod approval_cards;
+pub mod chat_view;
+pub mod code_chat_dock;
+pub mod composer;
+pub mod dock;
+pub mod header;
+pub mod hero;
+pub mod markdown;
+pub mod observer_overlay;
+pub mod plan_progress;
+pub mod right_panel;
+pub mod sidebar;
+pub mod web_plugin_host;

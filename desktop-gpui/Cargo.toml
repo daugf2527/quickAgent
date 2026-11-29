@@ -1,0 +1,28 @@
+[package]
+name = "quickagent-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "Native GPU-accelerated QuickAgent desktop shell built with Zed GPUI + gpui-component"
+
+[dependencies]
+anyhow = "1"
+gpui = "0.2.2"
+gpui-component = { version = "0.5.1", features = ["tree-sitter-languages", "webview"] }
+gpui-component-assets = "0.5.1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+urlencoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
