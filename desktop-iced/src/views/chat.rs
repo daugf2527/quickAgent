@@ -7,11 +7,11 @@ use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::{context_ring, leaf_dot, plan_progress_ring};
 use cosmic_text::Weight as CosmicWeight;
+use iced::keyboard::{Key, key::Named};
 use iced::widget::{
-    Id, button, column, container, mouse_area, row, space, stack, text, text_editor, text_input,
-    tooltip,
+    Id, button, column, container, image, mouse_area, row, space, stack, text, text_editor, tooltip,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
 pub fn chat_scroll_id() -> Id {
     Id::new("chat_stream_scroll")
@@ -797,6 +797,7 @@ fn view_conversation<'a>(
             }
             TranscriptBlock::Tool {
                 seq,
+                call_id,
                 name,
                 meta,
                 status,
@@ -817,10 +818,28 @@ fn view_conversation<'a>(
                     full_args,
                     full_result,
                     open,
+                    &app.toggled_json_paths,
                     content_w,
                     p,
                     app.tone.is_dark(),
                 ));
+
+                // G09 · VisualEvidenceStrip rendered outside the collapsible tool detail
+                if !call_id.is_empty() {
+                    let matched: Vec<&crate::kernel::VisualEvidenceItem> = app
+                        .cached_visuals
+                        .iter()
+                        .filter(|v| v.call_id.as_deref() == Some(call_id.as_str()))
+                        .collect();
+                    if !matched.is_empty() {
+                        stream = stream.push(view_visual_evidence_strip(
+                            app,
+                            &matched,
+                            content_w,
+                            p,
+                        ));
+                    }
+                }
             }
             TranscriptBlock::Subagent {
                 task_id,
@@ -2292,12 +2311,178 @@ fn view_composer<'a>(
         );
     }
 
-    // 5. Main Composer Card: AttachmentRail + Input + Exact React Left/Right Toolbar
+    // 4b. G08 Hero-mode workspace selector row + dropdown (exact React `Composer.tsx:485-531`)
+    if app.hero_mode || app.active_task_id.is_none() {
+        let active_ws = app.active_workspace();
+        let ws_label = if active_ws.trim().is_empty() {
+            "选择项目".to_string()
+        } else {
+            workspace_basename(&active_ws)
+        };
+
+        if app.workspace_menu_open {
+            let mut wcol = column![
+                row![
+                    text("选择工作区")
+                        .size(12.0)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 13.0, ink3))
+                        .padding(3)
+                        .style(ghost_button(ink3, ink1))
+                        .on_press(Message::ToggleWorkspaceMenu),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(4);
+
+            let mut list_col = column![].spacing(2);
+            if app.projects.is_empty() {
+                list_col = list_col.push(
+                    container(
+                        text("暂无已注册工作区，点击下方添加文件夹")
+                            .size(11.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([6, 10]),
+                );
+            } else {
+                for prj in &app.projects {
+                    let is_cur = prj.path == active_ws;
+                    let title = if prj.title.trim().is_empty() {
+                        workspace_basename(&prj.path)
+                    } else {
+                        prj.title.clone()
+                    };
+                    let mut r = row![
+                        ui_icon(UiIcon::Folder, 13.5, if is_cur { brand } else { ink3 }),
+                        column![
+                            text(title)
+                                .size(12.5)
+                                .font(if is_cur { semibold_font() } else { ui_font() })
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(if is_cur { ink1 } else { ink2 }),
+                            text(truncate_single_line(&prj.path, 52))
+                                .size(10.5)
+                                .font(mono_font())
+                                .wrapping(text::Wrapping::None)
+                                .color(ink3),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+
+                    if is_cur {
+                        r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+                    }
+
+                    list_col = list_col.push(
+                        button(r)
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(flat_button(
+                                if is_cur {
+                                    p.bg_paper
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                p.bg_tint_hover,
+                                ink1,
+                                10.0.into(),
+                            ))
+                            .on_press(Message::SelectWorkspace(Some(prj.path.clone()))),
+                    );
+                }
+            }
+
+            wcol = wcol.push(
+                container(paper_scroll(list_col, p))
+                    .max_height(190.0)
+                    .width(Length::Fill),
+            );
+
+            wcol = wcol.push(
+                button(
+                    row![
+                        ui_icon(UiIcon::Plus, 13.5, brand_deep),
+                        text("选择文件夹 / 添加工作区…")
+                            .size(12.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(flat_button(
+                    p.brand_soft,
+                    p.bg_tint_hover,
+                    brand_deep,
+                    10.0.into(),
+                ))
+                .on_press(Message::OpenModal(ModalKind::Workspace)),
+            );
+
+            stack_col = stack_col.push(
+                container(wcol)
+                    .padding(Padding::from([12, 14]))
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())),
+            );
+        }
+
+        let ws_pill = button(
+            row![
+                ui_icon(UiIcon::Folder, 14.0, brand_deep),
+                text(ws_label)
+                    .size(12.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                ui_icon(UiIcon::ChevronDown, 11.5, ink3),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 11])
+        .style(flat_button(
+            if app.workspace_menu_open {
+                p.brand_soft
+            } else {
+                p.bg_tint_solid
+            },
+            p.bg_tint_hover,
+            ink1,
+            capsule_cut_radius(),
+        ))
+        .on_press(Message::ToggleWorkspaceMenu);
+
+        stack_col = stack_col.push(
+            row![ws_pill, space::horizontal()]
+                .padding(Padding {
+                    left: 6.0,
+                    ..Padding::ZERO
+                })
+                .align_y(Alignment::Center),
+        );
+    }
+
+    // 5. Main Composer Card: AttachmentRail + Adaptive Multiline Editor + Exact React Left/Right Toolbar
     let running = app.is_active_running();
     let has_content = !app.draft.trim().is_empty() || !app.composer_attachments.is_empty();
     let mid_turn = running && app.active_task_id.is_some();
     let active_placeholder = if mid_turn {
-        "补充或纠正方向，回车插话；也可以排队等这轮结束"
+        "补充或纠正方向，回车插话；Shift+Enter 换行"
     } else {
         placeholder
     };
@@ -2316,6 +2501,7 @@ fn view_composer<'a>(
                         text(name)
                             .size(11.5)
                             .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
                             .shaping(text::Shaping::Advanced)
                             .color(ink1),
                         button(ui_icon(UiIcon::Close, 11.0, ink3))
@@ -2333,12 +2519,45 @@ fn view_composer<'a>(
         card_inner = card_inner.push(paper_scroll_x(arow, p));
     }
 
-    let input = text_input(active_placeholder, &app.draft)
-        .on_input(Message::DraftChanged)
-        .on_submit(Message::SendPrompt)
+    let editor_h = app.estimate_composer_height(app.center_content_width());
+    let input = text_editor(&app.draft_editor)
+        .placeholder(active_placeholder)
+        .on_action(Message::DraftEditorAction)
+        .font(ui_font())
         .size(14.0)
         .padding([4, 0])
-        .style(borderless_input(p));
+        .height(Length::Fixed(editor_h))
+        .key_binding(|key_press| {
+            let mods = key_press.modifiers;
+            if matches!(key_press.key, Key::Named(Named::Enter)) {
+                if mods.shift() {
+                    return Some(text_editor::Binding::Enter);
+                }
+                if !mods.command() && !mods.alt() && !mods.control() {
+                    return Some(text_editor::Binding::Custom(Message::SendPrompt));
+                }
+            }
+            if let Key::Character(ref c) = key_press.key
+                && mods.command()
+                && !mods.shift()
+                && !mods.alt()
+                && c.eq_ignore_ascii_case("v")
+            {
+                return Some(text_editor::Binding::Custom(Message::ComposerPaste));
+            }
+            text_editor::Binding::from_key_press(key_press)
+        })
+        .style(move |_theme, _status| text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            placeholder: rgba(p.ink_3),
+            value: rgba(p.ink_1),
+            selection: p.brand_soft,
+        });
     card_inner = card_inner.push(input);
 
     // Left controls: `+` Attach + `PermissionPicker` pill
@@ -2786,6 +3005,141 @@ fn approval_tool_label(tool: &str) -> &'static str {
         "search_text" => "在工作区外搜索",
         _ => "敏感操作授权",
     }
+}
+
+fn view_visual_evidence_strip<'a>(
+    app: &'a AppRuntime,
+    items: &[&crate::kernel::VisualEvidenceItem],
+    content_w: f32,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+
+    let gallery: Vec<LightboxItem> = items
+        .iter()
+        .filter_map(|it| {
+            let key = format!("{}/{}", it.task_id, it.artifact_id);
+            let path = app
+                .visual_cache_paths
+                .get(&key)
+                .cloned()
+                .or_else(|| {
+                    let direct = std::path::PathBuf::from(&it.artifact_id);
+                    direct.is_file().then_some(direct)
+                })?;
+            Some(LightboxItem {
+                title: workspace_basename(&it.artifact_id),
+                subtitle: format!("{} · 视觉证据", it.tool),
+                path,
+                task_id: Some(it.task_id.clone()),
+            })
+        })
+        .collect();
+
+    let mut strip = row![].spacing(10).align_y(Alignment::Center);
+    for (idx, it) in items.iter().take(8).enumerate() {
+        let key = format!("{}/{}", it.task_id, it.artifact_id);
+        let local_path = app
+            .visual_cache_paths
+            .get(&key)
+            .cloned()
+            .or_else(|| {
+                let direct = std::path::PathBuf::from(&it.artifact_id);
+                direct.is_file().then_some(direct)
+            });
+
+        let thumb_body: Element<'a, Message> = if let Some(pth) = local_path.as_ref() {
+            container(
+                image(image::Handle::from_path(pth))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Contain),
+            )
+            .width(Length::Fixed(136.0))
+            .height(Length::Fixed(82.0))
+            .padding(6)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_paper, 10.0.into()))
+            .into()
+        } else {
+            container(
+                text("加载图片…")
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .width(Length::Fixed(136.0))
+            .height(Length::Fixed(82.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_paper, 10.0.into()))
+            .into()
+        };
+
+        let short_name = truncate_single_line(&workspace_basename(&it.artifact_id), 16);
+        let badge_row = row![
+            container(
+                text(truncate_single_line(&it.tool, 12))
+                    .size(9.5)
+                    .font(mono_font())
+                    .wrapping(text::Wrapping::None)
+                    .color(brand_deep),
+            )
+            .padding([1, 5])
+            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+            text(short_name)
+                .size(10.5)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        let card_content = column![thumb_body, badge_row].spacing(6);
+
+        let lb_idx = local_path
+            .as_ref()
+            .and_then(|pth| gallery.iter().position(|g| &g.path == pth))
+            .unwrap_or(idx.min(gallery.len().saturating_sub(1)));
+
+        let mut card_btn = button(card_content)
+            .padding(8)
+            .style(flat_button(
+                p.bg_tint_solid,
+                p.bg_tint_hover,
+                ink1,
+                14.0.into(),
+            ));
+        if !gallery.is_empty() {
+            card_btn = card_btn.on_press(Message::OpenLightbox {
+                items: gallery.clone(),
+                index: lb_idx,
+            });
+        }
+
+        strip = strip.push(card_btn);
+    }
+
+    container(
+        paper_scroll_x(
+            strip.padding(Padding {
+                bottom: 4.0,
+                ..Padding::ZERO
+            }),
+            p,
+        )
+        .width(Length::Fixed((content_w - 30.0).max(200.0))),
+    )
+    .padding(Padding {
+        left: 30.0,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 fn perm_label(mode: &str) -> &'static str {

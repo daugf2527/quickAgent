@@ -3,7 +3,7 @@
 //! `ProjectNotes`, `ConfirmDialog`, and floating `Toasts`) in Pure-Paper Flat Poster style.
 
 use crate::icons::{DockIcon, UiIcon, dock_icon, ui_icon};
-use crate::kernel::build_calendar_month_cells;
+use crate::kernel::{build_calendar_month_cells, join_remote_posix, parent_remote_posix};
 use crate::state::*;
 use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
@@ -22,25 +22,47 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
-    let tab = app.ssh.tab.unwrap_or(SshTab::Overview);
+    let tab = app.ssh.tab.unwrap_or(SshTab::Terminal);
 
     // 1. Left Full-Height Server Rail (272px, Pure-Paper tonal panel)
     let mut slist = column![].spacing(6);
     if app.ssh.servers.is_empty() {
         slist = slist.push(
             container(
-                text("尚未配置 SSH 主机，可在下方快速添加。")
-                    .size(11.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                column![
+                    text("尚未配置 SSH 主机")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    text("点击右上角「+ 添加」新建服务器连接配置。")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(4),
             )
-            .padding(12)
+            .padding(14)
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+            .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
         );
     }
     for srv in &app.ssh.servers {
         let sel = app.ssh.selected_id.as_deref() == Some(srv.id.as_str());
+        let tier_bg = if srv.env_tier == "prod" {
+            p.coral_soft
+        } else if sel {
+            p.brand_soft
+        } else {
+            p.bg_tint_solid
+        };
+        let tier_fg = if srv.env_tier == "prod" {
+            coral
+        } else if sel {
+            brand_deep
+        } else {
+            ink3
+        };
         slist = slist.push(
             container(
                 column![
@@ -60,15 +82,10 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                         text(srv.env_tier.clone())
                                             .size(9.5)
                                             .font(mono_font())
-                                            .color(if sel { brand_deep } else { ink3 }),
+                                            .color(tier_fg),
                                     )
                                     .padding([1, 6])
-                                    .style(move |_| {
-                                        flat_surface(
-                                            if sel { p.brand_soft } else { p.bg_tint_solid },
-                                            999.0.into(),
-                                        )
-                                    }),
+                                    .style(move |_| flat_surface(tier_bg, 999.0.into())),
                                 )
                             } else {
                                 space().into()
@@ -88,7 +105,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .color(ink3),
                     row![
                         button(
-                            text("测试连接")
+                            text("测试")
                                 .size(10.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
@@ -98,12 +115,23 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 6.0.into()))
                         .on_press(Message::SshTestServer(srv.id.clone())),
                         button(
+                            text("编辑")
+                                .size(10.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                        )
+                        .padding([3, 8])
+                        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 6.0.into()))
+                        .on_press(Message::SshOpenServerModal(Some(srv.id.clone()))),
+                        space::horizontal(),
+                        button(
                             text("删除")
                                 .size(10.5)
                                 .shaping(text::Shaping::Advanced)
                                 .color(coral),
                         )
-                        .padding([3, 8])
+                        .padding([3, 7])
                         .style(flat_button(Color::TRANSPARENT, p.coral_soft, coral, 6.0.into()))
                         .on_press(Message::RequestConfirm(ConfirmDialogState {
                             title: "删除 SSH 主机？".into(),
@@ -112,7 +140,8 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             action: ConfirmAction::DeleteSshServer(srv.id.clone()),
                         })),
                     ]
-                    .spacing(6),
+                    .spacing(5)
+                    .align_y(Alignment::Center),
                 ]
                 .spacing(5),
             )
@@ -127,47 +156,38 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         );
     }
 
-    let add_form = container(
-        column![
-            text("新增 SSH 主机")
-                .size(11.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-            ssh_input("别名 (如 prod-1)", &app.ssh.new_name, SshField::Name, false, p),
-            ssh_input("主机地址 / IP", &app.ssh.new_host, SshField::Host, false, p),
-            row![
-                ssh_input("端口", &app.ssh.new_port, SshField::Port, false, p),
-                ssh_input("用户名", &app.ssh.new_user, SshField::Username, false, p),
-            ]
-            .spacing(6),
-            ssh_input("密码 (掩码隐藏)", &app.ssh.new_pass, SshField::Password, true, p),
-            leaf_primary_btn("添加主机", p, Message::SshCreateServer),
-        ]
-        .spacing(6),
-    )
-    .padding(12)
-    .style(move |_| flat_surface(p.bg_paper, 14.0.into()));
-
     let left_rail = container(
         column![
             container(
                 row![
                     dock_icon(DockIcon::Ssh, 16.0, brand),
-                    text("SSH 远程主机")
+                    text("SSH 主机")
                         .size(14.0)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
                     space::horizontal(),
-                    container(
-                        text(app.ssh.servers.len().to_string())
-                            .size(10.0)
-                            .font(mono_font())
-                            .color(ink3),
+                    button(
+                        row![
+                            ui_icon(UiIcon::Plus, 12.0, brand_deep),
+                            text("添加")
+                                .size(11.0)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center),
                     )
-                    .padding([1, 6])
-                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                    .padding([4, 9])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::SshOpenServerModal(None)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -175,9 +195,8 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .height(Length::Fixed(52.0))
             .align_y(Alignment::Center),
             paper_scroll(slist, p).height(Length::Fill),
-            add_form,
         ]
-        .spacing(10)
+        .spacing(8)
         .height(Length::Fill),
     )
     .width(Length::Fixed(272.0))
@@ -190,13 +209,14 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     })
     .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
 
-    // 2. Right Top 52px Header
+    // 2. Right Top 52px Header (4 tabs: 终端 | SFTP | AI 实时终端 | 审计历史)
     let seg_btn = |target: SshTab, label: &'static str| {
         let active = tab == target;
         button(
             text(label)
                 .size(11.5)
                 .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
                 .color(if active { ink1 } else { ink3 }),
         )
@@ -212,20 +232,22 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
     let tab_switch = container(
         row![
-            seg_btn(SshTab::Overview, "审计历史"),
+            seg_btn(SshTab::Terminal, "终端"),
+            seg_btn(SshTab::Sftp, "SFTP"),
             seg_btn(SshTab::AiStreams, "AI 实时终端"),
-            seg_btn(SshTab::Sftp, "SFTP 浏览"),
+            seg_btn(SshTab::Overview, "审计历史"),
         ]
         .spacing(2),
     )
     .padding(3)
     .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
 
-    let active_host_lbl = app
+    let active_srv = app
         .ssh
         .servers
         .iter()
-        .find(|s| app.ssh.selected_id.as_deref() == Some(s.id.as_str()))
+        .find(|s| app.ssh.selected_id.as_deref() == Some(s.id.as_str()));
+    let active_host_lbl = active_srv
         .map(|s| format!("{} · {}@{}", s.name, s.username, s.host))
         .unwrap_or_else(|| "未选择主机".into());
 
@@ -235,6 +257,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 text(active_host_lbl)
                     .size(12.0)
                     .font(mono_font())
+                    .wrapping(text::Wrapping::None)
                     .color(brand_deep),
             )
             .padding([4, 10])
@@ -253,6 +276,141 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let right_body: Element<'a, Message> = match tab {
+        SshTab::Terminal => {
+            let prompt_prefix = active_srv
+                .map(|s| format!("{}@{}:~$", s.username, s.host))
+                .unwrap_or_else(|| "ssh:~$".into());
+
+            let term_toolbar = row![
+                leaf_dot(7.0, if active_srv.is_some() { brand } else { rgba(p.ink_4) }),
+                text(if app.ssh.term_running {
+                    "正在执行远端命令…"
+                } else if active_srv.is_some() {
+                    "交互式 SSH 命令终端"
+                } else {
+                    "请先在左侧选择一台服务器"
+                })
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+                space::horizontal(),
+                button(
+                    text("↑ 历史")
+                        .size(10.8)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 7.0.into()))
+                .on_press(Message::SshTermHistoryStep(-1)),
+                button(
+                    text("↓ 下一条")
+                        .size(10.8)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 7.0.into()))
+                .on_press(Message::SshTermHistoryStep(1)),
+                button(
+                    text("清屏")
+                        .size(10.8)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 7.0.into()))
+                .on_press(Message::SshTermClear),
+                button(
+                    text("Web PTY ↗")
+                        .size(10.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([3, 9])
+                .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+                .on_press(Message::SshOpenWebTerminal),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            let mut out_col = column![].spacing(4);
+            if app.ssh.term_lines.is_empty() {
+                out_col = out_col.push(
+                    text("输入命令并回车执行（支持历史命令上下切换、ANSI 转义清理与清屏）。\n常用示例：uname -a · df -h · systemctl status · ls -la")
+                        .size(12.0)
+                        .font(mono_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+            } else {
+                for line in &app.ssh.term_lines {
+                    let (fg, is_bold) = match line.kind {
+                        SshTermLineKind::Prompt => (brand_deep, true),
+                        SshTermLineKind::Output => (ink1, false),
+                        SshTermLineKind::Error => (coral, false),
+                        SshTermLineKind::Info => (ink3, false),
+                    };
+                    out_col = out_col.push(
+                        text(line.text.clone())
+                            .size(12.0)
+                            .font(if is_bold { bold_font() } else { mono_font() })
+                            .shaping(text::Shaping::Advanced)
+                            .color(fg),
+                    );
+                }
+            }
+
+            let cmd_bar_inner = container(
+                row![
+                    text(prompt_prefix)
+                        .size(12.0)
+                        .font(mono_font())
+                        .wrapping(text::Wrapping::None)
+                        .color(brand_deep),
+                    text_input("输入远程命令并回车执行…", &app.ssh.term_input)
+                        .on_input(Message::SshTermInputChanged)
+                        .on_submit(Message::SshTermRun)
+                        .font(mono_font())
+                        .size(12.5)
+                        .padding([6, 6])
+                        .style(borderless_input(p)),
+                    leaf_primary_btn(
+                        if app.ssh.term_running { "执行中…" } else { "执行" },
+                        p,
+                        Message::SshTermRun,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()));
+
+            // Reserve space on the right for the floating CodeChatDock launcher when collapsed
+            let cmd_bar = container(cmd_bar_inner)
+                .width(Length::Fill)
+                .padding(Padding {
+                    right: if app.code_chat.open { 0.0 } else { 62.0 },
+                    ..Padding::ZERO
+                });
+
+            column![
+                term_toolbar,
+                container(paper_scroll(out_col, p).width(Length::Fill).height(Length::Fill))
+                    .padding(16)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_code, 16.0.into())),
+                cmd_bar,
+            ]
+            .spacing(10)
+            .height(Length::Fill)
+            .into()
+        }
         SshTab::Overview => {
             let mut hcol = column![].spacing(8);
             if app.ssh.history.is_empty() {
@@ -363,6 +521,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             } else {
                 app.ssh.sftp_dir.as_str()
             };
+            let srv_id = app.ssh.selected_id.clone().unwrap_or_default();
             let mut entries_col = column![
                 row![
                     ui_icon(UiIcon::Folder, 13.5, brand_deep),
@@ -372,17 +531,27 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .color(ink1),
                     space::horizontal(),
                     button(
+                        text("上传文件")
+                            .size(10.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(p.brand_ink),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(brand, brand_deep, p.brand_ink, capsule_cut_radius()))
+                    .on_press(Message::SshSftpUploadPick),
+                    button(
                         text("返回上级")
-                            .size(11.0)
+                            .size(10.8)
                             .shaping(text::Shaping::Advanced)
                             .color(brand_deep),
                     )
                     .padding([3, 8])
                     .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 7.0.into()))
-                    .on_press(Message::SshSftpList(parent_posix(dir_now))),
+                    .on_press(Message::SshSftpList(parent_remote_posix(dir_now))),
                     button(
                         text("刷新")
-                            .size(11.0)
+                            .size(10.8)
                             .shaping(text::Shaping::Advanced)
                             .color(ink2),
                     )
@@ -390,15 +559,41 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 7.0.into()))
                     .on_press(Message::SshSftpList(dir_now.to_string())),
                 ]
-                .spacing(8)
+                .spacing(6)
                 .align_y(Alignment::Center),
+                // Inline mkdir bar
+                container(
+                    row![
+                        text_input("新建远端目录名…", &app.ssh.sftp_mkdir_draft)
+                            .on_input(Message::SshSftpMkdirDraftChanged)
+                            .on_submit(Message::SshSftpMkdirSubmit)
+                            .size(11.5)
+                            .padding([4, 6])
+                            .style(borderless_input(p)),
+                        button(
+                            text("+ 新建目录")
+                                .size(10.8)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([4, 9])
+                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 7.0.into()))
+                        .on_press(Message::SshSftpMkdirSubmit),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 6])
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
             ]
-            .spacing(3);
+            .spacing(6);
 
             for e in &app.ssh.sftp_entries {
-                let next_path = join_posix(dir_now, &e.name);
+                let next_path = join_remote_posix(dir_now, &e.name);
                 let is_dir = e.kind == "dir" || e.kind == "directory";
-                entries_col = entries_col.push(
+                let mut item_row = row![
                     button(
                         row![
                             ui_icon(
@@ -409,10 +604,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             text(e.name.clone())
                                 .size(11.5)
                                 .font(mono_font())
+                                .wrapping(text::Wrapping::None)
                                 .color(if is_dir { ink1 } else { ink2 })
                                 .width(Length::Fill),
                             text(e.size.map(|s| format!("{s} B")).unwrap_or_default())
-                                .size(10.5)
+                                .size(10.2)
                                 .font(mono_font())
                                 .color(ink3),
                         ]
@@ -423,11 +619,46 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .padding([4, 6])
                     .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 7.0.into()))
                     .on_press(if is_dir {
-                        Message::SshSftpList(next_path)
+                        Message::SshSftpList(next_path.clone())
                     } else {
-                        Message::SshSftpPreview(next_path)
+                        Message::SshSftpPreview(next_path.clone())
                     }),
-                );
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center);
+
+                if !is_dir {
+                    item_row = item_row.push(
+                        button(
+                            text("下载")
+                                .size(10.2)
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([3, 6])
+                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 6.0.into()))
+                        .on_press(Message::SshSftpDownload(next_path.clone())),
+                    );
+                }
+                if !srv_id.is_empty() {
+                    item_row = item_row.push(
+                        button(
+                            text("删除")
+                                .size(10.2)
+                                .shaping(text::Shaping::Advanced)
+                                .color(coral),
+                        )
+                        .padding([3, 6])
+                        .style(flat_button(Color::TRANSPARENT, p.coral_soft, coral, 6.0.into()))
+                        .on_press(Message::RequestConfirm(ConfirmDialogState {
+                            title: format!("删除远端{}？", if is_dir { "目录" } else { "文件" }),
+                            body: format!("将永久删除远端路径：{next_path}"),
+                            confirm_label: "确认删除".into(),
+                            action: ConfirmAction::DeleteSshSftp(srv_id.clone(), next_path),
+                        })),
+                    );
+                }
+                entries_col = entries_col.push(item_row);
             }
 
             row![
@@ -438,7 +669,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
                 container(paper_scroll(
                     text(if app.ssh.sftp_preview.is_empty() {
-                        "点击左侧远端文件预览文本内容"
+                        "点击左侧远端文件预览文本内容，或使用上方按钮上传 / 下载 / 新建目录"
                     } else {
                         app.ssh.sftp_preview.as_str()
                     })
@@ -482,46 +713,222 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn ssh_input<'a>(
-    placeholder: &'static str,
-    val: &'a str,
-    field: SshField,
-    secure: bool,
+/// G11 · Pure-Paper `ServerModal` overlay (create & edit SSH server, masked password/key).
+pub fn view_ssh_server_modal_overlay<'a>(
+    app: &'a AppRuntime,
     p: Palette,
-) -> Element<'a, Message> {
-    let mut ti = text_input(placeholder, val)
-        .on_input(move |v| Message::SshNewFieldChanged(field, v))
-        .size(12.0)
-        .padding([5, 8])
-        .style(borderless_input(p));
-    if secure {
-        ti = ti.secure(true);
-    }
-    container(ti)
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()))
-        .into()
-}
+) -> Option<Element<'a, Message>> {
+    let modal = app.ssh.server_modal.as_ref()?;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let is_edit = modal.editing_id.is_some();
 
-fn parent_posix(p: &str) -> String {
-    let trimmed = p.trim_end_matches('/');
-    if let Some(idx) = trimmed.rfind('/') {
-        if idx == 0 {
-            "/".into()
-        } else {
-            trimmed[..idx].to_string()
+    let field_box = |label: &'static str,
+                     placeholder: &'static str,
+                     val: &'a str,
+                     field: SshField,
+                     secure: bool| {
+        let mut ti = text_input(placeholder, val)
+            .on_input(move |v| Message::SshModalFieldChanged(field, v))
+            .size(12.5)
+            .padding([7, 10])
+            .style(borderless_input(p));
+        if secure {
+            ti = ti.secure(true);
         }
-    } else {
-        "/".into()
-    }
-}
+        column![
+            text(label)
+                .size(11.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            container(ti)
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+        ]
+        .spacing(4)
+        .width(Length::Fill)
+    };
 
-fn join_posix(base: &str, child: &str) -> String {
-    if base.ends_with('/') {
-        format!("{base}{child}")
-    } else {
-        format!("{base}/{child}")
+    let auth_pill = |val: &'static str, label: &'static str| {
+        let active = modal.auth_type == val;
+        button(
+            text(label)
+                .size(11.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink2 }),
+        )
+        .padding([5, 11])
+        .style(flat_button(
+            if active { p.brand_soft } else { p.bg_tint_solid },
+            p.bg_tint_hover,
+            ink1,
+            capsule_cut_radius(),
+        ))
+        .on_press(Message::SshModalFieldChanged(SshField::AuthType, val.into()))
+    };
+
+    let tier_pill = |val: &'static str, label: &'static str| {
+        let active = modal.env_tier == val;
+        button(
+            text(label)
+                .size(11.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink2 }),
+        )
+        .padding([5, 11])
+        .style(flat_button(
+            if active { p.brand_soft } else { p.bg_tint_solid },
+            p.bg_tint_hover,
+            ink1,
+            capsule_cut_radius(),
+        ))
+        .on_press(Message::SshModalFieldChanged(SshField::EnvTier, val.into()))
+    };
+
+    let mut form = column![
+        row![
+            dock_icon(DockIcon::Ssh, 18.0, rgba(p.brand)),
+            text(if is_edit { "编辑 SSH 服务器" } else { "添加 SSH 服务器" })
+                .size(15.5)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            space::horizontal(),
+            button(ui_icon(UiIcon::Close, 15.0, ink2))
+                .padding(5)
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
+                .on_press(Message::SshCloseServerModal),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            field_box("服务器名称", "例如 prod-gpu-201", &modal.name, SshField::Name, false),
+            field_box("主机地址 / IP", "192.168.1.201", &modal.host, SshField::Host, false),
+        ]
+        .spacing(10),
+        row![
+            field_box("端口", "22", &modal.port, SshField::Port, false),
+            field_box("用户名", "root", &modal.username, SshField::Username, false),
+        ]
+        .spacing(10),
+        column![
+            text("认证方式")
+                .size(11.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            row![
+                auth_pill("agent", "SSH Agent"),
+                auth_pill("key_file", "私钥文件"),
+                auth_pill("password", "密码认证"),
+            ]
+            .spacing(8),
+        ]
+        .spacing(5),
+    ]
+    .spacing(12);
+
+    if modal.auth_type == "key_file" {
+        form = form.push(field_box(
+            "私钥文件路径",
+            "~/.ssh/id_ed25519 或 C:/Users/Admin/.ssh/id_ed25519",
+            &modal.key_path,
+            SshField::KeyPath,
+            false,
+        ));
     }
+    if modal.auth_type != "agent" {
+        form = form.push(field_box(
+            if modal.auth_type == "password" {
+                "登录密码（掩码保护）"
+            } else {
+                "私钥口令（选填，掩码保护）"
+            },
+            if is_edit {
+                "留空则保持已保存凭据不变"
+            } else {
+                "输入密码或口令"
+            },
+            &modal.secret,
+            SshField::Secret,
+            true,
+        ));
+    }
+
+    form = form.push(
+        column![
+            text("环境级别")
+                .size(11.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            row![
+                tier_pill("dev", "Dev"),
+                tier_pill("staging", "Staging"),
+                tier_pill("prod", "Prod（强制审批）"),
+            ]
+            .spacing(8),
+        ]
+        .spacing(5),
+    );
+
+    form = form.push(
+        row![
+            field_box("默认目录", "/workspace", &modal.default_dir, SshField::DefaultDir, false),
+            field_box("备注", "用途或集群说明", &modal.notes, SshField::Notes, false),
+        ]
+        .spacing(10),
+    );
+
+    form = form.push(
+        row![
+            text(if is_edit {
+                "提示：密码与私钥口令仅通过安全凭据接口更新。"
+            } else {
+                "提示：首次连接将自动校验并记录主机指纹。"
+            })
+            .size(11.0)
+            .shaping(text::Shaping::Advanced)
+            .color(ink3),
+            space::horizontal(),
+            button(
+                text("取消")
+                    .size(12.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            )
+            .padding([8, 16])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+            .on_press(Message::SshCloseServerModal),
+            leaf_primary_btn(
+                if modal.saving { "保存中…" } else { "保存配置" },
+                p,
+                Message::SshSaveServerModal,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let card = container(form)
+        .width(Length::Fixed(560.0))
+        .padding(Padding::from([22, 24]))
+        .style(move |_| flat_surface(p.bg_paper, 22.0.into()));
+
+    Some(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_| flat_surface(Color::from_rgba(0.05, 0.08, 0.07, 0.36), 0.0.into()))
+            .into(),
+    )
 }
 
 // =========================================================================
@@ -543,11 +950,21 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
-            text("文档创作与最近工作区文件")
-                .size(12.0)
+            text("原生优先 · 系统应用打开 / 内置 Web 编辑器 / 定位目录")
+                .size(11.8)
                 .shaping(text::Shaping::Advanced)
                 .color(ink3),
             space::horizontal(),
+            button(
+                text("+ 打开本地文档")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([6, 12])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+            .on_press(Message::PickLocalOfficeFile),
             leaf_primary_btn("刷新文档", p, Message::LoadOfficeRecents),
         ]
         .spacing(10)
@@ -568,13 +985,14 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 text(card.title.clone())
                     .size(13.5)
                     .font(bold_font())
+                    .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
                     .color(ink1),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
             text(card.subtitle.clone())
-                .size(11.5)
+                .size(11.2)
                 .shaping(text::Shaping::Advanced)
                 .color(ink2),
         ]
@@ -594,6 +1012,28 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                         999.0.into(),
                     )
                 }),
+            );
+        }
+        if card.ready
+            && let (Some(owner), Some(page)) = (card.owner.clone(), card.page.clone())
+        {
+            ccol = ccol.push(
+                button(
+                    text("Web 编辑器 ↗")
+                        .size(10.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([3, 8])
+                .style(flat_button(
+                    p.bg_paper,
+                    p.bg_tint_hover,
+                    brand_deep,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::OpenPluginWebPage { owner, page }),
             );
         }
         modules_row = modules_row.push(
@@ -656,27 +1096,30 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                         .spacing(1)
                         .width(Length::Fill),
                         button(
-                            text("复制路径")
+                            text("Web 编辑器 ↗")
                                 .size(11.0)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                                .color(brand_deep),
                         )
                         .padding([4, 10])
-                        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                        .on_press(Message::CopyToClipboard(
-                            doc.path.clone(),
-                            "已复制文档路径".into(),
-                        )),
+                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+                        .on_press(Message::OpenOfficeInWebEditor {
+                            path: doc.path.clone(),
+                            slot_id: doc.slot_id.clone(),
+                        }),
                         button(
                             text("定位目录")
                                 .size(11.0)
+                                .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink2),
                         )
                         .padding([4, 10])
                         .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
                         .on_press(Message::RevealOfficeFolder(doc.path.clone())),
-                        leaf_primary_btn("打开 ↗", p, Message::OpenOfficePath(doc.path.clone())),
+                        leaf_primary_btn("系统打开 ↗", p, Message::OpenOfficePath(doc.path.clone())),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -769,51 +1212,109 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
     .padding(Padding::from([0, 22]))
     .align_y(Alignment::Center);
 
-    // Built-in Plugin Pages Strip (exact React `SkillPagesView` -> Daily Report mounted here, NOT in Dock)
-    let mut content = column![
-        column![
-            text("扩展页面")
-                .size(13.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            container(
-                row![
-                    container(ui_icon(UiIcon::Doc, 15.0, brand_deep))
-                        .width(Length::Fixed(32.0))
-                        .height(Length::Fixed(32.0))
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center)
-                        .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
-                    column![
-                        text("工作日报 (Daily Report)")
-                            .size(13.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        text("日历回顾、昨日内容继承、三段式表单编辑、规则配置与远端提交")
-                            .size(11.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    leaf_primary_btn(
-                        "打开页面 →",
-                        p,
-                        Message::OpenPluginPage(Some("daily-report".into())),
-                    ),
+    // Built-in & External HTML Plugin Pages Strip (G12 Scheme A: native Daily Report + browser launch for HTML plugins)
+    let mut pages_section = column![
+        text("扩展页面")
+            .size(13.0)
+            .font(bold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+        container(
+            row![
+                container(ui_icon(UiIcon::Doc, 15.0, brand_deep))
+                    .width(Length::Fixed(32.0))
+                    .height(Length::Fixed(32.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+                column![
+                    text("工作日报 (Daily Report)")
+                        .size(13.0)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    text("原生纯纸实现 · 日历回顾、昨日内容继承、三段式表单编辑与远端提交")
+                        .size(11.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
                 ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([12, 16]))
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
-        ]
-        .spacing(8),
+                .spacing(2)
+                .width(Length::Fill),
+                leaf_primary_btn(
+                    "打开页面 →",
+                    p,
+                    Message::OpenPluginPage(Some("daily-report".into())),
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([12, 16]))
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
     ]
-    .spacing(16);
+    .spacing(8);
+
+    if let Some(inv) = &app.plugins_inventory {
+        for pkg in &inv.packages {
+            if !pkg.enabled || pkg.pages.is_empty() || pkg.id == "daily-report" {
+                continue;
+            }
+            for pg in &pkg.pages {
+                pages_section = pages_section.push(
+                    container(
+                        row![
+                            container(ui_icon(UiIcon::Doc, 14.0, ink2))
+                                .width(Length::Fixed(30.0))
+                                .height(Length::Fixed(30.0))
+                                .align_x(Alignment::Center)
+                                .align_y(Alignment::Center)
+                                .style(move |_| flat_surface(p.bg_paper, leaf_stamp_radius())),
+                            column![
+                                text(format!("{} · {}", pkg.title, pg.title))
+                                    .size(12.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                                text(format!("外部 HTML 插件页 · {} / {}", pkg.id, pg.id))
+                                    .size(10.8)
+                                    .font(mono_font())
+                                    .color(ink3),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            button(
+                                text("浏览器打开 Web 页 ↗")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([5, 11])
+                            .style(flat_button(
+                                p.brand_soft,
+                                p.bg_tint_hover,
+                                brand_deep,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::OpenPluginWebPage {
+                                owner: pkg.id.clone(),
+                                page: pg.id.clone(),
+                            }),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([10, 14]))
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                );
+            }
+        }
+    }
+
+    let mut content = column![pages_section].spacing(16);
 
     if let Some(inv) = &app.plugins_inventory {
         let mut pcol = column![

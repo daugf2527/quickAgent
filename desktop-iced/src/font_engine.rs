@@ -1,6 +1,6 @@
 use cosmic_text::{
-    Attrs, Buffer, CacheKeyFlags, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache,
-    Weight, Wrap,
+    Attrs, Buffer, CacheKeyFlags, Color, Family, FontSystem, Hinting, Metrics, Shaping, Style,
+    SwashCache, Weight, Wrap,
 };
 use std::path::PathBuf;
 
@@ -145,7 +145,8 @@ impl PptFontEngine {
         let spans = [TextSpan {
             text,
             color,
-            bold: weight.0 >= Weight::SEMIBOLD.0,
+            // `default_weight` already carries the exact requested weight (Normal/Medium/Semibold/Bold).
+            bold: false,
             italic: false,
             mono,
         }];
@@ -194,6 +195,11 @@ impl PptFontEngine {
 
         let metrics = Metrics::new(font_size.max(1.0), line_height.max(font_size).max(1.0));
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        buffer.set_hinting(if config.disable_hinting {
+            Hinting::Disabled
+        } else {
+            Hinting::Enabled
+        });
         buffer.set_wrap(Wrap::WordOrGlyph);
         buffer.set_size(Some(max_width), None);
 
@@ -213,15 +219,7 @@ impl PptFontEngine {
         // matching `pptx-editor-engine`'s `east_asian_font_family` vs `font_family`.
         let mut owned_runs: Vec<(String, Attrs<'_>)> = Vec::new();
         for span in spans {
-            let weight = if span.bold {
-                if default_weight.0 >= Weight::BOLD.0 {
-                    default_weight
-                } else {
-                    Weight::BOLD
-                }
-            } else {
-                default_weight
-            };
+            let weight = resolve_span_weight(default_weight, span.bold);
             let style = if span.italic {
                 Style::Italic
             } else {
@@ -325,6 +323,11 @@ impl PptFontEngine {
         if (config.alpha_gamma - 1.0).abs() > 0.005 {
             apply_alpha_gamma(&mut final_pixels, config.alpha_gamma);
         }
+
+        // Fill transparent edge neighbors with adjacent glyph RGB (keeping alpha == 0)
+        // so GPU `FilterMethod::Linear` compositing never introduces dark/light halos on
+        // fractional DPI displays (125% / 150% / 175% Windows scaling).
+        bleed_transparent_rgb(&mut final_pixels, pixel_width, pixel_height);
 
         RasterizedText {
             pixels: final_pixels,
@@ -450,6 +453,65 @@ pub fn apply_alpha_gamma(pixels: &mut [u8], gamma: f32) {
     }
 }
 
+/// Resolve the effective font weight for a span without erasing Medium/Semibold weights.
+pub fn resolve_span_weight(default_weight: Weight, span_bold: bool) -> Weight {
+    if span_bold {
+        if default_weight.0 >= Weight::BOLD.0 {
+            default_weight
+        } else {
+            Weight::BOLD
+        }
+    } else {
+        default_weight
+    }
+}
+
+/// Dilate RGB from opaque/semi-transparent glyph pixels into immediately adjacent `alpha == 0`
+/// texels (leaving their alpha at `0`). Prevents dark/gray bilinear fringes when the GPU samples
+/// straight-alpha RGBA glyph bitmaps with `FilterMethod::Linear` on fractional DPI displays.
+pub fn bleed_transparent_rgb(pixels: &mut [u8], width: u32, height: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || pixels.len() < w * h * 4 {
+        return;
+    }
+    let src = pixels.to_vec();
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            if src[idx + 3] != 0 {
+                continue;
+            }
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+            let mut sum_a = 0u32;
+            for ny in y0..=y1 {
+                let row = ny * w;
+                for nx in x0..=x1 {
+                    let nidx = (row + nx) * 4;
+                    let a = src[nidx + 3] as u32;
+                    if a > 0 {
+                        sum_r += src[nidx] as u32 * a;
+                        sum_g += src[nidx + 1] as u32 * a;
+                        sum_b += src[nidx + 2] as u32 * a;
+                        sum_a += a;
+                    }
+                }
+            }
+            if sum_a > 0 {
+                pixels[idx] = ((sum_r + sum_a / 2) / sum_a).min(255) as u8;
+                pixels[idx + 1] = ((sum_g + sum_a / 2) / sum_a).min(255) as u8;
+                pixels[idx + 2] = ((sum_b + sum_a / 2) / sum_a).min(255) as u8;
+            }
+        }
+    }
+}
+
 pub fn is_east_asian_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -498,6 +560,10 @@ pub fn split_by_script(text: &str) -> Vec<(&str, bool)> {
 }
 
 fn load_extra_font_dirs(font_system: &mut FontSystem) {
+    load_extra_font_dirs_into_db(font_system.db_mut());
+}
+
+fn load_extra_font_dirs_into_db(db: &mut cosmic_text::fontdb::Database) {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(env_dir) = std::env::var("QUICKAGENT_FONT_DIR") {
         for part in std::env::split_paths(&env_dir) {
@@ -513,9 +579,85 @@ fn load_extra_font_dirs(font_system: &mut FontSystem) {
     }
     for dir in dirs {
         if dir.is_dir() {
-            font_system.db_mut().load_fonts_dir(&dir);
+            db.load_fonts_dir(&dir);
         }
     }
+}
+
+fn pick_first_matching_family(
+    candidates: &[&'static str],
+    mut has_family: impl FnMut(&str) -> bool,
+    fallback: &'static str,
+) -> &'static str {
+    candidates
+        .iter()
+        .find(|f| has_family(f))
+        .copied()
+        .unwrap_or(fallback)
+}
+
+/// Resolve static platform UI and monospace family names once for native `iced::widget::text`,
+/// aligned with `PptFontEngine` and `pptx-editor-engine` so Windows avoids legacy ClearType-hinted
+/// `Microsoft YaHei UI` / `Consolas` distortion whenever modern sans/mono fonts are available.
+pub fn resolve_ui_family_names_static() -> (&'static str, &'static str) {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_system_fonts();
+    load_extra_font_dirs_into_db(&mut db);
+    let has_family = |name: &str| {
+        db.faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(f, _)| f.eq_ignore_ascii_case(name))
+        })
+    };
+
+    #[cfg(target_os = "macos")]
+    let ui_candidates = ["PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC"];
+    #[cfg(target_os = "windows")]
+    let ui_candidates = [
+        "Noto Sans SC",
+        "Noto Sans CJK SC",
+        "Source Han Sans CN",
+        "HarmonyOS Sans SC",
+        "MiSans",
+        "Segoe UI",
+        "Microsoft YaHei UI",
+    ];
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let ui_candidates = [
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans CN",
+        "WenQuanYi Micro Hei",
+    ];
+
+    #[cfg(target_os = "macos")]
+    let mono_candidates = ["SF Mono", "JetBrains Mono", "IBM Plex Mono", "Menlo"];
+    #[cfg(target_os = "windows")]
+    let mono_candidates = [
+        "Cascadia Mono",
+        "JetBrains Mono",
+        "IBM Plex Mono",
+        "Consolas",
+    ];
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mono_candidates = [
+        "IBM Plex Mono",
+        "JetBrains Mono",
+        "Fira Code",
+        "DejaVu Sans Mono",
+    ];
+
+    #[cfg(target_os = "macos")]
+    let (ui_fallback, mono_fallback) = ("PingFang SC", "SF Mono");
+    #[cfg(target_os = "windows")]
+    let (ui_fallback, mono_fallback) = ("Segoe UI", "Consolas");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let (ui_fallback, mono_fallback) = ("Noto Sans CJK SC", "IBM Plex Mono");
+
+    let ui = pick_first_matching_family(&ui_candidates, has_family, ui_fallback);
+    let mono = pick_first_matching_family(&mono_candidates, has_family, mono_fallback);
+    (ui, mono)
 }
 
 fn resolve_platform_families(font_system: &FontSystem) -> ResolvedFamilies {
@@ -541,6 +683,8 @@ fn resolve_platform_families(font_system: &FontSystem) -> ResolvedFamilies {
         "Noto Sans SC",
         "Noto Sans CJK SC",
         "Source Han Sans CN",
+        "HarmonyOS Sans SC",
+        "MiSans",
         "Microsoft YaHei UI",
         "Microsoft YaHei",
         "SimHei",
@@ -554,12 +698,21 @@ fn resolve_platform_families(font_system: &FontSystem) -> ResolvedFamilies {
         "Droid Sans Fallback",
     ];
 
+    let cjk_ui = pick_first_matching_family(&cjk_candidates, has_family, "sans-serif").to_string();
+
     #[cfg(target_os = "macos")]
-    let latin_candidates = ["SF Pro Text", "Inter", "IBM Plex Sans", "Helvetica Neue"];
+    let latin_candidates: &[&str] = &["SF Pro Text", "Inter", "IBM Plex Sans", "Helvetica Neue"];
     #[cfg(target_os = "windows")]
-    let latin_candidates = ["Inter", "Segoe UI", "Noto Sans", "IBM Plex Sans", "Arial"];
+    let latin_candidates: &[&str] = if cjk_ui.starts_with("Noto Sans")
+        || cjk_ui.starts_with("Source Han")
+    {
+        // Pair Noto Sans with Noto Sans SC so mixed CJK/Latin lines share x-height and stroke weight.
+        &["Noto Sans", "Inter", "Segoe UI", "IBM Plex Sans", "Arial"]
+    } else {
+        &["Inter", "Segoe UI", "Noto Sans", "IBM Plex Sans", "Arial"]
+    };
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let latin_candidates = [
+    let latin_candidates: &[&str] = &[
         "Inter",
         "IBM Plex Sans",
         "Noto Sans",
@@ -584,24 +737,13 @@ fn resolve_platform_families(font_system: &FontSystem) -> ResolvedFamilies {
         "DejaVu Sans Mono",
     ];
 
-    let cjk_ui = cjk_candidates
-        .iter()
-        .find(|f| has_family(f))
-        .copied()
-        .unwrap_or("sans-serif")
-        .to_string();
     let latin_ui = latin_candidates
         .iter()
         .find(|f| has_family(f))
         .copied()
         .unwrap_or(&cjk_ui)
         .to_string();
-    let mono = mono_candidates
-        .iter()
-        .find(|f| has_family(f))
-        .copied()
-        .unwrap_or("monospace")
-        .to_string();
+    let mono = pick_first_matching_family(&mono_candidates, has_family, "monospace").to_string();
 
     ResolvedFamilies {
         cjk_ui,
@@ -642,6 +784,44 @@ mod tests {
         assert_eq!(dst[1], 255);
         assert_eq!(dst[2], 255);
         assert!((dst[3] as i32 - 64).abs() <= 1);
+    }
+
+    #[test]
+    fn resolve_span_weight_preserves_semibold_and_promotes_bold_spans() {
+        assert_eq!(
+            resolve_span_weight(Weight::SEMIBOLD, false),
+            Weight::SEMIBOLD
+        );
+        assert_eq!(resolve_span_weight(Weight::MEDIUM, false), Weight::MEDIUM);
+        assert_eq!(resolve_span_weight(Weight::NORMAL, true), Weight::BOLD);
+        assert_eq!(resolve_span_weight(Weight::BLACK, true), Weight::BLACK);
+    }
+
+    #[test]
+    fn bleed_transparent_rgb_removes_black_fringe_on_dark_mode_edges() {
+        // 2x1: left pixel is white opaque text, right pixel is transparent black
+        let mut px = vec![240, 244, 242, 255, 0, 0, 0, 0];
+        bleed_transparent_rgb(&mut px, 2, 1);
+        // Right pixel must stay alpha == 0 while inheriting adjacent glyph RGB
+        assert_eq!(&px[4..8], &[240, 244, 242, 0]);
+        assert_eq!(&px[0..4], &[240, 244, 242, 255]);
+    }
+
+    #[test]
+    fn pick_first_matching_family_respects_priority_and_fallback() {
+        let candidates = ["Noto Sans SC", "Segoe UI", "Microsoft YaHei UI"];
+        assert_eq!(
+            pick_first_matching_family(&candidates, |f| f == "Noto Sans SC" || f == "Segoe UI", "Segoe UI"),
+            "Noto Sans SC"
+        );
+        assert_eq!(
+            pick_first_matching_family(&candidates, |f| f == "Segoe UI", "Microsoft YaHei UI"),
+            "Segoe UI"
+        );
+        assert_eq!(
+            pick_first_matching_family(&candidates, |_| false, "Segoe UI"),
+            "Segoe UI"
+        );
     }
 
     #[test]

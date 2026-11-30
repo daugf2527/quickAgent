@@ -7,20 +7,15 @@ pub mod workbenches;
 use crate::theme::{Palette, flat_button, leaf_dual_radius, rgba};
 use iced::widget::{button, text};
 use iced::{Color, Element, Font};
+use std::sync::OnceLock;
+
+fn resolved_ui_families() -> &'static (&'static str, &'static str) {
+    static FAMILIES: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+    FAMILIES.get_or_init(crate::font_engine::resolve_ui_family_names_static)
+}
 
 pub fn ui_font() -> Font {
-    #[cfg(target_os = "macos")]
-    {
-        Font::with_name("PingFang SC")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Font::with_name("Microsoft YaHei UI")
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        Font::with_name("Noto Sans CJK SC")
-    }
+    Font::with_name(resolved_ui_families().0)
 }
 
 pub fn bold_font() -> Font {
@@ -38,18 +33,7 @@ pub fn semibold_font() -> Font {
 }
 
 pub fn mono_font() -> Font {
-    #[cfg(target_os = "macos")]
-    {
-        Font::with_name("SF Mono")
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Font::with_name("Consolas")
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        Font::with_name("IBM Plex Mono")
-    }
+    Font::with_name(resolved_ui_families().1)
 }
 
 /// Primary non-rectangular double-pointed leaf button (0px border, flat fill).

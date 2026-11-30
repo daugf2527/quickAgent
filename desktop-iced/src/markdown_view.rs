@@ -335,24 +335,36 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
 }
 
 /// Extract clickable links `[label](href)` from a markdown string for clean link pills.
+/// Includes `file://`, `http(s)://`, and local workspace/relative file paths (including `#L10-L25`).
 pub fn extract_markdown_links(raw: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'[' {
+            // Skip Markdown image syntax `![alt](src)`
+            if i > 0 && bytes[i - 1] == b'!' {
+                i += 1;
+                continue;
+            }
             if let Some(rb) = raw[i + 1..].find(']') {
                 let mid = i + 1 + rb;
                 if raw.as_bytes().get(mid + 1) == Some(&b'(') {
                     if let Some(rp) = raw[mid + 2..].find(')') {
                         let label = raw[i + 1..mid].trim();
                         let href = raw[mid + 2..mid + 2 + rp].trim();
-                        if !label.is_empty()
-                            && !href.is_empty()
-                            && (href.starts_with("file://")
-                                || href.starts_with("http://")
-                                || href.starts_with("https://"))
-                        {
+                        let is_web_or_file = href.starts_with("file://")
+                            || href.starts_with("http://")
+                            || href.starts_with("https://");
+                        let is_local_path = !href.is_empty()
+                            && !href.starts_with('#')
+                            && !href.contains("://")
+                            && !href.starts_with("mailto:")
+                            && (href.contains('/')
+                                || href.contains('\\')
+                                || href.contains('.')
+                                || href.contains("#L"));
+                        if !label.is_empty() && (is_web_or_file || is_local_path) {
                             out.push((label.to_string(), href.to_string()));
                         }
                         i = mid + 2 + rp + 1;
@@ -488,34 +500,132 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 col = col.push(card);
             }
             MdBlock::Table { headers, rows } => {
-                let mut tcol = column![].spacing(6);
-                let mut hrow = row![].spacing(14);
-                for h in headers {
+                let col_count = headers
+                    .len()
+                    .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+                    .max(1);
+
+                // Estimate natural width per column (CJK counts ~2 display units, Latin ~1)
+                let display_units = |s: &str| -> usize {
+                    s.chars()
+                        .map(|c| if c.is_ascii() { 1 } else { 2 })
+                        .sum()
+                };
+                let mut natural_widths: Vec<f32> = vec![84.0; col_count];
+                for (ci, h) in headers.iter().enumerate().take(col_count) {
+                    let w = (display_units(h) as f32 * 7.8 + 26.0).clamp(84.0, 240.0);
+                    natural_widths[ci] = natural_widths[ci].max(w);
+                }
+                for r in &rows {
+                    for (ci, cell) in r.iter().enumerate().take(col_count) {
+                        let w = (display_units(cell) as f32 * 7.4 + 26.0).clamp(84.0, 260.0);
+                        natural_widths[ci] = natural_widths[ci].max(w);
+                    }
+                }
+                let natural_sum: f32 = natural_widths.iter().sum();
+                let target_w = max_width.max(240.0);
+                let col_widths: Vec<f32> = if natural_sum < target_w {
+                    let scale = target_w / natural_sum.max(1.0);
+                    natural_widths.iter().map(|w| w * scale).collect()
+                } else {
+                    natural_widths
+                };
+                let table_total_w: f32 = col_widths.iter().sum();
+
+                let mut tcol = column![].spacing(0);
+
+                // Header row (`bg_tint_solid`, bold `ink_1`, zero borders)
+                let mut hrow = row![].spacing(0).align_y(Alignment::Center);
+                for ci in 0..col_count {
+                    let htxt = headers.get(ci).cloned().unwrap_or_default();
+                    let cw = col_widths[ci];
                     hrow = hrow.push(
-                        text(h)
-                            .size(12.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1)
-                            .width(Length::Fill),
+                        container(
+                            text(htxt)
+                                .size(12.2)
+                                .font(crate::views::semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .width(Length::Fixed(cw))
+                        .padding(Padding::from([8, 12])),
                     );
                 }
-                tcol = tcol.push(hrow);
-                for r in rows {
-                    let mut rrow = row![].spacing(14);
-                    for cell in r {
+                tcol = tcol.push(
+                    container(hrow)
+                        .width(Length::Fixed(table_total_w))
+                        .style(move |_| {
+                            flat_surface(
+                                p.bg_tint_solid,
+                                iced::border::Radius {
+                                    top_left: 12.0,
+                                    top_right: 12.0,
+                                    bottom_right: 0.0,
+                                    bottom_left: 0.0,
+                                },
+                            )
+                        }),
+                );
+
+                // Alternating zebra rows (`bg_paper` / `bg_tint_panel`, zero borders)
+                let row_len = rows.len();
+                for (ri, r) in rows.into_iter().enumerate() {
+                    let is_odd = ri % 2 == 1;
+                    let is_last = ri + 1 == row_len;
+                    let mut rrow = row![].spacing(0).align_y(Alignment::Start);
+                    for ci in 0..col_count {
+                        let cell_raw = r.get(ci).cloned().unwrap_or_default();
+                        let cell_clean = cell_raw.replace("**", "").replace('`', "");
+                        let cw = col_widths[ci];
+                        let cell_color = if ci == 0 { ink1 } else { rgba(p.ink_2) };
                         rrow = rrow.push(
-                            text(cell)
-                                .size(12.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(rgba(p.ink_2))
-                                .width(Length::Fill),
+                            container(
+                                text(cell_clean)
+                                    .size(12.2)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(cell_color),
+                            )
+                            .width(Length::Fixed(cw))
+                            .padding(Padding::from([7, 12])),
                         );
                     }
-                    tcol = tcol.push(rrow);
+                    let row_bg = if is_odd { p.bg_tint_panel } else { p.bg_paper };
+                    let radius = if is_last {
+                        iced::border::Radius {
+                            top_left: 0.0,
+                            top_right: 0.0,
+                            bottom_right: 12.0,
+                            bottom_left: 12.0,
+                        }
+                    } else {
+                        0.0.into()
+                    };
+                    tcol = tcol.push(
+                        container(rrow)
+                            .width(Length::Fixed(table_total_w))
+                            .style(move |_| flat_surface(row_bg, radius)),
+                    );
                 }
-                col = col.push(
+
+                let table_box: Element<'a, M> = if table_total_w > target_w + 1.0 {
+                    crate::theme::paper_scroll_x(
+                        tcol.padding(Padding {
+                            bottom: 6.0,
+                            ..Padding::ZERO
+                        }),
+                        p,
+                    )
+                    .width(Length::Fixed(target_w))
+                    .into()
+                } else {
                     container(tcol)
-                        .padding(Padding::from([10, 14]))
+                        .width(Length::Fixed(target_w))
+                        .into()
+                };
+
+                col = col.push(
+                    container(table_box)
+                        .padding(2)
                         .width(Length::Fixed(max_width))
                         .style(move |_| flat_surface(p.bg_code, 14.0.into())),
                 );
@@ -531,16 +641,24 @@ pub fn render_markdown<'a, M: Clone + 'a>(
         }
     }
 
-    // Surface clickable file:// / http(s):// references as clean flat typographic links below
+    // Surface clickable file:// / local / http(s):// references as clean flat typographic link pills
     let links = extract_markdown_links(raw);
     if !links.is_empty() {
-        let mut lrow = row![].spacing(10).align_y(Alignment::Center);
-        for (label, href) in links.into_iter().take(4) {
+        let mut lrow = row![].spacing(8).align_y(Alignment::Center);
+        for (label, href) in links.into_iter().take(6) {
+            let short_label = if label.chars().count() > 28 {
+                let mut s: String = label.chars().take(27).collect();
+                s.push('…');
+                s
+            } else {
+                label
+            };
             let msg = on_link(href);
             lrow = lrow.push(
                 button(
-                    text(format!("↗ {label}"))
+                    text(format!("↗ {short_label}"))
                         .size(11.5)
+                        .wrapping(text::Wrapping::None)
                         .shaping(text::Shaping::Advanced)
                         .color(rgba(p.brand_deep)),
                 )
@@ -554,7 +672,16 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 .on_press(msg),
             );
         }
-        col = col.push(lrow);
+        col = col.push(
+            crate::theme::paper_scroll_x(
+                lrow.padding(Padding {
+                    bottom: 4.0,
+                    ..Padding::ZERO
+                }),
+                p,
+            )
+            .width(Length::Fixed(max_width)),
+        );
     }
 
     col.into()
@@ -606,5 +733,22 @@ mod tests {
         let links = extract_markdown_links(md);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].1, "file:///tmp/a.rs#L10");
+
+        let rel_md = "See [right_panel.rs](src/views/right_panel.rs#L15-L22), [win](file:///C:/repo/a.ts#L3), ![img](pic.png), and [sec](#anchor).";
+        let rel_links = extract_markdown_links(rel_md);
+        assert_eq!(rel_links.len(), 2);
+        assert_eq!(rel_links[0].1, "src/views/right_panel.rs#L15-L22");
+        assert_eq!(rel_links[1].1, "file:///C:/repo/a.ts#L3");
+
+        let tbl_md = "| 模块 | 状态 |\n| --- | --- |\n| G09 | 已验收 |\n| G10 | 进行中 |\n";
+        let tbl_blocks = parse_markdown_blocks(tbl_md);
+        assert_eq!(tbl_blocks.len(), 1);
+        match &tbl_blocks[0] {
+            MdBlock::Table { headers, rows } => {
+                assert_eq!(headers, &vec!["模块".to_string(), "状态".to_string()]);
+                assert_eq!(rows.len(), 2);
+            }
+            other => panic!("expected table, got {other:?}"),
+        }
     }
 }

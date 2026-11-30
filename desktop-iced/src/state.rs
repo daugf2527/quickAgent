@@ -140,6 +140,20 @@ pub enum BlueprintTab {
     Inbox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlueprintInspectorMode {
+    #[default]
+    Entities,
+    EditEntity,
+    Edges,
+    Impact,
+    Invariants,
+    Scope,
+    Distill,
+    Playbook,
+    ModuleCode,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitTab {
     ChangesAndCommits,
@@ -155,9 +169,10 @@ pub enum DailyReportTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshTab {
-    Overview,
-    AiStreams,
+    Terminal,
     Sftp,
+    AiStreams,
+    Overview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,8 +219,10 @@ pub enum ConfirmAction {
     DeleteSession(String),
     RemoveProject(String),
     DeleteSshServer(String),
+    DeleteSshSftp(String, String),
     DeleteBlueprintGraph(String),
     DeleteBlueprintPlaybook(String),
+    DeleteBlueprintEntity(String),
     RemoveSkillPackage(String),
     UndoTurnChanges(String, usize),
 }
@@ -802,6 +819,8 @@ pub enum Message {
 
     // Chat Transcript interactions
     ToggleToolExpand(i64),
+    ToggleJsonNode(String),
+    VisualArtifactCached(String, std::path::PathBuf),
     ToggleReasoningExpand(i64),
     TogglePlanExpand,
     SelectEditorAction(text_editor::Action),
@@ -822,7 +841,13 @@ pub enum Message {
     DismissNoteProposal(String),
 
     // Composer
-    DraftChanged(String),
+    DraftEditorAction(text_editor::Action),
+    ComposerPaste,
+    ComposerPasteResolved {
+        files: Vec<String>,
+        fallback_text: Option<String>,
+    },
+    ToggleWorkspaceMenu,
     SendPrompt,
     QueuePrompt,
     CancelRunningTask,
@@ -853,7 +878,14 @@ pub enum Message {
     LoadWorkspaceFiles,
     WorkspaceFilesLoaded(Vec<String>),
     PreviewFile(String),
-    WorkspaceDocLoaded(Result<WorkspaceDoc, String>),
+    PreviewFileAt {
+        path: String,
+        lines: Option<(usize, usize)>,
+    },
+    SelectPreviewTab(usize),
+    ClosePreviewTab(usize),
+    RefreshActivePreviewTab,
+    WorkspaceDocLoaded(String, Result<WorkspaceDoc, String>),
     TogglePreviewMarkdown,
 
     // FlowView
@@ -872,7 +904,7 @@ pub enum Message {
     ObserverInterjectSuggestion(String),
     ObserverActionDone(Result<String, String>),
 
-    // Blueprint Workbench
+    // Blueprint Workbench (G10 interactive canvas + 9-mode InspectorDrawer + BlueprintAgentDock)
     SelectBlueprintTab(BlueprintTab),
     LoadBlueprint,
     BlueprintLoaded(Result<(BlueprintStateSummary, BlueprintKgResponse), String>),
@@ -882,6 +914,37 @@ pub enum Message {
     BlueprintNodeSourceLoaded(Result<String, String>),
     BlueprintAutoLayout,
     BlueprintZoom(f32),
+    BlueprintPan(f32, f32),
+    BlueprintResetView,
+    BlueprintMoveNode {
+        id: String,
+        x: f32,
+        y: f32,
+    },
+    BlueprintCommitLayout,
+    BlueprintSetInspectorMode(BlueprintInspectorMode),
+    BlueprintFieldChanged(BlueprintField, String),
+    BlueprintSaveEntity,
+    BlueprintAddEdge,
+    BlueprintRemoveEdge(String, String),
+    BlueprintLoadImpact(String),
+    BlueprintImpactLoaded(Result<String, String>),
+    BlueprintSavePlaybook,
+    BlueprintSaveModule,
+    BlueprintToggleAgentDock,
+    BlueprintAgentDraftChanged(String),
+    BlueprintAgentSend(Option<String>),
+    BlueprintAgentSent {
+        task_id: String,
+        result: Result<(), String>,
+    },
+    BlueprintAgentEventsLoaded {
+        task_id: String,
+        events: Vec<AgentEventItem>,
+        running: bool,
+    },
+    BlueprintAgentStop,
+    BlueprintAgentReset,
     BlueprintNewGraphTitleChanged(String),
     BlueprintCreateGraph,
     BlueprintVerify,
@@ -941,25 +1004,44 @@ pub enum Message {
     DailyReportLogout,
     DailyReportOpDone(Result<String, String>),
 
-    // SSH Workbench
+    // SSH Workbench (G11 interactive TerminalPane + ServerModal + full SFTP)
     SelectSshTab(SshTab),
     LoadSsh,
     SshLoaded(Vec<SshServerItem>, Vec<SshAiStreamItem>),
     SelectSshServer(String),
     SshHistoryLoaded(Vec<SshUsageItem>),
     SshTestServer(String),
+    SshOpenServerModal(Option<String>),
+    SshCloseServerModal,
+    SshModalFieldChanged(SshField, String),
+    SshSaveServerModal,
+    SshTermInputChanged(String),
+    SshTermRun,
+    SshTermCommandDone(Result<(i32, String, String), String>),
+    SshTermHistoryStep(i32),
+    SshTermClear,
+    SshOpenWebTerminal,
     SshSftpList(String),
     SshSftpLoaded(Result<(String, Vec<SshSftpEntry>), String>),
     SshSftpPreview(String),
     SshSftpPreviewLoaded(Result<String, String>),
-    SshNewFieldChanged(SshField, String),
-    SshCreateServer,
+    SshSftpMkdirDraftChanged(String),
+    SshSftpMkdirSubmit,
+    SshSftpUploadPick,
+    SshSftpUploadFiles(Vec<String>),
+    SshSftpDownload(String),
     SshOpDone(Result<String, String>),
 
-    // Office Studio & Skills
+    // Office Studio & Skills (G12 cross-platform native + built-in Web editor)
     LoadOfficeRecents,
     OfficeRecentsLoaded(Vec<OfficeRecentDoc>),
     OpenOfficePath(String),
+    OpenOfficeInWebEditor {
+        path: String,
+        slot_id: String,
+    },
+    PickLocalOfficeFile,
+    LocalOfficeFilesPicked(Vec<String>),
     RevealOfficeFolder(String),
     LoadPluginsInventory,
     PluginsInventoryLoaded(Result<PluginsInventory, String>),
@@ -968,6 +1050,10 @@ pub enum Message {
     SkillInstallPathChanged(String),
     InstallSkillPackage,
     OpenPluginPage(Option<String>),
+    OpenPluginWebPage {
+        owner: String,
+        page: String,
+    },
     SkillOpDone(Result<String, String>),
 
     // Modals: Settings / History / Workspace
@@ -1099,17 +1185,54 @@ pub enum DailyField {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlueprintField {
+    EntityId,
+    EntityName,
+    EntityKind,
+    EntityFile,
+    EntitySummary,
+    EdgeSource,
+    EdgeTarget,
+    EdgeRelation,
+    ScopeQuery,
+    ScopeNamespace,
+    PlaybookId,
+    PlaybookTitle,
+    PlaybookTrigger,
+    PlaybookSummary,
+    PlaybookCode,
+    ModuleNamespace,
+    ModuleCode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshField {
     Name,
     Host,
     Port,
     Username,
-    Password,
+    AuthType,
+    KeyPath,
+    Secret,
+    EnvTier,
+    DefaultDir,
+    Notes,
 }
 
 // =========================================================================
 // SUB-STATES FOR WORKBENCHES & MODALS
 // =========================================================================
+
+#[derive(Default)]
+pub struct BlueprintAgentState {
+    pub open: bool,
+    pub task_id: Option<String>,
+    pub events: Vec<AgentEventItem>,
+    pub blocks: Vec<TranscriptBlock>,
+    pub draft: String,
+    pub sending: bool,
+    pub running: bool,
+}
 
 #[derive(Default)]
 pub struct BlueprintUiState {
@@ -1120,6 +1243,29 @@ pub struct BlueprintUiState {
     pub selected_node_id: Option<String>,
     pub node_source: String,
     pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub inspector_mode: BlueprintInspectorMode,
+    pub scope_query: String,
+    pub scope_namespace: String,
+    pub impact_report: String,
+    pub impact_loading: bool,
+    pub entity_id: String,
+    pub entity_name: String,
+    pub entity_kind: String,
+    pub entity_file: String,
+    pub entity_summary: String,
+    pub edge_source: String,
+    pub edge_target: String,
+    pub edge_relation: String,
+    pub pb_id: String,
+    pub pb_title: String,
+    pub pb_trigger: String,
+    pub pb_summary: String,
+    pub pb_code: String,
+    pub module_ns: String,
+    pub module_code: String,
+    pub agent: BlueprintAgentState,
     pub new_graph_title: String,
     pub loading: bool,
     pub status_banner: String,
@@ -1170,6 +1316,36 @@ pub struct DailyReportUiState {
     pub loading: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshTermLineKind {
+    Prompt,
+    Output,
+    Error,
+    Info,
+}
+
+#[derive(Debug, Clone)]
+pub struct SshTermLine {
+    pub kind: SshTermLineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SshServerModalState {
+    pub editing_id: Option<String>,
+    pub name: String,
+    pub host: String,
+    pub port: String,
+    pub username: String,
+    pub auth_type: String,
+    pub key_path: String,
+    pub secret: String,
+    pub env_tier: String,
+    pub default_dir: String,
+    pub notes: String,
+    pub saving: bool,
+}
+
 #[derive(Default)]
 pub struct SshUiState {
     pub tab: Option<SshTab>,
@@ -1180,11 +1356,13 @@ pub struct SshUiState {
     pub sftp_dir: String,
     pub sftp_entries: Vec<SshSftpEntry>,
     pub sftp_preview: String,
-    pub new_name: String,
-    pub new_host: String,
-    pub new_port: String,
-    pub new_user: String,
-    pub new_pass: String,
+    pub sftp_mkdir_draft: String,
+    pub term_lines: Vec<SshTermLine>,
+    pub term_input: String,
+    pub term_history: Vec<String>,
+    pub term_history_idx: Option<usize>,
+    pub term_running: bool,
+    pub server_modal: Option<SshServerModalState>,
     pub loading: bool,
 }
 
@@ -1329,6 +1507,18 @@ pub struct CodeChatDockState {
     pub dismissed_context_id: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct OpenPreviewTab {
+    pub path: String,
+    pub doc: Option<WorkspaceDoc>,
+    pub highlight_lines: Option<(usize, usize)>,
+    pub is_image: bool,
+    pub image_path: Option<std::path::PathBuf>,
+    pub markdown_source: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeSide {
     Left,
@@ -1402,8 +1592,11 @@ pub struct AppRuntime {
     pub cached_plan: Vec<PlanStepItem>,
     pub cached_notes: Vec<NoteProposalItem>,
     pub cached_context: Option<ContextUsageSummary>,
+    pub cached_visuals: Vec<VisualEvidenceItem>,
+    pub visual_cache_paths: HashMap<String, std::path::PathBuf>,
     pub dismissed_notes: HashSet<String>,
     pub expanded_tools: HashSet<i64>,
+    pub toggled_json_paths: HashSet<String>,
     pub expanded_reasoning: HashSet<i64>,
     pub plan_expanded: Option<bool>,
     pub visible_limit: usize,
@@ -1415,13 +1608,15 @@ pub struct AppRuntime {
     pub select_mode: bool,
     pub select_editor: text_editor::Content,
 
-    // Composer
+    // Composer (G08 multiline adaptive text_editor + hero workspace switcher)
     pub draft: String,
+    pub draft_editor: text_editor::Content,
     pub session_drafts: HashMap<String, String>,
     pub queued_prompts: Vec<String>,
     pub composer_attachments: Vec<String>,
     pub permission_mode: String,
     pub reasoning_effort: String,
+    pub workspace_menu_open: bool,
     pub model_menu_open: bool,
     pub perm_menu_open: bool,
     pub risk_confirm_open: bool,
@@ -1430,12 +1625,12 @@ pub struct AppRuntime {
     pub file_suggestions: Vec<String>,
     pub sending: bool,
 
-    // Right inspector state
+    // Right inspector state (G07 multi-tab file preview + #L line highlight)
     pub selected_diff_path: String,
     pub active_diff: Option<FileDiff>,
     pub workspace_files: Vec<String>,
-    pub preview_doc: Option<WorkspaceDoc>,
-    pub preview_markdown_mode: bool,
+    pub open_preview_tabs: Vec<OpenPreviewTab>,
+    pub active_preview_idx: usize,
 
     // Workbenches & modals
     pub workbench_mode: WorkbenchMode,
@@ -1461,6 +1656,32 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
+    pub fn set_draft(&mut self, next: impl Into<String>) {
+        self.draft = next.into();
+        self.draft_editor = text_editor::Content::with_text(&self.draft);
+    }
+
+    pub fn estimate_composer_height(&self, composer_width: f32) -> f32 {
+        let usable_w = (composer_width - 36.0).max(200.0);
+        let chars_per_line = (usable_w / 10.5).max(20.0) as usize;
+        let mut visual_lines = 0usize;
+        for line in self.draft.split('\n') {
+            let count = line.chars().count();
+            visual_lines += (count / chars_per_line) + 1;
+        }
+        let lines = visual_lines.max(1);
+        let raw_h = 16.0 + (lines as f32) * 21.5;
+        raw_h.clamp(44.0, 180.0)
+    }
+
+    pub fn active_preview_tab(&self) -> Option<&OpenPreviewTab> {
+        self.open_preview_tabs.get(self.active_preview_idx)
+    }
+
+    pub fn active_preview_tab_mut(&mut self) -> Option<&mut OpenPreviewTab> {
+        self.open_preview_tabs.get_mut(self.active_preview_idx)
+    }
+
     pub fn supports_code_chat_dock(&self) -> bool {
         matches!(
             self.active_dock,
@@ -1660,6 +1881,8 @@ impl AppRuntime {
         self.cached_plan = extract_latest_plan(&self.events);
         self.cached_notes = extract_note_proposals(&self.events);
         self.cached_context = extract_context_usage(&self.events);
+        let tid = self.active_task_id.as_deref().unwrap_or("");
+        self.cached_visuals = extract_visual_evidence(&self.events, tid);
 
         // Refresh selectable transcript buffer when user is in free-selection mode
         if self.select_mode {

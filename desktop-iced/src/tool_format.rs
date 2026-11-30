@@ -13,7 +13,7 @@ use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Color, Element, Length, Padding};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 // =========================================================================
 // 1. TOOL CLASSIFICATION & SMART SUMMARY (PORTED FROM toolVisuals.tsx + toolSummary.ts)
@@ -734,6 +734,7 @@ pub enum FormattedResult {
     KvAndJson {
         pairs: Vec<(String, String, bool)>, // (key, formatted_value, is_bool_ok)
         pretty_json: Option<String>,
+        raw_value: Option<Value>,
     },
     PlainText(String),
 }
@@ -1024,7 +1025,16 @@ pub fn format_tool_result(
         } else {
             None
         };
-        return FormattedResult::KvAndJson { pairs, pretty_json };
+        let raw_value = if pretty_json.is_some() {
+            Some(parsed)
+        } else {
+            None
+        };
+        return FormattedResult::KvAndJson {
+            pairs,
+            pretty_json,
+            raw_value,
+        };
     }
 
     if parsed.is_array() {
@@ -1032,6 +1042,7 @@ pub fn format_tool_result(
         return FormattedResult::KvAndJson {
             pairs: Vec::new(),
             pretty_json: Some(pretty),
+            raw_value: Some(parsed),
         };
     }
 
@@ -1052,7 +1063,9 @@ pub fn has_expandable_detail(formatted: &FormattedResult) -> bool {
         FormattedResult::Terminal { stdout, stderr, .. } => {
             !stdout.trim().is_empty() || !stderr.trim().is_empty()
         }
-        FormattedResult::KvAndJson { pairs, pretty_json } => {
+        FormattedResult::KvAndJson {
+            pairs, pretty_json, ..
+        } => {
             if pretty_json.is_some() {
                 return true;
             }
@@ -1089,6 +1102,7 @@ pub fn view_tool_block<'a>(
     full_args: &'a str,
     full_result: &'a str,
     expanded: bool,
+    toggled_json_paths: &'a HashSet<String>,
     content_w: f32,
     p: Palette,
     is_dark: bool,
@@ -1626,8 +1640,23 @@ pub fn view_tool_block<'a>(
             );
         }
 
-        FormattedResult::KvAndJson { pairs, pretty_json } => {
-            if !pairs.is_empty() {
+        FormattedResult::KvAndJson {
+            pairs,
+            pretty_json,
+            raw_value,
+        } => {
+            if let Some(val) = raw_value {
+                let copy_str = pretty_json
+                    .unwrap_or_else(|| serde_json::to_string_pretty(&val).unwrap_or_default());
+                detail = detail.push(render_json_tree_card(
+                    seq,
+                    &val,
+                    copy_str,
+                    toggled_json_paths,
+                    p,
+                    is_dark,
+                ));
+            } else if !pairs.is_empty() {
                 let mut kvcol = column![].spacing(5);
                 for (k, v, is_ok_bool) in pairs.into_iter().take(14) {
                     let val_color = if v == "true" && is_ok_bool {
@@ -1668,8 +1697,7 @@ pub fn view_tool_block<'a>(
                         .width(Length::Fill)
                         .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
                 );
-            }
-            if let Some(json_str) = pretty_json {
+            } else if let Some(json_str) = pretty_json {
                 detail = detail.push(
                     container(paper_scroll(
                         text(truncate_str(&json_str, 3600))
@@ -1770,6 +1798,337 @@ pub fn view_tool_block<'a>(
             .style(move |_| flat_surface(p.bg_code, 16.0.into())),
     );
     root.into()
+}
+
+/// G09 · Collapsible syntax-colored `JsonTree` renderer (key = ink_1, string = emerald,
+/// number = amber/ochre, bool/null = muted gray, plus one-click copy full JSON).
+fn render_json_tree_card<'a>(
+    seq: i64,
+    val: &Value,
+    pretty_json: String,
+    toggled: &HashSet<String>,
+    p: Palette,
+    is_dark: bool,
+) -> Element<'a, Message> {
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+
+    let root_summary = match val {
+        Value::Object(m) => format!("JSON Object · {} 字段", m.len()),
+        Value::Array(a) => format!("JSON Array · {} 项", a.len()),
+        _ => "JSON".to_string(),
+    };
+
+    let header = row![
+        container(
+            text(root_summary)
+                .size(10.5)
+                .font(mono_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .padding([2, 7])
+        .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+        space::horizontal(),
+        button(
+            text("复制 JSON")
+                .size(11.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(brand_deep),
+        )
+        .padding([2, 8])
+        .style(crate::theme::flat_button(
+            p.brand_soft,
+            p.bg_tint_hover,
+            brand_deep,
+            capsule_cut_radius(),
+        ))
+        .on_press(Message::CopyToClipboard(
+            pretty_json,
+            "已复制完整 JSON".into(),
+        )),
+    ]
+    .align_y(Alignment::Center);
+
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    let mut budget = 64usize;
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if budget == 0 {
+                    break;
+                }
+                push_json_node(
+                    &mut rows,
+                    &mut budget,
+                    format!("{seq}.{k}"),
+                    Some(k.clone()),
+                    v,
+                    0,
+                    toggled,
+                    p,
+                    is_dark,
+                );
+            }
+        }
+        Value::Array(arr) => {
+            for (idx, v) in arr.iter().enumerate() {
+                if budget == 0 {
+                    break;
+                }
+                push_json_node(
+                    &mut rows,
+                    &mut budget,
+                    format!("{seq}[{idx}]"),
+                    Some(format!("[{idx}]")),
+                    v,
+                    0,
+                    toggled,
+                    p,
+                    is_dark,
+                );
+            }
+        }
+        other => {
+            push_json_node(
+                &mut rows,
+                &mut budget,
+                format!("{seq}.root"),
+                None,
+                other,
+                0,
+                toggled,
+                p,
+                is_dark,
+            );
+        }
+    }
+
+    if budget == 0 {
+        rows.push(
+            text("… 已省略更多节点（可点击右上角复制完整 JSON）")
+                .size(10.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3)
+                .into(),
+        );
+    }
+
+    let tree_col = column(rows).spacing(2);
+    container(
+        column![
+            header,
+            container(paper_scroll(tree_col, p))
+                .max_height(210.0)
+                .width(Length::Fill),
+        ]
+        .spacing(7),
+    )
+    .padding(Padding::from([10, 12]))
+    .width(Length::Fill)
+    .style(move |_| flat_surface(p.bg_paper, 12.0.into()))
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_json_node<'a>(
+    out: &mut Vec<Element<'a, Message>>,
+    budget: &mut usize,
+    node_path: String,
+    key_label: Option<String>,
+    val: &Value,
+    depth: usize,
+    toggled: &HashSet<String>,
+    p: Palette,
+    is_dark: bool,
+) {
+    if *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let num_color = if is_dark {
+        Color::from_rgb8(0xEB, 0xC6, 0x63)
+    } else {
+        Color::from_rgb8(0xA8, 0x6D, 0x10)
+    };
+    let indent = (depth as f32) * 14.0;
+
+    match val {
+        Value::Object(map) => {
+            let default_open = depth < 1;
+            let is_open = default_open ^ toggled.contains(&node_path);
+            let mut r = row![
+                text(if is_open { "▾" } else { "▸" })
+                    .size(11.0)
+                    .font(mono_font())
+                    .color(ink3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if let Some(k) = key_label {
+                r = r.push(
+                    text(format!("{k}:"))
+                        .size(11.2)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                );
+            }
+            r = r.push(
+                container(
+                    text(if is_open {
+                        format!("{{ {} }}", map.len())
+                    } else {
+                        format!("{{… {} keys}}", map.len())
+                    })
+                    .size(10.2)
+                    .font(mono_font())
+                    .color(ink3),
+                )
+                .padding([1, 6])
+                .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
+            );
+            out.push(
+                container(
+                    button(r)
+                        .padding([2, 4])
+                        .style(ghost_button(ink1, brand_deep))
+                        .on_press(Message::ToggleJsonNode(node_path.clone())),
+                )
+                .padding(Padding {
+                    left: indent,
+                    ..Padding::ZERO
+                })
+                .into(),
+            );
+            if is_open {
+                for (ck, cv) in map {
+                    if *budget == 0 {
+                        break;
+                    }
+                    push_json_node(
+                        out,
+                        budget,
+                        format!("{node_path}.{ck}"),
+                        Some(ck.clone()),
+                        cv,
+                        depth + 1,
+                        toggled,
+                        p,
+                        is_dark,
+                    );
+                }
+            }
+        }
+        Value::Array(arr) => {
+            let default_open = depth < 1;
+            let is_open = default_open ^ toggled.contains(&node_path);
+            let mut r = row![
+                text(if is_open { "▾" } else { "▸" })
+                    .size(11.0)
+                    .font(mono_font())
+                    .color(ink3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if let Some(k) = key_label {
+                r = r.push(
+                    text(format!("{k}:"))
+                        .size(11.2)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                );
+            }
+            r = r.push(
+                container(
+                    text(if is_open {
+                        format!("[ {} ]", arr.len())
+                    } else {
+                        format!("[… {} items]", arr.len())
+                    })
+                    .size(10.2)
+                    .font(mono_font())
+                    .color(ink3),
+                )
+                .padding([1, 6])
+                .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
+            );
+            out.push(
+                container(
+                    button(r)
+                        .padding([2, 4])
+                        .style(ghost_button(ink1, brand_deep))
+                        .on_press(Message::ToggleJsonNode(node_path.clone())),
+                )
+                .padding(Padding {
+                    left: indent,
+                    ..Padding::ZERO
+                })
+                .into(),
+            );
+            if is_open {
+                for (ci, cv) in arr.iter().enumerate() {
+                    if *budget == 0 {
+                        break;
+                    }
+                    push_json_node(
+                        out,
+                        budget,
+                        format!("{node_path}[{ci}]"),
+                        Some(format!("[{ci}]")),
+                        cv,
+                        depth + 1,
+                        toggled,
+                        p,
+                        is_dark,
+                    );
+                }
+            }
+        }
+        leaf => {
+            let (val_txt, val_color) = match leaf {
+                Value::String(s) => (
+                    format!("\"{}\"", truncate_str(&clean_inline(s), 120)),
+                    brand_deep,
+                ),
+                Value::Number(n) => (n.to_string(), num_color),
+                Value::Bool(b) => (if *b { "true" } else { "false" }.to_string(), ink3),
+                Value::Null => ("null".to_string(), ink3),
+                _ => (String::new(), ink3),
+            };
+            let mut r = row![].spacing(6).align_y(Alignment::Start);
+            if let Some(k) = key_label {
+                r = r.push(
+                    text(format!("{k}:"))
+                        .size(11.2)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                );
+            }
+            r = r.push(
+                text(val_txt)
+                    .size(11.2)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(val_color),
+            );
+            out.push(
+                container(r)
+                    .padding(Padding {
+                        left: indent + 14.0,
+                        ..Padding::ZERO
+                    })
+                    .into(),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

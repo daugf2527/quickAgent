@@ -30,7 +30,7 @@ impl CachedMacText {
             .width(Length::Fixed(self.logical_width))
             .height(Length::Fixed(self.logical_height))
             .content_fit(iced::ContentFit::Contain)
-            .filter_method(FilterMethod::Nearest)
+            .filter_method(FilterMethod::Linear)
             .into()
     }
 }

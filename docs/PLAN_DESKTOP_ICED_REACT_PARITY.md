@@ -74,7 +74,7 @@
 - **流程图与检查器**：直接基于 `transcript_blocks` 构建的垂直轮次流程图 `FlowView`（含节点检查抽屉）；纯纸 2 Tab 右侧检查器（`预览 | 变更`）。
 - **核心工作台与弹窗骨架**：架构蓝图空态与画布/检查器、Git 持久化文件树/多色空心环提交图谱/彩色 Diff/分支与储藏、SSH 服务器与审计/AI 流/SFTP 只读浏览、Office Studio 6 卡片与最近文档、插件与技能管理页、设置弹窗 4 Tab 框架、创建项目弹窗（含跨平台目录选择器）、确认弹窗与 Toast。
 
-### 专项补漏已完成（`G00`–`G06`，`22/22` 单测通过，0 warning）
+### 专项补漏已完成（`G00`–`G12` 全部完成，`23/23` 单测通过，0 warning）
 
 | 编号 | 状态 | 完成项 | 关键实现与验收要点 |
 |---|---|---|---|
@@ -85,6 +85,12 @@
 | **G04** | ✅ 已完成 | 历史编排与技能工作台（`SkillWorkbench`） | 对照 `App.tsx` + `SkillWorkbench.tsx` 为 Dock #2 补齐 `历史编排与技能 \| 架构蓝图与最短路径` 顶栏双切：左侧会话搜索/草稿徽章/日报入口、右侧真实编排代码按轮次切换、`原始流程 \| 当前草稿 \| 查看差异` 彩色 Diff、一键提炼蓝图、创建草稿并打开伴随 AI 改草稿。 |
 | **G05** | ✅ 已完成 | 设置全量表单编辑 + 独立 `ShellSetupDialog` | `SettingsDraftState` + 脏状态「放弃修改 / 保存设置」底栏：Provider 增删改（名称/ID/协议/Base URL/掩码 API Key/模型列表）、专用模型与联网搜索交互选择器、`bash_path`/`pwsh_path` 编辑无损合入写回；独立 `ModalKind::ShellSetup` 环境检测/安装/手动路径弹窗。 |
 | **G06** | ✅ 已完成 | 历史搜索「月历网格」+ 全局 `ImageLightbox` | `ChatHistoryModal`「日期」Tab 升级为真实后端驱动的双栏月历网格（按日消息条数 + 翻月 + 点击按日筛选）、「图片」Tab 升级为三列缩略图墙；实现全屏共享 `ImageLightbox`（缩放 / 上一张 / 下一张 / 跳转会话 / Esc 关闭）。 |
+| **G07** | ✅ 已完成 | 右侧预览区多标签页 + 行号高亮与 `#L` 跳转 | `AppRuntime` 升级为 `open_preview_tabs: Vec<OpenPreviewTab>` + `active_preview_idx`；右侧预览顶栏横向可滚动标签（文件名截断不挤 `×` + `L15-22` 徽标）、源码等宽行号列与 `#L` 柔和翡翠高亮自动滚动定位、内联图片预览直连 `ImageLightbox`、`parse_local_file_link` 跨平台兼容 Windows `file:///C:/...` 与反斜杠并补齐单测（23/23 通过，0 warning）。 |
+| **G08** | ✅ 已完成 | Composer 多行自适应编辑 + Hero 工作区切换 + 剪贴板粘贴 | `views/chat.rs::view_composer` 升级为多行自适应 `text_editor`（`44px..180px` 随行数平滑伸缩、`Enter` 发送 / `Shift+Enter` 换行、`set_draft` 保持多会话草稿同步）；Hero 态补齐纯纸工作区快速切换胶囊与下拉列表（含添加工作区入口）；拦截 `Ctrl/Cmd+V` 接入跨平台剪贴板图片/文件自动附加（Windows `CREATE_NO_WINDOW` 无黑框、macOS `osascript`、Linux `wl-paste`/`xclip`，纯文本回退正常粘贴）并实机截图验收通过。 |
+| **G09** | ✅ 已完成 | `VisualEvidenceStrip` + 可折叠 `JsonTree` + Markdown GFM 表格 | 接入 `extract_visual_evidence` 与 `/visual-artifacts/{id}/image` 缓存，在工具行下方渲染纯纸视觉证据缩略条并直连 `ImageLightbox`；`tool_format.rs` 实现语法着色可折叠 `JsonTree`（key 墨深、string 翡翠、number 琥珀、bool/null 灰调 + 一键复制 JSON）；`markdown_view.rs` 升级为无边框斑马纹对齐 GFM 表格（中英文列宽自适应 + 超宽横向滚动），实机截图验收通过（23/23 通过，0 warning）。 |
+| **G10** | ✅ 已完成 | 架构蓝图交互深化：画布点选拖拽 + 9 模式检查抽屉 + 蓝图专属助手 | `BlueprintCanvas` 升级支持鼠标点选命中、节点拖拽落盘保存布局、空白/中键平移、滚轮缩放与语义着色贝塞尔连线；右侧实现完整 9 模式 `InspectorDrawer`（实体/编辑/连线/影响面/红线/范围/提炼/路径/模块）全量接通内核 CRUD 与影响面 API；新增独立归档会话的 `BlueprintAgentDock`（快捷分析/校验、对话流、完成后自动刷新蓝图），`blueprint_inspector` 与 `blueprint_agent` 双实机截图验收通过。 |
+| **G11** | ✅ 已完成 | SSH 工作台交互深化：人工终端 + `ServerModal` + SFTP 全操作 | 新增「终端」Tab（命令执行、ANSI 清洗、`↑/↓` 历史切换、清屏、Web PTY 快捷打开，右侧预留 `CodeChatDock` 避让间距）；以纯纸居中 `ServerModal` 替代侧栏固定表单（新建/编辑/认证方式/掩码密码私钥/环境级别）；SFTP 补齐上传本地文件、下载、新建目录与二次确认删除，实机双截图验收通过。 |
+| **G12** | ✅ 已完成 | Office Studio 与外部 HTML 插件页跨平台收口 + 三主题终验 | 落地轻量原生优先策略（方案 A，零额外 WebView 二进制依赖）：Office Studio 补齐「系统应用打开」「内置 Web 编辑器（直连 Kernel `build_studio_url`）」「定位目录」与「打开本地文档」；技能插件页动态列出全部外部 HTML 插件页并支持一键浏览器直开；完成 `PureWhite` / `WarmCotton` / `FlatInk` 三主题全量实机 GPU 截图终验（23/23 通过，0 warning）。 |
 
 ---
 

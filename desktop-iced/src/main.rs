@@ -34,6 +34,7 @@ fn main() -> iced::Result {
     #[cfg(target_os = "linux")]
     icons::ensure_linux_desktop_icon();
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut win_settings = window::Settings {
         size: Size::new(1420.0, 880.0),
         position: window::Position::Centered,
@@ -138,8 +139,11 @@ impl QuickAgentApp {
             cached_plan: Vec::new(),
             cached_notes: Vec::new(),
             cached_context: None,
+            cached_visuals: Vec::new(),
+            visual_cache_paths: HashMap::new(),
             dismissed_notes: HashSet::new(),
             expanded_tools: HashSet::new(),
+            toggled_json_paths: HashSet::new(),
             expanded_reasoning: HashSet::new(),
             plan_expanded: None,
             visible_limit: 40,
@@ -151,11 +155,13 @@ impl QuickAgentApp {
             select_editor: text_editor::Content::new(),
 
             draft: String::new(),
+            draft_editor: text_editor::Content::new(),
             session_drafts: HashMap::new(),
             queued_prompts: Vec::new(),
             composer_attachments: Vec::new(),
             permission_mode: "ask".into(),
             reasoning_effort: "high".into(),
+            workspace_menu_open: false,
             model_menu_open: false,
             perm_menu_open: false,
             risk_confirm_open: false,
@@ -167,8 +173,8 @@ impl QuickAgentApp {
             selected_diff_path: String::new(),
             active_diff: None,
             workspace_files: Vec::new(),
-            preview_doc: None,
-            preview_markdown_mode: false,
+            open_preview_tabs: Vec::new(),
+            active_preview_idx: 0,
 
             workbench_mode: WorkbenchMode::Blueprint,
             skill_wb: SkillWorkbenchState::default(),
@@ -182,8 +188,6 @@ impl QuickAgentApp {
             git: GitUiState::default(),
             daily: DailyReportUiState::default(),
             ssh: SshUiState {
-                new_port: "22".into(),
-                new_user: "root".into(),
                 sftp_dir: "/".into(),
                 ..SshUiState::default()
             },
@@ -255,6 +259,8 @@ impl QuickAgentApp {
             || self.state.sending
             || self.state.code_chat_is_running()
             || self.state.code_chat.sending
+            || self.state.blueprint.agent.running
+            || self.state.blueprint.agent.sending
         {
             Duration::from_millis(1200)
         } else {
@@ -380,6 +386,38 @@ impl QuickAgentApp {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;
                     }
+                    Some("composer_multiline") => {
+                        self.state.hero_mode = true;
+                        self.state.active_task_id = None;
+                        self.state.workspace_menu_open = true;
+                        if self.state.projects.is_empty() {
+                            self.state.projects = vec![
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/codex-workspace-mcp".into(),
+                                    title: "codex-workspace-mcp".into(),
+                                },
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/ai-ppt-server".into(),
+                                    title: "ai-ppt-server".into(),
+                                },
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/rag-go".into(),
+                                    title: "rag-go".into(),
+                                },
+                            ];
+                        }
+                        if self.state.selected_workspace.is_none() {
+                            self.state.selected_workspace =
+                                self.state.projects.first().map(|p| p.path.clone());
+                        }
+                        self.state.set_draft(
+                            "请帮我梳理右侧文件预览和 Composer 输入体验的收口要点：\n1. 支持多行自适应高度与 Shift+Enter 换行\n2. 核对 Hero 态工作区快速切换菜单的留白与层次\n3. 验证跨平台 Ctrl+V 粘贴截图与文件附件胶囊",
+                        );
+                        self.state.composer_attachments = vec![
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                            "desktop/icons/icon.png".into(),
+                        ];
+                    }
                     Some("search") => {
                         self.state.sidebar_search_open = true;
                         self.state.sidebar_search = "蓝图".into();
@@ -493,6 +531,218 @@ impl QuickAgentApp {
                         }
                         tasks_out.push(self.update(Message::LoadWorkspaceFiles));
                     }
+                    Some("tool_json_and_table") => {
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some("demo-g09".into());
+                        self.state.right_open = false;
+                        let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("../desktop/icons/icon.png");
+                        let demo_args = json!({
+                            "target": "desktop-iced",
+                            "include_metrics": true
+                        });
+                        let demo_res = json!({
+                            "status": "passed",
+                            "duration_ms": 1420,
+                            "zero_warnings": true,
+                            "deprecated_api": null,
+                            "modules": {
+                                "right_panel": "G07 multi-tab + #L highlight",
+                                "composer": "G08 multiline + paste",
+                                "tool_format": "G09 JsonTree + VisualEvidence"
+                            },
+                            "checks": [
+                                "cargo test --offline",
+                                "cargo build --offline",
+                                "wgpu screenshot verify"
+                            ]
+                        });
+                        let full_res = serde_json::to_string_pretty(&demo_res).unwrap_or_default();
+                        let meta = tool_format::classify_tool(
+                            "browser_screenshot",
+                            &demo_args,
+                            &demo_res,
+                            "done",
+                            Some(1420),
+                        );
+                        self.state.transcript_blocks = vec![
+                            TranscriptBlock::User {
+                                seq: 1,
+                                turn: 1,
+                                text: "请检查 G09 的 JSON Tree 折叠树、视觉证据缩略条以及 Markdown GFM 表格渲染效果。".into(),
+                                studio_badge: None,
+                                attachments: Vec::new(),
+                                interjection: false,
+                            },
+                            TranscriptBlock::Tool {
+                                seq: 2,
+                                call_id: "call-g09-demo".into(),
+                                name: "browser_screenshot".into(),
+                                meta,
+                                status: "done".into(),
+                                args_val: demo_args,
+                                result_val: demo_res,
+                                full_args: r#"{"target":"desktop-iced","include_metrics":true}"#.into(),
+                                full_result: full_res.clone(),
+                                result_preview: full_res,
+                            },
+                            TranscriptBlock::Assistant {
+                                seq: 3,
+                                turn: 1,
+                                text: "已完成 **G09** 三项核心组件升级，各模块实测状态如下：\n\n| 模块编号 | 组件名称 | 核心交互与视觉特性 | 当前状态 |\n| --- | --- | --- | --- |\n| G07 | FilePreviewPane | 多标签切换、等宽行号、#L 高亮自动定位 | 已验收 |\n| G08 | Multiline Composer | 44–180px 自适应高度、Hero 工作区切换、Ctrl+V 粘贴 | 已验收 |\n| G09 | JsonTree & GFM Table | 语法着色可折叠树、无边框斑马纹表格、缩略条直入灯箱 | 实机审图中 |\n| G10 | Blueprint Canvas | 节点点选拖拽缩放 + 9 模式检查抽屉 + 蓝图助手 | 待推进 |\n".into(),
+                                reasoning: String::new(),
+                                streaming: false,
+                            },
+                        ];
+                        self.state.expanded_tools.insert(2);
+                        // Collapse `checks` array by default in demo so both collapsed badge `[… 3 items]`
+                        // and expanded object `{ 3 }` plus full GFM table fit on one screen!
+                        self.state.toggled_json_paths.insert("2.checks".into());
+                        self.state.cached_visuals = vec![
+                            VisualEvidenceItem {
+                                task_id: "demo-g09".into(),
+                                artifact_id: "shot-main.png".into(),
+                                tool: "screenshot".into(),
+                                call_id: Some("call-g09-demo".into()),
+                            },
+                            VisualEvidenceItem {
+                                task_id: "demo-g09".into(),
+                                artifact_id: "brand-2x.png".into(),
+                                tool: "analyze".into(),
+                                call_id: Some("call-g09-demo".into()),
+                            },
+                        ];
+                        if icon_path.is_file() {
+                            self.state.visual_cache_paths.insert(
+                                "demo-g09/shot-main.png".into(),
+                                icon_path.clone(),
+                            );
+                            self.state.visual_cache_paths.insert(
+                                "demo-g09/brand-2x.png".into(),
+                                icon_path,
+                            );
+                        }
+                        tasks_out.push(operation::snap_to_end(views::chat::chat_scroll_id()));
+                    }
+                    Some("right_preview_tabs") | Some("right_preview_image") => {
+                        let show_image = shot_state.as_deref() == Some("right_preview_image");
+                        self.state.hero_mode = false;
+                        self.state.right_open = true;
+                        self.state.right_panel_width = 430.0;
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        let sample_rs = [
+                            "//! Right Tonal Inspector (`预览 | 变更`) + Multi-Tab Preview",
+                            "use crate::kernel::{ParsedFileLink, parse_local_file_link};",
+                            "use crate::state::{AppRuntime, Message, OpenPreviewTab};",
+                            "use crate::theme::{Palette, flat_surface, paper_scroll};",
+                            "use iced::{Alignment, Element, Length, Padding};",
+                            "",
+                            "pub const PREVIEW_CODE_LINE_HEIGHT: f32 = 19.0;",
+                            "",
+                            "/// Resolve local `#L15-L22` target and jump to the matching line.",
+                            "pub fn open_preview_target(",
+                            "    app: &mut AppRuntime,",
+                            "    href: &str,",
+                            ") -> Option<ParsedFileLink> {",
+                            "    let ws = app.active_workspace();",
+                            "    let parsed = parse_local_file_link(href, &ws)?;",
+                            "    if let Some(idx) = app.open_preview_tabs.iter().position(|t| t.path == parsed.path) {",
+                            "        app.active_preview_idx = idx;",
+                            "        app.open_preview_tabs[idx].highlight_lines = parsed.lines;",
+                            "    } else {",
+                            "        app.open_preview_tabs.push(OpenPreviewTab::new(parsed.path.clone(), parsed.lines));",
+                            "        app.active_preview_idx = app.open_preview_tabs.len() - 1;",
+                            "    }",
+                            "    Some(parsed)",
+                            "}",
+                            "",
+                            "/// Keep line numbers right-aligned and vertically locked to code rows.",
+                            "pub fn format_line_badge(range: (usize, usize)) -> String {",
+                            "    if range.0 == range.1 {",
+                            "        format!(\"L{}\", range.0)",
+                            "    } else {",
+                            "        format!(\"L{}-{}\", range.0, range.1)",
+                            "    }",
+                            "}",
+                        ]
+                        .join("\n");
+                        let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("../desktop/icons/icon.png");
+                        self.state.open_preview_tabs = vec![
+                            OpenPreviewTab {
+                                path: "desktop-iced/src/views/right_panel.rs".into(),
+                                doc: Some(WorkspaceDoc {
+                                    path: "desktop-iced/src/views/right_panel.rs".into(),
+                                    version: "v1".into(),
+                                    bytes: sample_rs.len(),
+                                    line_ending: "lf".into(),
+                                    truncated: false,
+                                    binary: false,
+                                    editable: true,
+                                    text: sample_rs,
+                                }),
+                                highlight_lines: Some((15, 22)),
+                                is_image: false,
+                                image_path: None,
+                                markdown_source: false,
+                                loading: false,
+                                error: None,
+                            },
+                            OpenPreviewTab {
+                                path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                doc: Some(WorkspaceDoc {
+                                    path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                    version: "v1".into(),
+                                    bytes: 120,
+                                    line_ending: "lf".into(),
+                                    truncated: false,
+                                    binary: false,
+                                    editable: true,
+                                    text: "# QuickAgent Desktop Parity\n\n- **G07**: Multi-tab file preview & `#L` jump\n".into(),
+                                }),
+                                highlight_lines: None,
+                                is_image: false,
+                                image_path: None,
+                                markdown_source: false,
+                                loading: false,
+                                error: None,
+                            },
+                            OpenPreviewTab {
+                                path: "desktop/icons/icon.png".into(),
+                                doc: None,
+                                highlight_lines: None,
+                                is_image: true,
+                                image_path: icon_path.is_file().then_some(icon_path),
+                                markdown_source: false,
+                                loading: false,
+                                error: None,
+                            },
+                        ];
+                        self.state.active_preview_idx = if show_image { 2 } else { 0 };
+                        self.state.workspace_files = vec![
+                            "desktop-iced/src/views/right_panel.rs".into(),
+                            "desktop-iced/src/kernel.rs".into(),
+                            "desktop-iced/src/main.rs".into(),
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                            "desktop/icons/icon.png".into(),
+                        ];
+                        if !show_image {
+                            let target_y = (15usize.saturating_sub(5) as f32)
+                                * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
+                            tasks_out.push(operation::scroll_to(
+                                views::right_panel::preview_code_scroll_id(),
+                                scrollable::AbsoluteOffset {
+                                    x: 0.0,
+                                    y: target_y,
+                                },
+                            ));
+                        }
+                    }
                     Some("settings_general") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
@@ -586,6 +836,150 @@ impl QuickAgentApp {
                         self.state.workbench_mode = WorkbenchMode::Blueprint;
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Workbench)));
                     }
+                    Some("blueprint_inspector") | Some("blueprint_agent") => {
+                        let show_agent = shot_state.as_deref() == Some("blueprint_agent");
+                        self.state.active_dock = ActiveDock::Workbench;
+                        self.state.workbench_mode = WorkbenchMode::Blueprint;
+                        self.state.blueprint.tab = Some(BlueprintTab::Canvas);
+                        self.state.blueprint.active_graph_id = "core-arch".into();
+                        self.state.blueprint.zoom = 1.0;
+                        self.state.blueprint.selected_node_id = Some("blueprint-store".into());
+                        self.state.blueprint.inspector_mode = BlueprintInspectorMode::Impact;
+                        self.state.blueprint.impact_report = "目标实体：blueprint-store\n\n上游调用方 (2)：\n  • agent-service:routes (1 跳 · calls)\n  • observer-daemon:apply (1 跳 · composes)\n\n下游依赖 (1)：\n  • knowledge-graph:index (1 跳 · guards)\n\n红线不变量 (1)：\n  ! 写入前必须通过 SWC 语法校验并保留 Undo 快照".into();
+                        self.state.blueprint.node_source = "pub struct BlueprintStore {\n    pub workspace_root: PathBuf,\n}\n\nimpl BlueprintStore {\n    pub fn apply_observer_note(&self, note: &ObserverNote) -> Result<()> {\n        self.validate_swc_modules(&note.modules)?;\n        self.persist_with_undo(note)\n    }\n}".into();
+                        self.state.blueprint.summary = Some(BlueprintStateSummary {
+                            graphs: vec![
+                                ("core-arch".into(), "核心运行时与蓝图闭环".into()),
+                                ("desktop-ui".into(), "Iced 纯纸桌面端渲染链路".into()),
+                            ],
+                            playbooks: vec![BlueprintPlaybookSummary {
+                                id: "pb-iced-verify".into(),
+                                title: "Iced 桌面端实机 GPU 截图验收路径".into(),
+                                summary: "cargo test --offline → cargo build → QUICKAGENT_SHOT_STATE 逐像素审图".into(),
+                                steps_count: 4,
+                                anchor_count: 3,
+                                ..Default::default()
+                            }],
+                            inbox: Vec::new(),
+                            drifted_playbooks: 0,
+                            drifted_ports: 0,
+                        });
+                        self.state.blueprint.kg = Some(BlueprintKgResponse {
+                            primary_graph_id: Some("core-arch".into()),
+                            kg: KgGraph {
+                                nodes: vec![
+                                    KgNode {
+                                        id: "agent-service".into(),
+                                        name: "AgentService".into(),
+                                        namespace: "server.routes".into(),
+                                        extends: None,
+                                        anchors: vec!["src/server/agent_service/routes.rs:42".into()],
+                                        rules: Vec::new(),
+                                        x: Some(36.0),
+                                        y: Some(46.0),
+                                    },
+                                    KgNode {
+                                        id: "blueprint-store".into(),
+                                        name: "BlueprintStore".into(),
+                                        namespace: "plugin.blueprint".into(),
+                                        extends: Some("WorkspaceStore".into()),
+                                        anchors: vec![
+                                            "src/server/builtin_plugins/blueprint/store.rs:18".into(),
+                                            "src/server/builtin_plugins/blueprint/routes.rs:95".into(),
+                                        ],
+                                        rules: vec!["落盘前必须 SWC 校验并保留撤销快照".into()],
+                                        x: Some(306.0),
+                                        y: Some(122.0),
+                                    },
+                                    KgNode {
+                                        id: "observer-daemon".into(),
+                                        name: "ObserverDaemon".into(),
+                                        namespace: "plugin.observer".into(),
+                                        extends: None,
+                                        anchors: vec!["src/server/builtin_plugins/blueprint/observer_daemon.rs:12".into()],
+                                        rules: vec!["只读观察者严禁触发写工具".into()],
+                                        x: Some(36.0),
+                                        y: Some(218.0),
+                                    },
+                                    KgNode {
+                                        id: "knowledge-graph".into(),
+                                        name: "KnowledgeGraph".into(),
+                                        namespace: "plugin.kg".into(),
+                                        extends: None,
+                                        anchors: vec!["src/server/builtin_plugins/blueprint/knowledge_graph.rs:1".into()],
+                                        rules: Vec::new(),
+                                        x: Some(306.0),
+                                        y: Some(292.0),
+                                    },
+                                ],
+                                edges: vec![
+                                    KgEdge {
+                                        source_entity: "agent-service".into(),
+                                        source_port: "out".into(),
+                                        target_entity: "blueprint-store".into(),
+                                        target_port: "in".into(),
+                                        relation: "calls".into(),
+                                        label: "calls".into(),
+                                    },
+                                    KgEdge {
+                                        source_entity: "observer-daemon".into(),
+                                        source_port: "out".into(),
+                                        target_entity: "blueprint-store".into(),
+                                        target_port: "in".into(),
+                                        relation: "composes".into(),
+                                        label: "composes".into(),
+                                    },
+                                    KgEdge {
+                                        source_entity: "blueprint-store".into(),
+                                        source_port: "out".into(),
+                                        target_entity: "knowledge-graph".into(),
+                                        target_port: "in".into(),
+                                        relation: "guards".into(),
+                                        label: "guards".into(),
+                                    },
+                                ],
+                            },
+                            modules: Vec::new(),
+                        });
+                        if show_agent {
+                            self.state.blueprint.agent.open = true;
+                            self.state.blueprint.agent.blocks = vec![
+                                TranscriptBlock::User {
+                                    seq: 1,
+                                    turn: 1,
+                                    text: "分析 BlueprintStore 的影响面，并校验所有红线约束是否完整。".into(),
+                                    studio_badge: None,
+                                    attachments: Vec::new(),
+                                    interjection: false,
+                                },
+                                TranscriptBlock::Tool {
+                                    seq: 2,
+                                    call_id: "bp-c1".into(),
+                                    name: "blueprint__search".into(),
+                                    meta: tool_format::classify_tool(
+                                        "blueprint__search",
+                                        &json!({"query": "BlueprintStore"}),
+                                        &json!({"ok": true}),
+                                        "done",
+                                        Some(38),
+                                    ),
+                                    status: "done".into(),
+                                    args_val: json!({}),
+                                    result_val: json!({}),
+                                    full_args: String::new(),
+                                    full_result: String::new(),
+                                    result_preview: String::new(),
+                                },
+                                TranscriptBlock::Assistant {
+                                    seq: 3,
+                                    turn: 1,
+                                    text: "已核对 4 个核心实体与 3 条语义边：\n1. BlueprintStore 受 AgentService 与 ObserverDaemon 共同依赖；\n2. 下游 KnowledgeGraph 具备 guards 守卫边；\n3. 所有锚点文件均存在且无漂移，画布已同步更新。".into(),
+                                    reasoning: String::new(),
+                                    streaming: false,
+                                },
+                            ];
+                        }
+                    }
                     Some("skill_workbench") => {
                         self.state.workbench_mode = WorkbenchMode::Flows;
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Workbench)));
@@ -645,8 +1039,118 @@ impl QuickAgentApp {
                     Some("ssh") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Ssh)));
                     }
+                    Some("ssh_terminal") | Some("ssh_server_modal") => {
+                        let show_modal = shot_state.as_deref() == Some("ssh_server_modal");
+                        self.state.active_dock = ActiveDock::Ssh;
+                        self.state.ssh.tab = Some(SshTab::Terminal);
+                        self.state.ssh.servers = vec![
+                            SshServerItem {
+                                id: "srv-prod-201".into(),
+                                name: "prod-gpu-201".into(),
+                                host: "10.0.12.201".into(),
+                                port: 22,
+                                username: "ops".into(),
+                                auth_type: "key_file".into(),
+                                env_tier: "prod".into(),
+                                require_approval: true,
+                                key_path: Some("~/.ssh/id_ed25519".into()),
+                                default_dir: Some("/srv/rag-go".into()),
+                                host_key_fingerprint: Some("SHA256:9xK2m...f8Q".into()),
+                            },
+                            SshServerItem {
+                                id: "srv-dev-88".into(),
+                                name: "dev-staging-88".into(),
+                                host: "10.0.12.88".into(),
+                                port: 2222,
+                                username: "deploy".into(),
+                                auth_type: "password".into(),
+                                env_tier: "staging".into(),
+                                require_approval: false,
+                                key_path: None,
+                                default_dir: Some("/opt/quickagent".into()),
+                                host_key_fingerprint: None,
+                            },
+                        ];
+                        self.state.ssh.selected_id = Some("srv-prod-201".into());
+                        self.state.ssh.term_history = vec![
+                            "uname -a".into(),
+                            "systemctl status rag-api --no-pager".into(),
+                        ];
+                        self.state.ssh.term_lines = vec![
+                            SshTermLine {
+                                kind: SshTermLineKind::Info,
+                                text: "已就绪 · prod-gpu-201 (ops@10.0.12.201:22 · key_file)".into(),
+                            },
+                            SshTermLine {
+                                kind: SshTermLineKind::Prompt,
+                                text: "ops@10.0.12.201:~$ uname -a".into(),
+                            },
+                            SshTermLine {
+                                kind: SshTermLineKind::Output,
+                                text: "Linux prod-gpu-201 6.8.0-49-generic #49-Ubuntu SMP x86_64 GNU/Linux".into(),
+                            },
+                            SshTermLine {
+                                kind: SshTermLineKind::Prompt,
+                                text: "ops@10.0.12.201:~$ systemctl status rag-api --no-pager".into(),
+                            },
+                            SshTermLine {
+                                kind: SshTermLineKind::Output,
+                                text: "● rag-api.service - QuickAgent RAG Go Backend\n   Loaded: loaded (/etc/systemd/system/rag-api.service; enabled)\n   Active: active (running) since Mon 2026-11-30 09:12:41 CST; 10h ago\n   Memory: 248.6M (peak: 312.0M)".into(),
+                            },
+                        ];
+                        if show_modal {
+                            self.state.ssh.server_modal = Some(SshServerModalState {
+                                editing_id: Some("srv-prod-201".into()),
+                                name: "prod-gpu-201".into(),
+                                host: "10.0.12.201".into(),
+                                port: "22".into(),
+                                username: "ops".into(),
+                                auth_type: "key_file".into(),
+                                key_path: "~/.ssh/id_ed25519".into(),
+                                secret: String::new(),
+                                env_tier: "prod".into(),
+                                default_dir: "/srv/rag-go".into(),
+                                notes: "华东生产 GPU 推理节点".into(),
+                                saving: false,
+                            });
+                        }
+                    }
                     Some("office") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Office)));
+                    }
+                    Some("office_g12") | Some("warm_cotton") => {
+                        if shot_state.as_deref() == Some("warm_cotton") {
+                            self.state.tone = PaperTone::WarmCotton;
+                            self.text_cache
+                                .sync_display(self.state.tone, self.state.scale_factor);
+                        }
+                        self.state.active_dock = ActiveDock::Office;
+                        self.state.office_recents = vec![
+                            OfficeRecentDoc {
+                                path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                name: "PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                slot_id: "markdown".into(),
+                                file_url: String::new(),
+                            },
+                            OfficeRecentDoc {
+                                path: "docs/releases/QuickAgent-v2.0-Overview.pptx".into(),
+                                name: "QuickAgent-v2.0-Overview.pptx".into(),
+                                slot_id: "ppt".into(),
+                                file_url: String::new(),
+                            },
+                            OfficeRecentDoc {
+                                path: "docs/Q4-Architecture-Review.docx".into(),
+                                name: "Q4-Architecture-Review.docx".into(),
+                                slot_id: "word".into(),
+                                file_url: String::new(),
+                            },
+                            OfficeRecentDoc {
+                                path: "benchmarks/latency-matrix.xlsx".into(),
+                                name: "latency-matrix.xlsx".into(),
+                                slot_id: "excel".into(),
+                                file_url: String::new(),
+                            },
+                        ];
                     }
                     Some("plugins") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));
@@ -789,6 +1293,38 @@ impl QuickAgentApp {
                                 |(task_id, events)| Message::CodeChatEventsLoaded {
                                     task_id,
                                     events,
+                                },
+                            ));
+                        }
+                    }
+                }
+                if self.state.blueprint.agent.open {
+                    if let Some(tid) = self.state.blueprint.agent.task_id.clone() {
+                        if self.state.blueprint.agent.running || self.state.blueprint.agent.sending {
+                            let c = client.clone();
+                            batch.push(Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let running = c
+                                            .get_task(&tid)
+                                            .ok()
+                                            .map(|t| {
+                                                matches!(
+                                                    t.status.as_str(),
+                                                    "running" | "queued" | "in_progress"
+                                                )
+                                            })
+                                            .unwrap_or(false);
+                                        let events = c.get_task_events(&tid).unwrap_or_default();
+                                        (tid, events, running)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| (String::new(), Vec::new(), false))
+                                },
+                                |(task_id, events, running)| Message::BlueprintAgentEventsLoaded {
+                                    task_id,
+                                    events,
+                                    running,
                                 },
                             ));
                         }
@@ -1215,6 +1751,19 @@ impl QuickAgentApp {
                         },
                         Message::SshOpDone,
                     ),
+                    ConfirmAction::DeleteSshSftp(server_id, remote_path) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .ssh_sftp_mutate(&server_id, "delete", &remote_path, None)
+                                    .map(|_| format!("已删除远端路径：{remote_path}"))
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::SshOpDone,
+                    ),
                     ConfirmAction::DeleteBlueprintGraph(gid) => Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
@@ -1234,6 +1783,19 @@ impl QuickAgentApp {
                                 client
                                     .delete_blueprint_playbook(&ws, &pid)
                                     .map(|_| "已删除 Playbook".into())
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::BlueprintActionDone,
+                    ),
+                    ConfirmAction::DeleteBlueprintEntity(eid) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .delete_blueprint_entity(&ws, &eid)
+                                    .map(|_| format!("已删除蓝图实体 {eid}"))
                                     .map_err(|e| format!("{e:#}"))
                             })
                             .await
@@ -1279,13 +1841,12 @@ impl QuickAgentApp {
                 Task::batch([copy, toast])
             }
             Message::OpenLink(href) => {
-                if let Some(raw_path) = href.strip_prefix("file://") {
-                    let clean = raw_path.split('#').next().unwrap_or(raw_path);
-                    let decoded = urlencoding::decode(clean)
-                        .map(|s| s.into_owned())
-                        .unwrap_or_else(|_| clean.to_string());
-                    let _ = open_path_in_os(Path::new(&decoded));
-                    return self.notify_toast(format!("已打开 {decoded}"), false);
+                let ws = self.state.active_workspace();
+                if let Some(parsed) = parse_local_file_link(&href, &ws) {
+                    return self.update(Message::PreviewFileAt {
+                        path: parsed.path,
+                        lines: parsed.lines,
+                    });
                 }
                 let _ = open_path_in_os(Path::new(&href));
                 self.notify_toast(format!("打开链接 {href}"), false)
@@ -1332,6 +1893,7 @@ impl QuickAgentApp {
             }
             Message::SelectWorkspace(ws) => {
                 self.state.selected_workspace = ws;
+                self.state.workspace_menu_open = false;
                 self.state.active_modal = None;
                 self.persist_prefs();
                 self.update(Message::LoadGit)
@@ -1346,12 +1908,14 @@ impl QuickAgentApp {
                 self.state.hero_mode = true;
                 self.state.active_task_id = None;
                 self.state.open_row_menu = None;
-                self.state.draft = self
+                self.state.workspace_menu_open = false;
+                let restored = self
                     .state
                     .session_drafts
                     .get("__new__")
                     .cloned()
                     .unwrap_or_default();
+                self.state.set_draft(restored);
                 Task::none()
             }
             Message::SelectTask(task_id) => {
@@ -1366,13 +1930,15 @@ impl QuickAgentApp {
                 self.state.active_dock = ActiveDock::Home;
                 self.state.hero_mode = false;
                 self.state.open_row_menu = None;
+                self.state.workspace_menu_open = false;
                 self.state.active_task_id = Some(task_id.clone());
-                self.state.draft = self
+                let restored = self
                     .state
                     .session_drafts
                     .get(&task_id)
                     .cloned()
                     .unwrap_or_default();
+                self.state.set_draft(restored);
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
                 self.state.loading_task = true;
                 self.state.events.clear();
@@ -1427,6 +1993,7 @@ impl QuickAgentApp {
                 self.state.recompute_event_caches();
                 let mut tasks: Vec<Task<Message>> =
                     vec![operation::snap_to_end(views::chat::chat_scroll_id())];
+                tasks.extend(self.fetch_missing_visual_artifacts());
                 if self.state.selected_diff_path.is_empty() {
                     if let Some((turn, path)) = self
                         .state
@@ -1470,8 +2037,12 @@ impl QuickAgentApp {
                     let grew = events.len() > prev_len;
                     self.state.events = events;
                     self.state.recompute_event_caches();
+                    let mut batch = self.fetch_missing_visual_artifacts();
                     if grew && !self.state.chat_scrolled_away {
-                        return operation::snap_to_end(views::chat::chat_scroll_id());
+                        batch.push(operation::snap_to_end(views::chat::chat_scroll_id()));
+                    }
+                    if !batch.is_empty() {
+                        return Task::batch(batch);
                     }
                 }
                 Task::none()
@@ -1550,6 +2121,16 @@ impl QuickAgentApp {
                 if !self.state.expanded_tools.remove(&seq) {
                     self.state.expanded_tools.insert(seq);
                 }
+                Task::none()
+            }
+            Message::ToggleJsonNode(path_key) => {
+                if !self.state.toggled_json_paths.remove(&path_key) {
+                    self.state.toggled_json_paths.insert(path_key);
+                }
+                Task::none()
+            }
+            Message::VisualArtifactCached(key, path) => {
+                self.state.visual_cache_paths.insert(key, path);
                 Task::none()
             }
             Message::ToggleReasoningExpand(seq) => {
@@ -1663,7 +2244,7 @@ impl QuickAgentApp {
             }
             Message::RewindDone(Ok(prefill)) => {
                 if !prefill.is_empty() {
-                    self.state.draft = prefill;
+                    self.state.set_draft(prefill);
                 }
                 let t = self.notify_toast("已回退至该轮次", false);
                 if let Some(tid) = self.state.active_task_id.clone() {
@@ -1698,26 +2279,71 @@ impl QuickAgentApp {
             }
 
             // Composer
-            Message::DraftChanged(v) => {
-                self.state.draft = v.clone();
-                if let Some(last) = v.split_whitespace().last() {
-                    if let Some(q) = last.strip_prefix('@') {
-                        if let Some(client) = self.state.client.clone() {
-                            let q_owned = q.to_string();
-                            return Task::perform(
-                                async move {
-                                    tokio::task::spawn_blocking(move || {
-                                        client.search_workspace_files(&q_owned).unwrap_or_default()
-                                    })
-                                    .await
-                                    .unwrap_or_default()
-                                },
-                                Message::WorkspaceFileMatches,
-                            );
+            Message::DraftEditorAction(action) => {
+                self.state.draft_editor.perform(action);
+                let txt = self.state.draft_editor.text();
+                let changed = txt != self.state.draft;
+                self.state.draft = txt.clone();
+                if changed {
+                    self.trigger_draft_autocomplete(&txt)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ComposerPaste => {
+                let read_files = Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(read_os_clipboard_files_or_image)
+                            .await
+                            .unwrap_or_default()
+                    },
+                    |files| Message::ComposerPasteResolved {
+                        files,
+                        fallback_text: None,
+                    },
+                );
+                read_files
+            }
+            Message::ComposerPasteResolved {
+                files,
+                fallback_text,
+            } => {
+                if !files.is_empty() {
+                    let mut added = 0usize;
+                    for f in files {
+                        if !self.state.composer_attachments.contains(&f) {
+                            self.state.composer_attachments.push(f);
+                            added += 1;
                         }
                     }
+                    if added > 0 {
+                        return self.notify_toast(format!("已从剪贴板粘贴 {added} 个文件/图片"), false);
+                    }
+                    return Task::none();
                 }
-                self.state.file_suggestions.clear();
+                if let Some(txt) = fallback_text {
+                    if !txt.is_empty() {
+                        self.state.draft_editor.perform(text_editor::Action::Edit(
+                            text_editor::Edit::Paste(Arc::new(txt)),
+                        ));
+                        let next = self.state.draft_editor.text();
+                        self.state.draft = next.clone();
+                        return self.trigger_draft_autocomplete(&next);
+                    }
+                    return Task::none();
+                }
+                // No files/image on clipboard -> read plain text via iced clipboard and paste into editor
+                clipboard::read().map(|opt| Message::ComposerPasteResolved {
+                    files: Vec::new(),
+                    fallback_text: Some(opt.unwrap_or_default()),
+                })
+            }
+            Message::ToggleWorkspaceMenu => {
+                self.state.workspace_menu_open = !self.state.workspace_menu_open;
+                if self.state.workspace_menu_open {
+                    self.state.model_menu_open = false;
+                    self.state.perm_menu_open = false;
+                }
                 Task::none()
             }
             Message::WorkspaceFileMatches(files) => {
@@ -1734,7 +2360,7 @@ impl QuickAgentApp {
                     rebuilt.push(' ');
                 }
                 rebuilt.push_str(&insert);
-                self.state.draft = rebuilt;
+                self.state.set_draft(rebuilt);
                 self.state.file_suggestions.clear();
                 Task::none()
             }
@@ -1742,6 +2368,7 @@ impl QuickAgentApp {
                 self.state.model_menu_open = !self.state.model_menu_open;
                 if self.state.model_menu_open {
                     self.state.perm_menu_open = false;
+                    self.state.workspace_menu_open = false;
                 }
                 Task::none()
             }
@@ -1783,6 +2410,7 @@ impl QuickAgentApp {
                 self.state.perm_menu_open = !self.state.perm_menu_open;
                 if self.state.perm_menu_open {
                     self.state.model_menu_open = false;
+                    self.state.workspace_menu_open = false;
                 }
                 Task::none()
             }
@@ -1841,18 +2469,18 @@ impl QuickAgentApp {
                 if prompt.is_empty() {
                     return Task::none();
                 }
-                self.state.draft.clear();
+                self.state.set_draft("");
                 self.state.queued_prompts.push(prompt);
                 self.notify_toast("已加入待发送队列，当前轮次完成后自动发送", false)
             }
             Message::SendStarterPrompt(prompt) => {
-                self.state.draft = prompt;
+                self.state.set_draft(prompt);
                 self.update(Message::SendPrompt)
             }
             Message::PopNextQueuedPrompt => {
                 if !self.state.queued_prompts.is_empty() {
                     let next = self.state.queued_prompts.remove(0);
-                    self.state.draft = next;
+                    self.state.set_draft(next);
                     return self.update(Message::SendPrompt);
                 }
                 Task::none()
@@ -1881,12 +2509,13 @@ impl QuickAgentApp {
                         prompt = format!("{prompt}\n{refs}");
                     }
                 }
+                self.state.workspace_menu_open = false;
                 self.state.model_menu_open = false;
                 self.state.perm_menu_open = false;
                 let Some(client) = self.state.client.clone() else {
                     return self.notify_toast("本地内核尚未连接", true);
                 };
-                self.state.draft.clear();
+                self.state.set_draft("");
                 self.state.sending = true;
                 self.state.hero_mode = false;
                 let existing_id = self.state.active_task_id.clone();
@@ -2018,55 +2647,161 @@ impl QuickAgentApp {
                 self.state.workspace_files = files;
                 Task::none()
             }
-            Message::PreviewFile(path) => {
+            Message::PreviewFile(raw) => {
+                let ws = self.state.active_workspace();
+                let parsed = parse_local_file_link(&raw, &ws).unwrap_or(ParsedFileLink {
+                    path: strip_verbatim_prefix(&raw).replace('\\', "/"),
+                    lines: None,
+                });
+                self.update(Message::PreviewFileAt {
+                    path: parsed.path,
+                    lines: parsed.lines,
+                })
+            }
+            Message::PreviewFileAt { path, lines } => {
                 self.state.right_open = true;
                 self.state.inspector_tab = InspectorTab::Preview;
-                let (Some(client), Some(tid)) =
-                    (self.state.client.clone(), self.state.active_task_id.clone())
-                else {
-                    let ws = self.state.active_workspace();
-                    return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                let text = read_repo_file_text(&ws, &path);
-                                let bytes = text.len();
-                                Ok(WorkspaceDoc {
-                                    path,
-                                    version: String::new(),
-                                    bytes,
-                                    line_ending: "\n".into(),
-                                    truncated: false,
-                                    binary: false,
-                                    editable: true,
-                                    text,
-                                })
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(format!("{e}")))
-                        },
-                        Message::WorkspaceDocLoaded,
-                    );
+                self.state.observer.open = false;
+                let ws = self.state.active_workspace();
+                let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
+                let is_img = is_image_path(&norm_path);
+
+                let already_loaded = if let Some(idx) = self
+                    .state
+                    .open_preview_tabs
+                    .iter()
+                    .position(|t| t.path == norm_path)
+                {
+                    self.state.active_preview_idx = idx;
+                    let tab = &mut self.state.open_preview_tabs[idx];
+                    if lines.is_some() {
+                        tab.highlight_lines = lines;
+                    }
+                    if is_img {
+                        tab.is_image = true;
+                        tab.image_path = resolve_preview_image_path(Some(&ws), &norm_path);
+                        tab.loading = false;
+                        true
+                    } else {
+                        tab.doc.is_some() && !tab.loading
+                    }
+                } else {
+                    let img_path = if is_img {
+                        resolve_preview_image_path(Some(&ws), &norm_path)
+                    } else {
+                        None
+                    };
+                    self.state.open_preview_tabs.push(OpenPreviewTab {
+                        path: norm_path.clone(),
+                        doc: None,
+                        highlight_lines: lines,
+                        is_image: is_img,
+                        image_path: img_path,
+                        markdown_source: false,
+                        loading: !is_img,
+                        error: None,
+                    });
+                    self.state.active_preview_idx = self.state.open_preview_tabs.len() - 1;
+                    is_img
                 };
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .read_workspace_doc(&tid, &path)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::WorkspaceDocLoaded,
-                )
+
+                if already_loaded {
+                    if let Some((start, _)) = lines {
+                        let y = (start.saturating_sub(5) as f32)
+                            * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
+                        return operation::scroll_to(
+                            views::right_panel::preview_code_scroll_id(),
+                            scrollable::AbsoluteOffset { x: 0.0, y },
+                        );
+                    }
+                    return Task::none();
+                }
+
+                self.fetch_preview_tab_doc(norm_path)
             }
-            Message::WorkspaceDocLoaded(Ok(doc)) => {
-                self.state.preview_doc = Some(doc);
+            Message::SelectPreviewTab(idx) => {
+                if idx < self.state.open_preview_tabs.len() {
+                    self.state.active_preview_idx = idx;
+                    if let Some((start, _)) = self.state.open_preview_tabs[idx].highlight_lines {
+                        let y = (start.saturating_sub(5) as f32)
+                            * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
+                        return operation::scroll_to(
+                            views::right_panel::preview_code_scroll_id(),
+                            scrollable::AbsoluteOffset { x: 0.0, y },
+                        );
+                    }
+                }
                 Task::none()
             }
-            Message::WorkspaceDocLoaded(Err(e)) => self.notify_toast(e, true),
+            Message::ClosePreviewTab(idx) => {
+                if idx < self.state.open_preview_tabs.len() {
+                    self.state.open_preview_tabs.remove(idx);
+                    if self.state.open_preview_tabs.is_empty() {
+                        self.state.active_preview_idx = 0;
+                    } else if self.state.active_preview_idx >= self.state.open_preview_tabs.len() {
+                        self.state.active_preview_idx = self.state.open_preview_tabs.len() - 1;
+                    } else if idx < self.state.active_preview_idx {
+                        self.state.active_preview_idx -= 1;
+                    }
+                }
+                Task::none()
+            }
+            Message::RefreshActivePreviewTab => {
+                let ws = self.state.active_workspace();
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    let path = tab.path.clone();
+                    if tab.is_image {
+                        tab.image_path = resolve_preview_image_path(Some(&ws), &path);
+                        return Task::none();
+                    }
+                    tab.loading = true;
+                    tab.error = None;
+                    return self.fetch_preview_tab_doc(path);
+                }
+                self.update(Message::LoadWorkspaceFiles)
+            }
+            Message::WorkspaceDocLoaded(path, Ok(doc)) => {
+                let mut scroll_target: Option<usize> = None;
+                if let Some(idx) = self
+                    .state
+                    .open_preview_tabs
+                    .iter()
+                    .position(|t| t.path == path)
+                {
+                    let tab = &mut self.state.open_preview_tabs[idx];
+                    tab.loading = false;
+                    tab.error = None;
+                    tab.doc = Some(doc);
+                    if idx == self.state.active_preview_idx {
+                        scroll_target = tab.highlight_lines.map(|(s, _)| s);
+                    }
+                }
+                if let Some(start) = scroll_target {
+                    let y = (start.saturating_sub(5) as f32)
+                        * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
+                    return operation::scroll_to(
+                        views::right_panel::preview_code_scroll_id(),
+                        scrollable::AbsoluteOffset { x: 0.0, y },
+                    );
+                }
+                Task::none()
+            }
+            Message::WorkspaceDocLoaded(path, Err(e)) => {
+                if let Some(tab) = self
+                    .state
+                    .open_preview_tabs
+                    .iter_mut()
+                    .find(|t| t.path == path)
+                {
+                    tab.loading = false;
+                    tab.error = Some(e.clone());
+                }
+                self.notify_toast(e, true)
+            }
             Message::TogglePreviewMarkdown => {
-                self.state.preview_markdown_mode = !self.state.preview_markdown_mode;
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    tab.markdown_source = !tab.markdown_source;
+                }
                 Task::none()
             }
 
@@ -2359,6 +3094,418 @@ impl QuickAgentApp {
             Message::BlueprintZoom(z) => {
                 self.state.blueprint.zoom = z.clamp(0.45, 2.0);
                 Task::none()
+            }
+            Message::BlueprintPan(px, py) => {
+                self.state.blueprint.pan_x = px.clamp(-1600.0, 1600.0);
+                self.state.blueprint.pan_y = py.clamp(-1200.0, 1200.0);
+                Task::none()
+            }
+            Message::BlueprintResetView => {
+                self.state.blueprint.zoom = 1.0;
+                self.state.blueprint.pan_x = 0.0;
+                self.state.blueprint.pan_y = 0.0;
+                Task::none()
+            }
+            Message::BlueprintMoveNode { id, x, y } => {
+                if let Some(kg) = &mut self.state.blueprint.kg {
+                    if let Some(node) = kg.kg.nodes.iter_mut().find(|n| n.id == id) {
+                        node.x = Some(x);
+                        node.y = Some(y);
+                    }
+                }
+                Task::none()
+            }
+            Message::BlueprintCommitLayout => {
+                let (Some(client), Some(kg)) =
+                    (self.state.client.clone(), self.state.blueprint.kg.as_ref())
+                else {
+                    return Task::none();
+                };
+                let gid = if self.state.blueprint.active_graph_id.is_empty() {
+                    "default".to_string()
+                } else {
+                    self.state.blueprint.active_graph_id.clone()
+                };
+                let ws = self.state.active_workspace();
+                let nodes: Vec<(String, f32, f32)> = kg
+                    .kg
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        (
+                            n.id.clone(),
+                            n.x.unwrap_or(36.0 + (i % 3) as f32 * 240.0),
+                            n.y.unwrap_or(36.0 + (i / 3) as f32 * 124.0),
+                        )
+                    })
+                    .collect();
+                Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            client.save_blueprint_graph_layout(&ws, &gid, &nodes)
+                        })
+                        .await;
+                    },
+                    |_| Message::DismissToast(0),
+                )
+            }
+            Message::BlueprintSetInspectorMode(mode) => {
+                self.state.blueprint.inspector_mode = mode;
+                // Pre-fill entity editor when entering EditEntity with a selected node
+                if mode == BlueprintInspectorMode::EditEntity {
+                    if let (Some(sid), Some(kg)) = (
+                        self.state.blueprint.selected_node_id.clone(),
+                        self.state.blueprint.kg.as_ref(),
+                    ) {
+                        if let Some(node) = kg.kg.nodes.iter().find(|n| n.id == sid) {
+                            self.state.blueprint.entity_id = node.id.clone();
+                            self.state.blueprint.entity_name = node.name.clone();
+                            if self.state.blueprint.entity_kind.is_empty() {
+                                self.state.blueprint.entity_kind = "service".into();
+                            }
+                            self.state.blueprint.entity_file =
+                                node.anchors.first().cloned().unwrap_or_default();
+                        }
+                    }
+                } else if mode == BlueprintInspectorMode::Impact {
+                    if let Some(sid) = self.state.blueprint.selected_node_id.clone() {
+                        if self.state.blueprint.impact_report.is_empty() {
+                            return self.update(Message::BlueprintLoadImpact(sid));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::BlueprintFieldChanged(field, val) => {
+                let bp = &mut self.state.blueprint;
+                match field {
+                    BlueprintField::EntityId => bp.entity_id = val,
+                    BlueprintField::EntityName => bp.entity_name = val,
+                    BlueprintField::EntityKind => bp.entity_kind = val,
+                    BlueprintField::EntityFile => bp.entity_file = val,
+                    BlueprintField::EntitySummary => bp.entity_summary = val,
+                    BlueprintField::EdgeSource => bp.edge_source = val,
+                    BlueprintField::EdgeTarget => bp.edge_target = val,
+                    BlueprintField::EdgeRelation => bp.edge_relation = val,
+                    BlueprintField::ScopeQuery => bp.scope_query = val,
+                    BlueprintField::ScopeNamespace => bp.scope_namespace = val,
+                    BlueprintField::PlaybookId => bp.pb_id = val,
+                    BlueprintField::PlaybookTitle => bp.pb_title = val,
+                    BlueprintField::PlaybookTrigger => bp.pb_trigger = val,
+                    BlueprintField::PlaybookSummary => bp.pb_summary = val,
+                    BlueprintField::PlaybookCode => bp.pb_code = val,
+                    BlueprintField::ModuleNamespace => bp.module_ns = val,
+                    BlueprintField::ModuleCode => bp.module_code = val,
+                }
+                Task::none()
+            }
+            Message::BlueprintSaveEntity => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let name = self.state.blueprint.entity_name.trim().to_string();
+                if name.is_empty() {
+                    return self.notify_toast("请填写实体名称", true);
+                }
+                let id = {
+                    let raw = self.state.blueprint.entity_id.trim();
+                    if raw.is_empty() {
+                        name.to_lowercase().replace(' ', "-")
+                    } else {
+                        raw.to_string()
+                    }
+                };
+                let kind = {
+                    let k = self.state.blueprint.entity_kind.trim();
+                    if k.is_empty() { "service".to_string() } else { k.to_string() }
+                };
+                let file = self.state.blueprint.entity_file.trim().to_string();
+                let summary = self.state.blueprint.entity_summary.trim().to_string();
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let f = if file.is_empty() { None } else { Some(file.as_str()) };
+                            client
+                                .upsert_blueprint_entity(&ws, &id, &name, &kind, f, &summary)
+                                .map(|_| format!("已保存蓝图实体「{name}」"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintAddEdge => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let src = self.state.blueprint.edge_source.trim().to_string();
+                let dst = self.state.blueprint.edge_target.trim().to_string();
+                if src.is_empty() || dst.is_empty() {
+                    return self.notify_toast("请填写源实体与目标实体 ID", true);
+                }
+                let rel = {
+                    let r = self.state.blueprint.edge_relation.trim();
+                    if r.is_empty() { "calls".to_string() } else { r.to_string() }
+                };
+                let gid = if self.state.blueprint.active_graph_id.is_empty() {
+                    "default".to_string()
+                } else {
+                    self.state.blueprint.active_graph_id.clone()
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .add_blueprint_edge(&ws, &gid, &src, &dst, &rel)
+                                .map(|_| format!("已添加关系边 {src} → {dst} ({rel})"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintRemoveEdge(src, dst) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let gid = if self.state.blueprint.active_graph_id.is_empty() {
+                    "default".to_string()
+                } else {
+                    self.state.blueprint.active_graph_id.clone()
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .remove_blueprint_edge(&ws, &gid, &src, &dst)
+                                .map(|_| format!("已删除关系边 {src} → {dst}"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintLoadImpact(entity_id) => {
+                self.state.blueprint.inspector_mode = BlueprintInspectorMode::Impact;
+                if entity_id.trim().is_empty() {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.blueprint.impact_loading = true;
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .get_blueprint_impact(&ws, &entity_id)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintImpactLoaded,
+                )
+            }
+            Message::BlueprintImpactLoaded(res) => {
+                self.state.blueprint.impact_loading = false;
+                match res {
+                    Ok(report) => {
+                        self.state.blueprint.impact_report = report;
+                        Task::none()
+                    }
+                    Err(e) => self.notify_toast(format!("影响面分析失败: {e}"), true),
+                }
+            }
+            Message::BlueprintSavePlaybook => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let title = self.state.blueprint.pb_title.trim().to_string();
+                if title.is_empty() {
+                    return self.notify_toast("请填写 Playbook 标题", true);
+                }
+                let id = {
+                    let raw = self.state.blueprint.pb_id.trim();
+                    if raw.is_empty() {
+                        format!("pb-{}", title.to_lowercase().replace(' ', "-"))
+                    } else {
+                        raw.to_string()
+                    }
+                };
+                let trigger = self.state.blueprint.pb_trigger.trim().to_string();
+                let summary = self.state.blueprint.pb_summary.trim().to_string();
+                let code = self.state.blueprint.pb_code.trim().to_string();
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .upsert_blueprint_playbook(&ws, &id, &title, &trigger, &summary, &code)
+                                .map(|_| format!("已保存 Playbook「{title}」"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintSaveModule => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let ns = self.state.blueprint.module_ns.trim().to_string();
+                let code = self.state.blueprint.module_code.clone();
+                if ns.is_empty() || code.trim().is_empty() {
+                    return self.notify_toast("请填写命名空间与模块代码", true);
+                }
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .save_blueprint_module(&ws, &ns, &code)
+                                .map(|_| format!("已保存蓝图模块 {ns}"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintToggleAgentDock => {
+                self.state.blueprint.agent.open = !self.state.blueprint.agent.open;
+                Task::none()
+            }
+            Message::BlueprintAgentDraftChanged(v) => {
+                self.state.blueprint.agent.draft = v;
+                Task::none()
+            }
+            Message::BlueprintAgentSend(override_prompt) => {
+                let prompt = override_prompt
+                    .unwrap_or_else(|| std::mem::take(&mut self.state.blueprint.agent.draft))
+                    .trim()
+                    .to_string();
+                if prompt.is_empty() || self.state.blueprint.agent.sending {
+                    return Task::none();
+                }
+                self.state.blueprint.agent.open = true;
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                self.state.blueprint.agent.sending = true;
+                let existing = self.state.blueprint.agent.task_id.clone();
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let tid = match existing {
+                                Some(id) => id,
+                                None => {
+                                    let id = match client.create_session(Some(&ws), "blueprint") {
+                                        Ok(id) => id,
+                                        Err(e) => {
+                                            return (
+                                                String::new(),
+                                                Err(format!("创建蓝图助手会话失败: {e:#}")),
+                                            )
+                                        }
+                                    };
+                                    let _ = client.update_session(
+                                        &id,
+                                        json!({
+                                            "title": format!("[蓝图] {}", workspace_basename(&ws)),
+                                            "archived": true
+                                        }),
+                                    );
+                                    id
+                                }
+                            };
+                            let res = client
+                                .send_prompt(&tid, &prompt, "workspace_write", Vec::new(), None, false)
+                                .map_err(|e| format!("发送失败: {e:#}"));
+                            (tid, res)
+                        })
+                        .await
+                        .unwrap_or_else(|e| (String::new(), Err(format!("{e}"))))
+                    },
+                    |(task_id, result)| Message::BlueprintAgentSent { task_id, result },
+                )
+            }
+            Message::BlueprintAgentSent { task_id, result } => {
+                self.state.blueprint.agent.sending = false;
+                match result {
+                    Ok(()) => {
+                        if !task_id.is_empty() {
+                            self.state.blueprint.agent.task_id = Some(task_id);
+                            self.state.blueprint.agent.running = true;
+                        }
+                        self.update(Message::RefreshTick)
+                    }
+                    Err(e) => self.notify_toast(e, true),
+                }
+            }
+            Message::BlueprintAgentEventsLoaded {
+                task_id,
+                events,
+                running,
+            } => {
+                if self.state.blueprint.agent.task_id.as_deref() == Some(task_id.as_str()) {
+                    let was_running = self.state.blueprint.agent.running;
+                    self.state.blueprint.agent.running = running;
+                    self.state.blueprint.agent.blocks = build_transcript_blocks(&events);
+                    self.state.blueprint.agent.events = events;
+                    if was_running && !running {
+                        return Task::batch([
+                            self.notify_toast("蓝图助手任务已完成，已刷新蓝图", false),
+                            self.update(Message::LoadBlueprint),
+                        ]);
+                    }
+                }
+                Task::none()
+            }
+            Message::BlueprintAgentStop => {
+                let (Some(client), Some(tid)) = (
+                    self.state.client.clone(),
+                    self.state.blueprint.agent.task_id.clone(),
+                ) else {
+                    return Task::none();
+                };
+                self.state.blueprint.agent.running = false;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .cancel_task(&tid)
+                                .map(|_| "已停止蓝图助手任务".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintAgentReset => {
+                self.state.blueprint.agent.task_id = None;
+                self.state.blueprint.agent.events.clear();
+                self.state.blueprint.agent.blocks.clear();
+                self.state.blueprint.agent.running = false;
+                self.state.blueprint.agent.sending = false;
+                self.notify_toast("已重置蓝图助手会话", false)
             }
             Message::BlueprintNewGraphTitleChanged(v) => {
                 self.state.blueprint.new_graph_title = v;
@@ -3110,52 +4257,149 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::SshSftpPreviewLoaded(Err(e)) => self.notify_toast(e, true),
-            Message::SshNewFieldChanged(f, v) => {
-                match f {
-                    SshField::Name => self.state.ssh.new_name = v,
-                    SshField::Host => self.state.ssh.new_host = v,
-                    SshField::Port => self.state.ssh.new_port = v,
-                    SshField::Username => self.state.ssh.new_user = v,
-                    SshField::Password => self.state.ssh.new_pass = v,
+            Message::SshOpenServerModal(edit_id) => {
+                let modal = if let Some(id) = edit_id
+                    && let Some(srv) = self.state.ssh.servers.iter().find(|s| s.id == id)
+                {
+                    SshServerModalState {
+                        editing_id: Some(srv.id.clone()),
+                        name: srv.name.clone(),
+                        host: srv.host.clone(),
+                        port: srv.port.to_string(),
+                        username: srv.username.clone(),
+                        auth_type: if srv.auth_type.is_empty() {
+                            "agent".into()
+                        } else {
+                            srv.auth_type.clone()
+                        },
+                        key_path: srv.key_path.clone().unwrap_or_default(),
+                        secret: String::new(),
+                        env_tier: if srv.env_tier.is_empty() {
+                            "dev".into()
+                        } else {
+                            srv.env_tier.clone()
+                        },
+                        default_dir: srv.default_dir.clone().unwrap_or_default(),
+                        notes: String::new(),
+                        saving: false,
+                    }
+                } else {
+                    SshServerModalState {
+                        editing_id: None,
+                        name: String::new(),
+                        host: String::new(),
+                        port: "22".into(),
+                        username: "root".into(),
+                        auth_type: "password".into(),
+                        key_path: String::new(),
+                        secret: String::new(),
+                        env_tier: "dev".into(),
+                        default_dir: String::new(),
+                        notes: String::new(),
+                        saving: false,
+                    }
+                };
+                self.state.ssh.server_modal = Some(modal);
+                Task::none()
+            }
+            Message::SshCloseServerModal => {
+                self.state.ssh.server_modal = None;
+                Task::none()
+            }
+            Message::SshModalFieldChanged(field, val) => {
+                if let Some(m) = self.state.ssh.server_modal.as_mut() {
+                    match field {
+                        SshField::Name => m.name = val,
+                        SshField::Host => m.host = val,
+                        SshField::Port => m.port = val,
+                        SshField::Username => m.username = val,
+                        SshField::AuthType => m.auth_type = val,
+                        SshField::KeyPath => m.key_path = val,
+                        SshField::Secret => m.secret = val,
+                        SshField::EnvTier => m.env_tier = val,
+                        SshField::DefaultDir => m.default_dir = val,
+                        SshField::Notes => m.notes = val,
+                    }
                 }
                 Task::none()
             }
-            Message::SshCreateServer => {
+            Message::SshSaveServerModal => {
                 let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let Some(modal) = self.state.ssh.server_modal.clone() else {
                     return Task::none();
                 };
-                let host = self.state.ssh.new_host.trim().to_string();
-                if host.is_empty() {
+                let host = modal.host.trim().to_string();
+                if host.is_empty() && modal.editing_id.is_none() {
                     return self.notify_toast("请填写 SSH 主机地址", true);
                 }
-                let name = if self.state.ssh.new_name.trim().is_empty() {
+                let name = if modal.name.trim().is_empty() {
                     host.clone()
                 } else {
-                    self.state.ssh.new_name.trim().to_string()
+                    modal.name.trim().to_string()
                 };
-                let port: u16 = self.state.ssh.new_port.trim().parse().unwrap_or(22);
-                let user = self.state.ssh.new_user.trim().to_string();
-                let pass = self.state.ssh.new_pass.clone();
-                self.state.ssh.new_name.clear();
-                self.state.ssh.new_host.clear();
-                self.state.ssh.new_pass.clear();
+                let port: u16 = modal.port.trim().parse().unwrap_or(22);
+                let user = modal.username.trim().to_string();
+                let auth_type = modal.auth_type.clone();
+                let key_path = modal.key_path.trim().to_string();
+                let secret = modal.secret.clone();
+                let env_tier = modal.env_tier.clone();
+                let default_dir = modal.default_dir.trim().to_string();
+                let notes = modal.notes.trim().to_string();
+                let editing_id = modal.editing_id.clone();
+                if let Some(m) = self.state.ssh.server_modal.as_mut() {
+                    m.saving = true;
+                }
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let srv = client
-                                .create_ssh_server(&json!({
+                            if let Some(id) = editing_id {
+                                let mut payload = json!({
+                                    "name": name,
+                                    "env_tier": env_tier,
+                                    "require_approval": env_tier == "prod",
+                                });
+                                if !default_dir.is_empty() {
+                                    payload["default_dir"] = json!(default_dir);
+                                }
+                                if !notes.is_empty() {
+                                    payload["notes"] = json!(notes);
+                                }
+                                client
+                                    .update_ssh_server(&id, &payload)
+                                    .map_err(|e| format!("{e:#}"))?;
+                                if auth_type != "agent" && !secret.is_empty() {
+                                    let _ = client.set_ssh_credential(&id, &secret);
+                                }
+                                Ok(format!("已更新 SSH 主机：{name}"))
+                            } else {
+                                let mut payload = json!({
                                     "name": name,
                                     "host": host,
                                     "port": port,
                                     "username": user,
-                                    "authType": "password",
-                                    "requireApproval": true
-                                }))
-                                .map_err(|e| format!("{e:#}"))?;
-                            if !pass.is_empty() {
-                                let _ = client.set_ssh_credential(&srv.id, &pass);
+                                    "auth_type": auth_type,
+                                    "env_tier": env_tier,
+                                    "require_approval": env_tier == "prod",
+                                });
+                                if auth_type == "key_file" && !key_path.is_empty() {
+                                    payload["key_path"] = json!(key_path);
+                                }
+                                if !default_dir.is_empty() {
+                                    payload["default_dir"] = json!(default_dir);
+                                }
+                                if !notes.is_empty() {
+                                    payload["notes"] = json!(notes);
+                                }
+                                if auth_type != "agent" && !secret.is_empty() {
+                                    payload["credential"] = json!(secret);
+                                }
+                                let srv = client
+                                    .create_ssh_server(&payload)
+                                    .map_err(|e| format!("{e:#}"))?;
+                                Ok(format!("已添加 SSH 主机：{}", srv.name))
                             }
-                            Ok(format!("已添加 SSH 主机：{}", srv.name))
                         })
                         .await
                         .unwrap_or_else(|e| Err(format!("{e}")))
@@ -3163,10 +4407,244 @@ impl QuickAgentApp {
                     Message::SshOpDone,
                 )
             }
-            Message::SshOpDone(res) => match res {
-                Ok(m) => Task::batch([self.notify_toast(m, false), self.update(Message::LoadSsh)]),
-                Err(e) => self.notify_toast(e, true),
-            },
+            Message::SshTermInputChanged(v) => {
+                self.state.ssh.term_input = v;
+                self.state.ssh.term_history_idx = None;
+                Task::none()
+            }
+            Message::SshTermHistoryStep(delta) => {
+                let len = self.state.ssh.term_history.len();
+                if len == 0 {
+                    return Task::none();
+                }
+                let next_idx = match self.state.ssh.term_history_idx {
+                    None if delta < 0 => Some(len - 1),
+                    None => None,
+                    Some(cur) if delta < 0 => Some(cur.saturating_sub(1)),
+                    Some(cur) if cur + 1 < len => Some(cur + 1),
+                    Some(_) => None,
+                };
+                self.state.ssh.term_history_idx = next_idx;
+                self.state.ssh.term_input = next_idx
+                    .and_then(|i| self.state.ssh.term_history.get(i).cloned())
+                    .unwrap_or_default();
+                Task::none()
+            }
+            Message::SshTermClear => {
+                self.state.ssh.term_lines.clear();
+                Task::none()
+            }
+            Message::SshOpenWebTerminal => {
+                if let Some(client) = self.state.client.as_ref() {
+                    let url = format!("{}/", client.base_url);
+                    let _ = open_path_in_os(Path::new(&url));
+                    return self.notify_toast("已在浏览器中打开完整 Web PTY 终端", false);
+                }
+                self.notify_toast("本地内核尚未连接", true)
+            }
+            Message::SshTermRun => {
+                let cmd = self.state.ssh.term_input.trim().to_string();
+                if cmd.is_empty() || self.state.ssh.term_running {
+                    return Task::none();
+                }
+                let Some(srv) = self
+                    .state
+                    .ssh
+                    .selected_id
+                    .as_deref()
+                    .and_then(|id| self.state.ssh.servers.iter().find(|s| s.id == id))
+                    .cloned()
+                else {
+                    return self.notify_toast("请先选择左侧 SSH 服务器", true);
+                };
+                self.state.ssh.term_input.clear();
+                self.state.ssh.term_history_idx = None;
+                if self.state.ssh.term_history.last().map(String::as_str) != Some(cmd.as_str()) {
+                    self.state.ssh.term_history.push(cmd.clone());
+                }
+                self.state.ssh.term_lines.push(SshTermLine {
+                    kind: SshTermLineKind::Prompt,
+                    text: format!("{}@{}:~$ {}", srv.username, srv.host, cmd),
+                });
+                self.state.ssh.term_running = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            run_ssh_oneshot_command(
+                                &srv.host,
+                                srv.port,
+                                &srv.username,
+                                srv.key_path.as_deref(),
+                                &cmd,
+                            )
+                            .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SshTermCommandDone,
+                )
+            }
+            Message::SshTermCommandDone(result) => {
+                self.state.ssh.term_running = false;
+                match result {
+                    Ok((code, stdout, stderr)) => {
+                        if !stdout.trim().is_empty() {
+                            self.state.ssh.term_lines.push(SshTermLine {
+                                kind: SshTermLineKind::Output,
+                                text: stdout.trim_end().to_string(),
+                            });
+                        }
+                        if !stderr.trim().is_empty() {
+                            self.state.ssh.term_lines.push(SshTermLine {
+                                kind: SshTermLineKind::Error,
+                                text: stderr.trim_end().to_string(),
+                            });
+                        }
+                        if code != 0 {
+                            self.state.ssh.term_lines.push(SshTermLine {
+                                kind: SshTermLineKind::Info,
+                                text: format!("[退出码 {code}]"),
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        self.state.ssh.term_lines.push(SshTermLine {
+                            kind: SshTermLineKind::Error,
+                            text: format!("执行失败：{e}"),
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Message::SshSftpMkdirDraftChanged(v) => {
+                self.state.ssh.sftp_mkdir_draft = v;
+                Task::none()
+            }
+            Message::SshSftpMkdirSubmit => {
+                let name = self.state.ssh.sftp_mkdir_draft.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                let (Some(client), Some(srv_id)) =
+                    (self.state.client.clone(), self.state.ssh.selected_id.clone())
+                else {
+                    return self.notify_toast("请先选择 SSH 服务器", true);
+                };
+                let dir_now = if self.state.ssh.sftp_dir.is_empty() {
+                    "/".to_string()
+                } else {
+                    self.state.ssh.sftp_dir.clone()
+                };
+                let target = join_remote_posix(&dir_now, &name);
+                self.state.ssh.sftp_mkdir_draft.clear();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .ssh_sftp_mutate(&srv_id, "mkdir", &target, None)
+                                .map(|_| format!("已创建远端目录：{target}"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SshOpDone,
+                )
+            }
+            Message::SshSftpUploadPick => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                Message::SshSftpUploadFiles,
+            ),
+            Message::SshSftpUploadFiles(paths) => {
+                if paths.is_empty() {
+                    return Task::none();
+                }
+                let (Some(client), Some(srv_id)) =
+                    (self.state.client.clone(), self.state.ssh.selected_id.clone())
+                else {
+                    return self.notify_toast("请先选择 SSH 服务器", true);
+                };
+                let dir_now = if self.state.ssh.sftp_dir.is_empty() {
+                    "/".to_string()
+                } else {
+                    self.state.ssh.sftp_dir.clone()
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut uploaded = 0usize;
+                            for p in paths {
+                                let clean = strip_verbatim_prefix(&p);
+                                let fname = workspace_basename(&clean);
+                                let remote = join_remote_posix(&dir_now, &fname);
+                                client
+                                    .ssh_sftp_upload(&srv_id, &remote, Path::new(&clean))
+                                    .map_err(|e| format!("上传 {fname} 失败: {e:#}"))?;
+                                uploaded += 1;
+                            }
+                            Ok(format!("已上传 {uploaded} 个文件到 {dir_now}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SshOpDone,
+                )
+            }
+            Message::SshSftpDownload(remote_path) => {
+                let (Some(client), Some(srv_id)) =
+                    (self.state.client.clone(), self.state.ssh.selected_id.clone())
+                else {
+                    return self.notify_toast("请先选择 SSH 服务器", true);
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let bytes = client
+                                .ssh_sftp_download(&srv_id, &remote_path)
+                                .map_err(|e| format!("下载失败: {e:#}"))?;
+                            let fname = workspace_basename(&remote_path);
+                            let dl_dir = std::env::var_os("USERPROFILE")
+                                .or_else(|| std::env::var_os("HOME"))
+                                .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                                .filter(|d| d.is_dir())
+                                .unwrap_or_else(std::env::temp_dir);
+                            let target = dl_dir.join(&fname);
+                            std::fs::write(&target, &bytes)
+                                .map_err(|e| format!("写入本地文件失败: {e}"))?;
+                            Ok(format!("已下载到 {}", strip_verbatim_prefix(&target.to_string_lossy())))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SshOpDone,
+                )
+            }
+            Message::SshOpDone(res) => {
+                self.state.ssh.server_modal = None;
+                match res {
+                    Ok(m) => {
+                        let mut batch = vec![
+                            self.notify_toast(m, false),
+                            self.update(Message::LoadSsh),
+                        ];
+                        if self.state.ssh.tab == Some(SshTab::Sftp) {
+                            let dir = if self.state.ssh.sftp_dir.is_empty() {
+                                "/".into()
+                            } else {
+                                self.state.ssh.sftp_dir.clone()
+                            };
+                            batch.push(self.update(Message::SshSftpList(dir)));
+                        }
+                        Task::batch(batch)
+                    }
+                    Err(e) => self.notify_toast(e, true),
+                }
+            }
 
             // Office Studio & Skills
             Message::LoadOfficeRecents => {
@@ -3190,8 +4668,101 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::OpenOfficePath(path) => {
-                let _ = open_path_in_os(Path::new(&path));
-                self.notify_toast(format!("已打开文档 {path}"), false)
+                let clean = strip_verbatim_prefix(&path);
+                let _ = open_path_in_os(Path::new(&clean));
+                self.notify_toast(format!("已调用系统应用打开 {}", workspace_basename(&clean)), false)
+            }
+            Message::OpenOfficeInWebEditor { path, slot_id } => {
+                let Some(client) = self.state.client.as_ref() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let clean = strip_verbatim_prefix(&path).replace('\\', "/");
+                let fname = workspace_basename(&clean);
+                let theme_str = if self.state.tone.is_dark() { "dark" } else { "light" };
+                let matched_card = self
+                    .state
+                    .studio_catalog
+                    .iter()
+                    .find(|c| c.slot_id == slot_id && c.ready && c.owner.is_some() && c.page.is_some())
+                    .or_else(|| {
+                        self.state
+                            .studio_catalog
+                            .iter()
+                            .find(|c| c.ready && c.owner.is_some() && c.page.is_some())
+                    });
+                if let Some(card) = matched_card
+                    && let (Some(owner), Some(page)) = (card.owner.as_deref(), card.page.as_deref())
+                {
+                    let url = build_studio_url(
+                        &client.base_url,
+                        owner,
+                        page,
+                        Some("edit"),
+                        Some(&clean),
+                        Some(&fname),
+                        Some(theme_str),
+                    );
+                    let _ = open_path_in_os(Path::new(&url));
+                    return self.notify_toast(format!("已在浏览器中打开内置 Web 编辑器：{fname}"), false);
+                }
+                let fallback_url = format!("{}/", client.base_url);
+                let _ = open_path_in_os(Path::new(&fallback_url));
+                self.notify_toast(format!("未找到 {slot_id} 插件页，已打开本地 Web 工作台"), false)
+            }
+            Message::PickLocalOfficeFile => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                Message::LocalOfficeFilesPicked,
+            ),
+            Message::LocalOfficeFilesPicked(paths) => {
+                if let Some(first) = paths.into_iter().next() {
+                    let clean = strip_verbatim_prefix(&first).replace('\\', "/");
+                    let name = workspace_basename(&clean);
+                    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                    let slot_id = match ext.as_str() {
+                        "pptx" => "ppt",
+                        "docx" => "word",
+                        "xlsx" => "excel",
+                        "pdf" => "pdf",
+                        "md" | "markdown" => "markdown",
+                        "db" | "sqlite" | "sqlite3" => "database",
+                        _ => "markdown",
+                    }
+                    .to_string();
+                    if !self.state.office_recents.iter().any(|d| d.path == clean) {
+                        self.state.office_recents.insert(
+                            0,
+                            OfficeRecentDoc {
+                                path: clean.clone(),
+                                name,
+                                slot_id: slot_id.clone(),
+                                file_url: String::new(),
+                            },
+                        );
+                    }
+                    return self.update(Message::OpenOfficePath(clean));
+                }
+                Task::none()
+            }
+            Message::OpenPluginWebPage { owner, page } => {
+                let Some(client) = self.state.client.as_ref() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let theme_str = if self.state.tone.is_dark() { "dark" } else { "light" };
+                let url = build_studio_url(
+                    &client.base_url,
+                    &owner,
+                    &page,
+                    Some("edit"),
+                    None,
+                    None,
+                    Some(theme_str),
+                );
+                let _ = open_path_in_os(Path::new(&url));
+                self.notify_toast(format!("已在浏览器中打开插件页面：{owner}/{page}"), false)
             }
             Message::RevealOfficeFolder(path) => {
                 let Some(client) = self.state.client.clone() else {
@@ -3452,6 +5023,8 @@ impl QuickAgentApp {
                 ShortcutKey::Escape => {
                     if self.state.lightbox.is_some() {
                         self.state.lightbox = None;
+                    } else if self.state.ssh.server_modal.is_some() {
+                        self.state.ssh.server_modal = None;
                     } else if self.state.confirm_dialog.is_some() {
                         self.state.confirm_dialog = None;
                     } else if self.state.rename_dialog.is_some() {
@@ -3464,6 +5037,8 @@ impl QuickAgentApp {
                         self.state.sidebar_search_open = false;
                         self.state.sidebar_search.clear();
                         self.state.search_snippets.clear();
+                    } else if self.state.workspace_menu_open {
+                        self.state.workspace_menu_open = false;
                     } else if self.state.model_menu_open {
                         self.state.model_menu_open = false;
                     } else if self.state.select_mode {
@@ -4412,6 +5987,9 @@ impl QuickAgentApp {
         if let Some(modal) = views::extra_views::view_modal_overlay(&self.state, p) {
             layers.push(modal);
         }
+        if let Some(ssh_modal) = views::extra_views::view_ssh_server_modal_overlay(&self.state, p) {
+            layers.push(ssh_modal);
+        }
         if let Some(rename) = views::sidebar::view_rename_overlay(&self.state, p) {
             layers.push(rename);
         }
@@ -4429,6 +6007,110 @@ impl QuickAgentApp {
         }
 
         stack(layers).into()
+    }
+
+    fn fetch_missing_visual_artifacts(&self) -> Vec<Task<Message>> {
+        let Some(client) = self.state.client.clone() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for it in self.state.cached_visuals.iter().take(16) {
+            let key = format!("{}/{}", it.task_id, it.artifact_id);
+            if self.state.visual_cache_paths.contains_key(&key) {
+                continue;
+            }
+            if std::path::Path::new(&it.artifact_id).is_file() {
+                continue;
+            }
+            let c = client.clone();
+            let tid = it.task_id.clone();
+            let aid = it.artifact_id.clone();
+            out.push(Task::perform(
+                async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        c.download_visual_artifact_to_cache(&tid, &aid).ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    (key, res)
+                },
+                |(k, opt)| match opt {
+                    Some(p) => Message::VisualArtifactCached(k, p),
+                    None => Message::DismissToast(0),
+                },
+            ));
+        }
+        out
+    }
+
+    fn trigger_draft_autocomplete(&mut self, text: &str) -> Task<Message> {
+        if let Some(last) = text.split_whitespace().last() {
+            if let Some(q) = last.strip_prefix('@') {
+                if let Some(client) = self.state.client.clone() {
+                    let q_owned = q.to_string();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client.search_workspace_files(&q_owned).unwrap_or_default()
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        Message::WorkspaceFileMatches,
+                    );
+                }
+            }
+        }
+        self.state.file_suggestions.clear();
+        Task::none()
+    }
+
+    fn fetch_preview_tab_doc(&self, path: String) -> Task<Message> {
+        let (Some(client), Some(tid)) =
+            (self.state.client.clone(), self.state.active_task_id.clone())
+        else {
+            let ws = self.state.active_workspace();
+            let req_path = path.clone();
+            return Task::perform(
+                async move {
+                    let p2 = req_path.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let text = read_repo_file_text(&ws, &p2);
+                        let bytes = text.len();
+                        Ok(WorkspaceDoc {
+                            path: p2,
+                            version: String::new(),
+                            bytes,
+                            line_ending: "\n".into(),
+                            truncated: false,
+                            binary: false,
+                            editable: true,
+                            text,
+                        })
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("{e}")));
+                    (req_path, res)
+                },
+                |(p, r)| Message::WorkspaceDocLoaded(p, r),
+            );
+        };
+        let req_path = path.clone();
+        Task::perform(
+            async move {
+                let p2 = req_path.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    client
+                        .read_workspace_doc(&tid, &p2)
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("{e}")));
+                (req_path, res)
+            },
+            |(p, r)| Message::WorkspaceDocLoaded(p, r),
+        )
     }
 
     fn view_watermark_layer(&self) -> Element<'_, Message> {

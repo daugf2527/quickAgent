@@ -29,11 +29,162 @@ struct BlueprintCanvas<'a> {
     graph: &'a KgGraph,
     selected_id: Option<&'a str>,
     zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    scope_query: &'a str,
+    scope_namespace: &'a str,
     p: Palette,
 }
 
+#[derive(Default)]
+struct BlueprintCanvasState {
+    dragging_node: Option<(String, Point, f32, f32)>,
+    panning: Option<(Point, f32, f32)>,
+}
+
+impl<'a> BlueprintCanvas<'a> {
+    fn node_world_rect(&self, i: usize, n: &crate::kernel::KgNode) -> (f32, f32, f32, f32) {
+        let wx = n.x.unwrap_or(36.0 + (i % 3) as f32 * 240.0);
+        let wy = n.y.unwrap_or(36.0 + (i / 3) as f32 * 124.0);
+        (wx, wy, 196.0, 72.0)
+    }
+
+    fn hit_test_node(&self, cursor_in_bounds: Point) -> Option<(String, f32, f32)> {
+        let z = self.zoom.clamp(0.45, 2.0);
+        let wx_cur = (cursor_in_bounds.x - self.pan_x) / z;
+        let wy_cur = (cursor_in_bounds.y - self.pan_y) / z;
+        for (i, n) in self.graph.nodes.iter().enumerate().rev() {
+            let (nx, ny, nw, nh) = self.node_world_rect(i, n);
+            if wx_cur >= nx && wx_cur <= nx + nw && wy_cur >= ny && wy_cur <= ny + nh {
+                return Some((n.id.clone(), nx, ny));
+            }
+        }
+        None
+    }
+
+    fn node_matches_scope(&self, n: &crate::kernel::KgNode) -> bool {
+        let q = self.scope_query.trim().to_ascii_lowercase();
+        let ns = self.scope_namespace.trim().to_ascii_lowercase();
+        let ns_ok = ns.is_empty() || n.namespace.to_ascii_lowercase().contains(&ns);
+        let q_ok = q.is_empty()
+            || n.name.to_ascii_lowercase().contains(&q)
+            || n.id.to_ascii_lowercase().contains(&q)
+            || n.namespace.to_ascii_lowercase().contains(&q)
+            || n.anchors.iter().any(|a| a.to_ascii_lowercase().contains(&q));
+        ns_ok && q_ok
+    }
+}
+
 impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
-    type State = ();
+    type State = BlueprintCanvasState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let z = self.zoom.clamp(0.45, 2.0);
+        match event {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let pos = cursor.position_in(bounds)?;
+                if let Some((nid, orig_x, orig_y)) = self.hit_test_node(pos) {
+                    state.dragging_node = Some((nid.clone(), pos, orig_x, orig_y));
+                    state.panning = None;
+                    return Some(
+                        canvas::Action::publish(Message::SelectBlueprintNode(Some(nid)))
+                            .and_capture(),
+                    );
+                } else {
+                    state.panning = Some((pos, self.pan_x, self.pan_y));
+                    state.dragging_node = None;
+                    return Some(canvas::Action::capture());
+                }
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                let pos = cursor.position_in(bounds)?;
+                state.panning = Some((pos, self.pan_x, self.pan_y));
+                state.dragging_node = None;
+                return Some(canvas::Action::capture());
+            }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let pos = cursor.position_in(bounds)?;
+                if let Some((ref nid, start, orig_x, orig_y)) = state.dragging_node {
+                    let dx = (pos.x - start.x) / z;
+                    let dy = (pos.y - start.y) / z;
+                    return Some(
+                        canvas::Action::publish(Message::BlueprintMoveNode {
+                            id: nid.clone(),
+                            x: (orig_x + dx).max(8.0),
+                            y: (orig_y + dy).max(8.0),
+                        })
+                        .and_capture(),
+                    );
+                }
+                if let Some((start, orig_px, orig_py)) = state.panning {
+                    let dx = pos.x - start.x;
+                    let dy = pos.y - start.y;
+                    return Some(
+                        canvas::Action::publish(Message::BlueprintPan(
+                            orig_px + dx,
+                            orig_py + dy,
+                        ))
+                        .and_capture(),
+                    );
+                }
+            }
+            canvas::Event::Mouse(
+                mouse::Event::ButtonReleased(mouse::Button::Left)
+                | mouse::Event::ButtonReleased(mouse::Button::Middle),
+            ) => {
+                let was_node_drag = state.dragging_node.take().is_some();
+                let was_pan = state.panning.take().is_some();
+                if was_node_drag {
+                    return Some(
+                        canvas::Action::publish(Message::BlueprintCommitLayout).and_capture(),
+                    );
+                }
+                if was_pan {
+                    return Some(canvas::Action::capture());
+                }
+            }
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if cursor.position_in(bounds).is_some() {
+                    let dy = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => *y * 0.10,
+                        mouse::ScrollDelta::Pixels { y, .. } => *y * 0.002,
+                    };
+                    if dy.abs() > 0.001 {
+                        let next_z = (self.zoom + dy).clamp(0.45, 2.0);
+                        return Some(
+                            canvas::Action::publish(Message::BlueprintZoom(next_z)).and_capture(),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if state.dragging_node.is_some() || state.panning.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
+        if let Some(pos) = cursor.position_in(bounds) {
+            if self.hit_test_node(pos).is_some() {
+                return mouse::Interaction::Pointer;
+            }
+            return mouse::Interaction::Grab;
+        }
+        mouse::Interaction::None
+    }
 
     fn draw(
         &self,
@@ -45,41 +196,111 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let z = self.zoom.clamp(0.45, 2.0);
-        let nw = 186.0 * z;
-        let nh = 66.0 * z;
+        let nw = 196.0 * z;
+        let nh = 72.0 * z;
 
         let mut coords: std::collections::HashMap<&str, (f32, f32)> =
             std::collections::HashMap::new();
         for (i, n) in self.graph.nodes.iter().enumerate() {
-            let x = n.x.unwrap_or(36.0 + (i % 4) as f32 * 228.0) * z;
-            let y = n.y.unwrap_or(32.0 + (i / 4) as f32 * 116.0) * z;
-            coords.insert(n.id.as_str(), (x, y));
+            let (wx, wy, _, _) = self.node_world_rect(i, n);
+            let sx = self.pan_x + wx * z;
+            let sy = self.pan_y + wy * z;
+            coords.insert(n.id.as_str(), (sx, sy));
         }
 
-        // Smooth semantic Bezier edges
+        // Smooth semantic Bezier edges with relation colors & labels
         for e in &self.graph.edges {
             if let (Some(&(sx, sy)), Some(&(tx, ty))) = (
                 coords.get(e.source_entity.as_str()),
                 coords.get(e.target_entity.as_str()),
             ) {
-                let p0 = Point::new(sx + nw, sy + nh * 0.5);
-                let p1 = Point::new(tx, ty + nh * 0.5);
-                let mx = (p0.x + p1.x) * 0.5;
+                let connected = self.selected_id.is_some_and(|sid| {
+                    sid == e.source_entity.as_str() || sid == e.target_entity.as_str()
+                });
+                let base_alpha = if self.selected_id.is_none() || connected {
+                    0.82
+                } else {
+                    0.22
+                };
+                let edge_color = match e.relation.to_ascii_lowercase().as_str() {
+                    "extends" => Color::from_rgba8(0x6D, 0x5A, 0xCD, base_alpha),
+                    "guards" | "must_sync" => Color::from_rgba8(
+                        self.p.coral[0],
+                        self.p.coral[1],
+                        self.p.coral[2],
+                        base_alpha,
+                    ),
+                    "composes" => Color::from_rgba8(0x0E, 0x8A, 0x9C, base_alpha),
+                    _ => Color::from_rgba8(
+                        self.p.brand[0],
+                        self.p.brand[1],
+                        self.p.brand[2],
+                        base_alpha,
+                    ),
+                };
+
+                let vertical_flow = (tx - sx).abs() < nw * 0.7 && (ty - sy).abs() > nh * 0.8;
+                let (p0, p1, c1, c2) = if vertical_flow {
+                    let top_to_bottom = ty >= sy;
+                    let p0 = if top_to_bottom {
+                        Point::new(sx + nw * 0.5, sy + nh)
+                    } else {
+                        Point::new(sx + nw * 0.5, sy)
+                    };
+                    let p1 = if top_to_bottom {
+                        Point::new(tx + nw * 0.5, ty)
+                    } else {
+                        Point::new(tx + nw * 0.5, ty + nh)
+                    };
+                    let dy = ((p1.y - p0.y).abs() * 0.45).max(28.0 * z);
+                    let dir = if top_to_bottom { 1.0 } else { -1.0 };
+                    (p0, p1, Point::new(p0.x, p0.y + dy * dir), Point::new(p1.x, p1.y - dy * dir))
+                } else {
+                    let p0 = Point::new(sx + nw, sy + nh * 0.5);
+                    let p1 = Point::new(tx, ty + nh * 0.5);
+                    let dx = ((p1.x - p0.x).abs() * 0.45).max(38.0 * z);
+                    (p0, p1, Point::new(p0.x + dx, p0.y), Point::new(p1.x - dx, p1.y))
+                };
                 let curve = Path::new(|b| {
                     b.move_to(p0);
-                    b.bezier_curve_to(Point::new(mx, p0.y), Point::new(mx, p1.y), p1);
+                    b.bezier_curve_to(c1, c2, p1);
                 });
                 frame.stroke(
                     &curve,
                     Stroke::default()
-                        .with_width(1.6)
-                        .with_color(Color::from_rgba8(
-                            self.p.brand[0],
-                            self.p.brand[1],
-                            self.p.brand[2],
-                            0.65,
-                        )),
+                        .with_width(if connected { 2.3 } else { 1.6 })
+                        .with_color(edge_color),
                 );
+
+                // Endpoint dots
+                frame.fill(&Path::circle(p0, 3.0 * z), edge_color);
+                frame.fill(&Path::circle(p1, 3.2 * z), edge_color);
+
+                // Midpoint relation label
+                let rel_label = if !e.label.trim().is_empty() {
+                    e.label.as_str()
+                } else {
+                    e.relation.as_str()
+                };
+                if !rel_label.is_empty() && z >= 0.65 {
+                    let mid_x = (p0.x + p1.x) * 0.5 - 24.0 * z;
+                    let mid_y = (p0.y + p1.y) * 0.5 - 10.0 * z;
+                    frame.fill(
+                        &Path::rounded_rectangle(
+                            Point::new(mid_x - 4.0 * z, mid_y - 2.0 * z),
+                            Size::new((rel_label.chars().count().min(12) as f32 * 6.5 + 12.0) * z, 16.0 * z),
+                            (6.0 * z).into(),
+                        ),
+                        self.p.bg_paper,
+                    );
+                    frame.fill_text(canvas::Text {
+                        content: rel_label.chars().take(12).collect(),
+                        position: Point::new(mid_x + 2.0 * z, mid_y + 1.0 * z),
+                        color: edge_color,
+                        size: (9.5 * z).into(),
+                        ..canvas::Text::default()
+                    });
+                }
             }
         }
 
@@ -87,8 +308,11 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
         for n in &self.graph.nodes {
             if let Some(&(x, y)) = coords.get(n.id.as_str()) {
                 let sel = self.selected_id == Some(n.id.as_str());
+                let in_scope = self.node_matches_scope(n);
                 let bg = if sel {
                     self.p.brand_soft
+                } else if !in_scope {
+                    self.p.bg_tint_solid
                 } else {
                     self.p.bg_paper
                 };
@@ -99,48 +323,75 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 );
                 frame.fill(&card, bg);
 
-                // Left emerald botanical accent bar inside card
+                // Left botanical accent bar inside card
+                let accent_c = if !in_scope {
+                    rgba(self.p.ink_4)
+                } else if !n.rules.is_empty() {
+                    rgba(self.p.ochre)
+                } else {
+                    rgba(self.p.brand)
+                };
                 let accent = Path::rounded_rectangle(
                     Point::new(x + 7.0 * z, y + 12.0 * z),
                     Size::new(3.5 * z, nh - 24.0 * z),
                     (2.0 * z).into(),
                 );
-                frame.fill(&accent, rgba(self.p.brand));
+                frame.fill(&accent, accent_c);
 
-                let name_short: String = n.name.chars().take(18).collect();
+                let name_short: String = n.name.chars().take(19).collect();
                 frame.fill_text(canvas::Text {
                     content: name_short,
-                    position: Point::new(x + 19.0 * z, y + 12.0 * z),
-                    color: rgba(self.p.ink_1),
+                    position: Point::new(x + 19.0 * z, y + 11.0 * z),
+                    color: if in_scope { rgba(self.p.ink_1) } else { rgba(self.p.ink_3) },
                     size: (12.5 * z).into(),
                     ..canvas::Text::default()
                 });
+                let sub = if n.rules.is_empty() {
+                    format!("{} · {} 锚点", n.namespace, n.anchors.len())
+                } else {
+                    format!("{} · {} 锚点 · {} 红线", n.namespace, n.anchors.len(), n.rules.len())
+                };
                 frame.fill_text(canvas::Text {
-                    content: format!("{} · {} 锚点", n.namespace, n.anchors.len()),
+                    content: sub,
                     position: Point::new(x + 19.0 * z, y + 34.0 * z),
                     color: rgba(self.p.ink_3),
-                    size: (10.5 * z).into(),
+                    size: (10.2 * z).into(),
                     ..canvas::Text::default()
                 });
+                if let Some(ext) = n.extends.as_deref().filter(|s| !s.is_empty()) {
+                    frame.fill_text(canvas::Text {
+                        content: format!("◆ extends {ext}"),
+                        position: Point::new(x + 19.0 * z, y + 51.0 * z),
+                        color: rgba(self.p.brand_deep),
+                        size: (9.5 * z).into(),
+                        ..canvas::Text::default()
+                    });
+                }
             }
         }
 
         // Minimal flat MiniMap in bottom-right corner
         if !self.graph.nodes.is_empty() && bounds.width > 240.0 && bounds.height > 160.0 {
-            let mw = 116.0;
-            let mh = 68.0;
+            let mw = 122.0;
+            let mh = 72.0;
             let mx = bounds.width - mw - 14.0;
             let my = bounds.height - mh - 14.0;
             frame.fill(
                 &Path::rounded_rectangle(Point::new(mx, my), Size::new(mw, mh), 10.0.into()),
                 self.p.bg_paper,
             );
-            for &(x, y) in coords.values() {
-                let nx = mx + 8.0 + (x / (960.0 * z)).clamp(0.0, 1.0) * (mw - 20.0);
-                let ny = my + 8.0 + (y / (560.0 * z)).clamp(0.0, 1.0) * (mh - 18.0);
+            for (i, n) in self.graph.nodes.iter().enumerate() {
+                let (wx, wy, _, _) = self.node_world_rect(i, n);
+                let nx = mx + 8.0 + (wx / 960.0).clamp(0.0, 1.0) * (mw - 24.0);
+                let ny = my + 8.0 + (wy / 560.0).clamp(0.0, 1.0) * (mh - 18.0);
+                let is_sel = self.selected_id == Some(n.id.as_str());
                 frame.fill(
-                    &Path::rounded_rectangle(Point::new(nx, ny), Size::new(8.0, 4.5), 2.0.into()),
-                    rgba(self.p.brand),
+                    &Path::rounded_rectangle(Point::new(nx, ny), Size::new(10.0, 5.0), 2.0.into()),
+                    if is_sel {
+                        rgba(self.p.brand_deep)
+                    } else {
+                        rgba(self.p.brand)
+                    },
                 );
             }
         }
@@ -466,12 +717,58 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             button(
                 text("校验蓝图")
                     .size(11.5)
+                    .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
                     .color(ink2),
             )
             .padding([5, 11])
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
             .on_press(Message::BlueprintVerify),
+            button(
+                row![
+                    ui_icon(
+                        UiIcon::Chat,
+                        12.5,
+                        if app.blueprint.agent.open {
+                            p.brand_ink
+                        } else {
+                            brand_deep
+                        },
+                    ),
+                    text("蓝图助手")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(if app.blueprint.agent.open {
+                            p.brand_ink
+                        } else {
+                            brand_deep
+                        }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 12])
+            .style(flat_button(
+                if app.blueprint.agent.open {
+                    brand
+                } else {
+                    p.brand_soft
+                },
+                if app.blueprint.agent.open {
+                    brand_deep
+                } else {
+                    p.bg_tint_hover
+                },
+                if app.blueprint.agent.open {
+                    p.brand_ink
+                } else {
+                    brand_deep
+                },
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::BlueprintToggleAgentDock),
             leaf_primary_btn("刷新", p, Message::LoadBlueprint),
         ]
         .spacing(10)
@@ -487,42 +784,32 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     let body: Element<'a, Message> = match tab {
         BlueprintTab::Canvas => {
             if let Some(kg) = app.blueprint.kg.as_ref().filter(|k| !k.kg.nodes.is_empty()) {
-                let mut node_list = column![].spacing(4);
-                for n in &kg.kg.nodes {
-                    let sel = app.blueprint.selected_node_id.as_deref() == Some(n.id.as_str());
-                    node_list = node_list.push(
-                        button(
-                            row![
-                                leaf_dot(6.0, if sel { brand } else { rgba(p.ink_4) }),
-                                text(n.name.clone())
-                                    .size(12.0)
-                                    .font(if sel { semibold_font() } else { ui_font() })
-                                    .wrapping(text::Wrapping::None)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(if sel { ink1 } else { ink2 }),
-                            ]
-                            .spacing(7)
-                            .align_y(Alignment::Center)
-                            .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([5, 8])
-                        .style(flat_button(
-                            if sel { p.brand_soft } else { Color::TRANSPARENT },
-                            p.bg_tint_hover,
-                            ink1,
-                            8.0.into(),
-                        ))
-                        .on_press(Message::SelectBlueprintNode(Some(n.id.clone()))),
-                    );
-                }
-
                 let zoom_bar = row![
-                    text(format!("{} 个实体 · {} 条关系", kg.kg.nodes.len(), kg.kg.edges.len()))
-                        .size(11.5)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                    text(format!(
+                        "{} 个实体 · {} 条关系 · 拖拽节点或空白平移 · 滚轮缩放",
+                        kg.kg.nodes.len(),
+                        kg.kg.edges.len()
+                    ))
+                    .size(11.2)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
                     space::horizontal(),
+                    button(
+                        text("重置视角")
+                            .size(11.0)
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(
+                        p.bg_tint_solid,
+                        p.bg_tint_hover,
+                        ink1,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::BlueprintResetView),
                     button(text("−").size(13.0).color(ink2))
                         .padding([3, 9])
                         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
@@ -539,42 +826,11 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 .spacing(6)
                 .align_y(Alignment::Center);
 
-                let inspector_pane = container(
-                    column![
-                        text("共享实体 & 源码锚点")
-                            .size(11.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                        container(paper_scroll(node_list, p))
-                            .padding(6)
-                            .width(Length::Fill)
-                            .height(Length::Fixed(200.0))
-                            .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
-                        container(paper_scroll(
-                            text(if app.blueprint.node_source.is_empty() {
-                                "点击上方实体查看绑定的源码锚点片段"
-                            } else {
-                                app.blueprint.node_source.as_str()
-                            })
-                            .size(11.0)
-                            .font(mono_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                            p,
-                        ))
-                        .padding(12)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
-                    ]
-                    .spacing(10)
-                    .height(Length::Fill),
-                )
-                .width(Length::Fixed(286.0))
-                .height(Length::Fill)
-                .padding(12)
-                .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()));
+                let right_drawer: Element<'a, Message> = if app.blueprint.agent.open {
+                    view_blueprint_agent_dock(app, p)
+                } else {
+                    view_blueprint_inspector_drawer(app, kg, p)
+                };
 
                 column![
                     zoom_bar,
@@ -584,6 +840,10 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                                 graph: &kg.kg,
                                 selected_id: app.blueprint.selected_node_id.as_deref(),
                                 zoom: app.blueprint.zoom,
+                                pan_x: app.blueprint.pan_x,
+                                pan_y: app.blueprint.pan_y,
+                                scope_query: &app.blueprint.scope_query,
+                                scope_namespace: &app.blueprint.scope_namespace,
                                 p,
                             })
                             .width(Length::Fill)
@@ -592,7 +852,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                        inspector_pane,
+                        right_drawer,
                     ]
                     .spacing(12)
                     .height(Length::Fill),
@@ -903,6 +1163,751 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn bp_input<'a>(
+    label: &'static str,
+    placeholder: &'static str,
+    val: &'a str,
+    field: BlueprintField,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ink2 = rgba(p.ink_2);
+    column![
+        text(label)
+            .size(10.5)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink2),
+        container(
+            text_input(placeholder, val)
+                .on_input(move |v| Message::BlueprintFieldChanged(field, v))
+                .size(11.5)
+                .padding([5, 8])
+                .style(borderless_input(p)),
+        )
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
+    ]
+    .spacing(3)
+    .into()
+}
+
+/// G10 · 9-mode Pure-Paper `InspectorDrawer` for Blueprint Workbench.
+fn view_blueprint_inspector_drawer<'a>(
+    app: &'a AppRuntime,
+    kg: &'a crate::kernel::BlueprintKgResponse,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+    let mode = app.blueprint.inspector_mode;
+
+    let modes: [(BlueprintInspectorMode, &'static str); 9] = [
+        (BlueprintInspectorMode::Entities, "实体"),
+        (BlueprintInspectorMode::EditEntity, "编辑"),
+        (BlueprintInspectorMode::Edges, "连线"),
+        (BlueprintInspectorMode::Impact, "影响面"),
+        (BlueprintInspectorMode::Invariants, "红线"),
+        (BlueprintInspectorMode::Scope, "范围"),
+        (BlueprintInspectorMode::Distill, "提炼"),
+        (BlueprintInspectorMode::Playbook, "路径"),
+        (BlueprintInspectorMode::ModuleCode, "模块"),
+    ];
+
+    let mut mode_row = row![].spacing(4).align_y(Alignment::Center);
+    for (m, label) in modes {
+        let active = mode == m;
+        mode_row = mode_row.push(
+            button(
+                text(label)
+                    .size(10.8)
+                    .font(if active { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if active { brand_deep } else { ink2 }),
+            )
+            .padding([4, 8])
+            .style(flat_button(
+                if active { p.brand_soft } else { p.bg_paper },
+                p.bg_tint_hover,
+                ink1,
+                8.0.into(),
+            ))
+            .on_press(Message::BlueprintSetInspectorMode(m)),
+        );
+    }
+
+    let body: Element<'a, Message> = match mode {
+        BlueprintInspectorMode::Entities => {
+            let mut node_list = column![].spacing(3);
+            for n in &kg.kg.nodes {
+                let sel = app.blueprint.selected_node_id.as_deref() == Some(n.id.as_str());
+                node_list = node_list.push(
+                    button(
+                        row![
+                            leaf_dot(6.0, if sel { brand } else { rgba(p.ink_4) }),
+                            text(n.name.clone())
+                                .size(11.8)
+                                .font(if sel { semibold_font() } else { ui_font() })
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(if sel { ink1 } else { ink2 }),
+                            space::horizontal(),
+                            text(n.namespace.clone())
+                                .size(10.0)
+                                .font(mono_font())
+                                .color(ink3),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(flat_button(
+                        if sel { p.brand_soft } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        8.0.into(),
+                    ))
+                    .on_press(Message::SelectBlueprintNode(Some(n.id.clone()))),
+                );
+            }
+
+            let mut detail_col = column![
+                container(paper_scroll(node_list, p))
+                    .padding(6)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(164.0))
+                    .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+            ]
+            .spacing(8)
+            .height(Length::Fill);
+
+            if let Some(sel_id) = app.blueprint.selected_node_id.as_deref()
+                && let Some(node) = kg.kg.nodes.iter().find(|n| n.id == sel_id)
+            {
+                let quick_actions = row![
+                    button(
+                        text("编辑实体")
+                            .size(10.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::BlueprintSetInspectorMode(
+                        BlueprintInspectorMode::EditEntity,
+                    )),
+                    button(
+                        text("影响面分析")
+                            .size(10.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(
+                        p.bg_paper,
+                        p.bg_tint_hover,
+                        ink1,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::BlueprintLoadImpact(node.id.clone())),
+                    space::horizontal(),
+                    button(
+                        text("删除")
+                            .size(10.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(coral),
+                    )
+                    .padding([4, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.coral_soft,
+                        coral,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::RequestConfirm(ConfirmDialogState {
+                        title: format!("删除蓝图实体「{}」？", node.name),
+                        body: "删除后将同步移除该共享实体及其关联画布引用。".into(),
+                        confirm_label: "确认删除".into(),
+                        action: ConfirmAction::DeleteBlueprintEntity(node.id.clone()),
+                    })),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                detail_col = detail_col.push(quick_actions);
+            }
+
+            detail_col = detail_col.push(
+                container(paper_scroll(
+                    text(if app.blueprint.node_source.is_empty() {
+                        "点击画布或上方实体查看绑定的源码锚点片段"
+                    } else {
+                        app.blueprint.node_source.as_str()
+                    })
+                    .size(11.0)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                    p,
+                ))
+                .padding(11)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+            );
+            detail_col.into()
+        }
+        BlueprintInspectorMode::EditEntity => {
+            let form = column![
+                bp_input("实体 ID", "entity-auth-service", &app.blueprint.entity_id, BlueprintField::EntityId, p),
+                bp_input("实体名称", "AuthService", &app.blueprint.entity_name, BlueprintField::EntityName, p),
+                bp_input("类型 (service / module / store / route)", "service", &app.blueprint.entity_kind, BlueprintField::EntityKind, p),
+                bp_input("主源码路径", "src/server/auth.rs", &app.blueprint.entity_file, BlueprintField::EntityFile, p),
+                bp_input("职责摘要", "负责令牌签发、刷新与权限守卫", &app.blueprint.entity_summary, BlueprintField::EntitySummary, p),
+                row![
+                    leaf_primary_btn("保存实体", p, Message::BlueprintSaveEntity),
+                    space::horizontal(),
+                ]
+                .padding(Padding { top: 4.0, ..Padding::ZERO }),
+            ]
+            .spacing(8);
+            paper_scroll(form, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::Edges => {
+            let mut ecol = column![
+                bp_input("源实体 ID", "agent_service", &app.blueprint.edge_source, BlueprintField::EdgeSource, p),
+                bp_input("目标实体 ID", "blueprint_store", &app.blueprint.edge_target, BlueprintField::EdgeTarget, p),
+                bp_input("关系 (calls / composes / extends / guards / must_sync)", "calls", &app.blueprint.edge_relation, BlueprintField::EdgeRelation, p),
+                row![leaf_primary_btn("添加连线", p, Message::BlueprintAddEdge)],
+                text(format!("当前画布连线 ({})", kg.kg.edges.len()))
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            ]
+            .spacing(7);
+
+            for e in &kg.kg.edges {
+                ecol = ecol.push(
+                    container(
+                        row![
+                            column![
+                                text(format!("{} → {}", e.source_entity, e.target_entity))
+                                    .size(11.0)
+                                    .font(mono_font())
+                                    .color(ink1),
+                                text(e.relation.clone())
+                                    .size(10.0)
+                                    .font(mono_font())
+                                    .color(brand_deep),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            button(ui_icon(UiIcon::Close, 11.0, coral))
+                                .padding([3, 5])
+                                .style(flat_button(
+                                    Color::TRANSPARENT,
+                                    p.coral_soft,
+                                    coral,
+                                    6.0.into(),
+                                ))
+                                .on_press(Message::BlueprintRemoveEdge(
+                                    e.source_entity.clone(),
+                                    e.target_entity.clone(),
+                                )),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([7, 9])
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                );
+            }
+            paper_scroll(ecol, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::Impact => {
+            let target_id = app
+                .blueprint
+                .selected_node_id
+                .clone()
+                .or_else(|| kg.kg.nodes.first().map(|n| n.id.clone()))
+                .unwrap_or_default();
+            let mut icol = column![
+                row![
+                    text(if target_id.is_empty() {
+                        "请选择画布实体".to_string()
+                    } else {
+                        format!("目标：{target_id}")
+                    })
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                    space::horizontal(),
+                    button(
+                        text(if app.blueprint.impact_loading {
+                            "分析中…"
+                        } else {
+                            "重新计算"
+                        })
+                        .size(10.8)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::BlueprintLoadImpact(target_id)),
+                ]
+                .align_y(Alignment::Center),
+                container(paper_scroll(
+                    text(if app.blueprint.impact_report.is_empty() {
+                        "点击「重新计算」或选中实体触发上下游影响面与测试守卫分析。"
+                    } else {
+                        app.blueprint.impact_report.as_str()
+                    })
+                    .size(11.2)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                    p,
+                ))
+                .padding(12)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+            ]
+            .spacing(8)
+            .height(Length::Fill);
+            let _ = &mut icol;
+            icol.into()
+        }
+        BlueprintInspectorMode::Invariants => {
+            let mut rcol = column![
+                row![
+                    text("图谱不变量与业务红线")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    button(
+                        text("执行校验")
+                            .size(10.8)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([4, 9])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::BlueprintVerify),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(7);
+
+            let mut total_rules = 0usize;
+            for n in &kg.kg.nodes {
+                for rule in &n.rules {
+                    total_rules += 1;
+                    rcol = rcol.push(
+                        container(
+                            column![
+                                text(format!("{} · {}", n.name, n.namespace))
+                                    .size(10.5)
+                                    .font(semibold_font())
+                                    .color(coral),
+                                text(rule.clone())
+                                    .size(11.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            ]
+                            .spacing(3),
+                        )
+                        .padding([8, 10])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.coral_soft, 10.0.into())),
+                    );
+                }
+            }
+            if total_rules == 0 {
+                rcol = rcol.push(
+                    container(
+                        text("当前画布尚未记录红线约束，可通过蓝图助手自动提炼或在 JS 模块中声明 static rules。")
+                            .size(11.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding(14)
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+                );
+            }
+            paper_scroll(rcol, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::Scope => {
+            let matched = kg
+                .kg
+                .nodes
+                .iter()
+                .filter(|n| {
+                    let q = app.blueprint.scope_query.trim().to_ascii_lowercase();
+                    let ns = app.blueprint.scope_namespace.trim().to_ascii_lowercase();
+                    (ns.is_empty() || n.namespace.to_ascii_lowercase().contains(&ns))
+                        && (q.is_empty()
+                            || n.name.to_ascii_lowercase().contains(&q)
+                            || n.id.to_ascii_lowercase().contains(&q))
+                })
+                .count();
+            let scol = column![
+                bp_input("关键词筛选", "例如 observer / store / routes", &app.blueprint.scope_query, BlueprintField::ScopeQuery, p),
+                bp_input("命名空间过滤", "例如 core / server / ui", &app.blueprint.scope_namespace, BlueprintField::ScopeNamespace, p),
+                container(
+                    text(format!("画布高亮命中：{matched} / {} 个实体（未命中节点将柔和压暗）", kg.kg.nodes.len()))
+                        .size(11.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.brand_mist, 10.0.into())),
+            ]
+            .spacing(10);
+            paper_scroll(scol, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::Distill => {
+            let mut dcol = column![
+                text("从历史会话提炼实体与最短路径")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                text("点击任意近期会话，立即在专属蓝图助手中执行增量提炼并自动刷新画布。")
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .spacing(7);
+            for t in app.tasks.iter().filter(|t| !t.archived).take(10) {
+                let title = t
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t.prompt.chars().take(36).collect());
+                let prompt = format!(
+                    "请从历史会话 {}（{}）提炼关键架构实体、关系边、红线约束与最短路径 Playbook，并增量合入当前项目蓝图。",
+                    t.task_id, title
+                );
+                dcol = dcol.push(
+                    button(
+                        row![
+                            leaf_dot(6.0, brand),
+                            text(title)
+                                .size(11.5)
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1)
+                                .width(Length::Fill),
+                            text("提炼 ↗")
+                                .size(10.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 9])
+                    .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 10.0.into()))
+                    .on_press(Message::BlueprintAgentSend(Some(prompt))),
+                );
+            }
+            paper_scroll(dcol, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::Playbook => {
+            let pform = column![
+                bp_input("Playbook ID", "pb-deploy-release", &app.blueprint.pb_id, BlueprintField::PlaybookId, p),
+                bp_input("路径标题", "本地验证与发版最短路径", &app.blueprint.pb_title, BlueprintField::PlaybookTitle, p),
+                bp_input("触发场景", "需要编译发布或回归校验时", &app.blueprint.pb_trigger, BlueprintField::PlaybookTrigger, p),
+                bp_input("核心摘要", "按最小步骤执行 test + build + 截图验证", &app.blueprint.pb_summary, BlueprintField::PlaybookSummary, p),
+                bp_input("执行代码 / 步骤", "cargo test --offline && cargo build", &app.blueprint.pb_code, BlueprintField::PlaybookCode, p),
+                row![leaf_primary_btn("保存 Playbook", p, Message::BlueprintSavePlaybook)],
+            ]
+            .spacing(8);
+            paper_scroll(pform, p).height(Length::Fill).into()
+        }
+        BlueprintInspectorMode::ModuleCode => {
+            let mform = column![
+                bp_input("命名空间（对应 modules/<ns>.js）", "core.blueprint", &app.blueprint.module_ns, BlueprintField::ModuleNamespace, p),
+                bp_input("纯 JS 模块代码", "export class CoreService { static anchors = ['src/main.rs']; }", &app.blueprint.module_code, BlueprintField::ModuleCode, p),
+                row![leaf_primary_btn("校验并保存模块", p, Message::BlueprintSaveModule)],
+            ]
+            .spacing(8);
+            paper_scroll(mform, p).height(Length::Fill).into()
+        }
+    };
+
+    container(
+        column![
+            row![
+                text("蓝图检查器")
+                    .size(12.0)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                text("9 模式")
+                    .size(10.0)
+                    .font(mono_font())
+                    .color(ink3),
+            ]
+            .align_y(Alignment::Center),
+            paper_scroll_x(
+                mode_row.padding(Padding {
+                    bottom: 4.0,
+                    ..Padding::ZERO
+                }),
+                p,
+            )
+            .width(Length::Fill),
+            body,
+        ]
+        .spacing(8)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(326.0))
+    .height(Length::Fill)
+    .padding(12)
+    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+    .into()
+}
+
+/// G10 · Dedicated isolated `BlueprintAgentDock` mounted on the right of Blueprint Workbench.
+fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+    let agent = &app.blueprint.agent;
+
+    let header = row![
+        container(ui_icon(UiIcon::Chat, 14.0, brand_deep))
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+        column![
+            text("蓝图专属助手")
+                .size(12.5)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            text(if agent.running {
+                "分析中 · 完成后自动刷新蓝图"
+            } else {
+                "独立归档会话 · 专注架构沉淀"
+            })
+            .size(10.2)
+            .shaping(text::Shaping::Advanced)
+            .color(if agent.running { brand_deep } else { ink3 }),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
+        button(
+            text("重置")
+                .size(10.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .padding([3, 7])
+        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+        .on_press(Message::BlueprintAgentReset),
+        button(ui_icon(UiIcon::Close, 13.0, ink2))
+            .padding(4)
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::BlueprintToggleAgentDock),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let quick_chips = row![
+        button(
+            text("全项目分析")
+                .size(10.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(brand_deep),
+        )
+        .padding([4, 9])
+        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+        .on_press(Message::BlueprintAgentSend(Some(
+            "对当前项目执行全项目架构蓝图分析，梳理核心实体、调用链与业务红线。".into()
+        ))),
+        button(
+            text("校验锚点")
+                .size(10.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+        )
+        .padding([4, 9])
+        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+        .on_press(Message::BlueprintAgentSend(Some(
+            "校验当前蓝图所有源码锚点与 Playbook 是否存在漂移，并修复失效引用。".into()
+        ))),
+    ]
+    .spacing(6);
+
+    let mut feed = column![].spacing(8);
+    if agent.blocks.is_empty() {
+        feed = feed.push(
+            container(
+                column![
+                    ui_icon(UiIcon::Doc, 20.0, brand),
+                    text("发送蓝图分析、提炼或重构指令")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    text("任务完成后将自动刷新左侧蓝图画布、最短路径与收件箱。")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .padding(20)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+        );
+    } else {
+        for blk in &agent.blocks {
+            match blk {
+                TranscriptBlock::User { text: t, .. } => {
+                    feed = feed.push(
+                        container(
+                            text(t.clone())
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .padding([8, 11])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_user, 12.0.into())),
+                    );
+                }
+                TranscriptBlock::Assistant { text: t, .. } if !t.trim().is_empty() => {
+                    feed = feed.push(
+                        container(
+                            text(t.clone())
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .padding([9, 11])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+                    );
+                }
+                TranscriptBlock::Tool { meta, .. } => {
+                    feed = feed.push(
+                        row![
+                            leaf_dot(5.5, brand),
+                            text(format!("{} {}", meta.title, meta.summary))
+                                .size(11.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let action_btn: Element<'a, Message> = if agent.running {
+        button(
+            text("停止")
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(Color::WHITE),
+        )
+        .padding([6, 12])
+        .style(flat_button(coral, coral, Color::WHITE, capsule_cut_radius()))
+        .on_press(Message::BlueprintAgentStop)
+        .into()
+    } else {
+        leaf_primary_btn("发送", p, Message::BlueprintAgentSend(None))
+    };
+
+    let composer = container(
+        row![
+            text_input("输入蓝图分析或提炼指令…", &agent.draft)
+                .on_input(Message::BlueprintAgentDraftChanged)
+                .on_submit(Message::BlueprintAgentSend(None))
+                .size(12.0)
+                .padding([5, 4])
+                .style(borderless_input(p)),
+            action_btn,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 8])
+    .width(Length::Fill)
+    .style(move |_| flat_surface(p.bg_paper, 12.0.into()));
+
+    container(
+        column![
+            header,
+            quick_chips,
+            paper_scroll(feed, p).height(Length::Fill),
+            composer,
+        ]
+        .spacing(10)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(356.0))
+    .height(Length::Fill)
+    .padding(12)
+    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+    .into()
 }
 
 // =========================================================================

@@ -12,8 +12,32 @@ use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{button, column, container, row, space, text, text_input, tooltip};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::widget::{
+    Id, button, column, container, image, row, scrollable, space, text, text_input, tooltip,
+};
+use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
+
+pub const PREVIEW_CODE_LINE_HEIGHT: f32 = 19.0;
+
+pub fn preview_code_scroll_id() -> Id {
+    Id::new("right_preview_code_scroll")
+}
+
+fn is_markdown_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
+fn truncate_tab_label(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars {
+        name.to_string()
+    } else {
+        let mut s: String = name.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
 
 // =========================================================================
 // T13 & T14 · REACT-ALIGNED `CodexRightPanel` (`预览 | 变更`) + `FilePreviewPane`
@@ -376,42 +400,231 @@ pub fn view_right_inspector<'a>(
             col.into()
         }
         InspectorTab::Preview => {
-            let mut col = column![
-                row![
-                    text(
-                        app.preview_doc
-                            .as_ref()
-                            .map(|d| workspace_basename(&d.path))
-                            .unwrap_or_else(|| "工作区文件预览".into())
-                    )
-                    .size(12.0)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-                    space::horizontal(),
-                    button(
-                        text(if app.preview_markdown_mode {
-                            "源码"
+            let active_tab = app.active_preview_tab();
+            let mut col = column![].spacing(8).height(Length::Fill);
+
+            // 1. G07 Horizontal scrollable pure-paper multi-tab bar
+            if !app.open_preview_tabs.is_empty() {
+                let mut tabs_row = row![].spacing(5).align_y(Alignment::Center);
+                for (idx, tab) in app.open_preview_tabs.iter().enumerate() {
+                    let is_active = idx == app.active_preview_idx;
+                    let base = workspace_basename(&tab.path);
+                    let label = truncate_tab_label(&base, 14);
+                    let mut pill_row = row![
+                        ui_icon(
+                            UiIcon::Doc,
+                            12.0,
+                            if is_active { brand_deep } else { ink3 },
+                        ),
+                        text(label)
+                            .size(11.5)
+                            .font(if is_active {
+                                semibold_font()
+                            } else {
+                                ui_font()
+                            })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_active { ink1 } else { ink2 }),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center);
+
+                    if let Some((start, end)) = tab.highlight_lines {
+                        let badge_txt = if start == end {
+                            format!("L{start}")
                         } else {
-                            "渲染"
+                            format!("L{start}-{end}")
+                        };
+                        pill_row = pill_row.push(
+                            container(
+                                text(badge_txt)
+                                    .size(9.5)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(brand_deep),
+                            )
+                            .padding([1, 5])
+                            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                        );
+                    }
+
+                    let select_btn = button(pill_row)
+                        .padding([5, 7])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            Color::TRANSPARENT,
+                            ink1,
+                            8.0.into(),
+                        ))
+                        .on_press(Message::SelectPreviewTab(idx));
+
+                    let close_btn = button(
+                        container(ui_icon(UiIcon::Close, 10.5, ink3))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .padding(0)
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink2,
+                        999.0.into(),
+                    ))
+                    .on_press(Message::ClosePreviewTab(idx));
+
+                    tabs_row = tabs_row.push(
+                        container(
+                            row![select_btn, close_btn]
+                                .spacing(2)
+                                .align_y(Alignment::Center),
+                        )
+                        .padding(Padding {
+                            top: 1.0,
+                            right: 5.0,
+                            bottom: 1.0,
+                            left: 2.0,
                         })
+                        .style(move |_| {
+                            flat_surface(
+                                if is_active {
+                                    p.bg_paper
+                                } else {
+                                    p.bg_tint_solid
+                                },
+                                10.0.into(),
+                            )
+                        }),
+                    );
+                }
+                col = col.push(
+                    paper_scroll_x(
+                        tabs_row.padding(Padding {
+                            bottom: 4.0,
+                            ..Padding::ZERO
+                        }),
+                        p,
+                    )
+                    .width(Length::Fill),
+                );
+            }
+
+            // 2. Active tab toolbar (path + #L range pill + Markdown toggle / Lightbox zoom / Copy / Refresh)
+            let mut toolbar = row![].spacing(6).align_y(Alignment::Center);
+            if let Some(tab) = active_tab {
+                let path_display = truncate_tab_label(&tab.path, 34);
+                toolbar = toolbar.push(
+                    text(path_display)
                         .size(11.0)
-                        .font(semibold_font())
+                        .font(mono_font())
+                        .wrapping(text::Wrapping::None)
                         .shaping(text::Shaping::Advanced)
                         .color(ink2),
+                );
+                if let Some((start, end)) = tab.highlight_lines {
+                    let loc = if start == end {
+                        format!(":L{start}")
+                    } else {
+                        format!(":L{start}-L{end}")
+                    };
+                    toolbar = toolbar.push(
+                        container(
+                            text(loc)
+                                .size(10.0)
+                                .font(mono_font())
+                                .wrapping(text::Wrapping::None)
+                                .color(brand_deep),
+                        )
+                        .padding([2, 6])
+                        .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                    );
+                }
+                toolbar = toolbar.push(space::horizontal());
+
+                if !tab.is_image && is_markdown_path(&tab.path) {
+                    toolbar = toolbar.push(
+                        button(
+                            text(if tab.markdown_source {
+                                "渲染"
+                            } else {
+                                "源码"
+                            })
+                            .size(10.5)
+                            .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        )
+                        .padding([3, 8])
+                        .style(flat_button(
+                            p.bg_paper,
+                            p.bg_tint_hover,
+                            ink1,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::TogglePreviewMarkdown),
+                    );
+                }
+
+                toolbar = toolbar.push(
+                    button(
+                        container(ui_icon(UiIcon::Copy, 12.0, ink2))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center),
                     )
-                    .padding([3, 9])
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(24.0))
+                    .padding(0)
                     .style(flat_button(
                         p.bg_paper,
                         p.bg_tint_hover,
                         ink1,
-                        capsule_cut_radius(),
+                        7.0.into(),
                     ))
-                    .on_press(Message::TogglePreviewMarkdown),
+                    .on_press(Message::CopyToClipboard(
+                        tab.path.clone(),
+                        "已复制文件路径".into(),
+                    )),
+                );
+
+                toolbar = toolbar.push(
                     button(
                         text("刷新")
-                            .size(11.0)
+                            .size(10.5)
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([3, 8])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::RefreshActivePreviewTab),
+                );
+            } else {
+                toolbar = toolbar.push(
+                    text("工作区文件预览")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                );
+                toolbar = toolbar.push(space::horizontal());
+                toolbar = toolbar.push(
+                    button(
+                        text("刷新列表")
+                            .size(10.5)
+                            .wrapping(text::Wrapping::None)
                             .shaping(text::Shaping::Advanced)
                             .color(brand_deep),
                     )
@@ -423,40 +636,276 @@ pub fn view_right_inspector<'a>(
                         capsule_cut_radius(),
                     ))
                     .on_press(Message::LoadWorkspaceFiles),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10)
-            .height(Length::Fill);
-
-            if let Some(doc) = &app.preview_doc {
-                let preview_content: Element<'a, Message> = if app.preview_markdown_mode
-                    || doc.path.ends_with(".md")
-                {
-                    render_markdown(
-                        &doc.text,
-                        (app.right_panel_width - 54.0).max(180.0),
-                        p,
-                        cache,
-                        |code| Message::CopyToClipboard(code, "已复制代码".into()),
-                        Message::OpenLink,
-                    )
-                } else {
-                    text(doc.text.chars().take(6000).collect::<String>())
-                        .size(11.0)
-                        .font(mono_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1)
-                        .into()
-                };
-                col = col.push(
-                    container(paper_scroll(preview_content, p))
-                        .padding(12)
-                        .width(Length::Fill)
-                        .height(Length::FillPortion(6))
-                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
                 );
+            }
+            col = col.push(toolbar);
+
+            // 3. Preview body (Inline Image | Markdown Render | Line-Numbered Code with #L highlight)
+            if let Some(tab) = active_tab {
+                if tab.is_image {
+                    let img_stage: Element<'a, Message> = if let Some(img_path) = &tab.image_path {
+                        let lb_item = LightboxItem {
+                            title: workspace_basename(&tab.path),
+                            subtitle: tab.path.clone(),
+                            path: img_path.clone(),
+                            task_id: app.active_task_id.clone(),
+                        };
+                        let img_el = image(image::Handle::from_path(img_path))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .content_fit(ContentFit::Contain);
+                        column![
+                            container(img_el)
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .padding(12)
+                                .align_x(Alignment::Center)
+                                .align_y(Alignment::Center)
+                                .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+                            row![
+                                text(workspace_basename(&tab.path))
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                                space::horizontal(),
+                                button(
+                                    text("在灯箱中放大")
+                                        .size(11.0)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(p.brand_ink),
+                                )
+                                .padding([5, 12])
+                                .style(flat_button(
+                                    brand,
+                                    brand_deep,
+                                    p.brand_ink,
+                                    capsule_cut_radius(),
+                                ))
+                                .on_press(Message::OpenLightbox {
+                                    items: vec![lb_item],
+                                    index: 0,
+                                }),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(10)
+                        .height(Length::Fill)
+                        .into()
+                    } else {
+                        container(
+                            column![
+                                ui_icon(UiIcon::Doc, 22.0, ink3),
+                                text("无法定位本地图片文件")
+                                    .size(12.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(8)
+                            .align_x(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .into()
+                    };
+                    col = col.push(
+                        container(img_stage)
+                            .padding(12)
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(7))
+                            .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                    );
+                } else if tab.loading {
+                    col = col.push(
+                        container(
+                            text("正在读取文件…")
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::FillPortion(7))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                    );
+                } else if let Some(err) = &tab.error {
+                    col = col.push(
+                        container(
+                            column![
+                                text("预览读取失败")
+                                    .size(12.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                                text(err.clone())
+                                    .size(11.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(6)
+                            .align_x(Alignment::Center),
+                        )
+                        .padding(16)
+                        .width(Length::Fill)
+                        .height(Length::FillPortion(7))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                    );
+                } else if let Some(doc) = &tab.doc {
+                    if doc.binary {
+                        col = col.push(
+                            container(
+                                column![
+                                    ui_icon(UiIcon::Doc, 22.0, ink3),
+                                    text(format!("二进制文件（{} 字节），暂不支持文本预览", doc.bytes))
+                                        .size(12.0)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                ]
+                                .spacing(8)
+                                .align_x(Alignment::Center),
+                            )
+                            .padding(16)
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(7))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                        );
+                    } else if is_markdown_path(&tab.path) && !tab.markdown_source {
+                        let md_el = render_markdown(
+                            &doc.text,
+                            (app.right_panel_width - 54.0).max(180.0),
+                            p,
+                            cache,
+                            |code| Message::CopyToClipboard(code, "已复制代码".into()),
+                            Message::OpenLink,
+                        );
+                        col = col.push(
+                            container(paper_scroll(md_el, p).width(Length::Fill).height(Length::Fill))
+                                .padding(12)
+                                .width(Length::Fill)
+                                .height(Length::FillPortion(7))
+                                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                        );
+                    } else {
+                        // Line-numbered monospace code view with `#L` / `#Lstart-Lend` highlight
+                        const MAX_RENDER_LINES: usize = 2000;
+                        let all_lines: Vec<&str> = doc.text.lines().collect();
+                        let total_lines = all_lines.len();
+                        let gutter_w = if total_lines >= 1000 { 42.0 } else { 34.0 };
+                        let mut code_col = column![].spacing(0);
+
+                        for (idx, raw_line) in all_lines.iter().take(MAX_RENDER_LINES).enumerate() {
+                            let line_no = idx + 1;
+                            let highlighted = tab
+                                .highlight_lines
+                                .is_some_and(|(s, e)| line_no >= s && line_no <= e);
+                            let line_text = if raw_line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                raw_line.replace('\t', "    ")
+                            };
+
+                            let accent: Element<'a, Message> = if highlighted {
+                                container(space())
+                                    .width(Length::Fixed(3.0))
+                                    .height(Length::Fixed(PREVIEW_CODE_LINE_HEIGHT - 2.0))
+                                    .style(move |_| flat_surface(brand, 2.0.into()))
+                                    .into()
+                            } else {
+                                space().width(Length::Fixed(3.0)).into()
+                            };
+
+                            let gutter = container(
+                                text(format!("{line_no}"))
+                                    .size(10.5)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(if highlighted { brand_deep } else { ink3 }),
+                            )
+                            .width(Length::Fixed(gutter_w))
+                            .align_x(Alignment::End)
+                            .padding(Padding {
+                                right: 8.0,
+                                ..Padding::ZERO
+                            });
+
+                            let code_span = text(line_text)
+                                .size(11.2)
+                                .font(mono_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1);
+
+                            let line_row = row![accent, gutter, code_span]
+                                .spacing(4)
+                                .align_y(Alignment::Center);
+
+                            let row_box = container(line_row)
+                                .height(Length::Fixed(PREVIEW_CODE_LINE_HEIGHT))
+                                .padding(Padding {
+                                    right: 12.0,
+                                    ..Padding::ZERO
+                                })
+                                .align_y(Alignment::Center)
+                                .style(move |_| {
+                                    if highlighted {
+                                        flat_surface(p.brand_soft, 4.0.into())
+                                    } else {
+                                        container::Style::default()
+                                    }
+                                });
+
+                            code_col = code_col.push(row_box);
+                        }
+
+                        if total_lines > MAX_RENDER_LINES {
+                            code_col = code_col.push(
+                                container(
+                                    text(format!(
+                                        "… 仅展示前 {MAX_RENDER_LINES} 行（共 {total_lines} 行）"
+                                    ))
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                                )
+                                .padding([6, 12]),
+                            );
+                        }
+
+                        let scroller = scrollable(code_col)
+                            .id(preview_code_scroll_id())
+                            .direction(scrollable::Direction::Both {
+                                vertical: scrollable::Scrollbar::new()
+                                    .width(6)
+                                    .scroller_width(5)
+                                    .margin(2),
+                                horizontal: scrollable::Scrollbar::new()
+                                    .width(5)
+                                    .scroller_width(4)
+                                    .margin(2),
+                            })
+                            .style(paper_scrollbar_style(p))
+                            .width(Length::Fill)
+                            .height(Length::Fill);
+
+                        col = col.push(
+                            container(scroller)
+                                .padding(Padding::from([8, 6]))
+                                .width(Length::Fill)
+                                .height(Length::FillPortion(7))
+                                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                        );
+                    }
+                }
             } else {
                 col = col.push(
                     container(
@@ -472,25 +921,34 @@ pub fn view_right_inspector<'a>(
                     )
                     .padding(16)
                     .width(Length::Fill)
-                    .height(Length::FillPortion(4))
+                    .height(Length::FillPortion(5))
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
                 );
             }
 
+            // 4. Compact workspace file picker list below preview
             let mut flist = column![].spacing(2);
             for path in app.workspace_files.iter().take(60) {
-                let active = app
-                    .preview_doc
-                    .as_ref()
-                    .is_some_and(|d| d.path == *path);
+                let active = active_tab.is_some_and(|t| t.path == *path);
+                let opened = app.open_preview_tabs.iter().any(|t| t.path == *path);
                 flist = flist.push(
                     button(
                         row![
-                            ui_icon(UiIcon::Doc, 12.5, if active { brand_deep } else { ink3 }),
+                            ui_icon(
+                                UiIcon::Doc,
+                                12.5,
+                                if active {
+                                    brand_deep
+                                } else if opened {
+                                    brand
+                                } else {
+                                    ink3
+                                },
+                            ),
                             text(path.clone())
-                                .size(11.5)
+                                .size(11.2)
                                 .font(if active { semibold_font() } else { mono_font() })
                                 .wrapping(text::Wrapping::None)
                                 .color(if active { ink1 } else { ink2 }),
@@ -499,9 +957,13 @@ pub fn view_right_inspector<'a>(
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([5, 8])
+                    .padding([4, 8])
                     .style(flat_button(
-                        if active { p.brand_soft } else { Color::TRANSPARENT },
+                        if active {
+                            p.brand_soft
+                        } else {
+                            Color::TRANSPARENT
+                        },
                         p.bg_tint_hover,
                         ink1,
                         8.0.into(),
@@ -509,6 +971,7 @@ pub fn view_right_inspector<'a>(
                     .on_press(Message::PreviewFile(path.clone())),
                 );
             }
+            let list_portion = if active_tab.is_some() { 3 } else { 5 };
             col = col.push(
                 container(
                     paper_scroll(
@@ -523,7 +986,7 @@ pub fn view_right_inspector<'a>(
                 )
                 .padding(Padding::from([8, 6]))
                 .width(Length::Fill)
-                .height(Length::FillPortion(4))
+                .height(Length::FillPortion(list_portion))
                 .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
             );
             col.into()

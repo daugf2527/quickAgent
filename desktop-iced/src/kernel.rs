@@ -1161,6 +1161,44 @@ impl KernelClient {
         })
     }
 
+    /// Download a visual artifact image to a stable local cache path for `VisualEvidenceStrip` & `ImageLightbox`.
+    pub fn download_visual_artifact_to_cache(
+        &self,
+        task_id: &str,
+        artifact_id: &str,
+    ) -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join("quickagent-visuals");
+        let _ = std::fs::create_dir_all(&dir);
+        let safe_tid: String = task_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let safe_aid: String = artifact_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let cache_path = dir.join(format!("{safe_tid}_{safe_aid}.png"));
+        if cache_path.is_file() && std::fs::metadata(&cache_path).is_ok_and(|m| m.len() > 0) {
+            return Ok(cache_path);
+        }
+        let tid = urlencoding::encode(task_id);
+        let aid = urlencoding::encode(artifact_id);
+        let url = format!(
+            "{}/agent/tasks/{tid}/visual-artifacts/{aid}/image",
+            self.base_url
+        );
+        let resp = self.http.get(&url).send()?;
+        if !resp.status().is_success() {
+            bail!("HTTP {} fetching visual artifact", resp.status());
+        }
+        let bytes = resp.bytes()?;
+        if bytes.is_empty() {
+            bail!("empty visual artifact");
+        }
+        std::fs::write(&cache_path, &bytes)?;
+        Ok(cache_path)
+    }
+
     pub fn patch_workspace_doc(
         &self,
         workspace_root: Option<&str>,
@@ -5669,14 +5707,429 @@ pub fn is_image_path(path: &str) -> bool {
 }
 
 pub fn resolve_preview_image_path(workspace: Option<&str>, rel_path: &str) -> Option<PathBuf> {
-    let clean = rel_path.strip_prefix(r"\\?\").unwrap_or(rel_path);
-    let direct = PathBuf::from(clean);
+    let clean = strip_verbatim_prefix(rel_path);
+    let direct = PathBuf::from(&clean);
     if direct.is_absolute() && direct.is_file() {
         return Some(direct);
     }
-    let ws = workspace?.strip_prefix(r"\\?\").unwrap_or(workspace?);
-    let joined = PathBuf::from(ws).join(clean);
+    let ws = strip_verbatim_prefix(workspace?);
+    let joined = PathBuf::from(ws).join(&clean);
     joined.is_file().then_some(joined)
+}
+
+/// Parsed local file target with optional 1-based inclusive line range (`#L12`, `#L12-L30`, `:12-30`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFileLink {
+    pub path: String,
+    pub lines: Option<(usize, usize)>,
+}
+
+fn parse_line_fragment(frag: &str) -> Option<(usize, usize)> {
+    let s = frag.trim();
+    let rest = s.strip_prefix('L').or_else(|| s.strip_prefix('l'))?;
+    if let Some((a, b)) = rest.split_once('-') {
+        let start = a.parse::<usize>().ok().filter(|&n| n > 0)?;
+        let b_clean = b.strip_prefix('L').or_else(|| b.strip_prefix('l')).unwrap_or(b);
+        let end = b_clean.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((start.min(end), start.max(end)))
+    } else {
+        let line = rest.parse::<usize>().ok().filter(|&n| n > 0)?;
+        Some((line, line))
+    }
+}
+
+fn split_colon_line_range(raw: &str) -> (&str, Option<(usize, usize)>) {
+    // Avoid mistaking Windows drive letter (`C:/...` or `C:\...`) for a `:line` suffix.
+    let Some(idx) = raw.rfind(':') else {
+        return (raw, None);
+    };
+    let head = &raw[..idx];
+    let tail = &raw[idx + 1..];
+    if head.len() <= 1 || tail.is_empty() {
+        return (raw, None);
+    }
+    if !(head.contains('/') || head.contains('\\') || head.contains('.')) {
+        return (raw, None);
+    }
+    if let Some((a, b)) = tail.split_once('-') {
+        if let (Ok(s), Ok(e)) = (a.parse::<usize>(), b.parse::<usize>())
+            && s > 0
+            && e > 0
+        {
+            return (head, Some((s.min(e), s.max(e))));
+        }
+    } else if let Ok(line) = tail.parse::<usize>()
+        && line > 0
+    {
+        // Support `path:line:col` by checking if head itself ends in `:line`
+        if let Some(prev_idx) = head.rfind(':') {
+            let head2 = &head[..prev_idx];
+            let mid = &head[prev_idx + 1..];
+            if head2.len() > 1
+                && (head2.contains('/') || head2.contains('\\') || head2.contains('.'))
+                && let Ok(l2) = mid.parse::<usize>()
+                && l2 > 0
+            {
+                return (head2, Some((l2, l2)));
+            }
+        }
+        return (head, Some((line, line)));
+    }
+    (raw, None)
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+/// Strip ANSI CSI / OSC escape codes for clean monospace terminal output rendering.
+pub fn strip_ansi_escapes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    while let Some(nc) = chars.next() {
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(nc) = chars.next() {
+                        if nc == '\x07' {
+                            break;
+                        }
+                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Normalize and join POSIX remote SFTP paths without leaking Windows backslashes.
+pub fn join_remote_posix(base: &str, child: &str) -> String {
+    let clean_base = base.replace('\\', "/");
+    let clean_child = child.replace('\\', "/").trim_start_matches('/').to_string();
+    if clean_child.is_empty() {
+        return if clean_base.is_empty() { "/".into() } else { clean_base };
+    }
+    if clean_base.is_empty() || clean_base == "/" {
+        format!("/{clean_child}")
+    } else {
+        format!("{}/{clean_child}", clean_base.trim_end_matches('/'))
+    }
+}
+
+pub fn parent_remote_posix(path: &str) -> String {
+    let clean = path.replace('\\', "/");
+    let trimmed = clean.trim_end_matches('/');
+    if let Some(idx) = trimmed.rfind('/') {
+        if idx == 0 {
+            "/".into()
+        } else {
+            trimmed[..idx].to_string()
+        }
+    } else {
+        "/".into()
+    }
+}
+
+/// Run a non-interactive one-shot remote command via the OS `ssh` binary (Windows `CREATE_NO_WINDOW`).
+pub fn run_ssh_oneshot_command(
+    host: &str,
+    port: u16,
+    username: &str,
+    key_path: Option<&str>,
+    command: &str,
+) -> Result<(i32, String, String)> {
+    let mut cmd = Command::new("ssh");
+    cmd.args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-p",
+        &port.to_string(),
+    ]);
+    if let Some(kp) = key_path.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["-i", &strip_verbatim_prefix(kp)]);
+    }
+    cmd.arg(format!("{username}@{host}"));
+    cmd.arg(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().context("无法启动本机 ssh 客户端")?;
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = strip_ansi_escapes(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi_escapes(&String::from_utf8_lossy(&output.stderr));
+    Ok((code, stdout, stderr))
+}
+
+/// Cross-platform parser for Markdown `file://` URIs, absolute paths (Linux/macOS/Windows/UNC/`\\?\`),
+/// and workspace-relative paths with optional `#L10`, `#L10-L25`, or `:10-25` line ranges.
+/// Returns `None` for external URLs (`http://`, `https://`, `mailto:`, etc.) or empty/anchor-only links.
+pub fn parse_local_file_link(href: &str, workspace_root: &str) -> Option<ParsedFileLink> {
+    let trimmed = href.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+    {
+        return None;
+    }
+
+    let mut is_file_uri = false;
+    let body = if let Some(rest) = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))
+    {
+        is_file_uri = true;
+        rest.strip_prefix("localhost").unwrap_or(rest)
+    } else {
+        trimmed
+    };
+
+    // Split optional `#L...` fragment first
+    let (raw_path, mut lines) = if let Some((p, frag)) = body.split_once('#') {
+        (p, parse_line_fragment(frag))
+    } else {
+        (body, None)
+    };
+
+    let decoded = if is_file_uri {
+        urlencoding::decode(raw_path)
+            .map(|s| s.into_owned())
+            .unwrap_or_else(|_| raw_path.to_owned())
+    } else {
+        raw_path.to_owned()
+    };
+
+    // If no `#L` fragment, also accept `:line` or `:start-end` on local paths
+    let path_no_line = if lines.is_none() {
+        let (p, parsed) = split_colon_line_range(&decoded);
+        lines = parsed;
+        p.to_owned()
+    } else {
+        decoded
+    };
+
+    // Strip Windows verbatim prefix `\\?\` and leading `/` before Windows drive (`/C:/...` -> `C:/...`)
+    let mut clean = strip_verbatim_prefix(&path_no_line);
+    if clean.starts_with('/') && has_windows_drive_prefix(&clean[1..]) {
+        clean = clean[1..].to_owned();
+    }
+    let mut root = strip_verbatim_prefix(workspace_root.trim());
+    if root.starts_with('/') && has_windows_drive_prefix(&root[1..]) {
+        root = root[1..].to_owned();
+    }
+
+    let win_mode = has_windows_drive_prefix(&root)
+        || has_windows_drive_prefix(&clean)
+        || root.contains('\\')
+        || clean.contains('\\');
+
+    let mut posix_path = clean.replace('\\', "/");
+    let posix_root = root.replace('\\', "/").trim_end_matches('/').to_owned();
+
+    if !posix_root.is_empty() {
+        let prefix = format!("{posix_root}/");
+        let matches_root = if win_mode {
+            posix_path
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+        } else {
+            posix_path.starts_with(&prefix)
+        };
+        if matches_root {
+            posix_path = posix_path[prefix.len()..].to_owned();
+        }
+    }
+
+    while let Some(stripped) = posix_path.strip_prefix("./") {
+        posix_path = stripped.to_owned();
+    }
+
+    let final_path = posix_path.trim().to_owned();
+    if final_path.is_empty() {
+        return None;
+    }
+
+    Some(ParsedFileLink {
+        path: final_path,
+        lines,
+    })
+}
+
+/// Parse `text/uri-list` or newline-separated local file paths copied from an OS file manager.
+pub fn parse_clipboard_file_uri_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "copy" || trimmed == "cut" {
+            continue;
+        }
+        let candidate = if let Some(rest) = trimmed
+            .strip_prefix("file://")
+            .or_else(|| trimmed.strip_prefix("FILE://"))
+        {
+            let no_host = rest.strip_prefix("localhost").unwrap_or(rest);
+            let decoded = urlencoding::decode(no_host)
+                .map(|s| s.into_owned())
+                .unwrap_or_else(|_| no_host.to_owned());
+            let mut clean = strip_verbatim_prefix(&decoded);
+            if clean.starts_with('/') && has_windows_drive_prefix(&clean[1..]) {
+                clean = clean[1..].to_owned();
+            }
+            clean
+        } else {
+            strip_verbatim_prefix(trimmed)
+        };
+        let norm = candidate.replace('\\', "/");
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Cross-platform clipboard reader for pasted files or screenshot bitmaps (no console flash on Windows).
+/// Returns local file paths ready to attach to the Composer; returns an empty Vec when clipboard holds plain text.
+pub fn read_os_clipboard_files_or_image() -> Vec<String> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let temp_png = std::env::temp_dir().join(format!("quickagent-paste-{ts}.png"));
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out_png_escaped = strip_verbatim_prefix(&temp_png.to_string_lossy()).replace('\'', "''");
+        let ps_script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {{ \
+                 [System.Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object {{ Write-Output $_ }} \
+             }} elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {{ \
+                 $img = [System.Windows.Forms.Clipboard]::GetImage(); \
+                 if ($null -ne $img) {{ \
+                     $img.Save('{out_png_escaped}', [System.Drawing.Imaging.ImageFormat]::Png); \
+                     Write-Output '{out_png_escaped}' \
+                 }} \
+             }}"
+        );
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &ps_script])
+            .creation_flags(0x08000000)
+            .output();
+        if let Ok(out) = output
+            && out.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            return parse_clipboard_file_uri_list(&stdout)
+                .into_iter()
+                .filter(|p| std::path::Path::new(p).is_file())
+                .collect();
+        }
+        return Vec::new();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out_png = temp_png.to_string_lossy().to_string();
+        let script = format!(
+            r#"try
+set f to the clipboard as «class furl»
+return POSIX path of f
+on error
+try
+set pngData to the clipboard as «class PNGf»
+set fh to open for access (POSIX file "{out_png}") with write permission
+write pngData to fh
+close access fh
+return "{out_png}"
+on error
+return ""
+end try
+end try"#
+        );
+        if let Ok(out) = Command::new("osascript").args(["-e", &script]).output()
+            && out.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            return parse_clipboard_file_uri_list(&stdout)
+                .into_iter()
+                .filter(|p| std::path::Path::new(p).is_file())
+                .collect();
+        }
+        return Vec::new();
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // Try Wayland `wl-paste` first, then X11 `xclip`
+        let try_uri = |cmd: &str, args: &[&str]| -> Vec<String> {
+            Command::new(cmd)
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    parse_clipboard_file_uri_list(&String::from_utf8_lossy(&o.stdout))
+                        .into_iter()
+                        .filter(|p| std::path::Path::new(p).is_file())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut files = try_uri("wl-paste", &["-n", "-t", "text/uri-list"]);
+        if !files.is_empty() {
+            return files;
+        }
+        files = try_uri("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]);
+        if !files.is_empty() {
+            return files;
+        }
+        for (cmd, args) in [
+            ("wl-paste", &["-t", "image/png"][..]),
+            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"][..]),
+        ] {
+            if let Ok(out) = Command::new(cmd).args(args).output()
+                && out.status.success()
+                && out.stdout.len() > 32
+                && std::fs::write(&temp_png, &out.stdout).is_ok()
+            {
+                return vec![temp_png.to_string_lossy().replace('\\', "/")];
+            }
+        }
+        Vec::new()
+    }
 }
 
 /// Cross-platform workspace file walker for the Git Repository File Tree (normalizes to POSIX `/`).
@@ -7094,5 +7547,90 @@ mod tests {
         assert_eq!(decoded.theme_choice, "paper");
         assert_eq!(decoded.office_recent_local.len(), 2);
         assert!(!decoded.notifications_enabled);
+    }
+
+    #[test]
+    fn parse_local_file_link_handles_windows_posix_verbatim_and_line_ranges() {
+        // Windows file:/// URI with uppercase/lowercase drive + #L range
+        assert_eq!(
+            parse_local_file_link(
+                "file:///C:/Users/Admin/repo/src/views/right_panel.rs#L15-L22",
+                r"\\?\c:\Users\Admin\repo"
+            ),
+            Some(ParsedFileLink {
+                path: "src/views/right_panel.rs".into(),
+                lines: Some((15, 22)),
+            })
+        );
+
+        // Percent-encoded Windows file URI with spaces
+        assert_eq!(
+            parse_local_file_link(
+                "file:///D:/my%20proj/docs/hello%20world.md#L8",
+                r"D:\my proj\"
+            ),
+            Some(ParsedFileLink {
+                path: "docs/hello world.md".into(),
+                lines: Some((8, 8)),
+            })
+        );
+
+        // POSIX file:// URI
+        assert_eq!(
+            parse_local_file_link("file:///home/dev/app/src/main.rs#L42", "/home/dev/app"),
+            Some(ParsedFileLink {
+                path: "src/main.rs".into(),
+                lines: Some((42, 42)),
+            })
+        );
+
+        // Relative POSIX & Windows backslash paths with #L and :line-line
+        assert_eq!(
+            parse_local_file_link("./src/main.rs#L10-L25", "/home/dev/app"),
+            Some(ParsedFileLink {
+                path: "src/main.rs".into(),
+                lines: Some((10, 25)),
+            })
+        );
+        assert_eq!(
+            parse_local_file_link(r"src\views\chat.rs:30-45", r"C:\repo"),
+            Some(ParsedFileLink {
+                path: "src/views/chat.rs".into(),
+                lines: Some((30, 45)),
+            })
+        );
+        assert_eq!(
+            parse_local_file_link(r"C:\other\dir\file.rs:12:4", r"D:\repo"),
+            Some(ParsedFileLink {
+                path: "C:/other/dir/file.rs".into(),
+                lines: Some((12, 12)),
+            })
+        );
+
+        // External URLs and pure hash anchors must return None
+        assert_eq!(parse_local_file_link("https://example.com/a.rs#L1", "/repo"), None);
+        assert_eq!(parse_local_file_link("http://localhost:8080", "/repo"), None);
+        assert_eq!(parse_local_file_link("#section-1", "/repo"), None);
+
+        // Clipboard file URI list parsing (Windows file:///, GNOME copy header, comments, raw paths)
+        let uri_list = "copy\n# comment\nfile:///C:/Users/Admin/My%20Doc.pdf\nfile:///home/dev/shot.png\n\\\\?\\D:\\work\\notes.md\n";
+        assert_eq!(
+            parse_clipboard_file_uri_list(uri_list),
+            vec![
+                "C:/Users/Admin/My Doc.pdf".to_string(),
+                "/home/dev/shot.png".to_string(),
+                "D:/work/notes.md".to_string(),
+            ]
+        );
+
+        // SSH ANSI escape stripping & POSIX remote path helpers
+        assert_eq!(
+            strip_ansi_escapes("\x1b[1;32mactive\x1b[0m\r\n\x1b]0;title\x07ok"),
+            "active\nok"
+        );
+        assert_eq!(join_remote_posix("/var/log/", r"nginx\access.log"), "/var/log/nginx/access.log");
+        assert_eq!(join_remote_posix("/", "etc"), "/etc");
+        assert_eq!(parent_remote_posix("/var/log/nginx/"), "/var/log");
+        assert_eq!(parent_remote_posix("/etc"), "/");
     }
 }

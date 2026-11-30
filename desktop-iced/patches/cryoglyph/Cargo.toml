@@ -1,0 +1,29 @@
+[package]
+edition = "2024"
+name = "cryoglyph"
+version = "0.1.0"
+authors = ["Héctor Ramón Jiménez <hector@hecrj.dev>"]
+description = "Fast, simple 2D text rendering for wgpu (QuickAgent Mac-2x unhinted supersampled patch)."
+license = "MIT OR Apache-2.0 OR Zlib"
+
+[lib]
+name = "cryoglyph"
+path = "src/lib.rs"
+
+[dependencies.cosmic-text]
+version = "0.15"
+
+[dependencies.etagere]
+version = "0.2"
+
+[dependencies.lru]
+version = "0.16"
+default-features = false
+
+[dependencies.rustc-hash]
+version = "2"
+
+[dependencies.wgpu]
+version = "27"
+features = ["wgsl"]
+default-features = false
