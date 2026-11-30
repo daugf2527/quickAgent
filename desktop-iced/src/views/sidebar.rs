@@ -1,0 +1,1177 @@
+//! Phase 1 (`T02` + `T03`): Pure-Paper 48px `CodexDock` (strict React 6+2 spec)
+//! and 1:1 React-aligned `Sidebar` (zero TopBar, zero Notes/Memory leftovers).
+
+use crate::icons::{DockIcon, UiIcon, brand_mark, dock_icon, ui_icon};
+use crate::kernel::{compact_relative_time, filter_and_sort_tasks, group_projects};
+use crate::state::*;
+use crate::text_cache::MacTextCache;
+use crate::theme::*;
+use crate::views::{bold_font, semibold_font, status_color, ui_font};
+use crate::widgets::leaf_dot;
+use cosmic_text::Weight as CosmicWeight;
+use iced::widget::{button, column, container, mouse_area, row, space, text, text_input, tooltip};
+use iced::{Alignment, Color, Element, Length, Padding};
+
+fn truncate_display_width(s: &str, max_units: usize) -> String {
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in s.chars() {
+        let w = if ch.is_ascii() { 1 } else { 2 };
+        if used + w > max_units {
+            out.push('…');
+            return out;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out
+}
+
+fn short_model_name(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model)
+}
+
+fn paper_tooltip<'a, M: 'a>(
+    target: impl Into<Element<'a, M>>,
+    tip: &'static str,
+    p: Palette,
+) -> Element<'a, M> {
+    let fg = rgba(p.ink_1);
+    tooltip(
+        target,
+        container(
+            text(tip)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .padding([5, 10])
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+        tooltip::Position::Right,
+    )
+    .gap(8)
+    .into()
+}
+
+// =========================================================================
+// T02 · 48px LEFT NAVIGATION RAIL (STRICT REACT `CodexDock.tsx` 6 + 2 SPEC)
+// =========================================================================
+
+pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let dark = app.tone.is_dark();
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+
+    let nav_items: [(ActiveDock, DockIcon, &'static str); 6] = [
+        (ActiveDock::Home, DockIcon::Home, "首页 / 新会话"),
+        (ActiveDock::Workbench, DockIcon::Workbench, "流程与蓝图工作台"),
+        (ActiveDock::Git, DockIcon::Git, "Git"),
+        (ActiveDock::Ssh, DockIcon::Ssh, "远程终端 (SSH)"),
+        (ActiveDock::Office, DockIcon::Office, "办公创作台"),
+        (ActiveDock::Plugins, DockIcon::Plugins, "插件工具与技能页面"),
+    ];
+
+    let mut top_group = column![]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+
+    for (tab, icon, label) in nav_items {
+        let active = app.active_dock == tab;
+        let icon_color = if active { brand } else { ink3 };
+        let bg = if active { p.brand_soft } else { Color::TRANSPARENT };
+        let hover_bg = if active { p.brand_soft } else { p.bg_tint_solid };
+        let msg = if tab == ActiveDock::Home && app.active_dock == ActiveDock::Home {
+            Message::StartNewChat
+        } else {
+            Message::SelectDock(tab)
+        };
+        let btn = button(
+            container(dock_icon(icon, 19.0, icon_color))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .padding(0)
+        .style(flat_button(bg, hover_bg, ink1, leaf_stamp_radius()))
+        .on_press(msg);
+
+        top_group = top_group.push(paper_tooltip(btn, label, p));
+    }
+
+    let settings_btn = paper_tooltip(
+        button(
+            container(dock_icon(DockIcon::Settings, 19.0, ink3))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_solid,
+            ink1,
+            leaf_stamp_radius(),
+        ))
+        .on_press(Message::OpenModal(ModalKind::Settings)),
+        "设置与首选项",
+        p,
+    );
+
+    let theme_icon = if dark { DockIcon::Sun } else { DockIcon::Moon };
+    let theme_tip = if dark { "切换为浅色" } else { "切换为深色" };
+    let theme_btn = paper_tooltip(
+        button(
+            container(dock_icon(theme_icon, 19.0, ink3))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_solid,
+            ink1,
+            leaf_stamp_radius(),
+        ))
+        .on_press(Message::ToggleTheme),
+        theme_tip,
+        p,
+    );
+
+    let bottom_group = column![settings_btn, theme_btn]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+
+    container(
+        column![top_group, space::vertical(), bottom_group]
+            .align_x(Alignment::Center)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(48.0))
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 12.0,
+        right: 0.0,
+        bottom: 16.0,
+        left: 0.0,
+    })
+    .into()
+}
+
+// =========================================================================
+// T03 · REACT-ALIGNED HOME SIDEBAR (`Sidebar.tsx`, ZERO NOTES/MEMORY LEFTOVERS)
+// =========================================================================
+
+pub fn view_sidebar<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    let dark = app.tone.is_dark();
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    // Collapsed slim sidebar strip (matches React `collapsedRoot`)
+    if app.sidebar_collapsed {
+        let expand_btn = paper_tooltip(
+            button(
+                container(ui_icon(UiIcon::SidebarToggle, 16.0, ink2))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .padding(0)
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_solid,
+                ink1,
+                leaf_stamp_radius(),
+            ))
+            .on_press(Message::ToggleSidebarCollapsed),
+            "展开侧边栏",
+            p,
+        );
+        return container(
+            column![expand_btn]
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fixed(40.0))
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 10.0,
+            right: 4.0,
+            bottom: 12.0,
+            left: 4.0,
+        })
+        .into();
+    }
+
+    // 1. Brand Header Row (48px height, aligned with main conversation header)
+    let search_active = app.sidebar_search_open || !app.sidebar_search.trim().is_empty();
+    let header_row = container(
+        row![
+            row![
+                brand_mark(23.0, dark),
+                cache.render_text(
+                    "QuickAgent",
+                    15.0,
+                    20.0,
+                    120.0,
+                    p.ink_1,
+                    CosmicWeight::SEMIBOLD,
+                    false,
+                ),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+            space::horizontal(),
+            button(
+                container(ui_icon(
+                    UiIcon::Search,
+                    15.0,
+                    if search_active { brand } else { ink3 },
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(flat_button(
+                if search_active {
+                    p.brand_soft
+                } else {
+                    Color::TRANSPARENT
+                },
+                p.bg_tint_solid,
+                ink1,
+                8.0.into(),
+            ))
+            .on_press(Message::ToggleSidebarSearch),
+            button(
+                container(ui_icon(UiIcon::SidebarToggle, 15.0, ink3))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_solid,
+                ink1,
+                8.0.into(),
+            ))
+            .on_press(Message::ToggleSidebarCollapsed),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(48.0))
+    .width(Length::Fill)
+    .padding(Padding::from([0, 10]))
+    .align_y(Alignment::Center);
+
+    // 2. Action Stack: Primary New Session CTA + Code/Chat Segmented Mode Switch
+    let new_label = if app.sidebar_mode == SidebarMode::Chat {
+        "新聊天"
+    } else {
+        "新会话"
+    };
+    let cta_bg = if dark { brand } else { ink1 };
+    let cta_fg = if dark { p.brand_ink } else { Color::WHITE };
+    let new_chat_btn = button(
+        row![
+            ui_icon(UiIcon::Plus, 14.0, cta_fg),
+            text(new_label)
+                .size(13.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(cta_fg),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 14])
+    .style(flat_button(
+        cta_bg,
+        if dark { brand_deep } else { brand },
+        cta_fg,
+        leaf_dual_radius(),
+    ))
+    .on_press(Message::StartNewChat);
+
+    let mode_tab = |target: SidebarMode, icon: UiIcon, label: &'static str| {
+        let active = app.sidebar_mode == target;
+        let fg = if active { ink1 } else { ink3 };
+        let bg = if active {
+            p.bg_paper
+        } else {
+            Color::TRANSPARENT
+        };
+        let hover = if active {
+            p.bg_paper
+        } else {
+            p.bg_tint_hover
+        };
+        button(
+            container(
+                row![
+                    ui_icon(icon, 13.5, if active { brand } else { ink3 }),
+                    text(label)
+                        .size(12.5)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(fg),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(flat_button(bg, hover, fg, 9.0.into()))
+        .on_press(Message::SetSidebarMode(target))
+    };
+
+    let mode_switch = container(
+        row![
+            mode_tab(SidebarMode::Code, UiIcon::Code, "代码"),
+            mode_tab(SidebarMode::Chat, UiIcon::Chat, "聊天"),
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(3)
+    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()));
+
+    let mut top_stack = column![new_chat_btn, mode_switch]
+        .spacing(9)
+        .padding(Padding::from([2, 10]));
+
+    // 3. Collapsible Search Box (only shown when toggled open)
+    if app.sidebar_search_open {
+        let mut srow = row![
+            ui_icon(UiIcon::Search, 13.5, ink3),
+            text_input("搜索标题和聊天内容…", &app.sidebar_search)
+                .on_input(Message::SidebarSearchChanged)
+                .size(12.5)
+                .padding([5, 2])
+                .style(borderless_input(p)),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        if !app.sidebar_search.is_empty() {
+            srow = srow.push(
+                button(ui_icon(UiIcon::Close, 12.0, ink3))
+                    .padding([2, 4])
+                    .style(ghost_button(ink3, ink1))
+                    .on_press(Message::SidebarSearchChanged(String::new())),
+            );
+        }
+
+        top_stack = top_stack.push(
+            container(srow)
+                .width(Length::Fill)
+                .padding(Padding::from([2, 10]))
+                .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+        );
+    }
+
+    // 4. Section Header Row (`工作区` / `最近聊天` + Archive toggle + Add Project)
+    let section_title = match (app.sidebar_mode, app.show_archived) {
+        (SidebarMode::Code, false) => "工作区",
+        (SidebarMode::Code, true) => "工作区 · 已归档",
+        (SidebarMode::Chat, false) => "最近聊天",
+        (SidebarMode::Chat, true) => "最近聊天 · 已归档",
+    };
+
+    let mut section_actions = row![
+        button(
+            container(ui_icon(
+                if app.show_archived {
+                    UiIcon::Unarchive
+                } else {
+                    UiIcon::Archive
+                },
+                14.0,
+                if app.show_archived { brand } else { ink3 },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .padding(0)
+        .style(flat_button(
+            if app.show_archived {
+                p.brand_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            p.bg_tint_solid,
+            ink1,
+            6.0.into(),
+        ))
+        .on_press(Message::ToggleArchivedSessions),
+    ]
+    .spacing(3)
+    .align_y(Alignment::Center);
+
+    if app.sidebar_mode == SidebarMode::Code {
+        section_actions = section_actions.push(
+            button(
+                container(ui_icon(UiIcon::Plus, 14.0, ink3))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_solid,
+                ink1,
+                6.0.into(),
+            ))
+            .on_press(Message::OpenModal(ModalKind::Workspace)),
+        );
+    }
+
+    let section_header = container(
+        row![
+            text(section_title)
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+            section_actions,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 10.0,
+        right: 10.0,
+        bottom: 4.0,
+        left: 12.0,
+    });
+
+    // 5. Filter tasks & render session rows
+    let filtered = filter_and_sort_tasks(&app.tasks, &app.sidebar_search, app.show_archived);
+    let q_lower = app.sidebar_search.trim().to_lowercase();
+    // Visual width units: ASCII=1, CJK=2 (~7.6px per unit at 13.0px Medium, accounting for wide UPPERCASE tokens)
+    let title_max_units = ((app.sidebar_width - 88.0) / 7.6).clamp(12.0, 50.0) as usize;
+    let title_wrap_w = (app.sidebar_width - 68.0).max(110.0);
+
+    let render_session_row = |task: &crate::kernel::TaskItem, nested: bool| -> Element<'a, Message> {
+        let active = app.active_task_id.as_deref() == Some(task.task_id.as_str())
+            && !app.hero_mode;
+        let running = matches!(
+            task.status.as_str(),
+            "running" | "cancelling" | "queued" | "in_progress"
+        );
+        let raw_title = task
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if task.prompt.trim().is_empty() {
+                    "未命名会话"
+                } else {
+                    task.prompt.as_str()
+                }
+            });
+        let clean_title: String = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title_short = truncate_display_width(&clean_title, title_max_units);
+
+        let rel_time = compact_relative_time(task.updated_at.max(task.created_at));
+        let model_tag = short_model_name(&task.model);
+        let snippet = app.search_snippets.get(&task.task_id);
+        let target_key = RowMenuTarget::Session(task.task_id.clone());
+        let menu_open = app.open_row_menu.as_ref() == Some(&target_key);
+        let row_hovered = app.hovered_sidebar_row.as_ref() == Some(&target_key);
+        let show_dots = active || row_hovered || menu_open;
+
+        let mut text_col = column![].spacing(2).width(Length::Fill);
+
+        // Render ALL session titles via Mac 2x stem-darkened cache so inactive rows
+        // never look wispy/thin next to the active row (Medium 500 vs Semibold 600).
+        let title_color = if active || row_hovered {
+            p.ink_1
+        } else {
+            p.ink_2
+        };
+        let title_weight = if active {
+            CosmicWeight::SEMIBOLD
+        } else {
+            CosmicWeight::MEDIUM
+        };
+        text_col = text_col.push(cache.render_text(
+            &title_short,
+            13.0,
+            18.0,
+            title_wrap_w,
+            title_color,
+            title_weight,
+            false,
+        ));
+
+        // Sub-line: status / relative time / short model
+        let mut sub_row = row![].spacing(5).align_y(Alignment::Center);
+        if task.awaiting_approval {
+            sub_row = sub_row.push(
+                container(
+                    text("待确认")
+                        .size(10.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral),
+                )
+                .padding([1, 6])
+                .style(move |_| flat_surface(p.coral_soft, 999.0.into())),
+            );
+        } else if running {
+            sub_row = sub_row
+                .push(leaf_dot(5.5, status_color(&task.status, p)))
+                .push(
+                    text("进行中")
+                        .size(10.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand),
+                );
+        } else {
+            let meta_line = match (rel_time.is_empty(), model_tag.is_empty()) {
+                (false, false) => format!("{rel_time} · {model_tag}"),
+                (false, true) => rel_time,
+                (true, false) => model_tag.to_string(),
+                (true, true) => String::new(),
+            };
+            if !meta_line.is_empty() {
+                sub_row = sub_row.push(cache.render_text(
+                    &meta_line,
+                    10.8,
+                    14.5,
+                    title_wrap_w,
+                    p.ink_3,
+                    CosmicWeight::NORMAL,
+                    false,
+                ));
+            }
+        }
+        if task.pinned {
+            sub_row = sub_row.push(ui_icon(UiIcon::Pin, 11.0, brand));
+        }
+        text_col = text_col.push(sub_row);
+
+        if let Some(snip) = snippet {
+            text_col = text_col.push(
+                text(snip.clone())
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            );
+        }
+
+        let main_btn = button(
+            row![
+                container(leaf_dot(
+                    if active { 7.0 } else { 5.0 },
+                    if active {
+                        brand
+                    } else if running {
+                        status_color(&task.status, p)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ))
+                .padding(Padding {
+                    top: 5.5,
+                    ..Padding::ZERO
+                }),
+                text_col,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Start)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([6, 6])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(Message::SelectTask(task.task_id.clone()));
+
+        let dots_slot: Element<'a, Message> = if show_dots {
+            button(
+                container(ui_icon(
+                    UiIcon::MoreDots,
+                    14.0,
+                    if menu_open { ink1 } else { ink3 },
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(flat_button(
+                if menu_open {
+                    p.bg_tint_hover
+                } else {
+                    Color::TRANSPARENT
+                },
+                p.bg_tint_hover,
+                ink1,
+                6.0.into(),
+            ))
+            .on_press(Message::ToggleRowMenu(if menu_open {
+                None
+            } else {
+                Some(target_key.clone())
+            }))
+            .into()
+        } else {
+            space().width(Length::Fixed(24.0)).into()
+        };
+
+        let row_bg = if active {
+            p.brand_mist
+        } else if row_hovered {
+            p.bg_tint_solid
+        } else {
+            Color::TRANSPARENT
+        };
+        let row_line = mouse_area(
+            container(
+                row![main_btn, dots_slot]
+                    .spacing(2)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 0.0,
+                left: if nested { 6.0 } else { 2.0 },
+            })
+            .style(move |_| flat_surface(row_bg, 11.0.into())),
+        )
+        .on_enter(Message::HoverSidebarRow(Some(target_key)))
+        .on_exit(Message::HoverSidebarRow(None));
+
+        let mut wrapper = column![row_line].spacing(3).width(Length::Fill);
+
+        // Inline overflow action bar when `···` is opened (matches React `RowMenu`)
+        if menu_open {
+            let tid = task.task_id.clone();
+            let menu_bar = container(
+                row![
+                    button(
+                        text("重命名")
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([3, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::OpenRenameDialog(
+                        RenameTarget::Session(tid.clone()),
+                        clean_title.clone(),
+                    )),
+                    button(
+                        text(if task.pinned { "取消置顶" } else { "置顶" })
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([3, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::PinTask(tid.clone(), !task.pinned)),
+                    button(
+                        text(if task.archived { "取消归档" } else { "归档" })
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([3, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::ArchiveTask(tid.clone(), !task.archived)),
+                    space::horizontal(),
+                    button(
+                        text("删除")
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(coral),
+                    )
+                    .padding([3, 7])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.coral_soft,
+                        coral,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::RequestConfirm(ConfirmDialogState {
+                        title: "删除会话".into(),
+                        body: format!(
+                            "删除「{title_short}」及其子任务的历史记录。此操作无法撤销。"
+                        ),
+                        confirm_label: "确认删除".into(),
+                        action: ConfirmAction::DeleteSession(tid),
+                    })),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
+            wrapper = wrapper.push(menu_bar);
+        }
+
+        wrapper.into()
+    };
+
+    let mut list_col = column![]
+        .spacing(6)
+        .padding(Padding {
+            top: 2.0,
+            right: 8.0,
+            bottom: 16.0,
+            left: 8.0,
+        })
+        .width(Length::Fill);
+
+    if app.client.is_none() && app.tasks.is_empty() && app.projects.is_empty() {
+        list_col = list_col.push(
+            container(
+                text("正在连接本地内核…")
+                    .size(12.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([12, 6]),
+        );
+    } else if app.sidebar_mode == SidebarMode::Code {
+        let (groups, ungrouped) =
+            group_projects(&app.projects, &filtered, &app.active_workspace());
+        let visible_groups: Vec<_> = groups
+            .into_iter()
+            .filter(|g| {
+                q_lower.is_empty()
+                    || !g.tasks.is_empty()
+                    || g.title.to_lowercase().contains(&q_lower)
+            })
+            .collect();
+
+        for group in &visible_groups {
+            let collapsed = app.collapsed_projects.contains(&group.path) && q_lower.is_empty();
+            let is_active_ws = app.selected_workspace.as_deref() == Some(group.path.as_str());
+            let pkey = RowMenuTarget::Project(group.path.clone());
+            let pmenu_open = app.open_row_menu.as_ref() == Some(&pkey);
+            let phovered = app.hovered_sidebar_row.as_ref() == Some(&pkey);
+            let show_pdots = phovered || pmenu_open;
+
+            let fold_btn = button(
+                row![
+                    text(if collapsed { "▸" } else { "▾" })
+                        .size(10.5)
+                        .color(ink3),
+                    ui_icon(UiIcon::Folder, 15.0, if is_active_ws { brand } else { ink3 }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 4])
+            .style(ghost_button(ink3, ink1))
+            .on_press(Message::ToggleProjectCollapsed(group.path.clone()));
+
+            let group_max_units = ((app.sidebar_width - 118.0) / 7.2).clamp(12.0, 44.0) as usize;
+            let group_wrap_w = (app.sidebar_width - 104.0).max(96.0);
+            let group_title_short = truncate_display_width(&group.title, group_max_units);
+            let select_ws_btn = button(
+                row![
+                    cache.render_text(
+                        &group_title_short,
+                        13.0,
+                        18.0,
+                        group_wrap_w,
+                        if is_active_ws { p.ink_1 } else { p.ink_2 },
+                        if is_active_ws {
+                            CosmicWeight::SEMIBOLD
+                        } else {
+                            CosmicWeight::MEDIUM
+                        },
+                        false,
+                    ),
+                    space::horizontal(),
+                    text(if group.tasks.is_empty() {
+                        String::new()
+                    } else {
+                        group.tasks.len().to_string()
+                    })
+                    .size(11.0)
+                    .color(ink3),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([4, 4])
+            .style(ghost_button(ink2, ink1))
+            .on_press(Message::SelectWorkspace(Some(group.path.clone())));
+
+            let pdots_slot: Element<'a, Message> = if show_pdots {
+                button(
+                    container(ui_icon(
+                        UiIcon::MoreDots,
+                        14.0,
+                        if pmenu_open { ink1 } else { ink3 },
+                    ))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(flat_button(
+                    if pmenu_open {
+                        p.bg_tint_hover
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    p.bg_tint_hover,
+                    ink1,
+                    6.0.into(),
+                ))
+                .on_press(Message::ToggleRowMenu(if pmenu_open {
+                    None
+                } else {
+                    Some(pkey.clone())
+                }))
+                .into()
+            } else {
+                space().width(Length::Fixed(6.0)).into()
+            };
+
+            let mut proj_col = column![
+                mouse_area(
+                    container(
+                        row![fold_btn, select_ws_btn, pdots_slot]
+                            .spacing(2)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding([2, 2])
+                    .style(move |_| flat_surface(
+                        if is_active_ws || phovered {
+                            p.bg_tint_solid
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        9.0.into(),
+                    )),
+                )
+                .on_enter(Message::HoverSidebarRow(Some(pkey)))
+                .on_exit(Message::HoverSidebarRow(None)),
+            ]
+            .spacing(3)
+            .width(Length::Fill);
+
+            // Project overflow actions (`重命名` · `移除项目` — NO Notes/Memory!)
+            if pmenu_open {
+                let ppath = group.path.clone();
+                let ptitle = group.title.clone();
+                proj_col = proj_col.push(
+                    container(
+                        row![
+                            button(
+                                text("重命名")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                            )
+                            .padding([3, 8])
+                            .style(flat_button(
+                                Color::TRANSPARENT,
+                                p.bg_tint_hover,
+                                ink1,
+                                6.0.into(),
+                            ))
+                            .on_press(Message::OpenRenameDialog(
+                                RenameTarget::Project(ppath.clone()),
+                                ptitle.clone(),
+                            )),
+                            space::horizontal(),
+                            button(
+                                text("移除项目")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                            )
+                            .padding([3, 8])
+                            .style(flat_button(
+                                Color::TRANSPARENT,
+                                p.coral_soft,
+                                coral,
+                                6.0.into(),
+                            ))
+                            .on_press(Message::RequestConfirm(ConfirmDialogState {
+                                title: "移除项目".into(),
+                                body: format!(
+                                    "从项目列表移除「{ptitle}」？目录文件和已有会话会保留。"
+                                ),
+                                confirm_label: "移除".into(),
+                                action: ConfirmAction::RemoveProject(ppath),
+                            })),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 8])
+                    .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
+                );
+            }
+
+            if !collapsed {
+                let mut sub = column![]
+                    .spacing(2)
+                    .padding(Padding {
+                        left: 10.0,
+                        ..Padding::ZERO
+                    })
+                    .width(Length::Fill);
+                for t in &group.tasks {
+                    sub = sub.push(render_session_row(t, true));
+                }
+                proj_col = proj_col.push(sub);
+            }
+
+            list_col = list_col.push(proj_col);
+        }
+
+        if !ungrouped.is_empty() {
+            list_col = list_col.push(
+                container(
+                    text("未分组")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                )
+                .padding(Padding {
+                    top: 8.0,
+                    right: 4.0,
+                    bottom: 2.0,
+                    left: 6.0,
+                }),
+            );
+            for t in &ungrouped {
+                list_col = list_col.push(render_session_row(t, false));
+            }
+        }
+
+        if visible_groups.is_empty() && ungrouped.is_empty() {
+            let empty_msg = if !q_lower.is_empty() {
+                "没有匹配的会话"
+            } else if app.show_archived {
+                "暂无归档会话"
+            } else {
+                "添加项目，开始代码会话"
+            };
+            list_col = list_col.push(
+                container(
+                    text(empty_msg)
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                )
+                .padding([16, 8]),
+            );
+        }
+    } else {
+        // Chat mode: flat list of chat-only sessions (no workspace bound)
+        let chats: Vec<_> = filtered
+            .iter()
+            .filter(|t| t.workspace.as_deref().unwrap_or("").trim().is_empty())
+            .collect();
+        if chats.is_empty() {
+            let empty_msg = if !q_lower.is_empty() {
+                "没有匹配的聊天"
+            } else if app.show_archived {
+                "暂无归档聊天"
+            } else {
+                "暂无聊天"
+            };
+            list_col = list_col.push(
+                container(
+                    text(empty_msg)
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                )
+                .padding([16, 8]),
+            );
+        } else {
+            for t in chats {
+                list_col = list_col.push(render_session_row(t, false));
+            }
+        }
+    }
+
+    container(
+        column![
+            header_row,
+            top_stack,
+            section_header,
+            paper_scroll(list_col, p).height(Length::Fill),
+        ]
+        .spacing(4)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(app.sidebar_width))
+    .height(Length::Fill)
+    .into()
+}
+
+/// Pure-Paper modal for inline renaming of sessions or projects from Sidebar `···` menu.
+pub fn view_rename_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
+    let dlg = app.rename_dialog.as_ref()?;
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+
+    let card = container(
+        column![
+            text(dlg.title.clone())
+                .size(16.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            text("输入新的显示名称")
+                .size(12.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            container(
+                text_input("新名称…", &dlg.draft)
+                    .on_input(Message::RenameDraftChanged)
+                    .on_submit(Message::SubmitRenameDialog)
+                    .size(13.5)
+                    .padding([8, 4])
+                    .style(borderless_input(p)),
+            )
+            .padding([2, 10])
+            .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+            row![
+                space::horizontal(),
+                button(
+                    text("取消")
+                        .size(12.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                )
+                .padding([7, 14])
+                .style(flat_button(
+                    p.bg_tint_solid,
+                    p.bg_tint_hover,
+                    ink1,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::CloseRenameDialog),
+                button(
+                    text("保存")
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(p.brand_ink),
+                )
+                .padding([7, 16])
+                .style(flat_button(
+                    brand,
+                    rgba(p.brand_deep),
+                    p.brand_ink,
+                    leaf_dual_radius(),
+                ))
+                .on_press(Message::SubmitRenameDialog),
+            ]
+            .spacing(10),
+        ]
+        .spacing(12),
+    )
+    .width(Length::Fixed(380.0))
+    .padding(22)
+    .style(move |_| flat_surface(p.bg_paper, 22.0.into()));
+
+    Some(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(Color::from_rgba(0.0, 0.0, 0.0, 0.34), 0.0.into()))
+            .into(),
+    )
+}

@@ -4,6 +4,8 @@
 /desktop/target
 /desktop-gpui/target
 /desktop-gpui/dist
+/desktop-iced/target
+/desktop-iced/dist
 /desktop/binaries
 /desktop/gen
 /bundled_plugins/*

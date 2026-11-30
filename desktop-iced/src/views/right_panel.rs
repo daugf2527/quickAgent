@@ -1,0 +1,2137 @@
+//! Right Tonal Inspector (`预览 | 变更` — exact React `CodexRightPanel.tsx`),
+//! interactive `FlowView` canvas, and detachable `BlueprintObserver` drawer —
+//! all in Pure Paper Flat style.
+
+use crate::icons::{UiIcon, brand_mark, tool_icon_badge, ui_icon};
+use crate::kernel::{
+    DiffLineKind, compact_relative_time, compute_diff_render_lines, workspace_basename,
+};
+use crate::markdown_view::render_markdown;
+use crate::state::*;
+use crate::text_cache::MacTextCache;
+use crate::theme::*;
+use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
+use crate::widgets::leaf_dot;
+use iced::widget::{button, column, container, row, space, text, text_input, tooltip};
+use iced::{Alignment, Color, Element, Length, Padding};
+
+// =========================================================================
+// T13 & T14 · REACT-ALIGNED `CodexRightPanel` (`预览 | 变更`) + `FilePreviewPane`
+// =========================================================================
+
+pub fn view_right_inspector<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    let ws = app.active_workspace();
+    let project_name = if ws.trim().is_empty() {
+        "工作区".to_string()
+    } else {
+        workspace_basename(&ws)
+    };
+
+    // Segmented 2-mode pill (`预览` | `变更`) matching React `CodexRightPanel.tsx`
+    let mode_btn = |tab: InspectorTab, label: &'static str| {
+        let active = app.inspector_tab == tab;
+        button(
+            text(label)
+                .size(11.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { ink1 } else { ink3 }),
+        )
+        .padding([4, 11])
+        .style(flat_button(
+            if active { p.bg_paper } else { Color::TRANSPARENT },
+            if active { p.bg_paper } else { p.bg_tint_hover },
+            ink1,
+            7.0.into(),
+        ))
+        .on_press(Message::SelectInspectorTab(tab))
+    };
+
+    let mode_switch = container(
+        row![
+            mode_btn(InspectorTab::Preview, "预览"),
+            mode_btn(InspectorTab::Changes, "变更"),
+        ]
+        .spacing(2),
+    )
+    .padding(3)
+    .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
+
+    let header = container(
+        row![
+            row![
+                ui_icon(UiIcon::Folder, 14.5, ink2),
+                text(project_name)
+                    .size(12.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            mode_switch,
+            button(
+                container(ui_icon(UiIcon::Close, 14.0, ink2))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .padding(0)
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                ink1,
+                7.0.into(),
+            ))
+            .on_press(Message::ToggleRightPanel),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .height(Length::Fixed(52.0))
+    .width(Length::Fill)
+    .padding(Padding::from([0, 14]))
+    .align_y(Alignment::Center);
+
+    let body: Element<'a, Message> = match app.inspector_tab {
+        InspectorTab::Changes => {
+            let total_added: usize = app
+                .cached_changes
+                .iter()
+                .flat_map(|t| t.files.iter())
+                .map(|f| f.added)
+                .sum();
+            let total_deleted: usize = app
+                .cached_changes
+                .iter()
+                .flat_map(|t| t.files.iter())
+                .map(|f| f.deleted)
+                .sum();
+            let tid = app.active_task_id.clone().unwrap_or_default();
+
+            let mut col = column![
+                row![
+                    text("各轮改动累计")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    space::horizontal(),
+                    container(
+                        text(format!("+{total_added}"))
+                            .size(11.0)
+                            .font(mono_font())
+                            .color(brand_deep),
+                    )
+                    .padding([2, 7])
+                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                    container(
+                        text(format!("-{total_deleted}"))
+                            .size(11.0)
+                            .font(mono_font())
+                            .color(coral),
+                    )
+                    .padding([2, 7])
+                    .style(move |_| flat_surface(p.coral_soft, 999.0.into())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12)
+            .height(Length::Fill);
+
+            if let Some(diff) = &app.active_diff {
+                let lines = compute_diff_render_lines(
+                    &diff.old_text,
+                    diff.new_text.as_deref().unwrap_or(""),
+                );
+                let mut dcol = column![].spacing(2);
+                for line in lines.iter().take(400) {
+                    let (prefix, fg, bg) = match line.kind {
+                        DiffLineKind::Added => ("+", brand_deep, Some(p.brand_mist)),
+                        DiffLineKind::Deleted => ("-", coral, Some(p.coral_soft)),
+                        DiffLineKind::Context => (" ", ink2, None),
+                        DiffLineKind::HunkHeader => ("@", ink3, None),
+                    };
+                    let row_el = text(format!("{prefix}{}", line.text))
+                        .size(11.0)
+                        .font(mono_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(fg);
+                    if let Some(bg_c) = bg {
+                        dcol = dcol.push(
+                            container(row_el)
+                                .width(Length::Fill)
+                                .padding([1, 5])
+                                .style(move |_| flat_surface(bg_c, 4.0.into())),
+                        );
+                    } else {
+                        dcol = dcol.push(row_el);
+                    }
+                }
+                col = col.push(
+                    container(
+                        column![
+                            row![
+                                ui_icon(UiIcon::Doc, 13.0, brand_deep),
+                                text(diff.path.clone())
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(ink1),
+                                space::horizontal(),
+                                button(
+                                    text("预览")
+                                        .size(10.5)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(brand_deep),
+                                )
+                                .padding([2, 8])
+                                .style(flat_button(
+                                    p.brand_soft,
+                                    p.bg_tint_hover,
+                                    brand_deep,
+                                    6.0.into(),
+                                ))
+                                .on_press(Message::PreviewFile(diff.path.clone())),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            paper_scroll(dcol, p)
+                                .width(Length::Fill)
+                                .height(Length::Fill),
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(12)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(5))
+                    .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                );
+            }
+
+            if app.cached_changes.is_empty() {
+                col = col.push(
+                    container(
+                        column![
+                            ui_icon(UiIcon::Doc, 22.0, ink3),
+                            text("尚未记录到文件变更")
+                                .size(12.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                );
+            } else {
+                let mut turns_col = column![].spacing(10);
+                for tc in app.cached_changes.iter().rev() {
+                    let turn_num = tc.turn;
+                    let mut card_rows = column![
+                        row![
+                            text(format!("第 {turn_num} 轮"))
+                                .size(11.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                            text(format!("{} 个文件", tc.files.len()))
+                                .size(11.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                            space::horizontal(),
+                            button(
+                                row![
+                                    text("撤销")
+                                        .size(10.5)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(coral),
+                                    ui_icon(UiIcon::Rewind, 10.5, coral),
+                                ]
+                                .spacing(3)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([2, 6])
+                            .style(flat_button(
+                                Color::TRANSPARENT,
+                                p.coral_soft,
+                                coral,
+                                6.0.into(),
+                            ))
+                            .on_press(Message::RequestConfirm(ConfirmDialogState {
+                                title: format!("撤销第 {turn_num} 轮文件改动？"),
+                                body: "将恢复该轮次中修改过的工作区文件。".into(),
+                                confirm_label: "确认撤销".into(),
+                                action: ConfirmAction::UndoTurnChanges(tid.clone(), turn_num),
+                            })),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(4);
+
+                    for f in &tc.files {
+                        let active = f.path == app.selected_diff_path;
+                        let norm = f.path.replace('\\', "/");
+                        let name = norm.rsplit('/').next().unwrap_or(&norm);
+                        card_rows = card_rows.push(
+                            row![
+                                button(
+                                    row![
+                                        text(name.to_string())
+                                            .size(11.5)
+                                            .font(if active { semibold_font() } else { mono_font() })
+                                            .wrapping(text::Wrapping::None)
+                                            .color(if active { ink1 } else { ink2 }),
+                                        space::horizontal(),
+                                        text(format!("+{}", f.added))
+                                            .size(10.5)
+                                            .font(mono_font())
+                                            .color(brand),
+                                        text(format!("-{}", f.deleted))
+                                            .size(10.5)
+                                            .font(mono_font())
+                                            .color(coral),
+                                    ]
+                                    .spacing(6)
+                                    .align_y(Alignment::Center)
+                                    .width(Length::Fill),
+                                )
+                                .width(Length::Fill)
+                                .padding([5, 8])
+                                .style(flat_button(
+                                    if active { p.brand_soft } else { Color::TRANSPARENT },
+                                    p.bg_tint_hover,
+                                    ink1,
+                                    8.0.into(),
+                                ))
+                                .on_press(Message::SelectDiffFile(turn_num, f.path.clone())),
+                                button(
+                                    text("预览")
+                                        .size(10.5)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                )
+                                .padding([4, 7])
+                                .style(flat_button(
+                                    Color::TRANSPARENT,
+                                    p.bg_tint_hover,
+                                    ink1,
+                                    6.0.into(),
+                                ))
+                                .on_press(Message::PreviewFile(f.path.clone())),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        );
+                    }
+
+                    turns_col = turns_col.push(
+                        container(card_rows)
+                            .padding(Padding::from([10, 12]))
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                    );
+                }
+
+                let list_h = if app.active_diff.is_some() {
+                    Length::FillPortion(4)
+                } else {
+                    Length::Fill
+                };
+                col = col.push(
+                    paper_scroll(
+                        turns_col.padding(Padding {
+                            right: 6.0,
+                            ..Padding::ZERO
+                        }),
+                        p,
+                    )
+                    .height(list_h),
+                );
+            }
+
+            col.into()
+        }
+        InspectorTab::Preview => {
+            let mut col = column![
+                row![
+                    text(
+                        app.preview_doc
+                            .as_ref()
+                            .map(|d| workspace_basename(&d.path))
+                            .unwrap_or_else(|| "工作区文件预览".into())
+                    )
+                    .size(12.0)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                    space::horizontal(),
+                    button(
+                        text(if app.preview_markdown_mode {
+                            "源码"
+                        } else {
+                            "渲染"
+                        })
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(
+                        p.bg_paper,
+                        p.bg_tint_hover,
+                        ink1,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::TogglePreviewMarkdown),
+                    button(
+                        text("刷新")
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::LoadWorkspaceFiles),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10)
+            .height(Length::Fill);
+
+            if let Some(doc) = &app.preview_doc {
+                let preview_content: Element<'a, Message> = if app.preview_markdown_mode
+                    || doc.path.ends_with(".md")
+                {
+                    render_markdown(
+                        &doc.text,
+                        (app.right_panel_width - 54.0).max(180.0),
+                        p,
+                        cache,
+                        |code| Message::CopyToClipboard(code, "已复制代码".into()),
+                        Message::OpenLink,
+                    )
+                } else {
+                    text(doc.text.chars().take(6000).collect::<String>())
+                        .size(11.0)
+                        .font(mono_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1)
+                        .into()
+                };
+                col = col.push(
+                    container(paper_scroll(preview_content, p))
+                        .padding(12)
+                        .width(Length::Fill)
+                        .height(Length::FillPortion(6))
+                        .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                );
+            } else {
+                col = col.push(
+                    container(
+                        column![
+                            ui_icon(UiIcon::Doc, 22.0, ink3),
+                            text("选择下方工作区文件或点击对话中的文件链接预览")
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center),
+                    )
+                    .padding(16)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(4))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                );
+            }
+
+            let mut flist = column![].spacing(2);
+            for path in app.workspace_files.iter().take(60) {
+                let active = app
+                    .preview_doc
+                    .as_ref()
+                    .is_some_and(|d| d.path == *path);
+                flist = flist.push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Doc, 12.5, if active { brand_deep } else { ink3 }),
+                            text(path.clone())
+                                .size(11.5)
+                                .font(if active { semibold_font() } else { mono_font() })
+                                .wrapping(text::Wrapping::None)
+                                .color(if active { ink1 } else { ink2 }),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(flat_button(
+                        if active { p.brand_soft } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        8.0.into(),
+                    ))
+                    .on_press(Message::PreviewFile(path.clone())),
+                );
+            }
+            col = col.push(
+                container(
+                    paper_scroll(
+                        flist.padding(Padding {
+                            right: 6.0,
+                            ..Padding::ZERO
+                        }),
+                        p,
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                )
+                .padding(Padding::from([8, 6]))
+                .width(Length::Fill)
+                .height(Length::FillPortion(4))
+                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+            );
+            col.into()
+        }
+    };
+
+    let body_wrap = container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        });
+
+    container(column![header, body_wrap].spacing(0).height(Length::Fill))
+        .width(Length::Fixed(app.right_panel_width))
+        .height(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+        .into()
+}
+
+// =========================================================================
+// G03 (T17) · SHARED COMPANION `CodeChatDock` (Git / SSH / Office / Plugins)
+// =========================================================================
+
+/// Floating bottom-right emerald launcher button shown when `CodeChatDock` is collapsed
+/// on Git / SSH / Office / Plugins pages (matches React `CodeChatDock.tsx:482`).
+pub fn view_code_chat_launcher<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let brand = rgba(p.brand);
+    let ink1 = rgba(p.ink_1);
+    let hover = Color::from_rgb8(
+        p.brand_deep[0],
+        p.brand_deep[1],
+        p.brand_deep[2],
+    );
+    let tip_text = if let Some(ctx) = app.active_studio_context() {
+        format!("代码问答：问 AI（{}）", ctx.badge)
+    } else {
+        "代码问答：问 AI 当前页面".into()
+    };
+
+    let btn = tooltip(
+        button(
+            container(ui_icon(UiIcon::Chat, 19.0, p.brand_ink))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(44.0))
+        .padding(0)
+        .style(flat_button(brand, hover, p.brand_ink, leaf_stamp_radius()))
+        .on_press(Message::OpenCodeChatDock),
+        container(
+            text(tip_text)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        )
+        .padding([6, 10])
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+        tooltip::Position::Left,
+    )
+    .gap(8);
+
+    container(btn)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            top: 0.0,
+            right: 22.0,
+            bottom: 22.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+/// Full-height collapsible, drag-resizable companion AI chat dock for non-chat workbenches
+/// (matches React `CodeChatDock.tsx`: session switcher, Code/Chat mode toggle, live
+/// `StudioViewContext` badge, jump to main chat, compact transcript & composer).
+pub fn view_code_chat_dock<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let ink4 = rgba(p.ink_4);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+
+    let panel_w = app.right_panel_width.clamp(320.0, 680.0);
+    let content_w = (panel_w - 44.0).max(240.0);
+    let mode = app.code_chat.mode.unwrap_or(SidebarMode::Code);
+    let running = app.code_chat_is_running();
+    let dock_task = app
+        .code_chat
+        .task_id
+        .as_deref()
+        .and_then(|tid| app.tasks.iter().find(|t| t.task_id == tid));
+    let ws = app.active_workspace();
+    let ws_name = workspace_basename(&ws);
+
+    // 1. 52px Header: [Session Switcher] [Logo] [代码问答 / AI 聊天]  ...  [主界面打开] [×]
+    let mut header_row = row![
+        button(
+            container(ui_icon(
+                UiIcon::SidebarToggle,
+                14.5,
+                if app.code_chat.sessions_open { brand_deep } else { ink2 },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(flat_button(
+            if app.code_chat.sessions_open {
+                p.brand_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            p.bg_tint_hover,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(Message::CodeChatToggleSessions),
+        brand_mark(16.0, app.tone.is_dark()),
+        text(if mode == SidebarMode::Chat {
+            "AI 聊天"
+        } else {
+            "代码问答"
+        })
+        .size(13.5)
+        .font(bold_font())
+        .shaping(text::Shaping::Advanced)
+        .color(ink1),
+        space::horizontal(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if let Some(tid) = app.code_chat.task_id.clone() {
+        header_row = header_row.push(
+            button(
+                text("主界面打开 ↗")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([4, 9])
+            .style(flat_button(
+                p.brand_soft,
+                p.bg_tint_hover,
+                brand_deep,
+                999.0.into(),
+            ))
+            .on_press(Message::CodeChatOpenInMain(tid)),
+        );
+    }
+
+    header_row = header_row.push(
+        button(
+            container(ui_icon(UiIcon::Close, 14.0, ink2))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(26.0))
+        .height(Length::Fixed(26.0))
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_hover,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(Message::ToggleCodeChatDock),
+    );
+
+    let header = container(header_row)
+        .height(Length::Fixed(52.0))
+        .width(Length::Fill)
+        .padding(Padding::from([0, 14]))
+        .align_y(Alignment::Center);
+
+    // 2. Mode Switcher (`代码 | 聊天`) + Active Session / Repo Pill
+    let mode_btn = |label: &'static str, target: SidebarMode| {
+        let active = mode == target;
+        button(
+            text(label)
+                .size(11.5)
+                .font(if active { bold_font() } else { semibold_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { ink1 } else { ink3 }),
+        )
+        .padding([4, 10])
+        .style(flat_button(
+            if active { p.bg_paper } else { Color::TRANSPARENT },
+            p.bg_tint_hover,
+            ink1,
+            999.0.into(),
+        ))
+        .on_press(Message::CodeChatSetMode(target))
+    };
+
+    let mode_switch = container(
+        row![
+            mode_btn("代码", SidebarMode::Code),
+            mode_btn("聊天", SidebarMode::Chat),
+        ]
+        .spacing(2),
+    )
+    .padding(2)
+    .style(move |_| flat_surface(p.bg_tint_hover, 999.0.into()));
+
+    let active_label: String = if let Some(t) = dock_task {
+        let raw = t
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(t.prompt.as_str());
+        let cleaned: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.chars().count() > 18 {
+            format!("{}…", cleaned.chars().take(17).collect::<String>())
+        } else if cleaned.is_empty() {
+            "未命名会话".into()
+        } else {
+            cleaned
+        }
+    } else if mode == SidebarMode::Code {
+        ws_name.clone()
+    } else {
+        "新聊天".into()
+    };
+
+    let session_pill = button(
+        row![
+            ui_icon(
+                if mode == SidebarMode::Chat {
+                    UiIcon::Chat
+                } else {
+                    UiIcon::Folder
+                },
+                12.5,
+                brand_deep,
+            ),
+            text(active_label)
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            crate::icons::chevron_icon(app.code_chat.sessions_open, app.tone.is_dark()),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 999.0.into()))
+    .on_press(Message::CodeChatToggleSessions);
+
+    let sub_bar = container(
+        row![mode_switch, session_pill, space::horizontal()]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([0, 14]));
+
+    // 3. Body: Either Inline Session Switcher Drawer OR Live Compact Transcript / Greeting
+    let center_body: Element<'a, Message> = if app.code_chat.sessions_open {
+        let q = app.code_chat.session_query.trim().to_lowercase();
+        let scope = app.code_chat.session_scope;
+
+        let scope_btn = |label: &'static str, target: CodeChatScope| {
+            let active = scope == target;
+            button(
+                text(label)
+                    .size(11.0)
+                    .font(if active { bold_font() } else { semibold_font() })
+                    .shaping(text::Shaping::Advanced)
+                    .color(if active { brand_deep } else { ink3 }),
+            )
+            .padding([3, 9])
+            .style(flat_button(
+                if active { p.brand_soft } else { Color::TRANSPARENT },
+                p.bg_tint_hover,
+                ink1,
+                999.0.into(),
+            ))
+            .on_press(Message::CodeChatSessionScopeChanged(target))
+        };
+
+        let mut list = column![].spacing(4).width(Length::Fill);
+        let filtered: Vec<&crate::kernel::TaskItem> = app
+            .tasks
+            .iter()
+            .filter(|t| !t.archived)
+            .filter(|t| match scope {
+                CodeChatScope::All => true,
+                CodeChatScope::Workspace => t.workspace.as_deref() == Some(ws.as_str()),
+                CodeChatScope::Chat => t
+                    .workspace
+                    .as_deref()
+                    .map(|w| w.trim().is_empty())
+                    .unwrap_or(true),
+            })
+            .filter(|t| {
+                if q.is_empty() {
+                    return true;
+                }
+                t.title
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+                    || t.prompt.to_lowercase().contains(&q)
+            })
+            .take(40)
+            .collect();
+
+        if filtered.is_empty() {
+            list = list.push(
+                container(
+                    text("没有找到匹配的历史会话")
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                )
+                .padding([16, 8]),
+            );
+        } else {
+            for t in filtered {
+                let is_cur = app.code_chat.task_id.as_deref() == Some(t.task_id.as_str());
+                let raw = t
+                    .title
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(t.prompt.as_str());
+                let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short: String = if clean.chars().count() > 26 {
+                    format!("{}…", clean.chars().take(25).collect::<String>())
+                } else if clean.is_empty() {
+                    "未命名会话".into()
+                } else {
+                    clean
+                };
+                let rel = compact_relative_time(t.updated_at.max(t.created_at));
+                let is_chat_item = t
+                    .workspace
+                    .as_deref()
+                    .map(|w| w.trim().is_empty())
+                    .unwrap_or(true);
+                let ws_tag = if is_chat_item {
+                    "聊天".to_string()
+                } else {
+                    t.workspace
+                        .as_deref()
+                        .map(workspace_basename)
+                        .unwrap_or_else(|| "代码".into())
+                };
+                list = list.push(
+                    button(
+                        column![
+                            row![
+                                leaf_dot(5.5, if is_cur { brand } else { ink4 }),
+                                text(short)
+                                    .size(12.0)
+                                    .font(if is_cur { bold_font() } else { ui_font() })
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if is_cur { ink1 } else { ink2 }),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            text(format!("{rel} · {ws_tag}"))
+                                .size(10.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink4),
+                        ]
+                        .spacing(2),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 10])
+                    .style(flat_button(
+                        if is_cur { p.brand_mist } else { p.bg_paper },
+                        p.bg_tint_hover,
+                        ink1,
+                        10.0.into(),
+                    ))
+                    .on_press(Message::CodeChatSelectTask(t.task_id.clone())),
+                );
+            }
+        }
+
+        container(
+            column![
+                row![
+                    container(
+                        text_input("搜索会话…", &app.code_chat.session_query)
+                            .on_input(Message::CodeChatSessionQueryChanged)
+                            .size(12.0)
+                            .padding([6, 10])
+                            .style(borderless_input(p)),
+                    )
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                    button(
+                        text("+ 新建")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([6, 10])
+                    .style(flat_button(
+                        p.brand_soft,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        10.0.into(),
+                    ))
+                    .on_press(Message::CodeChatNewSession),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                row![
+                    scope_btn("全部", CodeChatScope::All),
+                    scope_btn("当前项目", CodeChatScope::Workspace),
+                    scope_btn("聊天", CodeChatScope::Chat),
+                ]
+                .spacing(4),
+                paper_scroll(list, p).height(Length::Fill).width(Length::Fill),
+            ]
+            .spacing(8)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([8, 14]))
+        .into()
+    } else if app.code_chat.blocks.is_empty() && !running {
+        let (title, desc) = if mode == SidebarMode::Chat {
+            (
+                "你好！我是 QuickAgent 助手",
+                "当前为通用聊天模式，不绑定代码仓库。可以直接围绕左侧工作台（日报、文档、插件等）提问，或自由交流。",
+            )
+        } else {
+            (
+                "你好！我是 QuickAgent 代码助手",
+                "我可以阅读并解释当前工作台与仓库代码，自动附带右侧上下文标签，回答开发、Git 差异与运维问题。",
+            )
+        };
+        container(
+            container(
+                column![
+                    brand_mark(26.0, app.tone.is_dark()),
+                    text(title)
+                        .size(14.0)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    text(desc)
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(8),
+            )
+            .width(Length::Fill)
+            .padding(16)
+            .style(move |_| flat_surface(p.bg_paper, 16.0.into())),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([12, 14]))
+        .into()
+    } else {
+        let mut stream = column![].spacing(10).width(Length::Fill);
+        let start = app.code_chat.blocks.len().saturating_sub(36);
+        for blk in &app.code_chat.blocks[start..] {
+            match blk {
+                TranscriptBlock::User { text: body, .. } => {
+                    stream = stream.push(
+                        container(
+                            text(body.clone())
+                                .size(12.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .padding([9, 12])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_user, 14.0.into())),
+                    );
+                }
+                TranscriptBlock::Tool {
+                    meta,
+                    status,
+                    ..
+                } => {
+                    let is_err = status == "error";
+                    let short_sum: String = if meta.summary.chars().count() > 28 {
+                        format!("{}…", meta.summary.chars().take(27).collect::<String>())
+                    } else {
+                        meta.summary.clone()
+                    };
+                    stream = stream.push(
+                        container(
+                            row![
+                                tool_icon_badge(meta.icon, app.tone.is_dark(), is_err),
+                                text(meta.title.clone())
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if is_err { coral } else { ink1 }),
+                                text(short_sum)
+                                    .size(11.0)
+                                    .font(mono_font())
+                                    .color(ink3),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([5, 8])
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                    );
+                }
+                TranscriptBlock::Assistant { text: body, .. } if !body.trim().is_empty() => {
+                    stream = stream.push(render_markdown(
+                        body,
+                        content_w,
+                        p,
+                        cache,
+                        |code| Message::CopyToClipboard(code, "已复制代码".into()),
+                        Message::OpenLink,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if running {
+            stream = stream.push(
+                row![
+                    leaf_dot(6.0, brand),
+                    text("AI 正在思考并执行…")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        container(paper_scroll(stream, p).height(Length::Fill).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding::from([8, 14]))
+            .into()
+    };
+
+    // 4. Footer: Live `StudioViewContext` Tag + Compact Pure-Paper Composer
+    let mut footer_col = column![].spacing(8).width(Length::Fill);
+
+    if let Some(ctx) = app.active_studio_context() {
+        let ctx_id = ctx.id.clone();
+        let detail_short: String = if ctx.detail.chars().count() > 26 {
+            format!("{}…", ctx.detail.chars().take(25).collect::<String>())
+        } else {
+            ctx.detail.clone()
+        };
+        footer_col = footer_col.push(
+            container(
+                row![
+                    leaf_dot(5.5, brand),
+                    text(format!("{} · {}", ctx.badge, detail_short))
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.5, brand_deep))
+                        .padding([2, 4])
+                        .style(ghost_button(brand_deep, ink1))
+                        .on_press(Message::CodeChatDismissContext(ctx_id)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 10])
+            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+        );
+    }
+
+    let model_label = app
+        .settings_summary
+        .as_ref()
+        .map(|s| s.orchestrator_model.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("默认模型");
+    let send_enabled = !app.code_chat.draft.trim().is_empty() && !app.code_chat.sending;
+    let action_btn: Element<'a, Message> = if running {
+        button(
+            container(ui_icon(UiIcon::StopSquare, 12.0, p.brand_ink))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .padding(0)
+        .style(flat_button(coral, coral, p.brand_ink, 999.0.into()))
+        .on_press(Message::CodeChatStop)
+        .into()
+    } else {
+        button(
+            container(ui_icon(
+                UiIcon::ArrowUp,
+                14.0,
+                if send_enabled { p.brand_ink } else { ink3 },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .padding(0)
+        .style(flat_button(
+            if send_enabled { brand } else { p.bg_tint_hover },
+            if send_enabled { rgba(p.brand_deep) } else { p.bg_tint_hover },
+            if send_enabled { p.brand_ink } else { ink3 },
+            999.0.into(),
+        ))
+        .on_press(Message::CodeChatSend)
+        .into()
+    };
+
+    let composer_card = container(
+        column![
+            text_input(
+                if app.active_studio_context().is_some() {
+                    "直接针对当前视图上下文提问，回车发送…"
+                } else {
+                    "描述你的需求或提出当前页问题…"
+                },
+                &app.code_chat.draft,
+            )
+            .on_input(Message::CodeChatDraftChanged)
+            .on_submit(Message::CodeChatSend)
+            .size(12.5)
+            .padding([6, 2])
+            .style(borderless_input(p)),
+            row![
+                button(ui_icon(UiIcon::Plus, 13.5, ink2))
+                    .padding([4, 6])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        8.0.into(),
+                    ))
+                    .on_press(Message::CodeChatNewSession),
+                text(model_label)
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+                space::horizontal(),
+                action_btn,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([10, 12]))
+    .style(move |_| flat_surface(p.bg_paper, composer_radius()));
+
+    footer_col = footer_col.push(composer_card);
+
+    let footer = container(footer_col)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        });
+
+    container(
+        column![header, sub_bar, center_body, footer]
+            .spacing(4)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(panel_w))
+    .height(Length::Fill)
+    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+    .into()
+}
+
+// =========================================================================
+// T15 · REACT-ALIGNED `FlowView` (Turn Flow Graph Built Directly from Conversation Events)
+// =========================================================================
+
+#[derive(Clone)]
+struct FlowCardNode {
+    id: String,
+    kind: &'static str,
+    kind_label: &'static str,
+    title: String,
+    summary: String,
+    status: &'static str,
+    tools: Vec<(String, String, String)>,
+    full_detail: String,
+}
+
+struct FlowTurnGroup {
+    turn: usize,
+    status: &'static str,
+    steps_count: usize,
+    tools_count: usize,
+    nodes: Vec<FlowCardNode>,
+}
+
+fn plain_snippet(s: &str, max_chars: usize) -> String {
+    let cleaned = s
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches('#')
+                .trim_start_matches('-')
+                .trim_start_matches('*')
+                .trim()
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('`', "")
+        .replace("**", "");
+    let cnt = cleaned.chars().count();
+    if cnt > max_chars {
+        format!("{}…", cleaned.chars().take(max_chars).collect::<String>())
+    } else {
+        cleaned
+    }
+}
+
+fn build_flow_turns(app: &AppRuntime) -> Vec<FlowTurnGroup> {
+    let mut turns: Vec<FlowTurnGroup> = Vec::new();
+    let mut cur_turn: usize = 0;
+    let mut nodes: Vec<FlowCardNode> = Vec::new();
+    let mut pending_tools: Vec<(String, String, String)> = Vec::new();
+    let mut step_idx: usize = 0;
+    let mut total_tools: usize = 0;
+    let mut turn_status: &'static str = "done";
+
+    let flush_tools_as_step = |nodes: &mut Vec<FlowCardNode>,
+                               pending_tools: &mut Vec<(String, String, String)>,
+                               cur_turn: usize,
+                               step_idx: &mut usize| {
+        if pending_tools.is_empty() {
+            return;
+        }
+        *step_idx += 1;
+        let count = pending_tools.len();
+        let has_err = pending_tools.iter().any(|(_, _, st)| st == "error");
+        let has_run = pending_tools.iter().any(|(_, _, st)| st == "running");
+        let st = if has_run {
+            "running"
+        } else if has_err {
+            "failed"
+        } else {
+            "done"
+        };
+        let first_title = pending_tools
+            .first()
+            .map(|(t, _, _)| t.clone())
+            .unwrap_or_else(|| "工具调用".into());
+        let title = if count == 1 {
+            first_title
+        } else {
+            format!("{first_title} 等 {count} 项操作")
+        };
+        let summary = pending_tools
+            .iter()
+            .take(3)
+            .map(|(t, s, _)| {
+                if s.is_empty() {
+                    t.clone()
+                } else {
+                    format!("{t} · {}", plain_snippet(s, 28))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let detail = pending_tools
+            .iter()
+            .enumerate()
+            .map(|(i, (t, s, st))| format!("{}. [{}] {} — {}", i + 1, st, t, s))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tools_owned = std::mem::take(pending_tools);
+        nodes.push(FlowCardNode {
+            id: format!("t{cur_turn}-step-{}", *step_idx),
+            kind: "step",
+            kind_label: "AI 步骤",
+            title,
+            summary,
+            status: st,
+            tools: tools_owned,
+            full_detail: detail,
+        });
+    };
+
+    let finish_turn = |turns: &mut Vec<FlowTurnGroup>,
+                       cur_turn: usize,
+                       nodes: &mut Vec<FlowCardNode>,
+                       pending_tools: &mut Vec<(String, String, String)>,
+                       step_idx: &mut usize,
+                       total_tools: &mut usize,
+                       turn_status: &'static str| {
+        flush_tools_as_step(nodes, pending_tools, cur_turn, step_idx);
+        if nodes.is_empty() {
+            return;
+        }
+        nodes.push(FlowCardNode {
+            id: format!("t{cur_turn}-end"),
+            kind: "end",
+            kind_label: "结束",
+            title: match turn_status {
+                "running" => "进行中".into(),
+                "failed" => "执行失败".into(),
+                "interrupted" => "已中断".into(),
+                _ => "本轮完成".into(),
+            },
+            summary: format!("{} 步 · {} 次工具", *step_idx, *total_tools),
+            status: turn_status,
+            tools: Vec::new(),
+            full_detail: String::new(),
+        });
+        turns.push(FlowTurnGroup {
+            turn: cur_turn,
+            status: turn_status,
+            steps_count: *step_idx,
+            tools_count: *total_tools,
+            nodes: std::mem::take(nodes),
+        });
+        *step_idx = 0;
+        *total_tools = 0;
+    };
+
+    for blk in &app.transcript_blocks {
+        match blk {
+            TranscriptBlock::User {
+                turn,
+                text,
+                interjection: false,
+                ..
+            } => {
+                if cur_turn > 0 && !nodes.is_empty() {
+                    finish_turn(
+                        &mut turns,
+                        cur_turn,
+                        &mut nodes,
+                        &mut pending_tools,
+                        &mut step_idx,
+                        &mut total_tools,
+                        turn_status,
+                    );
+                }
+                cur_turn = if *turn > 0 { *turn } else { turns.len() + 1 };
+                turn_status = "done";
+                nodes.push(FlowCardNode {
+                    id: format!("t{cur_turn}-req"),
+                    kind: "request",
+                    kind_label: "用户请求",
+                    title: plain_snippet(text, 44),
+                    summary: plain_snippet(text, 90),
+                    status: "done",
+                    tools: Vec::new(),
+                    full_detail: text.clone(),
+                });
+            }
+            TranscriptBlock::Tool {
+                meta, status, ..
+            } => {
+                if cur_turn == 0 {
+                    cur_turn = 1;
+                }
+                total_tools += 1;
+                pending_tools.push((
+                    meta.title.clone(),
+                    meta.summary.clone(),
+                    status.clone(),
+                ));
+                if status == "running" {
+                    turn_status = "running";
+                }
+            }
+            TranscriptBlock::Subagent {
+                title,
+                status,
+                summary,
+                ..
+            } => {
+                if cur_turn == 0 {
+                    cur_turn = 1;
+                }
+                total_tools += 1;
+                pending_tools.push((
+                    format!("子代理 · {title}"),
+                    summary.clone(),
+                    status.clone(),
+                ));
+            }
+            TranscriptBlock::Assistant {
+                seq,
+                text,
+                reasoning,
+                streaming,
+                ..
+            } => {
+                if cur_turn == 0 {
+                    cur_turn = 1;
+                }
+                flush_tools_as_step(&mut nodes, &mut pending_tools, cur_turn, &mut step_idx);
+                if *streaming {
+                    turn_status = "running";
+                }
+                if !text.trim().is_empty() {
+                    step_idx += 1;
+                    nodes.push(FlowCardNode {
+                        id: format!("t{cur_turn}-reply-{seq}"),
+                        kind: "reply",
+                        kind_label: "回复",
+                        title: plain_snippet(text, 48),
+                        summary: if !reasoning.trim().is_empty() {
+                            format!("含思考过程 · {}", plain_snippet(text, 76))
+                        } else {
+                            plain_snippet(text, 92)
+                        },
+                        status: if *streaming { "running" } else { "done" },
+                        tools: Vec::new(),
+                        full_detail: text.clone(),
+                    });
+                }
+            }
+            TranscriptBlock::TurnError {
+                message,
+                interrupted,
+                ..
+            } => {
+                turn_status = if *interrupted { "interrupted" } else { "failed" };
+                flush_tools_as_step(&mut nodes, &mut pending_tools, cur_turn, &mut step_idx);
+                nodes.push(FlowCardNode {
+                    id: format!("t{cur_turn}-err"),
+                    kind: "step",
+                    kind_label: if *interrupted { "已中断" } else { "错误" },
+                    title: plain_snippet(message, 46),
+                    summary: plain_snippet(message, 90),
+                    status: turn_status,
+                    tools: Vec::new(),
+                    full_detail: message.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if app.is_active_running() {
+        turn_status = "running";
+    }
+    if cur_turn > 0 || !nodes.is_empty() || !pending_tools.is_empty() {
+        if cur_turn == 0 {
+            cur_turn = 1;
+        }
+        finish_turn(
+            &mut turns,
+            cur_turn,
+            &mut nodes,
+            &mut pending_tools,
+            &mut step_idx,
+            &mut total_tools,
+            turn_status,
+        );
+    }
+
+    turns
+}
+
+pub fn view_flow_canvas<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let ink4 = rgba(p.ink_4);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+    let ochre = rgba(p.ochre);
+
+    let turns = build_flow_turns(app);
+    let shown = app
+        .flow
+        .selected_turn
+        .and_then(|t| turns.iter().find(|g| g.turn == t))
+        .or_else(|| turns.last());
+
+    // Top bar matching React `FlowView.tsx`
+    let mut top_bar = row![
+        text("流程图")
+            .size(14.5)
+            .font(bold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    if !turns.is_empty() {
+        let mut picker = row![].spacing(4).align_y(Alignment::Center);
+        for g in &turns {
+            let active = shown.is_some_and(|s| s.turn == g.turn);
+            picker = picker.push(
+                button(
+                    text(format!("第 {} 轮", g.turn))
+                        .size(11.5)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { p.brand_ink } else { ink2 }),
+                )
+                .padding([4, 10])
+                .style(flat_button(
+                    if active { brand } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::SelectFlowTurn(Some(g.turn))),
+            );
+        }
+        top_bar = top_bar.push(picker);
+    }
+
+    if let Some(g) = shown {
+        let state_lbl = match g.status {
+            "running" => "进行中",
+            "failed" => "失败",
+            "interrupted" => "已中断",
+            _ => "完成",
+        };
+        let sum = if g.tools_count > 0 {
+            format!("{state_lbl} · {} 步 · {} 次工具", g.steps_count, g.tools_count)
+        } else {
+            format!("{state_lbl} · {} 步", g.steps_count)
+        };
+        top_bar = top_bar.push(
+            text(sum)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        );
+    }
+
+    top_bar = top_bar.push(space::horizontal());
+
+    if app.is_active_running() {
+        top_bar = top_bar.push(
+            container(
+                row![
+                    leaf_dot(6.0, brand),
+                    text("运行中")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 9])
+            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+        );
+    }
+
+    let Some(turn_group) = shown else {
+        return container(
+            column![
+                top_bar,
+                container(
+                    column![
+                        ui_icon(UiIcon::Doc, 26.0, ink3),
+                        text("当前会话暂无可展示的执行流程")
+                            .size(13.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_tint_panel, 20.0.into())),
+            ]
+            .spacing(12)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([10, 22]))
+        .into();
+    };
+
+    // Vertical Pure-Paper Flow Cards with clean vertical connectors
+    let mut flow_col = column![]
+        .spacing(0)
+        .align_x(Alignment::Center)
+        .width(Length::Fixed(520.0))
+        .padding(Padding::from([20, 0]));
+
+    let total_nodes = turn_group.nodes.len();
+    for (idx, node) in turn_group.nodes.iter().enumerate() {
+        let is_sel = app.flow.selected_frame_id.as_deref() == Some(node.id.as_str());
+        let dot_c = match node.status {
+            "running" => ochre,
+            "failed" => coral,
+            "interrupted" => ochre,
+            _ => brand,
+        };
+
+        let card: Element<'a, Message> = if node.kind == "end" {
+            let (bg, fg) = match node.status {
+                "failed" => (p.coral_soft, coral),
+                "running" | "interrupted" => (p.ochre_soft, ink1),
+                _ => (p.brand_soft, brand_deep),
+            };
+            container(
+                row![
+                    leaf_dot(6.5, dot_c),
+                    text(node.title.clone())
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(fg),
+                    text(format!("· {}", node.summary))
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 16])
+            .style(move |_| flat_surface(bg, 999.0.into()))
+            .into()
+        } else {
+            let base_bg = if is_sel {
+                p.brand_soft
+            } else if node.kind == "request" {
+                p.bg_user
+            } else {
+                p.bg_paper
+            };
+            let eyebrow_c = match node.kind {
+                "request" => brand_deep,
+                "reply" => brand_deep,
+                _ => ink3,
+            };
+            let mut inner = column![
+                row![
+                    leaf_dot(6.5, dot_c),
+                    text(node.kind_label)
+                        .size(10.5)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(eyebrow_c),
+                    space::horizontal(),
+                    if !node.tools.is_empty() {
+                        Element::from(
+                            container(
+                                text(format!("{} 次工具", node.tools.len()))
+                                    .size(10.0)
+                                    .font(mono_font())
+                                    .color(brand_deep),
+                            )
+                            .padding([2, 7])
+                            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                        )
+                    } else {
+                        space().into()
+                    },
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                text(node.title.clone())
+                    .size(13.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            ]
+            .spacing(5)
+            .width(Length::Fill);
+
+            if !node.summary.is_empty()
+                && node.summary != node.title
+                && !node.summary.starts_with(node.title.trim_end_matches('…'))
+            {
+                inner = inner.push(
+                    text(node.summary.clone())
+                        .size(11.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+            }
+
+            button(inner)
+                .width(Length::Fill)
+                .padding(Padding::from([12, 16]))
+                .style(flat_button(base_bg, p.bg_tint_hover, ink1, 16.0.into()))
+                .on_press(Message::SelectFlowFrame(Some(node.id.clone())))
+                .into()
+        };
+
+        flow_col = flow_col.push(card);
+
+        // Crisp vertical connector stem between cards
+        if idx + 1 < total_nodes {
+            flow_col = flow_col.push(
+                column![
+                    container(space())
+                        .width(Length::Fixed(1.8))
+                        .height(Length::Fixed(18.0))
+                        .style(move |_| flat_surface(ink4, 999.0.into())),
+                    ui_icon(UiIcon::ChevronDown, 11.0, ink4),
+                ]
+                .spacing(0)
+                .align_x(Alignment::Center),
+            );
+        }
+    }
+
+    let stage = container(
+        paper_scroll(
+            container(flow_col)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+            p,
+        )
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| flat_surface(p.bg_tint_panel, 18.0.into()));
+
+    let selected_node = app
+        .flow
+        .selected_frame_id
+        .as_deref()
+        .and_then(|id| turn_group.nodes.iter().find(|n| n.id == id));
+
+    let body_area: Element<'a, Message> = if let Some(sel) = selected_node {
+        let mut dcol = column![
+            row![
+                text(sel.kind_label)
+                    .size(11.5)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+                space::horizontal(),
+                button(ui_icon(UiIcon::Close, 14.0, ink3))
+                    .padding(3)
+                    .style(ghost_button(ink3, ink1))
+                    .on_press(Message::SelectFlowFrame(None)),
+            ]
+            .align_y(Alignment::Center),
+            text(sel.title.clone())
+                .size(14.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        ]
+        .spacing(10);
+
+        if !sel.tools.is_empty() {
+            let mut tcol = column![].spacing(6);
+            for (title, summary, st) in &sel.tools {
+                let st_c = if st == "error" {
+                    coral
+                } else if st == "running" {
+                    ochre
+                } else {
+                    brand
+                };
+                tcol = tcol.push(
+                    container(
+                        column![
+                            row![
+                                leaf_dot(6.0, st_c),
+                                text(title.clone())
+                                    .size(12.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            if !summary.is_empty() {
+                                Element::from(
+                                    text(summary.clone())
+                                        .size(11.0)
+                                        .font(mono_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                )
+                            } else {
+                                space().into()
+                            },
+                        ]
+                        .spacing(3),
+                    )
+                    .padding(Padding::from([8, 10]))
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+                );
+            }
+            dcol = dcol.push(paper_scroll(tcol, p).height(Length::Fill));
+        } else if !sel.full_detail.is_empty() {
+            dcol = dcol.push(
+                container(
+                    paper_scroll(
+                        text(sel.full_detail.chars().take(4000).collect::<String>())
+                            .size(12.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        p,
+                    )
+                    .height(Length::Fill),
+                )
+                .padding(12)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+            );
+        }
+
+        let drawer = container(dcol)
+            .width(Length::Fixed(310.0))
+            .height(Length::Fill)
+            .padding(14)
+            .style(move |_| flat_surface(p.bg_paper, 18.0.into()));
+
+        row![stage, drawer]
+            .spacing(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        stage.into()
+    };
+
+    container(
+        column![top_bar, body_area]
+            .spacing(10)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 6.0,
+        right: 18.0,
+        bottom: 14.0,
+        left: 18.0,
+    })
+    .into()
+}
+
+// =========================================================================
+// T16 · DETACHABLE BLUEPRINT OBSERVER DRAWER (`BlueprintObserverHost`)
+// =========================================================================
+
+pub fn view_observer_drawer<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let coral = rgba(p.coral);
+
+    let auto_on = app
+        .observer
+        .state
+        .as_ref()
+        .map(|s| s.config.auto_inspect)
+        .unwrap_or(false);
+
+    let header = container(
+        row![
+            leaf_dot(7.5, brand),
+            text("蓝图观察者")
+                .size(13.5)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            space::horizontal(),
+            button(
+                text(if auto_on { "自动巡检: 开" } else { "自动巡检: 关" })
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(if auto_on { p.brand_ink } else { ink2 }),
+            )
+            .padding([4, 10])
+            .style(flat_button(
+                if auto_on { brand } else { p.bg_paper },
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::ObserverToggleAutoInspect),
+            button(
+                container(ui_icon(UiIcon::Close, 14.0, ink2))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .padding(0)
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                ink1,
+                7.0.into(),
+            ))
+            .on_press(Message::ToggleObserverDrawer),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(52.0))
+    .width(Length::Fill)
+    .padding(Padding::from([0, 14]))
+    .align_y(Alignment::Center);
+
+    let mut action_row = row![leaf_primary_btn("立即巡检", p, Message::ObserverInspectNow)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+    if app.is_active_running() {
+        action_row = action_row.push(
+            button(
+                text("停止主任务")
+                    .size(12.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(coral),
+            )
+            .padding([7, 12])
+            .style(flat_button(
+                p.coral_soft,
+                p.bg_tint_hover,
+                coral,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::CancelRunningTask),
+        );
+    }
+
+    let mut body_col = column![action_row].spacing(12).height(Length::Fill);
+
+    if let Some(obs) = &app.observer.state {
+        if let Some(sug) = &obs.link.latest_suggestion {
+            body_col = body_col.push(
+                container(
+                    column![
+                        row![
+                            leaf_dot(6.5, if sug.severity == "high" { coral } else { brand }),
+                            text(format!("{} · {}", sug.title, sug.severity))
+                                .size(13.0)
+                                .font(bold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                        text(sug.reason.clone())
+                            .size(12.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        row![
+                            leaf_primary_btn(
+                                "注入主会话纠偏",
+                                p,
+                                Message::ObserverInterjectSuggestion(if sug.interject.is_empty() {
+                                    sug.reason.clone()
+                                } else {
+                                    sug.interject.clone()
+                                }),
+                            ),
+                            button(
+                                text("忽略")
+                                    .size(12.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            )
+                            .padding([6, 8])
+                            .style(ghost_button(ink3, ink1))
+                            .on_press(Message::ObserverDismissSuggestion(sug.id.clone())),
+                        ]
+                        .spacing(8),
+                    ]
+                    .spacing(9),
+                )
+                .padding(Padding::from([14, 16]))
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+            );
+        } else {
+            body_col = body_col.push(
+                container(
+                    column![
+                        ui_icon(UiIcon::Doc, 22.0, ink3),
+                        text("当前暂无待确认的观察者纠偏建议")
+                            .size(12.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+            );
+        }
+    } else {
+        body_col = body_col.push(
+            container(
+                column![
+                    ui_icon(UiIcon::Doc, 22.0, ink3),
+                    text("点击「立即巡检」对照架构蓝图审查当前会话")
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .padding(20)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+        );
+    }
+
+    body_col = body_col.push(space::vertical());
+
+    body_col = body_col.push(
+        container(
+            row![
+                text_input("向观察者提问或下达巡检指示…", &app.observer.draft)
+                    .on_input(Message::ObserverDraftChanged)
+                    .on_submit(Message::ObserverSendChat)
+                    .size(12.5)
+                    .padding([4, 0])
+                    .style(borderless_input(p)),
+                leaf_primary_btn("发送", p, Message::ObserverSendChat),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([10, 14]))
+        .style(move |_| flat_surface(p.bg_paper, composer_radius())),
+    );
+
+    let body_wrap = container(body_col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        });
+
+    container(column![header, body_wrap].spacing(0).height(Length::Fill))
+        .width(Length::Fixed(app.right_panel_width))
+        .height(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+        .into()
+}
+

@@ -1,0 +1,2800 @@
+use crate::icons::{UiIcon, brand_mark, chevron_icon, plan_check_icon, ui_icon};
+use crate::kernel::workspace_basename;
+use crate::markdown_view::render_markdown;
+use crate::state::*;
+use crate::text_cache::MacTextCache;
+use crate::theme::*;
+use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
+use crate::widgets::{context_ring, leaf_dot, plan_progress_ring};
+use cosmic_text::Weight as CosmicWeight;
+use iced::widget::{
+    Id, button, column, container, mouse_area, row, space, stack, text, text_editor, text_input,
+    tooltip,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+
+pub fn chat_scroll_id() -> Id {
+    Id::new("chat_stream_scroll")
+}
+
+fn format_turn_duration(ms: i64) -> String {
+    let secs = (ms.max(0) / 1000) as u64;
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        format!("{mins}m {rem}s")
+    }
+}
+
+fn truncate_single_line(s: &str, max_units: usize) -> String {
+    let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in clean.chars() {
+        let w = if ch.is_ascii() { 1 } else { 2 };
+        if used + w > max_units {
+            out.push('…');
+            return out;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out
+}
+
+fn header_tip<'a, M: 'a>(
+    target: impl Into<Element<'a, M>>,
+    tip: &'static str,
+    p: Palette,
+) -> Element<'a, M> {
+    let fg = rgba(p.ink_1);
+    tooltip(
+        target,
+        container(
+            text(tip)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .padding([5, 10])
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+        tooltip::Position::Bottom,
+    )
+    .gap(6)
+    .into()
+}
+
+pub fn view_chat_area<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    if app.hero_mode || app.active_task_id.is_none() {
+        return view_hero_poster(app, p, cache);
+    }
+    view_conversation(app, p, cache)
+}
+
+// =========================================================================
+// T04 · MINIMALIST REACT-ALIGNED HERO WELCOME PAGE (`AgentPage.tsx::HeroPage`)
+// =========================================================================
+
+fn view_hero_poster<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    let dark = app.tone.is_dark();
+    let brand_deep = rgba(p.brand_deep);
+    let content_w = app.center_content_width().min(688.0);
+
+    let active_ws = app.active_workspace();
+    let current_ws = app
+        .projects
+        .iter()
+        .find(|proj| proj.path == active_ws)
+        .map(|proj| proj.path.as_str())
+        .unwrap_or("");
+    let ws_name = if current_ws.trim().is_empty() {
+        String::new()
+    } else {
+        workspace_basename(current_ws)
+    };
+
+    let heading_row: Element<'a, Message> = if app.sidebar_mode == SidebarMode::Chat {
+        cache.render_text(
+            "今天想聊点什么",
+            26.0,
+            35.0,
+            content_w,
+            p.ink_1,
+            CosmicWeight::SEMIBOLD,
+            false,
+        )
+    } else if ws_name.is_empty() {
+        cache.render_text(
+            "准备好开始新的代码任务了吗",
+            26.0,
+            35.0,
+            content_w,
+            p.ink_1,
+            CosmicWeight::SEMIBOLD,
+            false,
+        )
+    } else {
+        row![
+            cache.render_text(
+                "在",
+                26.0,
+                35.0,
+                40.0,
+                p.ink_1,
+                CosmicWeight::SEMIBOLD,
+                false,
+            ),
+            container(
+                text(ws_name)
+                    .size(21.0)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 12])
+            .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+            cache.render_text(
+                "开始",
+                26.0,
+                35.0,
+                64.0,
+                p.ink_1,
+                CosmicWeight::SEMIBOLD,
+                false,
+            ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
+    let welcome_stack = column![
+        brand_mark(44.0, dark),
+        heading_row,
+        container(view_composer(
+            app,
+            p,
+            if app.sidebar_mode == SidebarMode::Chat {
+                "输入你想聊的话题，回车发送…"
+            } else {
+                "输入代码任务，@ 引用源码或 / 唤醒技能，回车发送…"
+            },
+        ))
+        .width(Length::Fixed(content_w))
+        .padding(Padding {
+            top: 8.0,
+            ..Padding::ZERO
+        }),
+    ]
+    .spacing(18)
+    .align_x(Alignment::Center)
+    .width(Length::Fixed(content_w));
+
+    container(welcome_stack)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(Padding::from([24, 24]))
+        .into()
+}
+
+// =========================================================================
+// T05 · EXACT 48px REACT CONVERSATION HEADER (`CodexHeader.module.css`)
+// =========================================================================
+
+fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+
+    let active_task = app.active_task();
+    let parent_prefix = active_task
+        .and_then(|t| t.parent_task_id.as_deref())
+        .and_then(|pid| app.tasks.iter().find(|t| t.task_id == pid))
+        .and_then(|pt| pt.title.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("{} / ", truncate_single_line(s, 16)))
+        .unwrap_or_default();
+
+    // Collect latest 1–2 user turns for clickable `上一轮` / `当前轮` header nav (matching React)
+    let user_turns: Vec<&str> = app
+        .transcript_blocks
+        .iter()
+        .filter_map(|b| match b {
+            TranscriptBlock::User {
+                text,
+                interjection: false,
+                ..
+            } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let recent_start = user_turns.len().saturating_sub(2);
+    let recent_turns = &user_turns[recent_start..];
+    let title_max_units = ((app.center_content_width() * 0.44 - 72.0) / 7.2).clamp(12.0, 34.0) as usize;
+
+    let left_area: Element<'a, Message> = if recent_turns.is_empty() {
+        let raw_title = active_task
+            .and_then(|t| t.title.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                active_task
+                    .map(|t| t.prompt.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or("当前对话");
+        let display = format!("{parent_prefix}{}", truncate_single_line(raw_title, title_max_units));
+        row![
+            ui_icon(UiIcon::Doc, 15.0, ink3),
+            text(display)
+                .size(13.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    } else {
+        let mut tlist = column![].spacing(2).width(Length::Fill);
+        let len = recent_turns.len();
+        for (idx, body) in recent_turns.iter().enumerate() {
+            let is_latest = idx + 1 == len;
+            let tag = if is_latest { "当前轮" } else { "上一轮" };
+            let snippet = truncate_single_line(body, title_max_units);
+            tlist = tlist.push(
+                button(
+                    row![
+                        text(tag)
+                            .size(10.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                        text(snippet)
+                            .size(12.0)
+                            .font(if is_latest { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_latest { ink1 } else { ink2 }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([1, 4])
+                .style(flat_button(
+                    Color::TRANSPARENT,
+                    p.bg_tint_solid,
+                    ink1,
+                    6.0.into(),
+                ))
+                .on_press(Message::SelectChatSubView(ChatSubView::Transcript)),
+            );
+        }
+        row![ui_icon(UiIcon::Doc, 15.0, ink2), tlist]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+    };
+
+    // Center Segmented Pill Tabs (`对话` | `流程图`)
+    let seg_tab = |target: ChatSubView, label: &'static str| {
+        let active = app.chat_sub_view == target;
+        button(
+            text(label)
+                .size(12.0)
+                .font(if active { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { ink1 } else { ink3 }),
+        )
+        .padding([4, 13])
+        .style(flat_button(
+            if active { p.bg_paper } else { Color::TRANSPARENT },
+            if active { p.bg_paper } else { p.bg_tint_hover },
+            ink1,
+            7.0.into(),
+        ))
+        .on_press(Message::SelectChatSubView(target))
+    };
+
+    let center_tabs = container(
+        row![
+            seg_tab(ChatSubView::Transcript, "对话"),
+            seg_tab(ChatSubView::Flow, "流程图"),
+        ]
+        .spacing(2),
+    )
+    .padding(3)
+    .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
+
+    // Right Utils: History Search (Ctrl+F) + Duration Badge + Right Inspector Toggle
+    let mut right_utils = row![].spacing(7).align_y(Alignment::Center);
+
+    let history_btn = header_tip(
+        button(
+            container(ui_icon(UiIcon::Search, 15.0, ink2))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_solid,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(Message::OpenModal(ModalKind::History)),
+        "查找聊天记录与素材 (Ctrl+F)",
+        p,
+    );
+    right_utils = right_utils.push(history_btn);
+
+    // Real current-turn duration badge computed from task events
+    let is_running = app.is_active_running();
+    let turn_start_t = app
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.event_type == "turn/start" || e.event_type == "user/message")
+        .map(|e| e.time)
+        .or_else(|| app.events.first().map(|e| e.time));
+    let last_t = app.events.last().map(|e| e.time);
+    if let (Some(t0), Some(t1)) = (turn_start_t, last_t) {
+        let delta_ms = if t1 > t0 { t1 - t0 } else { 0 };
+        if is_running || delta_ms >= 1000 {
+            let label = if is_running {
+                format!("进行中 {}", format_turn_duration(delta_ms))
+            } else {
+                format!("耗时 {}", format_turn_duration(delta_ms))
+            };
+            let mut dur_row = row![].spacing(5).align_y(Alignment::Center);
+            if is_running {
+                dur_row = dur_row.push(leaf_dot(6.0, brand));
+            }
+            dur_row = dur_row.push(
+                text(label)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            );
+            right_utils = right_utils.push(
+                container(dur_row)
+                    .padding([4, 10])
+                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+            );
+        }
+    }
+
+    let panel_btn = header_tip(
+        button(
+            container(ui_icon(
+                UiIcon::RightPanel,
+                15.0,
+                if app.right_open { brand } else { ink2 },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(flat_button(
+            if app.right_open {
+                p.brand_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            p.bg_tint_solid,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(Message::ToggleRightPanel),
+        if app.right_open {
+            "隐藏右侧检查器"
+        } else {
+            "显示右侧检查器"
+        },
+        p,
+    );
+    right_utils = right_utils.push(panel_btn);
+
+    let left_slot = container(left_area)
+        .width(Length::Fill)
+        .align_x(Alignment::Start)
+        .clip(true);
+    let right_slot = container(right_utils)
+        .width(Length::Fill)
+        .align_x(Alignment::End);
+
+    container(
+        row![left_slot, center_tabs, right_slot]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .height(Length::Fixed(52.0))
+    .width(Length::Fill)
+    .padding(Padding::from([0, 16]))
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn view_conversation<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let coral = rgba(p.coral);
+    let content_w = app.center_content_width();
+    let active_task = app.active_task();
+
+    let top_header = view_conversation_header(app, p);
+
+    // FlowView shares the exact same 48px `CodexHeader` (matching React `AgentPage.tsx`)
+    if app.chat_sub_view == ChatSubView::Flow {
+        return column![
+            top_header,
+            crate::views::right_panel::view_flow_canvas(app, p),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
+    // Read-only selection mode (kept accessible via shortcut if needed, no noisy header button)
+    if app.select_mode {
+        let editor = text_editor(&app.select_editor)
+            .on_action(Message::SelectEditorAction)
+            .height(Length::Fill)
+            .font(ui_font())
+            .size(14.5)
+            .padding(18)
+            .style(move |_theme, _status| text_editor::Style {
+                background: Background::Color(p.bg_tint_solid),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 20.0.into(),
+                },
+                placeholder: ink3,
+                value: ink1,
+                selection: p.brand_soft,
+            });
+
+        let centered_select_body = container(
+            column![editor]
+                .width(Length::Fixed(content_w))
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center);
+        let centered_composer = container(
+            container(view_composer(app, p, "输入指令，@ 引用源码 / 唤醒技能…"))
+                .width(Length::Fixed(content_w)),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .padding(Padding {
+            bottom: 14.0,
+            ..Padding::ZERO
+        });
+
+        return column![top_header, centered_select_body, centered_composer]
+            .spacing(10)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+
+    let mut stream = column![]
+        .spacing(18)
+        .width(Length::Fixed(content_w))
+        .padding(Padding {
+            top: 6.0,
+            right: 4.0,
+            bottom: 14.0,
+            left: 0.0,
+        });
+
+    if app.loading_task {
+        stream = stream.push(
+            text("正在加载会话事件…")
+                .size(13.5)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        );
+    }
+
+    let total = app.transcript_blocks.len();
+    let start_idx = total.saturating_sub(app.visible_limit);
+    if start_idx > 0 {
+        stream = stream.push(
+            container(
+                text(format!("··· 上滑自动加载更早的 {start_idx} 条消息 ···"))
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.ink_4)),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding::from([4, 0])),
+        );
+    }
+
+    for blk in &app.transcript_blocks[start_idx..] {
+        match blk {
+            TranscriptBlock::User {
+                turn,
+                text: body,
+                studio_badge,
+                attachments,
+                interjection,
+                ..
+            } => {
+                let bubble_max_w = (content_w * 0.78).max(260.0);
+                let bubble_text_w = (bubble_max_w - 36.0).max(220.0);
+                let mut stack_col = column![].spacing(6).align_x(Alignment::End);
+
+                // AttachmentCards cleanly stacked above user bubble (matching React `UserTurnRow`)
+                if !attachments.is_empty() {
+                    let mut arow = row![].spacing(6).align_y(Alignment::Center);
+                    for a in attachments {
+                        let chip = container(
+                            row![
+                                ui_icon(UiIcon::Paperclip, 12.5, rgba(p.brand_deep)),
+                                text(a.name.clone())
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([5, 10])
+                        .style(move |_| flat_surface(p.bg_tint_solid, capsule_cut_radius()));
+                        arow = arow.push(chip);
+                    }
+                    stack_col = stack_col.push(arow);
+                }
+
+                let mut ucol = column![].spacing(6);
+                if *interjection {
+                    ucol = ucol.push(
+                        text("插话指令")
+                            .size(10.5)
+                            .font(bold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand),
+                    );
+                }
+                if let Some(badge) = studio_badge {
+                    ucol = ucol.push(
+                        container(
+                            row![
+                                leaf_dot(6.0, brand),
+                                text(badge.clone())
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(rgba(p.brand_deep)),
+                                text("视图上下文")
+                                    .size(10.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([3, 8])
+                        .style(move |_| flat_surface(p.brand_soft, capsule_cut_radius())),
+                    );
+                }
+                if !body.trim().is_empty() {
+                    ucol = ucol.push(cache.render_text(
+                        body,
+                        14.0,
+                        23.0,
+                        bubble_text_w,
+                        p.ink_1,
+                        CosmicWeight::MEDIUM,
+                        false,
+                    ));
+                }
+
+                let has_body = !body.trim().is_empty();
+                let mut user_actions = row![].spacing(8).align_y(Alignment::Center);
+                if has_body {
+                    user_actions = user_actions.push(
+                        button(
+                            row![
+                                ui_icon(UiIcon::Copy, 12.5, ink3),
+                                text("复制")
+                                    .size(10.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 6])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_tint_solid,
+                            ink1,
+                            6.0.into(),
+                        ))
+                        .on_press(Message::CopyToClipboard(
+                            body.clone(),
+                            "已复制消息内容".into(),
+                        )),
+                    );
+                }
+                user_actions = user_actions.push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Rewind, 12.5, ink3),
+                            text("回退")
+                                .size(10.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 6])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_solid,
+                        ink1,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::RewindToTurn(*turn)),
+                );
+
+                stack_col = stack_col
+                    .push(
+                        container(ucol)
+                            .padding(Padding::from([12, 18]))
+                            .max_width(bubble_max_w)
+                            .style(move |_| {
+                                flat_surface(
+                                    if *interjection {
+                                        p.ochre_soft
+                                    } else {
+                                        p.bg_user
+                                    },
+                                    arch_radius(),
+                                )
+                            }),
+                    )
+                    .push(user_actions);
+
+                stream = stream.push(
+                    container(stack_col)
+                        .width(Length::Fill)
+                        .align_x(Alignment::End),
+                );
+            }
+            TranscriptBlock::Assistant {
+                seq,
+                text: body,
+                reasoning,
+                streaming,
+                ..
+            } => {
+                let mut acol = column![].spacing(10);
+                if !reasoning.trim().is_empty() {
+                    let open = app.expanded_reasoning.contains(seq);
+                    acol = acol.push(
+                        button(
+                            row![
+                                leaf_dot(6.5, if *streaming { brand } else { ink3 }),
+                                text(if *streaming {
+                                    "正在深度思考…"
+                                } else {
+                                    "思考过程"
+                                })
+                                .size(12.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                                chevron_icon(open, app.tone.is_dark()),
+                            ]
+                            .spacing(7)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 0])
+                        .style(ghost_button(ink3, ink1))
+                        .on_press(Message::ToggleReasoningExpand(*seq)),
+                    );
+                    if open {
+                        acol = acol.push(
+                            container(cache.render_text(
+                                reasoning,
+                                12.5,
+                                20.5,
+                                (content_w - 36.0).max(220.0),
+                                p.ink_2,
+                                CosmicWeight::NORMAL,
+                                false,
+                            ))
+                            .padding(Padding::from([10, 14]))
+                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                        );
+                    }
+                }
+
+                if !body.trim().is_empty() {
+                    acol = acol.push(render_markdown(
+                        body,
+                        (content_w - 8.0).max(240.0),
+                        p,
+                        cache,
+                        |code| Message::CopyToClipboard(code, "已复制代码块".into()),
+                        Message::OpenLink,
+                    ));
+                    acol = acol.push(
+                        row![
+                            button(
+                                row![
+                                    ui_icon(UiIcon::Copy, 12.5, ink3),
+                                    text("复制")
+                                        .size(10.5)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([3, 7])
+                            .style(flat_button(
+                                Color::TRANSPARENT,
+                                p.bg_tint_solid,
+                                ink1,
+                                6.0.into(),
+                            ))
+                            .on_press(Message::CopyToClipboard(
+                                body.clone(),
+                                "已复制助手回复".into(),
+                            )),
+                            text(if *streaming { "● 输出中…" } else { "" })
+                                .size(11.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                stream = stream.push(acol);
+            }
+            TranscriptBlock::Tool {
+                seq,
+                name,
+                meta,
+                status,
+                args_val,
+                result_val,
+                full_args,
+                full_result,
+                ..
+            } => {
+                let open = app.expanded_tools.contains(seq);
+                stream = stream.push(crate::tool_format::view_tool_block(
+                    *seq,
+                    name,
+                    meta,
+                    status,
+                    args_val,
+                    result_val,
+                    full_args,
+                    full_result,
+                    open,
+                    content_w,
+                    p,
+                    app.tone.is_dark(),
+                ));
+            }
+            TranscriptBlock::Subagent {
+                task_id,
+                title,
+                status,
+                summary,
+                ..
+            } => {
+                let mut r = row![
+                    leaf_dot(8.0, status_color(status, p)),
+                    column![
+                        text(format!("子代理 · {title}"))
+                            .size(13.0)
+                            .font(bold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                        text(summary.clone())
+                            .size(12.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    ]
+                    .spacing(3),
+                    space::horizontal(),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                if !task_id.is_empty() {
+                    r = r.push(
+                        button(
+                            text("查看子会话 →")
+                                .size(11.5)
+                                .font(bold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(rgba(p.brand_deep)),
+                        )
+                        .padding([5, 12])
+                        .style(flat_button(
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            rgba(p.brand_deep),
+                            leaf_dual_radius(),
+                        ))
+                        .on_press(Message::SelectTask(task_id.clone())),
+                    );
+                }
+                stream = stream.push(
+                    container(r)
+                        .padding(Padding::from([12, 16]))
+                        .width(Length::Fixed(content_w))
+                        .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())),
+                );
+            }
+            TranscriptBlock::ObserverCard {
+                title,
+                reason,
+                severity,
+                ..
+            } => {
+                let bg = if severity == "warn" || severity == "high" {
+                    p.coral_soft
+                } else {
+                    p.ochre_soft
+                };
+                stream = stream.push(
+                    container(
+                        column![
+                            text(format!("◈ 蓝图观察者 · {title}"))
+                                .size(12.5)
+                                .font(bold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                            text(reason.clone())
+                                .size(12.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                        ]
+                        .spacing(4),
+                    )
+                    .padding(Padding::from([12, 16]))
+                    .width(Length::Fixed(content_w))
+                    .style(move |_| flat_surface(bg, 16.0.into())),
+                );
+            }
+            TranscriptBlock::TurnError {
+                message,
+                interrupted,
+                ..
+            } => {
+                let bg = if *interrupted {
+                    p.ochre_soft
+                } else {
+                    p.coral_soft
+                };
+                stream = stream.push(
+                    container(
+                        text(message.clone())
+                            .size(12.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if *interrupted { ink1 } else { coral }),
+                    )
+                    .padding(Padding::from([10, 14]))
+                    .width(Length::Fixed(content_w))
+                    .style(move |_| flat_surface(bg, 14.0.into())),
+                );
+            }
+        }
+    }
+
+    // T11 · Inline Pure-Paper ChangesCard (matching React `ChangesCard.tsx`)
+    if let Some(latest_turn) = app.cached_changes.last() {
+        let added: usize = latest_turn.files.iter().map(|f| f.added).sum();
+        let deleted: usize = latest_turn.files.iter().map(|f| f.deleted).sum();
+        let first_path = latest_turn
+            .files
+            .first()
+            .map(|f| f.path.clone())
+            .unwrap_or_default();
+        let turn_num = latest_turn.turn;
+        let tid = app.active_task_id.clone().unwrap_or_default();
+        let running = app.is_active_running();
+
+        let header = row![
+            container(ui_icon(UiIcon::Doc, 14.5, rgba(p.brand_deep)))
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+            column![
+                text(format!("已编辑 {} 个文件", latest_turn.files.len()))
+                    .size(12.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                row![
+                    text(format!("+{added}"))
+                        .size(11.0)
+                        .font(mono_font())
+                        .color(brand),
+                    text(format!("-{deleted}"))
+                        .size(11.0)
+                        .font(mono_font())
+                        .color(coral),
+                ]
+                .spacing(6),
+            ]
+            .spacing(1),
+            space::horizontal(),
+            button(
+                row![
+                    text("撤销")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(if running { ink3 } else { coral }),
+                    ui_icon(UiIcon::Rewind, 11.5, if running { ink3 } else { coral }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                coral,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::RequestConfirm(ConfirmDialogState {
+                title: format!("撤销第 {turn_num} 轮文件改动？"),
+                body: "将恢复该轮次中修改过的工作区文件。".into(),
+                confirm_label: "确认撤销".into(),
+                action: ConfirmAction::UndoTurnChanges(tid, turn_num),
+            })),
+            button(
+                text("查看变更")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([5, 12])
+            .style(flat_button(
+                p.bg_paper,
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::SelectDiffFile(turn_num, first_path)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut flist = column![].spacing(4);
+        for f in latest_turn.files.iter().take(5) {
+            let norm = f.path.replace('\\', "/");
+            let (dir, name) = match norm.rfind('/') {
+                Some(idx) => (&norm[..=idx], &norm[idx + 1..]),
+                None => ("", norm.as_str()),
+            };
+            let mut path_row = row![].spacing(0).align_y(Alignment::Center);
+            if !dir.is_empty() {
+                path_row = path_row.push(
+                    text(dir.to_string())
+                        .size(11.5)
+                        .font(mono_font())
+                        .color(ink3),
+                );
+            }
+            path_row = path_row.push(
+                text(name.to_string())
+                    .size(11.5)
+                    .font(semibold_font())
+                    .color(ink1),
+            );
+            flist = flist.push(
+                row![
+                    button(
+                        row![
+                            path_row,
+                            space::horizontal(),
+                            text(format!("+{}", f.added))
+                                .size(11.0)
+                                .font(mono_font())
+                                .color(brand),
+                            text(format!("-{}", f.deleted))
+                                .size(11.0)
+                                .font(mono_font())
+                                .color(coral),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        8.0.into(),
+                    ))
+                    .on_press(Message::SelectDiffFile(turn_num, f.path.clone())),
+                    button(
+                        text("预览")
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .padding([4, 8])
+                    .style(flat_button(
+                        p.bg_paper,
+                        p.bg_tint_hover,
+                        ink1,
+                        6.0.into(),
+                    ))
+                    .on_press(Message::PreviewFile(f.path.clone())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        stream = stream.push(
+            container(column![header, flist].spacing(10))
+                .padding(Padding::from([12, 14]))
+                .width(Length::Fixed(content_w))
+                .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())),
+        );
+    }
+
+    // T11 · Inline NoteProposals (AGENTS.md suggestions)
+    for note in &app.cached_notes {
+        if app.dismissed_notes.contains(&note.call_id) {
+            continue;
+        }
+        stream = stream.push(
+            container(
+                column![
+                    row![
+                        container(ui_icon(UiIcon::Doc, 13.5, rgba(p.brand_deep)))
+                            .width(Length::Fixed(24.0))
+                            .height(Length::Fixed(24.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+                        text("提议写入项目规则 (AGENTS.md)")
+                            .size(12.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(rgba(p.brand_deep)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text(note.note.clone())
+                        .size(13.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    row![
+                        leaf_primary_btn(
+                            "采纳写入",
+                            p,
+                            Message::AcceptNoteProposal(note.call_id.clone(), note.note.clone()),
+                        ),
+                        button(
+                            text("忽略")
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        )
+                        .padding([6, 10])
+                        .style(ghost_button(ink3, ink1))
+                        .on_press(Message::DismissNoteProposal(note.call_id.clone())),
+                    ]
+                    .spacing(10),
+                ]
+                .spacing(9),
+            )
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fixed(content_w))
+            .style(move |_| flat_surface(p.brand_mist, 18.0.into())),
+        );
+    }
+
+    // T11 · Pending ApprovalCards (matching React `ApprovalCards.tsx`)
+    for ap in &app.cached_approvals {
+        let action_label = approval_tool_label(&ap.tool);
+        let mut actions = row![
+            leaf_primary_btn(
+                "允许这一次",
+                p,
+                Message::DecideApproval {
+                    call_id: ap.call_id.clone(),
+                    decision: "once".into(),
+                },
+            ),
+            button(
+                text("本会话允许")
+                    .size(12.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([7, 13])
+            .style(flat_button(
+                p.bg_paper,
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::DecideApproval {
+                call_id: ap.call_id.clone(),
+                decision: "session".into(),
+            }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if ap.allow_project {
+            actions = actions.push(
+                button(
+                    text("该项目允许")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.brand_deep)),
+                )
+                .padding([7, 13])
+                .style(flat_button(
+                    p.brand_soft,
+                    p.bg_tint_hover,
+                    rgba(p.brand_deep),
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::DecideApproval {
+                    call_id: ap.call_id.clone(),
+                    decision: "project".into(),
+                }),
+            );
+        }
+
+        actions = actions.push(space::horizontal());
+        actions = actions.push(
+            button(
+                text("拒绝")
+                    .size(12.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(coral),
+            )
+            .padding([6, 12])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_paper,
+                coral,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::DecideApproval {
+                call_id: ap.call_id.clone(),
+                decision: "deny".into(),
+            }),
+        );
+
+        stream = stream.push(
+            container(
+                column![
+                    row![
+                        container(ui_icon(UiIcon::ShieldAsk, 14.5, coral))
+                            .width(Length::Fixed(28.0))
+                            .height(Length::Fixed(28.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| flat_surface(p.bg_paper, leaf_stamp_radius())),
+                        column![
+                            text(format!("需要确认 · {action_label}"))
+                                .size(13.0)
+                                .font(bold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                            text(ap.tool.clone())
+                                .size(10.5)
+                                .font(mono_font())
+                                .color(ink3),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                    container(
+                        text(ap.summary.clone())
+                            .size(12.5)
+                            .font(mono_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                    )
+                    .padding(Padding::from([8, 12]))
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                    actions,
+                ]
+                .spacing(10),
+            )
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fixed(content_w))
+            .style(move |_| flat_surface(p.coral_soft, 18.0.into())),
+        );
+    }
+
+    let centered_stream = container(stream)
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+
+    // Bottom seat: PlanProgress (variant="dock") sits directly above Composer (or Subagent read-only bar)
+    let mut composer_seat = column![].spacing(8).width(Length::Fill);
+
+    if !app.cached_plan.is_empty() {
+        let docked_plan = container(view_plan_progress(
+            &app.cached_plan,
+            app.plan_expanded,
+            app.is_active_running(),
+            p,
+            app.tone.is_dark(),
+            content_w,
+        ))
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+        composer_seat = composer_seat.push(docked_plan);
+    }
+
+    let is_subagent = active_task
+        .and_then(|t| t.parent_task_id.as_deref())
+        .is_some();
+
+    if is_subagent {
+        let parent_id = active_task
+            .and_then(|t| t.parent_task_id.clone())
+            .unwrap_or_default();
+        let sub_bar = container(
+            row![
+                leaf_dot(7.0, brand),
+                text("正在查看子代理任务的只读记录")
+                    .size(12.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                space::horizontal(),
+                button(
+                    text("返回主会话")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([6, 14])
+                .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), capsule_cut_radius()))
+                .on_press(Message::SelectTask(parent_id)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([10, 16]))
+        .width(Length::Fixed(content_w))
+        .style(move |_| flat_surface(p.bg_tint_solid, arch_radius()));
+
+        composer_seat = composer_seat.push(
+            container(sub_bar)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+        );
+    } else {
+        let centered_composer = container(
+            container(view_composer(
+                app,
+                p,
+                "输入指令、@ 引用源码或 / 唤醒技能，回车发送…",
+            ))
+            .width(Length::Fixed(content_w)),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+        composer_seat = composer_seat.push(centered_composer);
+    }
+
+    let bottom_seat = container(composer_seat)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 14.0,
+            left: 0.0,
+        });
+
+    let scroll_pane: Element<'a, Message> = paper_scroll(centered_stream, p)
+        .id(chat_scroll_id())
+        .on_scroll(|vp| Message::ChatScrolled {
+            offset_y: vp.absolute_offset().y,
+            content_height: vp.content_bounds().height,
+            viewport_height: vp.bounds().height,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    // T08 · Floating `ScrollToBottom` button when scrolled up away from the newest line.
+    // Keep `stack![scroll_pane, jump_slot]` unconditional so `scroll_pane` always stays at
+    // `Stack -> Child[0]` and Iced never destroys/resets `scrollable::State` back to y=0!
+    let jump_slot: Element<'a, Message> = if app.chat_scrolled_away {
+        let jump_btn = tooltip(
+            button(
+                container(ui_icon(UiIcon::ArrowDown, 15.0, ink1))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
+            .padding(0)
+            .style(flat_button(
+                p.bg_tint_solid,
+                p.bg_tint_hover,
+                ink1,
+                999.0.into(),
+            ))
+            .on_press(Message::ScrollChatToBottom),
+            container(
+                text("回到底部")
+                    .size(11.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([5, 10])
+            .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+            tooltip::Position::Top,
+        )
+        .gap(6);
+
+        container(jump_btn)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .padding(Padding {
+                bottom: 10.0,
+                ..Padding::ZERO
+            })
+            .into()
+    } else {
+        container(space())
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(0.0))
+            .into()
+    };
+
+    // G01 · Floating compact Blueprint Observer pill on the right edge (matches React `BlueprintObserverHost.tsx`)
+    // Kept as a constant 3rd child inside `stack!` so `scroll_pane` stays at `Child[0]` and never resets scroll.
+    let observer_slot: Element<'a, Message> =
+        if !app.observer.open && app.active_task_id.is_some() {
+            let obs_enabled = app
+                .observer
+                .state
+                .as_ref()
+                .map(|s| s.config.enabled || s.config.auto_inspect)
+                .unwrap_or(false);
+            let has_suggestion = app
+                .observer
+                .state
+                .as_ref()
+                .and_then(|s| {
+                    s.link.latest_suggestion.as_ref().map(|sug| {
+                        !s.link.dismissed_suggestion_ids.iter().any(|id| id == &sug.id)
+                    })
+                })
+                .unwrap_or(false);
+            let obs_busy = app.observer.loading;
+            let state_label = if obs_busy {
+                "巡检中…"
+            } else if has_suggestion {
+                "有建议"
+            } else if obs_enabled {
+                "开"
+            } else {
+                "关"
+            };
+            let dot_color = if obs_busy || has_suggestion {
+                rgba(p.ochre)
+            } else if obs_enabled {
+                brand
+            } else {
+                rgba(p.ink_4)
+            };
+            let (pill_bg, pill_hover, pill_fg) = if has_suggestion {
+                (p.ochre_soft, p.bg_tint_hover, rgba(p.ochre))
+            } else if obs_enabled {
+                (p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep))
+            } else {
+                (p.bg_tint_solid, p.bg_tint_hover, ink2)
+            };
+
+            let launcher_btn = tooltip(
+                button(
+                    row![
+                        leaf_dot(6.5, dot_color),
+                        text("观察者")
+                            .size(12.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(pill_fg),
+                        text(state_label)
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if has_suggestion { pill_fg } else { ink3 }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 11])
+                .style(flat_button(pill_bg, pill_hover, pill_fg, 999.0.into()))
+                .on_press(Message::ToggleObserverDrawer),
+                container(
+                    text(if obs_enabled {
+                        "打开蓝图观察者会话（已开启）"
+                    } else {
+                        "蓝图观察者（当前关闭，点击展开设置）"
+                    })
+                    .size(11.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                )
+                .padding([5, 10])
+                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+                tooltip::Position::Left,
+            )
+            .gap(6);
+
+            container(launcher_btn)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding(Padding {
+                    top: 8.0,
+                    right: 16.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into()
+        } else {
+            container(space())
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into()
+        };
+
+    let transcript_area: Element<'a, Message> = stack![scroll_pane, jump_slot, observer_slot]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    column![top_header, transcript_area, bottom_seat]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn is_step_done(status: &str) -> bool {
+    matches!(status, "completed" | "done")
+}
+
+fn is_step_running(status: &str) -> bool {
+    matches!(status, "in_progress" | "running")
+}
+
+fn is_step_blocked(status: &str) -> bool {
+    matches!(status, "blocked" | "interrupted" | "failed")
+}
+
+fn view_plan_progress<'a>(
+    steps: &'a [crate::kernel::PlanStepItem],
+    plan_expanded_override: Option<bool>,
+    task_running: bool,
+    p: Palette,
+    is_dark: bool,
+    content_w: f32,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let ink4 = rgba(p.ink_4);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+    let ochre = rgba(p.ochre);
+
+    let total = steps.len();
+    let done = steps.iter().filter(|s| is_step_done(&s.status)).count();
+    let has_blocked = steps
+        .iter()
+        .any(|s| is_step_blocked(&s.status) || s.substeps.iter().any(|c| is_step_blocked(&c.status)));
+    let all_done = total > 0 && done == total && !has_blocked;
+    let ratio = if total == 0 {
+        0.0
+    } else {
+        done as f32 / total as f32
+    };
+
+    // Smart default: expanded while work is active/incomplete, calm compact bar once 100% done
+    let expanded = plan_expanded_override.unwrap_or(!all_done);
+
+    // Find current focus step for the compact right-side status pill
+    let focus_step = steps
+        .iter()
+        .find(|s| is_step_blocked(&s.status))
+        .or_else(|| steps.iter().find(|s| is_step_running(&s.status)));
+
+    let ring_accent = if has_blocked { coral } else { brand };
+    let check_hex = if is_dark { "#29be8f" } else { "#1d9e75" };
+
+    let mut header_row = row![
+        plan_progress_ring(
+            ratio,
+            all_done,
+            has_blocked,
+            p.bg_tint_hover,
+            ring_accent,
+            check_hex,
+            if has_blocked { coral } else { brand_deep },
+        ),
+        text("任务计划")
+            .size(13.0)
+            .font(bold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+        container(
+            text(format!("{done} / {total}"))
+                .size(11.0)
+                .font(mono_font())
+                .color(if all_done { brand_deep } else { ink2 }),
+        )
+        .padding([2, 8])
+        .style(move |_| flat_surface(
+            if all_done { p.brand_soft } else { p.bg_paper },
+            capsule_cut_radius(),
+        )),
+        space::horizontal(),
+    ]
+    .spacing(9)
+    .align_y(Alignment::Center);
+
+    let pct = (ratio * 100.0).round() as usize;
+    if expanded {
+        header_row = header_row.push(
+            text(format!("{pct}%"))
+                .size(11.5)
+                .font(mono_font())
+                .color(if all_done { brand_deep } else { ink3 }),
+        );
+    } else if let Some(active) = focus_step {
+        let blocked = is_step_blocked(&active.status);
+        let pill_bg = if blocked {
+            p.coral_soft
+        } else if task_running {
+            p.ochre_soft
+        } else {
+            p.bg_paper
+        };
+        let dot_c = if blocked {
+            coral
+        } else if task_running {
+            ochre
+        } else {
+            ink3
+        };
+        let short_title: String = if active.title.chars().count() > 26 {
+            format!("{}…", active.title.chars().take(26).collect::<String>())
+        } else {
+            active.title.clone()
+        };
+        header_row = header_row.push(
+            container(
+                row![
+                    leaf_dot(6.0, dot_c),
+                    text(short_title)
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(if blocked { coral } else { ink1 }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 10])
+            .style(move |_| flat_surface(pill_bg, capsule_cut_radius())),
+        );
+    } else if all_done {
+        header_row = header_row.push(
+            container(
+                text("已全部完成")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 10])
+            .style(move |_| flat_surface(p.brand_soft, capsule_cut_radius())),
+        );
+    }
+
+    header_row = header_row.push(chevron_icon(expanded, is_dark));
+
+    // Segmented milestone bar: one rounded flat pill per top-level step
+    let mut seg_row = row![].spacing(4).width(Length::Fill);
+    for step in steps.iter().take(16) {
+        let seg_color = if is_step_done(&step.status) {
+            brand
+        } else if is_step_blocked(&step.status) {
+            coral
+        } else if is_step_running(&step.status) {
+            if task_running { ochre } else { ink3 }
+        } else {
+            p.bg_tint_hover
+        };
+        seg_row = seg_row.push(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fixed(4.5))
+                .style(move |_| flat_surface(seg_color, 999.0.into())),
+        );
+    }
+
+    let header_btn = button(
+        column![header_row, seg_row]
+            .spacing(10)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([0, 0])
+    .style(ghost_button(ink1, ink1))
+    .on_press(Message::TogglePlanExpand);
+
+    let mut card_col = column![header_btn].spacing(10).width(Length::Fill);
+
+    if expanded {
+        let mut list_col = column![].spacing(6).width(Length::Fill);
+        let tick_white = if is_dark { "#0c1412" } else { "#ffffff" };
+
+        for (idx, step) in steps.iter().enumerate() {
+            let done_s = is_step_done(&step.status);
+            let run_s = is_step_running(&step.status);
+            let blk_s = is_step_blocked(&step.status);
+            let highlighted = run_s || blk_s;
+
+            // Left milestone node (organic leaf-stamp flat chip)
+            let node: Element<'a, Message> = if done_s {
+                container(plan_check_icon(10.5, tick_white))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(brand, leaf_stamp_radius()))
+                    .into()
+            } else if blk_s {
+                container(leaf_dot(7.0, coral))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.coral_soft, leaf_stamp_radius()))
+                    .into()
+            } else if run_s {
+                container(leaf_dot(7.0, if task_running { ochre } else { ink3 }))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| {
+                        flat_surface(
+                            if task_running { p.ochre_soft } else { p.bg_tint_hover },
+                            leaf_stamp_radius(),
+                        )
+                    })
+                    .into()
+            } else {
+                container(
+                    text(format!("{}", idx + 1))
+                        .size(10.0)
+                        .font(mono_font())
+                        .color(ink3),
+                )
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_tint_hover, leaf_stamp_radius()))
+                .into()
+            };
+
+            let mut text_col = column![
+                text(step.title.clone())
+                    .size(12.5)
+                    .font(if highlighted {
+                        semibold_font()
+                    } else {
+                        ui_font()
+                    })
+                    .shaping(text::Shaping::Advanced)
+                    .color(if highlighted {
+                        ink1
+                    } else if done_s {
+                        ink2
+                    } else {
+                        ink3
+                    }),
+            ]
+            .spacing(2)
+            .width(Length::Fill);
+
+            if let Some(note) = &step.note {
+                text_col = text_col.push(
+                    text(note.clone())
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+            }
+
+            let mut step_row = row![node, text_col]
+                .spacing(10)
+                .align_y(Alignment::Start)
+                .width(Length::Fill);
+
+            if !step.substeps.is_empty() {
+                let sub_done = step
+                    .substeps
+                    .iter()
+                    .filter(|c| is_step_done(&c.status))
+                    .count();
+                step_row = step_row.push(
+                    container(
+                        text(format!("{sub_done}/{}", step.substeps.len()))
+                            .size(10.0)
+                            .font(mono_font())
+                            .color(ink3),
+                    )
+                    .padding([2, 6])
+                    .style(move |_| flat_surface(p.bg_tint_hover, 999.0.into())),
+                );
+            }
+
+            if highlighted {
+                let (badge_txt, badge_bg, badge_fg) = if blk_s {
+                    ("受阻", p.coral_soft, coral)
+                } else if task_running {
+                    ("进行中", p.ochre_soft, ink1)
+                } else {
+                    ("未完成", p.bg_tint_hover, ink2)
+                };
+                step_row = step_row.push(
+                    container(
+                        text(badge_txt)
+                            .size(10.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(badge_fg),
+                    )
+                    .padding([2, 8])
+                    .style(move |_| flat_surface(badge_bg, capsule_cut_radius())),
+                );
+            }
+
+            let mut step_wrap = column![step_row].spacing(5).width(Length::Fill);
+
+            // Indented substeps when present
+            if !step.substeps.is_empty() {
+                let mut sub_col = column![]
+                    .spacing(4)
+                    .padding(Padding {
+                        left: 28.0,
+                        top: 2.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                    });
+                for sub in &step.substeps {
+                    let s_done = is_step_done(&sub.status);
+                    let s_run = is_step_running(&sub.status);
+                    let s_blk = is_step_blocked(&sub.status);
+                    let dot_c = if s_done {
+                        brand
+                    } else if s_blk {
+                        coral
+                    } else if s_run {
+                        ochre
+                    } else {
+                        ink4
+                    };
+                    sub_col = sub_col.push(
+                        row![
+                            leaf_dot(5.5, dot_c),
+                            text(sub.title.clone())
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(if s_run || s_blk { ink1 } else { ink3 }),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                step_wrap = step_wrap.push(sub_col);
+            }
+
+            if highlighted {
+                let hi_bg = if blk_s { p.coral_soft } else { p.bg_paper };
+                list_col = list_col.push(
+                    container(step_wrap)
+                        .padding(Padding::from([8, 12]))
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(hi_bg, 14.0.into())),
+                );
+            } else {
+                list_col = list_col.push(
+                    container(step_wrap)
+                        .padding(Padding::from([3, 6]))
+                        .width(Length::Fill),
+                );
+            }
+        }
+
+        card_col = card_col.push(
+            container(paper_scroll(list_col, p))
+                .max_height(220.0)
+                .width(Length::Fill),
+        );
+    }
+
+    container(card_col)
+        .padding(Padding::from([12, 16]))
+        .width(Length::Fixed(content_w))
+        .style(move |_| flat_surface(p.bg_tint_solid, composer_radius()))
+        .into()
+}
+
+// =========================================================================
+// T06 · REACT-PARITY PURE-PAPER COMPOSER (`Composer.tsx` + `PermissionPicker.tsx` + `ContextRing.tsx`)
+// =========================================================================
+
+fn format_tokens_k(value: u64) -> String {
+    if value >= 10_000 {
+        format!("{}k", (value as f64 / 1000.0).round() as u64)
+    } else if value >= 1_000 {
+        format!("{:.1}k", value as f64 / 1000.0)
+    } else {
+        value.to_string()
+    }
+}
+
+fn composer_tip<'a, M: 'a>(
+    target: impl Into<Element<'a, M>>,
+    tip: String,
+    p: Palette,
+) -> Element<'a, M> {
+    let fg = rgba(p.ink_1);
+    tooltip(
+        target,
+        container(
+            text(tip)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .max_width(320.0)
+        .padding([6, 10])
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+        tooltip::Position::Top,
+    )
+    .gap(6)
+    .into()
+}
+
+fn view_composer<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+    placeholder: &'a str,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let coral = rgba(p.coral);
+    let ochre = rgba(p.ochre);
+
+    let mut stack_col = column![].spacing(8);
+
+    // 1. Queued prompts indicator (when user queues prompts during a running turn)
+    if !app.queued_prompts.is_empty() {
+        let mut qcol = column![].spacing(5);
+        for (i, q) in app.queued_prompts.iter().enumerate() {
+            qcol = qcol.push(
+                row![
+                    leaf_dot(5.5, ochre),
+                    text(format!("排队 #{} · {}", i + 1, truncate_single_line(q, 54)))
+                        .size(11.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 12.0, coral))
+                        .padding([2, 4])
+                        .style(ghost_button(coral, ink1))
+                        .on_press(Message::RemoveQueuedPrompt(i)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            );
+        }
+        stack_col = stack_col.push(
+            container(qcol)
+                .padding(Padding::from([8, 14]))
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.ochre_soft, 14.0.into())),
+        );
+    }
+
+    // 2. Vertical @ / / autocomplete listbox (matching React `Composer.tsx`)
+    if let Some(last_word) = app.draft.split_whitespace().last() {
+        if let Some(prefix) = last_word.strip_prefix('/') {
+            let matches: Vec<&(String, String)> = app
+                .slash_commands
+                .iter()
+                .filter(|(cmd, _)| prefix.is_empty() || cmd.contains(prefix))
+                .take(6)
+                .collect();
+            if !matches.is_empty() {
+                let mut lcol = column![].spacing(2);
+                for (cmd, desc) in matches {
+                    let insert = format!("/{cmd} ");
+                    lcol = lcol.push(
+                        button(
+                            row![
+                                text(format!("/{cmd}"))
+                                    .size(12.0)
+                                    .font(semibold_font())
+                                    .color(brand_deep),
+                                text(truncate_single_line(desc, 48))
+                                    .size(11.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_tint_hover,
+                            ink1,
+                            10.0.into(),
+                        ))
+                        .on_press(Message::ApplyAutocomplete(insert)),
+                    );
+                }
+                stack_col = stack_col.push(
+                    container(lcol)
+                        .padding(6)
+                        .width(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
+                );
+            }
+        } else if last_word.starts_with('@') && !app.file_suggestions.is_empty() {
+            let mut lcol = column![].spacing(2);
+            for path in app.file_suggestions.iter().take(6) {
+                let insert = format!("@{path} ");
+                lcol = lcol.push(
+                    button(
+                        row![
+                            ui_icon(UiIcon::Doc, 13.0, brand_deep),
+                            text(path.clone())
+                                .size(11.5)
+                                .font(mono_font())
+                                .color(ink1),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        10.0.into(),
+                    ))
+                    .on_press(Message::ApplyAutocomplete(insert)),
+                );
+            }
+            stack_col = stack_col.push(
+                container(lcol)
+                    .padding(6)
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
+            );
+        }
+    }
+
+    // 3. PermissionPicker popover (`工作区操作权限`: ask / auto_review / full_access)
+    if app.perm_menu_open {
+        let perm_option = |mode: &'static str,
+                           icon: UiIcon,
+                           icon_color: Color,
+                           icon_bg: Color,
+                           title: &'static str,
+                           desc: &'static str| {
+            let active = app.permission_mode == mode;
+            let mut r = row![
+                container(ui_icon(icon, 14.5, icon_color))
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(icon_bg, leaf_stamp_radius())),
+                column![
+                    text(title)
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    text(desc)
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Start)
+            .width(Length::Fill);
+
+            if active {
+                r = r.push(
+                    container(ui_icon(UiIcon::Check, 14.0, brand))
+                        .padding(Padding {
+                            top: 4.0,
+                            ..Padding::ZERO
+                        }),
+                );
+            }
+
+            button(r)
+                .width(Length::Fill)
+                .padding(Padding::from([8, 10]))
+                .style(flat_button(
+                    if active {
+                        p.bg_paper
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    p.bg_tint_hover,
+                    ink1,
+                    12.0.into(),
+                ))
+                .on_press(Message::SelectPermissionMode(mode.into()))
+        };
+
+        let perm_card = container(
+            column![
+                row![
+                    text("工作区操作权限")
+                        .size(12.0)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 13.0, ink3))
+                        .padding(3)
+                        .style(ghost_button(ink3, ink1))
+                        .on_press(Message::TogglePermMenu),
+                ]
+                .align_y(Alignment::Center),
+                perm_option(
+                    "ask",
+                    UiIcon::ShieldAsk,
+                    brand_deep,
+                    p.brand_soft,
+                    "执行前询问",
+                    "运行命令、访问跨项目目录或打开浏览器前先询问；敏感凭据与宿主保护规则始终生效。",
+                ),
+                perm_option(
+                    "auto_review",
+                    UiIcon::ShieldCheck,
+                    ink1,
+                    p.bg_tint_hover,
+                    "自动审批",
+                    "需要确认的操作先由 AI 对照你的要求审查：明确该做的直接放行，明确不该做的拒绝，拿不准时再问你。",
+                ),
+                perm_option(
+                    "full_access",
+                    UiIcon::Bolt,
+                    coral,
+                    p.coral_soft,
+                    "完全权限",
+                    "不再询问，agent 自己运行命令和浏览器。适合说完就交给它、不想被打断的时候。",
+                ),
+            ]
+            .spacing(5),
+        )
+        .padding(Padding::from([12, 14]))
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into()));
+
+        stack_col = stack_col.push(perm_card);
+    }
+
+    // 4. ModelSelect popover (grouped by Provider + thinking effort + settings jump)
+    if app.model_menu_open {
+        let mut mcol = column![
+            row![
+                text("模型与思考强度")
+                    .size(12.0)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                space::horizontal(),
+                button(
+                    text("模型设置")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([3, 9])
+                .style(flat_button(
+                    p.brand_soft,
+                    p.bg_tint_hover,
+                    brand_deep,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::OpenSettingsTab(SettingsTab::Models)),
+                button(ui_icon(UiIcon::Close, 13.0, ink3))
+                    .padding(3)
+                    .style(ghost_button(ink3, ink1))
+                    .on_press(Message::ToggleModelMenu),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text("思考强度")
+                    .size(11.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+                effort_chip("none", &app.reasoning_effort, p),
+                effort_chip("low", &app.reasoning_effort, p),
+                effort_chip("medium", &app.reasoning_effort, p),
+                effort_chip("high", &app.reasoning_effort, p),
+                effort_chip("xhigh", &app.reasoning_effort, p),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(9);
+
+        if let Some(summary) = &app.settings_summary {
+            // Group models by provider name preserving order
+            let mut provider_order: Vec<&str> = Vec::new();
+            for m in &summary.models {
+                if !provider_order.contains(&m.provider_name.as_str()) {
+                    provider_order.push(m.provider_name.as_str());
+                }
+            }
+            let mut mrow_col = column![].spacing(6);
+            for prov in provider_order {
+                mrow_col = mrow_col.push(
+                    text(prov)
+                        .size(10.5)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+                for m in summary.models.iter().filter(|m| m.provider_name == prov) {
+                    let is_cur = m.provider_id == summary.orchestrator_provider
+                        && m.model_id == summary.orchestrator_model;
+                    let mut r = row![
+                        text(m.model_id.clone())
+                            .size(12.5)
+                            .font(if is_cur { semibold_font() } else { ui_font() })
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_cur { ink1 } else { ink2 }),
+                        space::horizontal(),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if is_cur {
+                        r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+                    }
+                    mrow_col = mrow_col.push(
+                        button(r)
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(flat_button(
+                                if is_cur {
+                                    p.bg_paper
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                p.bg_tint_hover,
+                                ink1,
+                                10.0.into(),
+                            ))
+                            .on_press(Message::SelectModel(
+                                m.provider_id.clone(),
+                                m.model_id.clone(),
+                            )),
+                    );
+                }
+            }
+            mcol = mcol.push(
+                container(paper_scroll(mrow_col, p))
+                    .max_height(210.0)
+                    .width(Length::Fill),
+            );
+        }
+
+        stack_col = stack_col.push(
+            container(mcol)
+                .padding(Padding::from([12, 14]))
+                .width(Length::Fill)
+                .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())),
+        );
+    }
+
+    // 5. Main Composer Card: AttachmentRail + Input + Exact React Left/Right Toolbar
+    let running = app.is_active_running();
+    let has_content = !app.draft.trim().is_empty() || !app.composer_attachments.is_empty();
+    let mid_turn = running && app.active_task_id.is_some();
+    let active_placeholder = if mid_turn {
+        "补充或纠正方向，回车插话；也可以排队等这轮结束"
+    } else {
+        placeholder
+    };
+
+    let mut card_inner = column![].spacing(10);
+
+    // AttachmentRail inside top of Composer card
+    if !app.composer_attachments.is_empty() {
+        let mut arow = row![].spacing(6).align_y(Alignment::Center);
+        for (idx, path) in app.composer_attachments.iter().enumerate() {
+            let name = workspace_basename(path);
+            arow = arow.push(
+                container(
+                    row![
+                        ui_icon(UiIcon::Paperclip, 12.0, brand_deep),
+                        text(name)
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                        button(ui_icon(UiIcon::Close, 11.0, ink3))
+                            .padding([1, 2])
+                            .style(ghost_button(ink3, coral))
+                            .on_press(Message::RemoveAttachment(idx)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 9])
+                .style(move |_| flat_surface(p.bg_paper, capsule_cut_radius())),
+            );
+        }
+        card_inner = card_inner.push(paper_scroll_x(arow, p));
+    }
+
+    let input = text_input(active_placeholder, &app.draft)
+        .on_input(Message::DraftChanged)
+        .on_submit(Message::SendPrompt)
+        .size(14.0)
+        .padding([4, 0])
+        .style(borderless_input(p));
+    card_inner = card_inner.push(input);
+
+    // Left controls: `+` Attach + `PermissionPicker` pill
+    let attach_btn = composer_tip(
+        button(
+            container(ui_icon(UiIcon::Plus, 15.0, ink2))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_hover,
+            ink1,
+            999.0.into(),
+        ))
+        .on_press(Message::PickAttachment),
+        "上传文件或添加本地附件".into(),
+        p,
+    );
+
+    let (perm_icon, perm_bg, perm_fg) = match app.permission_mode.as_str() {
+        "ask" => (UiIcon::ShieldAsk, p.brand_soft, brand_deep),
+        "full_access" => (UiIcon::Bolt, p.coral_soft, coral),
+        _ => (UiIcon::ShieldCheck, p.bg_paper, ink2),
+    };
+
+    let perm_btn = button(
+        row![
+            ui_icon(perm_icon, 13.5, perm_fg),
+            text(perm_label(&app.permission_mode))
+                .size(12.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(perm_fg),
+            ui_icon(UiIcon::ChevronDown, 11.0, perm_fg),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .style(flat_button(
+        perm_bg,
+        p.bg_tint_hover,
+        perm_fg,
+        capsule_cut_radius(),
+    ))
+    .on_press(Message::TogglePermMenu);
+
+    let left_controls = row![attach_btn, perm_btn]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+    // Right controls: ContextRing (only when usage exists!) + ModelSelect pill + Send/Stop/Queue+Interject
+    let mut right_controls = row![].spacing(8).align_y(Alignment::Center);
+
+    if let Some(ctx) = &app.cached_context {
+        let ratio = if ctx.budget > 0 {
+            ctx.used as f32 / ctx.budget as f32
+        } else {
+            ctx.percent as f32 / 100.0
+        };
+        let ring_color = if ratio >= 0.85 {
+            coral
+        } else if ratio >= 0.60 {
+            ochre
+        } else {
+            brand
+        };
+        let mut tip_parts = vec![format!(
+            "{} {} / {} tokens ({}%)",
+            if ratio >= 0.85 {
+                "上下文快满了：已用"
+            } else {
+                "上下文已用"
+            },
+            format_tokens_k(ctx.used),
+            format_tokens_k(ctx.budget),
+            ctx.percent
+        )];
+        if let Some(hit) = ctx.cache_hit_rate {
+            tip_parts.push(format!("缓存命中 {hit}%"));
+        }
+        if ctx.cache_read_tokens > 0 {
+            tip_parts.push(format!("缓存读取 {}", format_tokens_k(ctx.cache_read_tokens)));
+        }
+        if ctx.cache_write_tokens > 0 {
+            tip_parts.push(format!("缓存写入 {}", format_tokens_k(ctx.cache_write_tokens)));
+        }
+        if ctx.input_tokens > 0 || ctx.output_tokens > 0 {
+            tip_parts.push(format!(
+                "输入 {} / 输出 {}",
+                format_tokens_k(ctx.input_tokens),
+                format_tokens_k(ctx.output_tokens)
+            ));
+        }
+        if ctx.cost_usd > 0.0 {
+            tip_parts.push(format!("会话费用 ${:.4}", ctx.cost_usd));
+        }
+
+        let mut ctx_row = row![context_ring(ratio, p.bg_tint_hover, ring_color)]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        if ratio >= 0.85 {
+            ctx_row = ctx_row.push(
+                text(format!("{}%", ctx.percent))
+                    .size(11.0)
+                    .font(mono_font())
+                    .color(coral),
+            );
+        }
+        if let Some(hit) = ctx.cache_hit_rate {
+            ctx_row = ctx_row.push(
+                text(format!("缓存 {hit}%"))
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            );
+        }
+        right_controls = right_controls.push(composer_tip(ctx_row, tip_parts.join(" · "), p));
+    }
+
+    let current_model = app
+        .settings_summary
+        .as_ref()
+        .map(|s| s.orchestrator_model.as_str())
+        .filter(|m| !m.is_empty())
+        .unwrap_or("选择模型");
+
+    let model_btn = button(
+        row![
+            leaf_dot(6.0, brand),
+            text(current_model)
+                .size(12.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            text(app.reasoning_effort.clone())
+                .size(10.5)
+                .font(mono_font())
+                .color(ink3),
+            ui_icon(UiIcon::ChevronDown, 11.0, ink3),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .style(flat_button(
+        if app.model_menu_open {
+            p.bg_paper
+        } else {
+            Color::TRANSPARENT
+        },
+        p.bg_tint_hover,
+        ink1,
+        capsule_cut_radius(),
+    ))
+    .on_press(Message::ToggleModelMenu);
+    right_controls = right_controls.push(model_btn);
+
+    // Mid-turn Queue + Interject vs Stop vs Send button (exact React `Composer.tsx`)
+    if mid_turn && has_content {
+        right_controls = right_controls.push(composer_tip(
+            button(
+                text("排队")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([6, 11])
+            .style(flat_button(
+                p.bg_paper,
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::QueuePrompt),
+            "等这一轮结束后再发".into(),
+            p,
+        ));
+        right_controls = right_controls.push(composer_tip(
+            button(
+                container(ui_icon(UiIcon::ArrowUp, 14.5, p.brand_ink))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .padding(0)
+            .style(flat_button(brand, brand_deep, p.brand_ink, leaf_stamp_radius()))
+            .on_press(Message::SendPrompt),
+            "插话：送进正在进行的这一轮".into(),
+            p,
+        ));
+    }
+
+    if running {
+        right_controls = right_controls.push(composer_tip(
+            button(
+                container(ui_icon(UiIcon::StopSquare, 14.0, Color::WHITE))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .padding(0)
+            .style(flat_button(coral, ink1, Color::WHITE, leaf_stamp_radius()))
+            .on_press(Message::CancelRunningTask),
+            "停止生成".into(),
+            p,
+        ));
+    } else if has_content && !app.sending {
+        right_controls = right_controls.push(composer_tip(
+            button(
+                container(ui_icon(UiIcon::ArrowUp, 14.5, p.brand_ink))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .padding(0)
+            .style(flat_button(brand, brand_deep, p.brand_ink, leaf_stamp_radius()))
+            .on_press(Message::SendPrompt),
+            "发送 (Enter)".into(),
+            p,
+        ));
+    } else {
+        right_controls = right_controls.push(
+            container(ui_icon(UiIcon::ArrowUp, 14.5, ink3))
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_tint_hover, leaf_stamp_radius())),
+        );
+    }
+
+    let toolbar = row![left_controls, space::horizontal(), right_controls]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    card_inner = card_inner.push(toolbar);
+
+    let composer_card = container(card_inner)
+        .padding(Padding::from([14, 18]))
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, composer_radius()));
+
+    stack_col = stack_col.push(composer_card);
+    stack_col.into()
+}
+
+/// Exact React `RiskConfirmation` dialog when switching permission mode to `full_access`.
+pub fn view_risk_confirm_overlay<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+) -> Option<Element<'a, Message>> {
+    if !app.risk_confirm_open {
+        return None;
+    }
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let coral = rgba(p.coral);
+    let brand = rgba(p.brand);
+
+    let ack = app.risk_acknowledged;
+    let check_box = button(
+        row![
+            container(if ack {
+                ui_icon(UiIcon::Check, 12.0, Color::WHITE)
+            } else {
+                space().into()
+            })
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| {
+                flat_surface(
+                    if ack { brand } else { p.bg_tint_hover },
+                    6.0.into(),
+                )
+            }),
+            text("我了解，之后不用再问")
+                .size(12.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 2])
+    .style(ghost_button(ink1, ink1))
+    .on_press(Message::ToggleRiskAcknowledge);
+
+    let confirm_btn: Element<'a, Message> = if ack {
+        button(
+            text("切换")
+                .size(12.5)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(Color::WHITE),
+        )
+        .padding([8, 18])
+        .style(flat_button(coral, ink1, Color::WHITE, leaf_dual_radius()))
+        .on_press(Message::ConfirmFullAccess)
+        .into()
+    } else {
+        container(
+            text("切换")
+                .size(12.5)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .padding([8, 18])
+        .style(move |_| flat_surface(p.bg_tint_hover, leaf_dual_radius()))
+        .into()
+    };
+
+    let card = container(
+        column![
+            row![
+                container(ui_icon(UiIcon::Bolt, 16.0, coral))
+                    .width(Length::Fixed(32.0))
+                    .height(Length::Fixed(32.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.coral_soft, leaf_stamp_radius())),
+                text("切换到完全权限？")
+                    .size(16.0)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                button(ui_icon(UiIcon::Close, 15.0, ink3))
+                    .padding(4)
+                    .style(ghost_button(ink3, ink1))
+                    .on_press(Message::CancelRiskConfirm),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            text("之后 agent 会直接运行命令、打开浏览器，不再逐条询问。命令以你的系统账户运行；敏感凭据与宿主保护规则仍然生效。只需要确认这一次。")
+                .size(13.0)
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            check_box,
+            row![
+                space::horizontal(),
+                button(
+                    text("取消")
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([8, 16])
+                .style(flat_button(
+                    p.bg_tint_solid,
+                    p.bg_tint_hover,
+                    ink1,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::CancelRiskConfirm),
+                confirm_btn,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(14),
+    )
+    .width(Length::Fixed(430.0))
+    .padding(Padding::from([20, 24]))
+    .style(move |_| flat_surface(p.bg_paper, 22.0.into()));
+
+    let scrim = Color::from_rgba8(14, 24, 21, 0.36);
+    Some(
+        mouse_area(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(scrim, 0.0.into())),
+        )
+        .on_press(Message::CancelRiskConfirm)
+        .into(),
+    )
+}
+
+fn effort_chip<'a>(level: &'static str, current: &str, p: Palette) -> Element<'a, Message> {
+    let active = current == level;
+    button(
+        text(level)
+            .size(11.0)
+            .font(if active { semibold_font() } else { mono_font() })
+            .color(if active { p.brand_ink } else { rgba(p.ink_2) }),
+    )
+    .padding([3, 9])
+    .style(flat_button(
+        if active { rgba(p.brand) } else { p.bg_paper },
+        p.bg_tint_hover,
+        if active { p.brand_ink } else { rgba(p.ink_1) },
+        capsule_cut_radius(),
+    ))
+    .on_press(Message::SetReasoningEffort(level.into()))
+    .into()
+}
+
+fn approval_tool_label(tool: &str) -> &'static str {
+    match tool {
+        "exec_command" | "run_program" => "运行命令",
+        "write_stdin" => "向命令会话写入输入或读取输出",
+        "kill_session" => "终止命令会话",
+        "run_project_script" => "运行项目脚本",
+        "install_dependencies" => "安装依赖",
+        "stop_project_process" => "停止项目进程",
+        "browser_open" => "打开浏览器",
+        "browser_click" => "在浏览器里点击",
+        "browser_press_key" => "在浏览器里按键",
+        "browser_upload" => "在浏览器里上传文件",
+        "browser_screenshot" => "浏览器截图",
+        "browser_read" => "读取浏览器页面",
+        "browser_wait" => "等待浏览器页面",
+        "browser_diagnostics" => "读取浏览器诊断",
+        "browser_close" => "关闭浏览器",
+        "write_file" => "写入工作区外的文件",
+        "edit_file" | "replace_range" => "修改工作区外的文件",
+        "sync_git" => "同步 Git 仓库",
+        "read_git" => "读取工作区外的 Git 仓库",
+        "read_file" | "read_file_lines" => "读取工作区外的文件",
+        "list_dir" => "查看工作区外的目录",
+        "search_text" => "在工作区外搜索",
+        _ => "敏感操作授权",
+    }
+}
+
+fn perm_label(mode: &str) -> &'static str {
+    match mode {
+        "ask" => "执行前询问",
+        "auto_review" => "自动审批",
+        "full_access" => "完全权限",
+        "read_only" => "仅可查看",
+        "workspace_write" => "工作区内修改",
+        _ => "执行前询问",
+    }
+}

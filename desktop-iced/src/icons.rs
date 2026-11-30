@@ -1,0 +1,905 @@
+use iced::border::Radius;
+use iced::widget::container;
+use iced::widget::svg::Handle;
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow};
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+/// Exact QuickAgent four-leaf emerald windmill from `frontend/src/components/BrandMark.tsx`
+/// (`frontend/src/assets/windmill-mark.svg`).
+macro_rules! classic_brand_svg {
+    ($vb:literal, $fill:literal) => {
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox=""##,
+            $vb,
+            r##"" fill="none"><g fill=""##,
+            $fill,
+            r##"">
+  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" />
+  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" transform="rotate(180 32 32)" />
+  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8L18.4 18.4Z" />
+  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8L18.4 18.4Z" transform="rotate(180 32 32)" />
+</g></svg>"##
+        )
+        .as_bytes()
+    };
+}
+
+const BRAND_MARK_LIGHT_SVG: &[u8] = classic_brand_svg!("0 0 64 64", "#1d9e75");
+const BRAND_MARK_DARK_SVG: &[u8] = classic_brand_svg!("0 0 64 64", "#29be8f");
+
+const BRAND_CLASSIC_FULL_LIGHT: &[u8] = classic_brand_svg!("6 6 52 52", "#1d9e75");
+const BRAND_CLASSIC_TR_LIGHT: &[u8] = classic_brand_svg!("6 20 38 38", "#1d9e75");
+const BRAND_CLASSIC_BL_LIGHT: &[u8] = classic_brand_svg!("20 6 38 38", "#1d9e75");
+
+const BRAND_CLASSIC_FULL_DARK: &[u8] = classic_brand_svg!("6 6 52 52", "#29be8f");
+const BRAND_CLASSIC_TR_DARK: &[u8] = classic_brand_svg!("6 20 38 38", "#29be8f");
+const BRAND_CLASSIC_BL_DARK: &[u8] = classic_brand_svg!("20 6 38 38", "#29be8f");
+
+/// Exact React `CodexDock.tsx` 6 top + 2 bottom navigation icons (baked-color native AA SVGs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockIcon {
+    Home,
+    Workbench,
+    Git,
+    Ssh,
+    Office,
+    Plugins,
+    Settings,
+    Sun,
+    Moon,
+}
+
+/// Crisp UI icons for React-aligned Sidebar & Header chrome (baked-color native AA SVGs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiIcon {
+    Search,
+    SidebarToggle,
+    Plus,
+    Code,
+    Chat,
+    Archive,
+    Unarchive,
+    Folder,
+    MoreDots,
+    Pin,
+    Close,
+    RightPanel,
+    Doc,
+    ShieldAsk,
+    ShieldCheck,
+    Bolt,
+    ArrowUp,
+    ArrowDown,
+    StopSquare,
+    Copy,
+    Rewind,
+    ChevronDown,
+    Paperclip,
+    Check,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrandWatermarkCrop {
+    Full,
+    TopRightCornerBleed,
+    BottomLeftCornerBleed,
+}
+
+pub fn brand_mark<'a, M: 'a>(size: f32, is_dark: bool) -> Element<'a, M> {
+    let bytes = if is_dark {
+        BRAND_MARK_DARK_SVG
+    } else {
+        BRAND_MARK_LIGHT_SVG
+    };
+    iced::widget::svg(Handle::from_memory(bytes))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+/// Renders razor-sharp anti-aliased watermark SVG WITHOUT `svg::Style::color`
+/// (preserving 100% smooth premultiplied anti-aliasing from `tiny_skia`).
+pub fn brand_watermark<'a, M: 'a>(
+    crop: BrandWatermarkCrop,
+    veined: bool,
+    is_dark: bool,
+    size: f32,
+    opacity: f32,
+) -> Element<'a, M> {
+    let handle = if veined {
+        veined_handle(crop, is_dark)
+    } else {
+        let bytes = match (is_dark, crop) {
+            (false, BrandWatermarkCrop::Full) => BRAND_CLASSIC_FULL_LIGHT,
+            (false, BrandWatermarkCrop::TopRightCornerBleed) => BRAND_CLASSIC_TR_LIGHT,
+            (false, BrandWatermarkCrop::BottomLeftCornerBleed) => BRAND_CLASSIC_BL_LIGHT,
+            (true, BrandWatermarkCrop::Full) => BRAND_CLASSIC_FULL_DARK,
+            (true, BrandWatermarkCrop::TopRightCornerBleed) => BRAND_CLASSIC_TR_DARK,
+            (true, BrandWatermarkCrop::BottomLeftCornerBleed) => BRAND_CLASSIC_BL_DARK,
+        };
+        Handle::from_memory(bytes)
+    };
+    iced::widget::svg(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .opacity(opacity)
+        .into()
+}
+
+fn color_to_hex(c: Color) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (c.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (c.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Exact React `CodexDock.tsx` + `ParchmentQuillIcon.tsx` vector icons with baked color (100% smooth AA).
+pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<'a, M> {
+    let hex = color_to_hex(color);
+    let body = match kind {
+        DockIcon::Home => {
+            r##"<path d="M4 10.4a2 2 0 0 1 .7-1.5l6-5.2a2 2 0 0 1 2.6 0l6 5.2a2 2 0 0 1 .7 1.5V18a2.5 2.5 0 0 1-2.5 2.5H6.5A2.5 2.5 0 0 1 4 18z"/><path d="M9.5 20.5v-5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5v5"/>"##
+                .to_string()
+        }
+        // Exact `ParchmentQuillIcon` line variant from React
+        DockIcon::Workbench => {
+            r##"<path d="M5 17V5.5A2.5 2.5 0 0 1 7.5 3H16a2 2 0 0 1 2 2v1.5"/><path d="M16 14.5V18a3 3 0 0 1-3 3H5.5A2.5 2.5 0 0 1 3 18.5V17h9.5a2 2 0 0 1 2 2"/><path d="M8.5 7.5H13M8.5 11H11.5"/><path d="M21 5c-4.2.5-7.3 3.2-9 7.6l-.8 2.2 2.2-.8C17.8 12.3 20.5 9.2 21 5Z"/><path d="M11.2 14.8 19 7"/>"##
+                .to_string()
+        }
+        DockIcon::Git => {
+            r##"<circle cx="6.5" cy="5.5" r="2.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="17.5" cy="7.5" r="2.5"/><path d="M6.5 8v8M17.5 10c0 4-5 4-9.5 6.5"/>"##
+                .to_string()
+        }
+        DockIcon::Ssh => {
+            r##"<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>"##
+                .to_string()
+        }
+        // Exact React `CodexDock.tsx`: monitor screen with BrandMark primary leaf centered inside
+        DockIcon::Office => format!(
+            r##"<rect x="3" y="4" width="18" height="12.5" rx="2.2"/><path d="M12 16.5V20M8.5 20h7"/><path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" transform="translate(12 10.25) scale(0.32) translate(-43.9 -20.1)" fill="{hex}" stroke="none"/>"##
+        ),
+        DockIcon::Plugins => {
+            r##"<path d="M12 3.5 4.5 7.75v8.5L12 20.5l7.5-4.25v-8.5L12 3.5Z"/><path d="M12 12 4.5 7.75M12 12l7.5-4.25M12 12v8.5"/>"##
+                .to_string()
+        }
+        DockIcon::Settings => {
+            r##"<path d="M10.3 3.9a1.8 1.8 0 0 1 3.4 0l.3.9a1.8 1.8 0 0 0 2.4 1l.9-.4a1.8 1.8 0 0 1 2.4 2.4l-.4.9a1.8 1.8 0 0 0 1 2.4l.9.3a1.8 1.8 0 0 1 0 3.4l-.9.3a1.8 1.8 0 0 0-1 2.4l.4.9a1.8 1.8 0 0 1-2.4 2.4l-.9-.4a1.8 1.8 0 0 0-2.4 1l-.3.9a1.8 1.8 0 0 1-3.4 0l-.3-.9a1.8 1.8 0 0 0-2.4-1l-.9.4a1.8 1.8 0 0 1-2.4-2.4l.4-.9a1.8 1.8 0 0 0-1-2.4l-.9-.3a1.8 1.8 0 0 1 0-3.4l.9-.3a1.8 1.8 0 0 0 1-2.4l-.4-.9a1.8 1.8 0 0 1 2.4-2.4l.9.4a1.8 1.8 0 0 0 2.4-1z"/><circle cx="12" cy="12" r="3"/>"##
+                .to_string()
+        }
+        DockIcon::Sun => {
+            r##"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>"##
+                .to_string()
+        }
+        DockIcon::Moon => {
+            r##"<path d="M19.5 14.6A7.5 7.5 0 0 1 9.4 4.5a.4.4 0 0 0-.5-.5 8.5 8.5 0 1 0 11.1 11.1.4.4 0 0 0-.5-.5z"/>"##
+                .to_string()
+        }
+    };
+    let svg_str = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{hex}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+    );
+    iced::widget::svg(Handle::from_memory(svg_str.into_bytes()))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+/// Crisp Sidebar & Header chrome icons with baked hex colors (zero `svg::Style::color` edge artifacts).
+pub fn ui_icon<'a, M: 'a>(kind: UiIcon, size: f32, color: Color) -> Element<'a, M> {
+    let hex = color_to_hex(color);
+    let (vb, sw, body) = match kind {
+        UiIcon::Search => (
+            "0 0 24 24",
+            "1.85",
+            r##"<circle cx="10.5" cy="10.5" r="7.2"/><path d="m16 16 4.8 4.8"/>"##,
+        ),
+        UiIcon::SidebarToggle => (
+            "0 0 24 24",
+            "1.8",
+            r##"<rect x="3.5" y="4" width="17" height="16" rx="3.5"/><path d="M9.5 4v16"/>"##,
+        ),
+        UiIcon::Plus => ("0 0 24 24", "2.1", r##"<path d="M12 5v14M5 12h14"/>"##),
+        UiIcon::Code => (
+            "0 0 24 24",
+            "1.9",
+            r##"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"##,
+        ),
+        UiIcon::Chat => (
+            "0 0 24 24",
+            "1.85",
+            r##"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"##,
+        ),
+        UiIcon::Archive => (
+            "0 0 24 24",
+            "1.85",
+            r##"<rect x="3" y="4" width="18" height="4.5" rx="1.5"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M10 13h4"/>"##,
+        ),
+        UiIcon::Unarchive => (
+            "0 0 24 24",
+            "1.85",
+            r##"<rect x="3" y="4" width="18" height="4.5" rx="1.5"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5M12 16.5v-5M9.5 14l2.5-2.5 2.5 2.5"/>"##,
+        ),
+        // Exact single-stroke tabbed `FolderGlyph.tsx` from React
+        UiIcon::Folder => (
+            "0 0 16 16",
+            "1.35",
+            r##"<path d="M2.8 3H5.4C5.95 3 6.45 3.2 6.85 3.55L7.7 4.6H12.9C13.62 4.6 14.2 5.18 14.2 5.9V11.7C14.2 12.42 13.62 13 12.9 13H3.1C2.38 13 1.8 12.42 1.8 11.7V4C1.8 3.45 2.25 3 2.8 3Z"/>"##,
+        ),
+        UiIcon::MoreDots => (
+            "0 0 24 24",
+            "2.2",
+            r##"<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>"##,
+        ),
+        UiIcon::Pin => (
+            "0 0 24 24",
+            "1.9",
+            r##"<path d="m7 14 5-5 5 5"/>"##,
+        ),
+        UiIcon::Close => (
+            "0 0 24 24",
+            "2.0",
+            r##"<path d="M18 6 6 18M6 6l12 12"/>"##,
+        ),
+        UiIcon::RightPanel => (
+            "0 0 24 24",
+            "1.85",
+            r##"<rect width="18" height="18" x="3" y="3" rx="2.5"/><line x1="15" x2="15" y1="3" y2="21"/>"##,
+        ),
+        UiIcon::Doc => (
+            "0 0 24 24",
+            "1.85",
+            r##"<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>"##,
+        ),
+        // Exact React `PermissionPicker.tsx` icons
+        UiIcon::ShieldAsk => (
+            "0 0 16 16",
+            "1.55",
+            r##"<path d="M6.6 2.15c.9-.34 1.9-.34 2.8 0L13.92 3.84v3.28c0 4.49-3.37 6.48-5.92 7.46-2.56-.98-5.92-2.97-5.92-7.46V3.84z"/><path d="M6.5 6.2a1.5 1.5 0 1 1 2.46 1.15c-.45.42-.96.6-.96.85"/><circle cx="8" cy="10.45" r="0.55"/>"##,
+        ),
+        UiIcon::ShieldCheck => (
+            "0 0 16 16",
+            "1.55",
+            r##"<path d="M6.6 2.15c.9-.34 1.9-.34 2.8 0L13.92 3.84v3.28c0 4.49-3.37 6.48-5.92 7.46-2.56-.98-5.92-2.97-5.92-7.46V3.84z"/><path d="M5.55 8.2 7.32 9.97 10.45 6.15"/>"##,
+        ),
+        UiIcon::Bolt => (
+            "0 0 16 16",
+            "1.6",
+            r##"<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/>"##,
+        ),
+        UiIcon::ArrowUp => (
+            "0 0 24 24",
+            "2.5",
+            r##"<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>"##,
+        ),
+        UiIcon::ArrowDown => (
+            "0 0 16 16",
+            "1.75",
+            r##"<path d="M8 3.4v9.2"/><path d="m4.6 9.6 3.4 3.4 3.4-3.4"/>"##,
+        ),
+        UiIcon::StopSquare => (
+            "0 0 16 16",
+            "1.8",
+            r##"<rect x="4" y="4" width="8" height="8" rx="1.6"/>"##,
+        ),
+        UiIcon::Copy => (
+            "0 0 24 24",
+            "1.85",
+            r##"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"##,
+        ),
+        UiIcon::Rewind => (
+            "0 0 24 24",
+            "1.85",
+            r##"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"##,
+        ),
+        UiIcon::ChevronDown => (
+            "0 0 16 16",
+            "1.8",
+            r##"<polyline points="4 6 8 10 12 6"/>"##,
+        ),
+        UiIcon::Paperclip => (
+            "0 0 24 24",
+            "1.85",
+            r##"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"##,
+        ),
+        UiIcon::Check => (
+            "0 0 24 24",
+            "2.4",
+            r##"<polyline points="20 6 9 17 4 12"/>"##,
+        ),
+    };
+    let svg_str = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="none" stroke="{hex}" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+    );
+    iced::widget::svg(Handle::from_memory(svg_str.into_bytes()))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+// =========================================================================
+// PROCEDURAL CALLIGRAPHIC HAIR-STRAND LEAF VEIN GENERATOR
+// Every midrib, lateral vein & forked tendril is a closed variable-width
+// tapered polygon (firm flared axil root -> silky body -> 0px needle tip),
+// carved cleanly via SVG `<mask>` into the exact QuickAgent 4-leaf blades.
+// =========================================================================
+
+fn veined_handle(crop: BrandWatermarkCrop, is_dark: bool) -> Handle {
+    static FULL_L: OnceLock<Handle> = OnceLock::new();
+    static TR_L: OnceLock<Handle> = OnceLock::new();
+    static BL_L: OnceLock<Handle> = OnceLock::new();
+    static FULL_D: OnceLock<Handle> = OnceLock::new();
+    static TR_D: OnceLock<Handle> = OnceLock::new();
+    static BL_D: OnceLock<Handle> = OnceLock::new();
+
+    match (is_dark, crop) {
+        (false, BrandWatermarkCrop::Full) => FULL_L
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("6 6 52 52", "#1d9e75")))
+            .clone(),
+        (false, BrandWatermarkCrop::TopRightCornerBleed) => TR_L
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("6 20 38 38", "#1d9e75")))
+            .clone(),
+        (false, BrandWatermarkCrop::BottomLeftCornerBleed) => BL_L
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("20 6 38 38", "#1d9e75")))
+            .clone(),
+        (true, BrandWatermarkCrop::Full) => FULL_D
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("6 6 52 52", "#29be8f")))
+            .clone(),
+        (true, BrandWatermarkCrop::TopRightCornerBleed) => TR_D
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("6 20 38 38", "#29be8f")))
+            .clone(),
+        (true, BrandWatermarkCrop::BottomLeftCornerBleed) => BL_D
+            .get_or_init(|| Handle::from_memory(build_hair_veined_svg("20 6 38 38", "#29be8f")))
+            .clone(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pt(f32, f32);
+
+fn cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: f32) -> Pt {
+    let mt = 1.0 - t;
+    let x = mt * mt * mt * p0.0
+        + 3.0 * mt * mt * t * p1.0
+        + 3.0 * mt * t * t * p2.0
+        + t * t * t * p3.0;
+    let y = mt * mt * mt * p0.1
+        + 3.0 * mt * mt * t * p1.1
+        + 3.0 * mt * t * t * p2.1
+        + t * t * t * p3.1;
+    Pt(x, y)
+}
+
+fn cubic_deriv(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: f32) -> Pt {
+    let mt = 1.0 - t;
+    let dx = 3.0 * mt * mt * (p1.0 - p0.0)
+        + 6.0 * mt * t * (p2.0 - p1.0)
+        + 3.0 * t * t * (p3.0 - p2.0);
+    let dy = 3.0 * mt * mt * (p1.1 - p0.1)
+        + 6.0 * mt * t * (p2.1 - p1.1)
+        + 3.0 * t * t * (p3.1 - p2.1);
+    Pt(dx, dy)
+}
+
+fn rot180(p: Pt) -> Pt {
+    Pt(64.0 - p.0, 64.0 - p.1)
+}
+
+fn leaf_width_envelope(u: f32) -> f32 {
+    if u <= 0.0 || u >= 1.0 {
+        return 0.0;
+    }
+    let norm = 0.47_f32.powf(0.78) * 0.53_f32.powf(0.88);
+    u.powf(0.78) * (1.0 - u).powf(0.88) / norm
+}
+
+/// Appends one closed variable-width hair-strand polygon into the SVG `<mask>`.
+fn push_hair_strand_svg(
+    out: &mut String,
+    p0: Pt,
+    p1: Pt,
+    p2: Pt,
+    p3: Pt,
+    w0: f32,
+    flare: f32,
+    power: f32,
+    steps: usize,
+) {
+    let mut left = Vec::with_capacity(steps + 1);
+    let mut right = Vec::with_capacity(steps);
+
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let pt = cubic(p0, p1, p2, p3, t);
+        let d = cubic_deriv(p0, p1, p2, p3, t);
+        let mag = (d.0 * d.0 + d.1 * d.1).sqrt().max(1e-5);
+        let nx = -d.1 / mag;
+        let ny = d.0 / mag;
+        let taper = w0 * (1.0 - t).powf(power);
+        let axil = flare * (-((t / 0.09).powi(2))).exp();
+        let w = taper + axil;
+        if i == steps {
+            left.push(pt);
+        } else {
+            left.push(Pt(pt.0 + nx * w, pt.1 + ny * w));
+            right.push(Pt(pt.0 - nx * w, pt.1 - ny * w));
+        }
+    }
+
+    let _ = write!(out, r#"<path d="M{:.2} {:.2}"#, left[0].0, left[0].1);
+    for pt in left.iter().skip(1) {
+        let _ = write!(out, " L{:.2} {:.2}", pt.0, pt.1);
+    }
+    for pt in right.iter().rev() {
+        let _ = write!(out, " L{:.2} {:.2}", pt.0, pt.1);
+    }
+    out.push_str(r#" Z"/>"#);
+}
+
+fn append_leaf_hair_veins(
+    out: &mut String,
+    base: Pt,
+    tip: Pt,
+    max_half_w: f32,
+    is_primary: bool,
+    mirror: bool,
+) {
+    let (base, tip) = if mirror {
+        (rot180(base), rot180(tip))
+    } else {
+        (base, tip)
+    };
+    let ax = tip.0 - base.0;
+    let ay = tip.1 - base.1;
+    let len = (ax * ax + ay * ay).sqrt();
+    let ux = ax / len;
+    let uy = ay / len;
+    let px = -uy;
+    let py = ux;
+
+    let to_world = |u: f32, v: f32| Pt(base.0 + ux * (u * len) + px * v, base.1 + uy * (u * len) + py * v);
+
+    // 1. Silky hair-tapered central midrib stem (graceful micro S-sway -> needle tip)
+    let sway = if is_primary { 0.22 } else { -0.16 };
+    push_hair_strand_svg(
+        out,
+        to_world(-0.02, 0.0),
+        to_world(0.30, sway),
+        to_world(0.66, -sway * 0.45),
+        to_world(0.92, 0.0),
+        if is_primary { 0.70 } else { 0.56 },
+        if is_primary { 0.46 } else { 0.32 },
+        1.55,
+        28,
+    );
+
+    // 2. Alternating graceful forward-sweeping lateral hair veins + gossamer forked tendrils
+    let left_us: &[f32] = if is_primary {
+        &[0.14, 0.28, 0.43, 0.58, 0.72]
+    } else {
+        &[0.16, 0.34, 0.52, 0.69]
+    };
+    let right_us: &[f32] = if is_primary {
+        &[0.20, 0.35, 0.50, 0.65, 0.77]
+    } else {
+        &[0.23, 0.42, 0.60, 0.75]
+    };
+
+    for (side, anchors) in [(1.0_f32, left_us), (-1.0_f32, right_us)] {
+        for &u0 in anchors {
+            let spine_v = sway * (std::f32::consts::PI * u0).sin() * 0.5;
+            let span = if is_primary {
+                0.34 - 0.19 * u0
+            } else {
+                0.30 - 0.16 * u0
+            };
+            let u_end = (u0 + span).min(0.89);
+            let u_c1 = u0 + span * 0.42;
+            let u_c2 = u0 + span * 0.78;
+
+            let v_peak = leaf_width_envelope(u0 + span * 0.56) * max_half_w * 0.74;
+            let v_end_env = leaf_width_envelope(u_end) * max_half_w * 0.64;
+
+            let vp0 = to_world(u0, spine_v);
+            let vp1 = to_world(u_c1, spine_v + side * (v_peak * 0.36));
+            let vp2 = to_world(u_c2, side * (v_peak * 0.94));
+            let vp3 = to_world(u_end, side * (v_peak * 0.88).min(v_end_env));
+
+            let root_w = (if is_primary { 0.24 } else { 0.20 }) * (1.0 - 0.42 * u0);
+            push_hair_strand_svg(out, vp0, vp1, vp2, vp3, root_w, root_w * 0.68, 1.80, 22);
+
+            // Delicate forward-flowing hair tendril on lower & mid veins
+            if u0 < 0.52 {
+                let ft = 0.48;
+                let fp0 = cubic(vp0, vp1, vp2, vp3, ft);
+                let f_u_end = (u0 + span * 1.05).min(0.86);
+                let f_v_end = side * (leaf_width_envelope(f_u_end) * max_half_w * 0.79);
+                let fp3 = to_world(f_u_end, f_v_end);
+                let d = cubic_deriv(vp0, vp1, vp2, vp3, ft);
+                let mag = (d.0 * d.0 + d.1 * d.1).sqrt().max(1e-5);
+                let tx_v = d.0 / mag;
+                let ty_v = d.1 / mag;
+                let dist = ((fp3.0 - fp0.0).powi(2) + (fp3.1 - fp0.1).powi(2)).sqrt();
+                let fp1 = Pt(fp0.0 + tx_v * dist * 0.38, fp0.1 + ty_v * dist * 0.38);
+                let fp2 = Pt(fp3.0 - ux * dist * 0.32, fp3.1 - uy * dist * 0.32);
+                push_hair_strand_svg(
+                    out,
+                    fp0,
+                    fp1,
+                    fp2,
+                    fp3,
+                    root_w * 0.46,
+                    root_w * 0.20,
+                    1.85,
+                    14,
+                );
+            }
+        }
+    }
+}
+
+fn build_hair_veined_svg(view_box: &str, fill: &str) -> Vec<u8> {
+    let mut svg = String::with_capacity(28_000);
+    let _ = write!(
+        svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="{view_box}" fill="none"><defs><mask id="hair-veins"><rect x="0" y="0" width="64" height="64" fill="#ffffff"/><g fill="#000000">"##
+    );
+
+    append_leaf_hair_veins(&mut svg, Pt(33.7, 30.3), Pt(55.5, 8.5), 10.2, true, false);
+    append_leaf_hair_veins(&mut svg, Pt(33.7, 30.3), Pt(55.5, 8.5), 10.2, true, true);
+    append_leaf_hair_veins(&mut svg, Pt(29.1, 29.1), Pt(10.5, 10.5), 7.6, false, false);
+    append_leaf_hair_veins(&mut svg, Pt(29.1, 29.1), Pt(10.5, 10.5), 7.6, false, true);
+
+    // Full pure 4-leaf BrandMark silhouettes (without blunt triangular cut; hair-vein mask carves midrib + veins)
+    let _ = write!(
+        svg,
+        r##"</g></mask></defs><g fill="{fill}" mask="url(#hair-veins)">
+  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6Z" />
+  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6Z" transform="rotate(180 32 32)" />
+  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8Z" />
+  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8Z" transform="rotate(180 32 32)" />
+</g></svg>"##
+    );
+    svg.into_bytes()
+}
+
+// =========================================================================
+// PURE-PAPER BOTANICAL-MINIMALIST TOOL CATEGORY ICONS (14 REACT CATEGORIES)
+// =========================================================================
+
+/// Tool call categories aligned with React UI's `toolVisuals.tsx` (`ToolTone` + domain icons),
+/// rendered as crisp baked-color native-AA SVGs inside asymmetric leaf-stamp flat chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolIcon {
+    Read,
+    Edit,
+    Run,
+    Search,
+    Dir,
+    Task,
+    Agent,
+    Web,
+    Media,
+    Context,
+    Git,
+    Ssh,
+    Danger,
+    Neutral,
+}
+
+impl ToolIcon {
+    /// Harmonious Pure-Paper badge fill + SVG stroke hex pair for light & dark themes.
+    pub fn palette_colors(self, dark: bool) -> (Color, &'static str) {
+        if dark {
+            match self {
+                ToolIcon::Read => (Color::from_rgb8(0x18, 0x2F, 0x29), "#3ED1A2"),
+                ToolIcon::Edit => (Color::from_rgb8(0x2E, 0x26, 0x16), "#EBC663"),
+                ToolIcon::Run => (Color::from_rgb8(0x1C, 0x29, 0x26), "#7FE3C2"),
+                ToolIcon::Search => (Color::from_rgb8(0x17, 0x2D, 0x26), "#4CD4A8"),
+                ToolIcon::Dir => (Color::from_rgb8(0x1B, 0x2A, 0x25), "#6FD1AF"),
+                ToolIcon::Task => (Color::from_rgb8(0x17, 0x34, 0x2A), "#29BE8F"),
+                ToolIcon::Agent => (Color::from_rgb8(0x26, 0x21, 0x35), "#B59CEB"),
+                ToolIcon::Web => (Color::from_rgb8(0x18, 0x29, 0x36), "#6CB8EB"),
+                ToolIcon::Media => (Color::from_rgb8(0x31, 0x1F, 0x1B), "#F08265"),
+                ToolIcon::Context => (Color::from_rgb8(0x28, 0x26, 0x1D), "#CFC398"),
+                ToolIcon::Git => (Color::from_rgb8(0x1A, 0x2D, 0x28), "#52D6AA"),
+                ToolIcon::Ssh => (Color::from_rgb8(0x1B, 0x27, 0x30), "#73B8D6"),
+                ToolIcon::Danger => (Color::from_rgb8(0x36, 0x1E, 0x1A), "#F27B63"),
+                ToolIcon::Neutral => (Color::from_rgb8(0x1E, 0x27, 0x25), "#A5B4AF"),
+            }
+        } else {
+            match self {
+                ToolIcon::Read => (Color::from_rgb8(0xE6, 0xF4, 0xEF), "#148763"),
+                ToolIcon::Edit => (Color::from_rgb8(0xFB, 0xF3, 0xDC), "#B07514"),
+                ToolIcon::Run => (Color::from_rgb8(0xEA, 0xF1, 0xEE), "#1E4D3F"),
+                ToolIcon::Search => (Color::from_rgb8(0xE4, 0xF4, 0xEE), "#0F6E50"),
+                ToolIcon::Dir => (Color::from_rgb8(0xEC, 0xF4, 0xF1), "#26735B"),
+                ToolIcon::Task => (Color::from_rgb8(0xDF, 0xF3, 0xEB), "#1D9E75"),
+                ToolIcon::Agent => (Color::from_rgb8(0xF0, 0xEC, 0xFA), "#6B4FA8"),
+                ToolIcon::Web => (Color::from_rgb8(0xE6, 0xF2, 0xFA), "#226FA1"),
+                ToolIcon::Media => (Color::from_rgb8(0xFD, 0xEB, 0xE5), "#CC5436"),
+                ToolIcon::Context => (Color::from_rgb8(0xF3, 0xF0, 0xE6), "#7A704D"),
+                ToolIcon::Git => (Color::from_rgb8(0xE6, 0xF3, 0xEE), "#157C5B"),
+                ToolIcon::Ssh => (Color::from_rgb8(0xEA, 0xF1, 0xF6), "#2A6480"),
+                ToolIcon::Danger => (Color::from_rgb8(0xFD, 0xE9, 0xE4), "#D14C32"),
+                ToolIcon::Neutral => (Color::from_rgb8(0xF1, 0xF5, 0xF3), "#4B5855"),
+            }
+        }
+    }
+
+    fn svg_body(self) -> &'static str {
+        match self {
+            // Document with gentle organic leaf corner fold & clean reading lines
+            ToolIcon::Read => {
+                r##"<path d="M13.5 3.5H7.2a2.2 2.2 0 0 0-2.2 2.2v12.6a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V9L13.5 3.5Z"/><path d="M13.5 3.5V7.5a1.5 1.5 0 0 0 1.5 1.5H19"/><path d="M8.5 13h7M8.5 16.5h4.8"/>"##
+            }
+            // Botanical calligraphic nib pen + ink line
+            ToolIcon::Edit => {
+                r##"<path d="M15.8 4.4a2.3 2.3 0 0 1 3.3 3.3L9.4 17.4 5 18.8l1.4-4.4 9.4-10Z"/><path d="M13.6 6.6l3.3 3.3"/><path d="M13.5 19.2H19.5"/>"##
+            }
+            // Rounded leaf-corner terminal with prompt >_
+            ToolIcon::Run => {
+                r##"<path d="M5.5 4.5h11a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-11a2 2 0 0 1-2-2v-10a3 3 0 0 1 2-3Z"/><path d="m7.8 9.2 3.1 2.8-3.1 2.8M12.5 15h4"/>"##
+            }
+            // Precision magnifying lens with subtle inner leaf glint
+            ToolIcon::Search => {
+                r##"<circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.6 15.6 4.2 4.2"/><path d="M8.5 8.8a3.2 3.2 0 0 1 3.5-.7"/>"##
+            }
+            // Minimalist open folder
+            ToolIcon::Dir => {
+                r##"<path d="M3.5 7.5a2 2 0 0 1 2-2h4.2l1.8 2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Z"/><path d="M3.5 10.5h17"/>"##
+            }
+            // Organic leaf-check milestone
+            ToolIcon::Task => {
+                r##"<path d="M11 4.2h6.8a1.2 1.2 0 0 1 1.2 1.2v6.8a7 7 0 0 1-7 7H6.2a1.2 1.2 0 0 1-1.2-1.2v-5.8a8 8 0 0 1 6-8Z"/><path d="m8.8 12.4 2.2 2.2 4.6-4.8"/>"##
+            }
+            // Connected sprouting subagent duo
+            ToolIcon::Agent => {
+                r##"<circle cx="8" cy="7.5" r="2.7"/><circle cx="16.5" cy="16" r="2.5"/><path d="M10.4 9.1c2.4 1.3 3.9 2.9 4.8 4.6"/><path d="M4.2 17.8c.5-2.6 2-4.1 3.8-4.1 1.2 0 2.2.5 2.9 1.4"/>"##
+            }
+            // Minimalist globe meridian & latitude
+            ToolIcon::Web => {
+                r##"<circle cx="12" cy="12" r="8"/><path d="M4.2 12h15.6"/><path d="M12 4c2.5 2.4 3.5 5.1 3.5 8s-1 5.6-3.5 8c-2.5-2.4-3.5-5.1-3.5-8s1-5.6 3.5-8Z"/>"##
+            }
+            // Framed botanical horizon / image
+            ToolIcon::Media => {
+                r##"<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="8.8" cy="9.5" r="1.4"/><path d="m4.5 17 4.4-4.2 3.1 2.9 2.6-2.4 4.9 4.2"/>"##
+            }
+            // Stacked paper archive / memory layers
+            ToolIcon::Context => {
+                r##"<path d="m12 4.2 8 4.1-8 4.1-8-4.1 8-4.1Z"/><path d="m4 12.2 8 4.1 8-4.1"/><path d="m4 16 8 4.1 8-4.1"/>"##
+            }
+            // Crisp git branch fork
+            ToolIcon::Git => {
+                r##"<circle cx="7" cy="6.2" r="2.2"/><circle cx="7" cy="17.8" r="2.2"/><circle cx="17.2" cy="10.8" r="2.2"/><path d="M7 8.4v7.2M9.2 6.8c3.6 0 6.5 1.1 7.6 2.1"/>"##
+            }
+            // Remote SSH server node + signal arc
+            ToolIcon::Ssh => {
+                r##"<rect x="4" y="12.5" width="16" height="6.5" rx="2.2"/><circle cx="8" cy="15.8" r="1"/><path d="M12 15.8h4.5"/><path d="M8.2 9.4a5.5 5.5 0 0 1 7.6 0M10.4 6.6a8.6 8.6 0 0 1 3.2 0"/>"##
+            }
+            // Rounded warning triangle
+            ToolIcon::Danger => {
+                r##"<path d="M10.4 4.8a1.8 1.8 0 0 1 3.2 0l6.4 11.8a1.8 1.8 0 0 1-1.6 2.7H5.6a1.8 1.8 0 0 1-1.6-2.7L10.4 4.8Z"/><path d="M12 9.6v4.1"/><circle cx="12" cy="16.4" r="0.8"/>"##
+            }
+            // Four-petal botanical spark echoing QuickAgent BrandMark
+            ToolIcon::Neutral => {
+                r##"<path d="M12 3.8c.7 4.1 2.1 5.5 6.2 6.2-4.1.7-5.5 2.1-6.2 6.2-.7-4.1-2.1-5.5-6.2-6.2 4.1-.7 5.5-2.1 6.2-6.2Z"/><circle cx="18" cy="18" r="1.5"/>"##
+            }
+        }
+    }
+}
+
+fn tool_icon_handle(kind: ToolIcon, dark: bool) -> Handle {
+    let (_, stroke_hex) = kind.palette_colors(dark);
+    let body = kind.svg_body();
+    let svg_str = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{stroke_hex}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+    );
+    Handle::from_memory(svg_str.into_bytes())
+}
+
+/// Asymmetric flat leaf-stamp badge (`24x24`) holding a crisp Pure-Paper tool category vector icon.
+pub fn tool_icon_badge<'a, M: 'a>(kind: ToolIcon, dark: bool, is_error: bool) -> Element<'a, M> {
+    let effective = if is_error { ToolIcon::Danger } else { kind };
+    let (bg, _) = effective.palette_colors(dark);
+    let glyph = iced::widget::svg(tool_icon_handle(effective, dark))
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(14.0));
+    let radius = Radius {
+        top_left: 9.0,
+        top_right: 3.0,
+        bottom_right: 9.0,
+        bottom_left: 9.0,
+    };
+    container(glyph)
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius,
+            },
+            shadow: Shadow::default(),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Minimalist rounded-cap disclosure chevron SVG (no text label).
+pub fn chevron_icon<'a, M: 'a>(expanded: bool, dark: bool) -> Element<'a, M> {
+    let stroke = if dark { "#6c7d78" } else { "#9aa6a2" };
+    let path = if expanded {
+        "M7 14.5 12 9.5l5 5"
+    } else {
+        "M7 9.5 12 14.5l5-5"
+    };
+    let svg_str = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{stroke}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"##
+    );
+    iced::widget::svg(Handle::from_memory(svg_str.into_bytes()))
+        .width(Length::Fixed(13.0))
+        .height(Length::Fixed(13.0))
+        .into()
+}
+
+/// Crisp checkmark SVG used inside completed Task Plan nodes & 100% ring.
+pub fn plan_check_icon<'a, M: 'a>(size: f32, stroke_hex: &str) -> Element<'a, M> {
+    let svg_str = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="{stroke_hex}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 8.3 6.5 11.4 12.6 4.8"/></svg>"##
+    );
+    iced::widget::svg(Handle::from_memory(svg_str.into_bytes()))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+/// Embedded official QuickAgent 4-leaf emerald application icon (`512x512` RGBA PNG).
+const APP_ICON_PNG: &[u8] = include_bytes!("../../desktop/icons/icon.png");
+
+/// Decode the embedded QuickAgent logo PNG into RGBA8 and box-downsample to `target_size`
+/// so window managers (Windows / macOS / X11 / Wayland) receive a crisp, lightweight icon.
+pub fn decode_app_icon_rgba(target_size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let src_w = info.width;
+    let src_h = info.height;
+    let bytes = &buf[..info.buffer_size()];
+
+    // Ensure 4-byte RGBA layout regardless of source PNG color type
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((src_w * src_h * 4) as usize);
+            for chunk in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    if target_size == 0 || (src_w <= target_size && src_h <= target_size) {
+        return Some((rgba, src_w, src_h));
+    }
+
+    // Box-filter downsample for crisp anti-aliased edges on titlebars & docks
+    let dst_w = target_size;
+    let dst_h = target_size;
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for dy in 0..dst_h {
+        let y0 = (dy as u64 * src_h as u64 / dst_h as u64) as u32;
+        let y1 = (((dy + 1) as u64 * src_h as u64 + dst_h as u64 - 1) / dst_h as u64)
+            .min(src_h as u64) as u32;
+        for dx in 0..dst_w {
+            let x0 = (dx as u64 * src_w as u64 / dst_w as u64) as u32;
+            let x1 = (((dx + 1) as u64 * src_w as u64 + dst_w as u64 - 1) / dst_w as u64)
+                .min(src_w as u64) as u32;
+            let mut r_sum = 0u64;
+            let mut g_sum = 0u64;
+            let mut b_sum = 0u64;
+            let mut a_sum = 0u64;
+            let mut count = 0u64;
+            for sy in y0..y1.max(y0 + 1) {
+                for sx in x0..x1.max(x0 + 1) {
+                    let idx = ((sy * src_w + sx) * 4) as usize;
+                    let a = rgba[idx + 3] as u64;
+                    // Premultiplied accumulation avoids dark fringing around transparent leaves
+                    r_sum += rgba[idx] as u64 * a;
+                    g_sum += rgba[idx + 1] as u64 * a;
+                    b_sum += rgba[idx + 2] as u64 * a;
+                    a_sum += a;
+                    count += 1;
+                }
+            }
+            let oidx = ((dy * dst_w + dx) * 4) as usize;
+            let a_avg = (a_sum / count.max(1)).min(255);
+            if a_sum > 0 {
+                out[oidx] = (r_sum / a_sum).min(255) as u8;
+                out[oidx + 1] = (g_sum / a_sum).min(255) as u8;
+                out[oidx + 2] = (b_sum / a_sum).min(255) as u8;
+                out[oidx + 3] = a_avg as u8;
+            }
+        }
+    }
+    Some((out, dst_w, dst_h))
+}
+
+/// Build the cross-platform `iced::window::Icon` from QuickAgent's 4-leaf logo.
+pub fn app_window_icon() -> Option<iced::window::Icon> {
+    let (rgba, w, h) = decode_app_icon_rgba(128)?;
+    iced::window::icon::from_rgba(rgba, w, h).ok()
+}
+
+/// On Linux Wayland (KDE/GNOME), compositors resolve the window titlebar & taskbar icon
+/// via `application_id` matching `~/.local/share/applications/<app_id>.desktop`.
+/// Ensure the icon file and `.desktop` entry exist (non-destructively) so users never see
+/// the fallback yellow Wayland "W" icon.
+#[cfg(target_os = "linux")]
+pub fn ensure_linux_desktop_icon() {
+    let Ok(home) = std::env::var("HOME") else {
+        return;
+    };
+    let home = std::path::PathBuf::from(home);
+    let icon_dir = home.join(".local/share/icons/hicolor/512x512/apps");
+    let icon_path = icon_dir.join("quickagent.png");
+    if !icon_path.exists() {
+        if std::fs::create_dir_all(&icon_dir).is_ok() {
+            let _ = std::fs::write(&icon_path, APP_ICON_PNG);
+        }
+    }
+    let apps_dir = home.join(".local/share/applications");
+    let desktop_path = apps_dir.join("com.grow.agent.desktop");
+    if !desktop_path.exists() {
+        if std::fs::create_dir_all(&apps_dir).is_ok() {
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_string))
+                .unwrap_or_else(|| "quickagent-iced".to_string());
+            let entry = format!(
+                "[Desktop Entry]\nType=Application\nName=QuickAgent\nExec={exe}\nIcon={}\nTerminal=false\nNoDisplay=true\nStartupWMClass=com.grow.agent\n",
+                icon_path.display()
+            );
+            let _ = std::fs::write(&desktop_path, entry);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hair_veined_svg_generates_valid_mask_with_tapered_veins() {
+        let bytes = build_hair_veined_svg("6 6 52 52", "#1d9e75");
+        let text = String::from_utf8(bytes).expect("valid utf8 svg");
+        assert!(text.contains(r#"mask="url(#hair-veins)""#));
+        // 4 leaves * (1 midrib + ~9 lateral veins + ~6 forked tendrils) > 50 tapered hair paths
+        assert!(text.matches("<path d=\"M").count() > 50);
+    }
+
+    #[test]
+    fn app_window_icon_decodes_cleanly_to_128x128_rgba() {
+        let (rgba, w, h) = decode_app_icon_rgba(128).expect("embedded icon.png should decode");
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(rgba.len(), 128 * 128 * 4);
+        // Verify non-transparent emerald pixels exist in the icon
+        let opaque_greenish = rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200 && px[1] > px[0] && px[1] > 80)
+            .count();
+        assert!(
+            opaque_greenish > 500,
+            "expected emerald four-leaf pixels, found {opaque_greenish}"
+        );
+        assert!(app_window_icon().is_some());
+    }
+}
