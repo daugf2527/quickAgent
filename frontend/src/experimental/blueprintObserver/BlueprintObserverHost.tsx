@@ -1,15 +1,14 @@
 /**
- * Experimental, fully detachable Blueprint Observer sidecar for main conversations.
+ * Thin UI shell for the Kernel-driven Blueprint Observer sidecar.
  *
- * Architecture:
- * - Lives 100% inside `frontend/src/experimental/blueprintObserver/`.
- * - Mounted via ONE single optional component `<BlueprintObserverHost ... />` in `App.tsx`.
- * - Each watched main conversation owns a dedicated, read-only (`permission_mode: 'read_only'`)
- *   archived Observer session that inspects SQLite (`blueprint__inspect_session`) + playbooks.
- * - When enabled and an actionable pitfall / drift / stop decision is found, a floating
- *   suggestion popup appears in the main work view; clicking it opens the dedicated Observer
- *   side chat drawer where the user can discuss the plan with the Observer and confirm
- *   execution (interject into running session, send follow-up, stop main run, or stop + redirect).
+ * Thick-kernel / thin-UI architecture:
+ * - All durable state (enabled, auto_inspect, auto_apply_blueprint, model,
+ *   watched_task_id <-> observer_task_id link, dedup seq, suggestions, dismissed IDs)
+ *   lives in the Rust backend SQLite DB (`observer_daemon.rs`).
+ * - Main-task turn completion -> Observer wake-up -> pure-JS `blueprint-js` parsing ->
+ *   SWC validation & `.quickagent/blueprint/` persistence all run inside the Rust kernel,
+ *   even when this UI is closed, switched away, or replaced by another desktop shell.
+ * - This component ONLY renders the drawer/popup and forwards user actions to `/api/blueprint/observer/*`.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -27,30 +26,10 @@ import { randomId } from '../../randomId.ts'
 import { taskTitle } from '../../sidebarModel.ts'
 import { useSession } from '../../useSession.ts'
 import {
-  OBSERVER_COOLDOWN_MS,
-  OBSERVER_STALL_THRESHOLD_MS,
   OBSERVER_TITLE_PREFIX,
-  buildObserverBlueprintReportPrompt,
-  buildObserverInspectPrompt,
-  buildObserverUserChatPrompt,
-  detectObserverTrigger,
-  extractLatestAssistantMessage,
-  findStalledInFlightTool,
-  getObserverSessionId,
-  isObserverOwnTask,
-  loadDismissedSuggestionIds,
-  loadObserverPrefs,
-  parseObserverBlueprintNote,
-  parseObserverSuggestion,
   sanitizeObserverEventsForDisplay,
-  saveDismissedSuggestionIds,
-  saveObserverPrefs,
-  setObserverSessionId,
   stripObserverUserPromptMeta,
-  type ObserverPrefs,
   type ObserverSeverity,
-  type ObserverSuggestion,
-  type ObserverTrigger,
 } from './observerProtocol.ts'
 import css from './BlueprintObserverHost.module.css'
 
@@ -65,6 +44,83 @@ export interface BlueprintObserverHostProps {
   readonly onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
 }
 
+interface KernelObserverConfig {
+  readonly enabled: boolean
+  readonly auto_inspect: boolean
+  readonly auto_apply_blueprint: boolean
+  readonly provider?: string | null
+  readonly model?: string | null
+  readonly reasoning_effort?: string | null
+  readonly fast_mode: boolean
+}
+
+interface KernelObserverSuggestion {
+  readonly id: string
+  readonly should_interject: boolean
+  readonly action: 'interject' | 'stop' | 'stop_and_continue'
+  readonly severity: ObserverSeverity
+  readonly title: string
+  readonly reason: string
+  readonly interject: string
+  readonly source_seq: number
+}
+
+interface KernelObserverLink {
+  readonly watched_task_id: string
+  readonly observer_task_id: string | null
+  readonly last_inspected_seq: number
+  readonly last_applied_seq: number
+  readonly last_apply_notice: string | null
+  readonly latest_suggestion: KernelObserverSuggestion | null
+  readonly dismissed_ids: readonly string[]
+}
+
+const DEFAULT_CONFIG: KernelObserverConfig = {
+  enabled: false,
+  auto_inspect: true,
+  auto_apply_blueprint: true,
+  provider: null,
+  model: null,
+  reasoning_effort: null,
+  fast_mode: false,
+}
+
+const DRAWER_WIDTH_KEY = 'blueprint_observer_drawer_width_v1'
+
+function loadDrawerWidth(): number {
+  try {
+    const raw = localStorage.getItem(DRAWER_WIDTH_KEY)
+    const n = raw ? Number(raw) : NaN
+    if (Number.isFinite(n)) return Math.min(720, Math.max(320, n))
+  } catch {
+    // Ignore storage read failures.
+  }
+  return 400
+}
+
+function saveDrawerWidth(width: number): void {
+  try {
+    localStorage.setItem(DRAWER_WIDTH_KEY, String(Math.round(width)))
+  } catch {
+    // Ignore storage write failures.
+  }
+}
+
+async function kernelJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string }
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`)
+  }
+  return data
+}
+
 function severityLabel(severity: ObserverSeverity): string {
   switch (severity) {
     case 'blocker': return '高危阻断'
@@ -73,7 +129,7 @@ function severityLabel(severity: ObserverSeverity): string {
   }
 }
 
-function actionLabel(action: ObserverSuggestion['action'], mainRunning: boolean): string {
+function actionLabel(action: KernelObserverSuggestion['action'], mainRunning: boolean): string {
   switch (action) {
     case 'stop': return '确认停止主会话'
     case 'stop_and_continue': return mainRunning ? '停止并发送纠偏指令' : '确认发送纠偏指令'
@@ -81,37 +137,15 @@ function actionLabel(action: ObserverSuggestion['action'], mainRunning: boolean)
   }
 }
 
-export function BlueprintObserverHost({
-  watchedTask,
-  watchedEvents,
-  watchedRunning,
-  workspaceRoot,
-  renderSlot,
-  onMainSessionUpdated,
-  onOpenTask,
-  onFilePreview,
-}: BlueprintObserverHostProps) {
+export function BlueprintObserverHost(props: BlueprintObserverHostProps) {
   // Never observe an observer session itself.
-  if (isObserverOwnTask(watchedTask)) return null
+  if (props.watchedTask.title?.startsWith(OBSERVER_TITLE_PREFIX)) return null
 
-  return (
-    <BlueprintObserverInner
-      key={watchedTask.task_id}
-      watchedTask={watchedTask}
-      watchedEvents={watchedEvents}
-      watchedRunning={watchedRunning}
-      workspaceRoot={workspaceRoot}
-      renderSlot={renderSlot}
-      onMainSessionUpdated={onMainSessionUpdated}
-      onOpenTask={onOpenTask}
-      onFilePreview={onFilePreview}
-    />
-  )
+  return <BlueprintObserverInner key={props.watchedTask.task_id} {...props} />
 }
 
 function BlueprintObserverInner({
   watchedTask,
-  watchedEvents,
   watchedRunning,
   workspaceRoot,
   renderSlot,
@@ -123,23 +157,21 @@ function BlueprintObserverInner({
   const watchedTaskId = watchedTask.task_id
   const watchedTitle = taskTitle(watchedTask)
 
-  const [prefs, setPrefs] = useState<ObserverPrefs>(() => loadObserverPrefs())
+  const [config, setConfig] = useState<KernelObserverConfig>(DEFAULT_CONFIG)
+  const [link, setLink] = useState<KernelObserverLink | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [observerTaskId, setObserverTaskId] = useState<string | undefined>(() => getObserverSessionId(watchedTaskId))
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => loadDrawerWidth())
   const [settings, setSettings] = useState<SettingsData | undefined>(undefined)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [executing, setExecuting] = useState(false)
   const [error, setError] = useState('')
   const [actionToast, setActionToast] = useState<string | null>(null)
-
-  // Latest structured suggestion from this session's Observer & optional inline edit state.
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => loadDismissedSuggestionIds())
-  const [activeSuggestion, setActiveSuggestion] = useState<ObserverSuggestion | null>(null)
   const [popupDismissedId, setPopupDismissedId] = useState<string | null>(null)
   const [decisionText, setDecisionText] = useState('')
   const [lastTriggerLabel, setLastTriggerLabel] = useState<string>('')
 
+  const observerTaskId = link?.observer_task_id ?? undefined
   const observerSession = useSession(observerTaskId, () => {})
   const observerTask = observerSession.task?.task_id === observerTaskId ? observerSession.task : undefined
   const observerRunning = observerTask?.status === 'running' || observerTask?.status === 'cancelling'
@@ -148,16 +180,10 @@ function BlueprintObserverInner({
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const { away: tailHidden, jump: jumpToTail, following } = useScrollToBottom(transcriptRef, drawerOpen)
 
-  // Baseline event seq on mount so opening an old historical session does NOT immediately fire an auto-inspect.
-  const lastInspectedSeqRef = useRef<number>(watchedEvents.at(-1)?.seq ?? 0)
-  const lastAutoInspectAtRef = useRef<number>(0)
-  const watchdogFiredCallIdsRef = useRef<Set<string>>(new Set())
-  const pendingDismissedTitlesRef = useRef<string[]>([])
-  const watchedEventsRef = useRef(watchedEvents)
-  watchedEventsRef.current = watchedEvents
-  const observerBusyRef = useRef(sending || observerRunning)
-  observerBusyRef.current = sending || observerRunning
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const seenAppliedSeqRef = useRef<number>(0)
+  const seenSuggestionIdRef = useRef<string | null>(null)
+  const prevObserverRunningRef = useRef<boolean>(false)
 
   const showToast = useCallback((text: string) => {
     if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current)
@@ -165,26 +191,84 @@ function BlueprintObserverInner({
     toastTimerRef.current = setTimeout(() => {
       setActionToast(null)
       toastTimerRef.current = null
-    }, 2800)
+    }, 3200)
   }, [])
 
   useEffect(() => () => {
     if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current)
   }, [])
 
-  const updatePrefs = useCallback((patch: Partial<ObserverPrefs>) => {
-    setPrefs(prev => {
-      const next: ObserverPrefs = { ...prev, ...patch }
-      saveObserverPrefs(next)
-      return next
-    })
-  }, [])
+  // Fetch durable observer config + per-session link state from Rust kernel.
+  const refreshKernelState = useCallback(async (announceNewApply: boolean) => {
+    try {
+      const qs = new URLSearchParams({ watched_task_id: watchedTaskId })
+      const data = await kernelJson<{ config: KernelObserverConfig; link: KernelObserverLink }>(
+        `/api/blueprint/observer/state?${qs}`,
+      )
+      setConfig(data.config)
+      setLink(data.link)
+      const sug = data.link.latest_suggestion
+      if (sug && sug.should_interject && sug.id !== seenSuggestionIdRef.current) {
+        seenSuggestionIdRef.current = sug.id
+        setDecisionText(sug.interject)
+      }
+      if (
+        announceNewApply
+        && data.link.last_applied_seq > seenAppliedSeqRef.current
+        && data.link.last_apply_notice
+      ) {
+        showToast(data.link.last_apply_notice)
+      }
+      seenAppliedSeqRef.current = Math.max(seenAppliedSeqRef.current, data.link.last_applied_seq)
+    } catch {
+      // Non-fatal: kernel state will sync on next lifecycle change.
+    }
+  }, [showToast, watchedTaskId])
 
-  // Lazily fetch model settings when the drawer opens or observer is enabled.
+  // Sync on mount and whenever the watched main task changes status (e.g. running -> completed).
   useEffect(() => {
-    if ((!drawerOpen && !prefs.enabled) || settings !== undefined) return
+    void refreshKernelState(false)
+  }, [refreshKernelState])
+
+  useEffect(() => {
+    if (watchedRunning) return
+    // When main turn finishes, the Rust kernel may auto-wake the Observer; poll briefly to attach stream.
+    const t1 = setTimeout(() => { void refreshKernelState(true) }, 600)
+    const t2 = setTimeout(() => { void refreshKernelState(true) }, 2200)
+    return () => {
+      clearTimeout(t1)
+      clearTimeout(t2)
+    }
+  }, [watchedRunning, watchedTask.status, refreshKernelState])
+
+  // When Observer finishes a turn, re-sync kernel state to pick up auto-applied blueprint toast & suggestion card.
+  useEffect(() => {
+    if (prevObserverRunningRef.current && !observerRunning) {
+      const t = setTimeout(() => { void refreshKernelState(true) }, 400)
+      prevObserverRunningRef.current = observerRunning
+      return () => clearTimeout(t)
+    }
+    prevObserverRunningRef.current = observerRunning
+  }, [observerRunning, refreshKernelState])
+
+  // Lazily fetch model catalog for the model picker when drawer opens.
+  useEffect(() => {
+    if ((!drawerOpen && !config.enabled) || settings !== undefined) return
     api.getSettings().then(setSettings, () => {})
-  }, [api, drawerOpen, prefs.enabled, settings])
+  }, [api, drawerOpen, config.enabled, settings])
+
+  const patchKernelConfig = useCallback(async (patch: Record<string, unknown>) => {
+    setError('')
+    try {
+      const data = await kernelJson<{ config: KernelObserverConfig }>('/api/blueprint/observer/config', {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      })
+      setConfig(data.config)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }, [])
 
   // Capture rewinds from THIS observer session only, stripping internal prompt headers.
   useEffect(() => {
@@ -202,7 +286,6 @@ function BlueprintObserverInner({
     return () => window.removeEventListener(PREFILL_EVENT, onPrefill)
   }, [drawerOpen, observerTaskId])
 
-  // Auto-scroll observer transcript to newest message.
   useLayoutEffect(() => {
     if (!drawerOpen) return
     const host = transcriptRef.current
@@ -217,115 +300,34 @@ function BlueprintObserverInner({
     return () => observer.disconnect()
   }, [drawerOpen, observerTaskId, following])
 
-  // Clean events for display: hide internal prompt wrappers and raw JSON fences
-  // (structured suggestions render in our dedicated confirmation push card instead).
   const displayObserverEvents = useMemo(
     () => sanitizeObserverEventsForDisplay(observerSession.events),
     [observerSession.events],
   )
 
-  // Keep latest structured suggestion synced from the raw Observer session transcript.
-  const latestAssistant = useMemo(
-    () => extractLatestAssistantMessage(observerSession.events),
-    [observerSession.events],
-  )
-  useEffect(() => {
-    if (!latestAssistant || observerRunning) return
-    const parsed = parseObserverSuggestion(latestAssistant.text, latestAssistant.seq)
-    if (parsed && parsed.shouldInterject) {
-      setActiveSuggestion(prev => {
-        if (prev?.id === parsed.id) return prev
-        setDecisionText(parsed.interject)
-        return parsed
-      })
-    }
-    const note = parseObserverBlueprintNote(latestAssistant.text, latestAssistant.seq)
-    if (!note || !workspaceRoot) return
-    const submitKey = `${watchedTaskId}:${latestAssistant.seq}`
-    const storageKey = 'blueprint_observer_submitted_v1'
-    try {
-      const raw = localStorage.getItem(storageKey)
-      const seen = new Set<string>(raw ? (JSON.parse(raw) as string[]) : [])
-      if (seen.has(submitKey)) return
-      seen.add(submitKey)
-      localStorage.setItem(storageKey, JSON.stringify([...seen].slice(-200)))
-    } catch {
-      // Proceed best-effort; backend also deduplicates by (source_task_id, source_seq).
-    }
-    const params = new URLSearchParams({ workspace_root: workspaceRoot })
-    void fetch(`/api/blueprint/inbox?${params}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source_task_id: watchedTaskId,
-        source_task_title: watchedTitle,
-        observer_task_id: observerTaskId ?? null,
-        source_seq: latestAssistant.seq,
-        title: note.title,
-        trigger: note.trigger,
-        summary: note.summary,
-        anchor_files: note.anchor_files,
-        environment: note.environment,
-        pitfalls: note.pitfalls,
-        verify_commands: note.verify_commands,
-      }),
-    })
-      .then(res => {
-        if (res.ok) showToast(`已呈报蓝图线索：${note.title}`)
-      })
-      .catch(() => {})
-  }, [latestAssistant, observerRunning, observerTaskId, showToast, watchedTaskId, watchedTitle, workspaceRoot])
+  const providerId = config.provider || settings?.orchestrator_provider || ''
+  const modelId = config.model || settings?.orchestrator_model || ''
+  const shownEffort = config.reasoning_effort ?? observerTask?.reasoning_effort ?? null
+  const shownFast = config.fast_mode
 
-  const providerId = prefs.model?.providerId ?? settings?.orchestrator_provider ?? ''
-  const modelId = prefs.model?.modelId ?? settings?.orchestrator_model ?? ''
-  const shownEffort = prefs.reasoningEffort !== undefined
-    ? prefs.reasoningEffort
-    : (observerTask?.reasoning_effort ?? null)
-  const shownFast = prefs.fastMode !== undefined
-    ? prefs.fastMode
-    : (observerTask?.fast_mode ?? false)
-
-  const createOrReuseObserverSession = useCallback(async (): Promise<string> => {
-    if (observerTaskId && !observerSession.error) return observerTaskId
-    const id = await api.createSession(workspaceRoot || undefined, 'observer', watchedTaskId)
-    setObserverSessionId(watchedTaskId, id)
-    // Set title while keeping the observer session archived and isolated from the main sidebar.
-    void api.updateSession(id, {
-      title: `${OBSERVER_TITLE_PREFIX}${watchedTitle.slice(0, 36)}`,
-      archived: true,
-    }).catch(() => {})
-    return id
-  }, [api, observerTaskId, observerSession.error, workspaceRoot, watchedTaskId, watchedTitle])
-
-  const triggerInspect = useCallback(async (trigger: ObserverTrigger) => {
+  const triggerKernelInspect = useCallback(async (triggerKind: 'manual' | 'blueprint_report', label: string) => {
     if (sending || observerRunning) return
     setSending(true)
     setError('')
-    setLastTriggerLabel(trigger.label)
+    setLastTriggerLabel(label)
     try {
-      const id = await createOrReuseObserverSession()
-      const dismissedTitles = pendingDismissedTitlesRef.current.splice(0)
-      const prompt = buildObserverInspectPrompt({
-        watchedTaskId,
-        watchedTitle,
-        watchedStatus: watchedTask.status,
-        workspaceRoot: workspaceRoot || undefined,
-        trigger,
-        ...(dismissedTitles.length ? { dismissedTitles } : {}),
+      if (!config.enabled) {
+        await patchKernelConfig({ enabled: true })
+      }
+      const res = await kernelJson<{ observer_task_id: string }>('/api/blueprint/observer/inspect', {
+        method: 'POST',
+        body: JSON.stringify({
+          watched_task_id: watchedTaskId,
+          trigger_kind: triggerKind,
+        }),
       })
-      await api.prompt(id, prompt, {
-        permission_mode: 'read_only',
-        requestId: randomId(),
-        ...(modelId ? { provider: providerId, model: modelId } : {}),
-        ...(shownEffort ? { reasoning_effort: shownEffort } : {}),
-        fast_mode: shownFast,
-      })
-      lastInspectedSeqRef.current = Math.max(lastInspectedSeqRef.current, trigger.latestSeq)
-      if (trigger.kind !== 'manual') lastAutoInspectAtRef.current = Date.now()
-      // Only attach `observerTaskId` AFTER `api.prompt` transitions the task from
-      // `draft` to `running`, so `useSession` opens the live SSE stream on first load.
-      if (id === observerTaskId) observerSession.reload()
-      else setObserverTaskId(id)
+      await refreshKernelState(false)
+      if (res.observer_task_id === observerTaskId) observerSession.reload()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
@@ -333,99 +335,24 @@ function BlueprintObserverInner({
     } finally {
       setSending(false)
     }
-  }, [
-    api,
-    createOrReuseObserverSession,
-    modelId,
-    observerRunning,
-    observerSession,
-    observerTaskId,
-    providerId,
-    sending,
-    shownEffort,
-    shownFast,
-    watchedTask.status,
-    watchedTaskId,
-    watchedTitle,
-    workspaceRoot,
-  ])
+  }, [config.enabled, observerRunning, observerSession, observerTaskId, patchKernelConfig, refreshKernelState, sending, watchedTaskId])
 
-  const triggerInspectRef = useRef(triggerInspect)
-  triggerInspectRef.current = triggerInspect
-
-  // Automatic milestone / failure watcher (ONLY active when prefs.enabled && prefs.autoInspect).
-  // Never auto-inspect when the user or Observer cancelled/aborted the main session.
-  useEffect(() => {
-    const latestSeq = watchedEvents.at(-1)?.seq ?? 0
-    if (watchedTask.status === 'cancelled' || watchedTask.status === 'cancelling') {
-      lastInspectedSeqRef.current = Math.max(lastInspectedSeqRef.current, latestSeq)
-      return
-    }
-    if (!prefs.enabled || !prefs.autoInspect) return
-    if (sending || observerRunning) return
-    const trigger = detectObserverTrigger(watchedEvents, lastInspectedSeqRef.current, watchedRunning)
-    if (!trigger) {
-      // Advance baseline past aborted/cancelled turn/end events so they never re-trigger later.
-      const sawCancel = watchedEvents.some(ev => {
-        if (ev.seq <= lastInspectedSeqRef.current || ev.type !== 'turn/end') return false
-        const reason = ev.data.reason as Record<string, unknown> | undefined
-        return reason?.kind === 'aborted' || reason?.kind === 'cancelled'
-      })
-      if (sawCancel) lastInspectedSeqRef.current = Math.max(lastInspectedSeqRef.current, latestSeq)
-      return
-    }
-    const elapsed = Date.now() - lastAutoInspectAtRef.current
-    if (trigger.kind !== 'turn_failed' && elapsed < OBSERVER_COOLDOWN_MS) return
-    void triggerInspect(trigger)
-  }, [prefs.enabled, prefs.autoInspect, watchedEvents, watchedRunning, watchedTask.status, sending, observerRunning, triggerInspect])
-
-  // Zero-cost local silent-stall watchdog: wakes the Observer AT MOST ONCE per in-flight callId
-  // when the main session is running with 0 new events for >= 3 minutes (never loops).
-  useEffect(() => {
-    if (!prefs.enabled || !prefs.autoInspect || !watchedRunning) return
-    const timer = setInterval(() => {
-      if (observerBusyRef.current) return
-      const events = watchedEventsRef.current
-      const stalled = findStalledInFlightTool(events, Date.now(), OBSERVER_STALL_THRESHOLD_MS)
-      if (!stalled) return
-      if (watchdogFiredCallIdsRef.current.has(stalled.callId)) return
-      watchdogFiredCallIdsRef.current.add(stalled.callId)
-      const latestSeq = events.at(-1)?.seq ?? stalled.seq
-      void triggerInspectRef.current({
-        kind: 'stalled_tool',
-        label: '疑似卡死看门狗（单次唤醒）',
-        latestSeq,
-        detail: `${stalled.toolName} 已静默 ${stalled.idleSec}s 无新事件（callId: ${stalled.callId}）`,
-      })
-    }, 15_000)
-    return () => clearInterval(timer)
-  }, [prefs.enabled, prefs.autoInspect, watchedRunning])
-
-  // Send a user message directly to this session's Observer AI.
   const sendObserverChat = useCallback(async () => {
     const text = draft.trim()
     if (!text || sending || observerRunning) return
     setSending(true)
     setError('')
     try {
-      const id = await createOrReuseObserverSession()
-      const isFirstMessage = id !== observerTaskId || observerSession.events.length === 0
-      const prompt = buildObserverUserChatPrompt({
-        watchedTaskId,
-        watchedStatus: watchedTask.status,
-        userText: text,
-        isFirstMessage,
-      })
-      await api.prompt(id, prompt, {
-        permission_mode: 'read_only',
-        requestId: randomId(),
-        ...(modelId ? { provider: providerId, model: modelId } : {}),
-        ...(shownEffort ? { reasoning_effort: shownEffort } : {}),
-        fast_mode: shownFast,
+      const res = await kernelJson<{ observer_task_id: string }>('/api/blueprint/observer/chat', {
+        method: 'POST',
+        body: JSON.stringify({
+          watched_task_id: watchedTaskId,
+          message: text,
+        }),
       })
       setDraft('')
-      if (id === observerTaskId) observerSession.reload()
-      else setObserverTaskId(id)
+      await refreshKernelState(false)
+      if (res.observer_task_id === observerTaskId) observerSession.reload()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setError(msg)
@@ -433,39 +360,28 @@ function BlueprintObserverInner({
     } finally {
       setSending(false)
     }
-  }, [
-    api,
-    createOrReuseObserverSession,
-    draft,
-    modelId,
-    observerRunning,
-    observerSession,
-    observerTaskId,
-    providerId,
-    sending,
-    shownEffort,
-    shownFast,
-    watchedTask.status,
-    watchedTaskId,
-  ])
+  }, [draft, observerRunning, observerSession, observerTaskId, refreshKernelState, sending, watchedTaskId])
 
-  const markSuggestionHandled = useCallback((id: string, dismissedTitle?: string) => {
-    setDismissedIds(prev => {
-      const next = new Set(prev)
-      next.add(id)
-      saveDismissedSuggestionIds(next)
-      return next
-    })
+  const markSuggestionHandled = useCallback(async (id: string, dismissedTitle?: string) => {
     setPopupDismissedId(id)
-    if (dismissedTitle?.trim()) {
-      const clean = dismissedTitle.trim()
-      if (!pendingDismissedTitlesRef.current.includes(clean)) {
-        pendingDismissedTitlesRef.current.push(clean)
-      }
+    try {
+      const res = await kernelJson<{ link: KernelObserverLink }>('/api/blueprint/observer/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({
+          watched_task_id: watchedTaskId,
+          suggestion_id: id,
+          ...(dismissedTitle?.trim() ? { title: dismissedTitle.trim() } : {}),
+        }),
+      })
+      setLink(res.link)
+    } catch {
+      // Best effort; UI popup already dismissed.
     }
-  }, [])
+  }, [watchedTaskId])
 
-  // Confirmed decision: Interject into running main session, OR send as follow-up if idle/failed.
+  const activeSuggestion = link?.latest_suggestion ?? null
+  const dismissedSet = useMemo(() => new Set(link?.dismissed_ids ?? []), [link?.dismissed_ids])
+
   const executeInterject = useCallback(async (textOverride?: string) => {
     const text = (textOverride ?? decisionText).trim()
     if (!text || executing) return
@@ -479,7 +395,7 @@ function BlueprintObserverInner({
         await api.prompt(watchedTaskId, text, { requestId: randomId() })
         showToast('主会话当前未运行，已作为新指令发送给主会话')
       }
-      if (activeSuggestion) markSuggestionHandled(activeSuggestion.id)
+      if (activeSuggestion) await markSuggestionHandled(activeSuggestion.id)
       onMainSessionUpdated()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -488,16 +404,13 @@ function BlueprintObserverInner({
     }
   }, [activeSuggestion, api, decisionText, executing, markSuggestionHandled, onMainSessionUpdated, showToast, watchedRunning, watchedTaskId])
 
-  // Confirmed decision: Stop the running main session.
   const executeStopMain = useCallback(async () => {
     if (!watchedRunning || executing) return
     setExecuting(true)
     setError('')
     try {
       await api.cancel(watchedTaskId)
-      const latestSeq = watchedEventsRef.current.at(-1)?.seq ?? 0
-      lastInspectedSeqRef.current = Math.max(lastInspectedSeqRef.current, latestSeq)
-      if (activeSuggestion) markSuggestionHandled(activeSuggestion.id)
+      if (activeSuggestion) await markSuggestionHandled(activeSuggestion.id)
       onMainSessionUpdated()
       showToast('已向主会话发出停止指令')
     } catch (err) {
@@ -507,7 +420,6 @@ function BlueprintObserverInner({
     }
   }, [activeSuggestion, api, executing, markSuggestionHandled, onMainSessionUpdated, showToast, watchedRunning, watchedTaskId])
 
-  // Confirmed decision: Stop derailed main run, wait briefly for terminal state, then send corrected prompt.
   const executeStopAndContinue = useCallback(async () => {
     const text = decisionText.trim()
     if (executing) return
@@ -521,8 +433,6 @@ function BlueprintObserverInner({
           const latest = await api.getTask(watchedTaskId).catch(() => null)
           if (latest && latest.status !== 'running' && latest.status !== 'cancelling') break
         }
-        const latestSeq = watchedEventsRef.current.at(-1)?.seq ?? 0
-        lastInspectedSeqRef.current = Math.max(lastInspectedSeqRef.current, latestSeq)
       }
       if (text) {
         await api.prompt(watchedTaskId, text, { requestId: randomId() })
@@ -530,7 +440,7 @@ function BlueprintObserverInner({
       } else {
         showToast('已停止主会话运行')
       }
-      if (activeSuggestion) markSuggestionHandled(activeSuggestion.id)
+      if (activeSuggestion) await markSuggestionHandled(activeSuggestion.id)
       onMainSessionUpdated()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -539,13 +449,19 @@ function BlueprintObserverInner({
     }
   }, [activeSuggestion, api, decisionText, executing, markSuggestionHandled, onMainSessionUpdated, showToast, watchedRunning, watchedTaskId])
 
-  const resetObserverSession = useCallback(() => {
-    setObserverSessionId(watchedTaskId, undefined)
-    setObserverTaskId(undefined)
-    watchdogFiredCallIdsRef.current.clear()
-    setActiveSuggestion(null)
-    setDecisionText('')
-    setError('')
+  const resetObserverSession = useCallback(async () => {
+    try {
+      await kernelJson('/api/blueprint/observer/reset', {
+        method: 'POST',
+        body: JSON.stringify({ watched_task_id: watchedTaskId }),
+      })
+      setLink(null)
+      setDecisionText('')
+      setError('')
+      seenSuggestionIdRef.current = null
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
   }, [watchedTaskId])
 
   const handleObserverFilePreview = useCallback((path: string, options?: { line?: number; url?: string }) => {
@@ -554,60 +470,56 @@ function BlueprintObserverInner({
   }, [onFilePreview, watchedTaskId, workspaceRoot])
 
   const hasUnhandledSuggestion = Boolean(
-    activeSuggestion && activeSuggestion.shouldInterject && !dismissedIds.has(activeSuggestion.id),
+    activeSuggestion && activeSuggestion.should_interject && !dismissedSet.has(activeSuggestion.id),
   )
   const showFloatingPopup = Boolean(
-    prefs.enabled && !drawerOpen && hasUnhandledSuggestion && activeSuggestion && popupDismissedId !== activeSuggestion.id,
+    config.enabled && !drawerOpen && hasUnhandledSuggestion && activeSuggestion && popupDismissedId !== activeSuggestion.id,
   )
 
   const handleToggleEnabled = () => {
-    const nextEnabled = !prefs.enabled
-    updatePrefs({ enabled: nextEnabled })
-    if (nextEnabled) {
-      // Advance baseline so simply turning the switch on won't spam old historical errors,
-      // while letting the user click "立即巡检" or wait for the next live event.
-      lastInspectedSeqRef.current = watchedEvents.at(-1)?.seq ?? 0
-      setDrawerOpen(true)
-    }
+    const nextEnabled = !config.enabled
+    void patchKernelConfig({ enabled: nextEnabled })
+    if (nextEnabled) setDrawerOpen(true)
   }
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     startHorizontalResize({
       event,
-      startWidth: prefs.width,
+      startWidth: drawerWidth,
       direction: -1,
       min: 320,
       max: () => Math.min(720, Math.max(360, window.innerWidth - 360)),
-      onWidth: next => setPrefs(prev => ({ ...prev, width: next })),
-      onCommit: next => updatePrefs({ width: next }),
+      onWidth: next => setDrawerWidth(next),
+      onCommit: next => {
+        setDrawerWidth(next)
+        saveDrawerWidth(next)
+      },
     })
   }
 
   return (
     <>
-      {/* Floating compact launcher pill on the right edge when drawer is collapsed */}
       {!drawerOpen && (
         <div className={css.launcherStack}>
           <button
             type="button"
             className={clsx(
               css.launcherPill,
-              prefs.enabled && css.launcherPillOn,
+              config.enabled && css.launcherPillOn,
               hasUnhandledSuggestion && css.launcherPillAlert,
             )}
             onClick={() => setDrawerOpen(true)}
-            title={prefs.enabled ? '打开蓝图观察者会话（已开启）' : '蓝图观察者（当前关闭，点击展开设置）'}
+            title={config.enabled ? '打开蓝图观察者（内核常驻已开启）' : '蓝图观察者（当前关闭，点击展开设置）'}
           >
-            <span className={clsx(css.eyeDot, prefs.enabled && css.eyeDotLive, observerRunning && css.eyeDotPulse)} />
+            <span className={clsx(css.eyeDot, config.enabled && css.eyeDotLive, observerRunning && css.eyeDotPulse)} />
             <span>观察者</span>
             <span className={css.launcherState}>
-              {observerRunning ? '巡检中…' : prefs.enabled ? (hasUnhandledSuggestion ? '有建议' : '开') : '关'}
+              {observerRunning ? '巡检中…' : config.enabled ? (hasUnhandledSuggestion ? '有建议' : '开') : '关'}
             </span>
           </button>
         </div>
       )}
 
-      {/* Floating suggestion notification popup in the main work view */}
       {showFloatingPopup && activeSuggestion && (
         <aside
           className={clsx(
@@ -678,7 +590,7 @@ function BlueprintObserverInner({
             <button
               type="button"
               className={css.popupGhostBtn}
-              onClick={() => markSuggestionHandled(activeSuggestion.id, activeSuggestion.title)}
+              onClick={() => { void markSuggestionHandled(activeSuggestion.id, activeSuggestion.title) }}
             >
               忽略
             </button>
@@ -686,11 +598,10 @@ function BlueprintObserverInner({
         </aside>
       )}
 
-      {/* Resizable right-hand Observer Side Chat Drawer (dedicated to watchedTaskId) */}
       {drawerOpen && (
         <section
           className={css.drawer}
-          style={{ width: prefs.width }}
+          style={{ width: drawerWidth }}
           aria-label="蓝图观察者侧边栏"
         >
           <div className={css.resizer} title="拖动调整观察者宽度" onPointerDown={startResize} />
@@ -698,21 +609,21 @@ function BlueprintObserverInner({
           <header className={css.drawerHeader}>
             <div className={css.headerTitle}>
               <ParchmentQuillIcon size={16} />
-              <span className={clsx(css.eyeDot, prefs.enabled && css.eyeDotLive, observerRunning && css.eyeDotPulse)} />
+              <span className={clsx(css.eyeDot, config.enabled && css.eyeDotLive, observerRunning && css.eyeDotPulse)} />
               <strong>蓝图观察者</strong>
-              <span className={css.readonlyTag}>只读 · 看 DB</span>
+              <span className={css.readonlyTag}>内核驱动 · 只读</span>
             </div>
             <div className={css.headerControls}>
               <button
                 type="button"
                 role="switch"
-                aria-checked={prefs.enabled}
-                className={clsx(css.switchBtn, prefs.enabled && css.switchBtnOn)}
+                aria-checked={config.enabled}
+                className={clsx(css.switchBtn, config.enabled && css.switchBtnOn)}
                 onClick={handleToggleEnabled}
-                title={prefs.enabled ? '关闭观察者' : '开启观察者'}
+                title={config.enabled ? '关闭观察者（同步持久化到 Rust 内核）' : '开启观察者（内核自动巡检与沉淀蓝图）'}
               >
                 <span className={css.switchThumb} />
-                <span>{prefs.enabled ? '已开启' : '已关闭'}</span>
+                <span>{config.enabled ? '已开启' : '已关闭'}</span>
               </button>
               <button
                 type="button"
@@ -726,7 +637,6 @@ function BlueprintObserverInner({
             </div>
           </header>
 
-          {/* Status & control strip */}
           <div className={css.metaBar}>
             <div className={css.metaTarget} title={`正在观察：${watchedTitle} (${watchedTaskId})`}>
               <span className={css.metaLabel}>当前观察</span>
@@ -740,15 +650,8 @@ function BlueprintObserverInner({
                 type="button"
                 className={css.inspectBtn}
                 disabled={sending || observerRunning}
-                onClick={() => {
-                  if (!prefs.enabled) updatePrefs({ enabled: true })
-                  void triggerInspect({
-                    kind: 'manual',
-                    label: '用户手动触发 SQLite 全局巡检',
-                    latestSeq: watchedEvents.at(-1)?.seq ?? 0,
-                  })
-                }}
-                title="让观察者立刻读取 SQLite 数据库检查当前会话全局进展"
+                onClick={() => { void triggerKernelInspect('manual', '用户手动触发内核巡检') }}
+                title="由 Rust 内核立刻唤醒只读观察者查库分析当前会话"
               >
                 {observerRunning ? '正在查库分析…' : '立即巡检 DB'}
               </button>
@@ -756,50 +659,36 @@ function BlueprintObserverInner({
                 type="button"
                 className={css.subtleBtn}
                 disabled={sending || observerRunning || !workspaceRoot}
-                onClick={() => {
-                  if (!prefs.enabled) updatePrefs({ enabled: true })
-                  void (async () => {
-                    setSending(true)
-                    setError('')
-                    setLastTriggerLabel('整理战地总结并呈报蓝图')
-                    try {
-                      const id = await createOrReuseObserverSession()
-                      await api.prompt(id, buildObserverBlueprintReportPrompt(), {
-                        permission_mode: 'read_only',
-                        requestId: randomId(),
-                        ...(modelId ? { provider: providerId, model: modelId } : {}),
-                        ...(shownEffort ? { reasoning_effort: shownEffort } : {}),
-                        fast_mode: shownFast,
-                      })
-                      if (id === observerTaskId) observerSession.reload()
-                      else setObserverTaskId(id)
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : String(err))
-                    } finally {
-                      setSending(false)
-                    }
-                  })()
-                }}
-                title="让观察者总结当前会话的实战经验、坑点与验收命令，自动呈报到蓝图工作台待审收件箱"
+                onClick={() => { void triggerKernelInspect('blueprint_report', '由内核生成纯 JS 蓝图') }}
+                title="让观察者把当前会话的模块边界与调用链提炼成纯 JS 蓝图并由内核自动落盘"
               >
-                呈报蓝图
+                沉淀蓝图
               </button>
-              <label className={css.autoCheck} title="主会话报错、中断、计划阶段变更、本轮结束或运行中工具静默卡死超 3 分钟时自动巡检（单次唤醒，绝不循环）">
+              <label className={css.autoCheck} title="由 Rust 后端在主会话完成或异常中断时自动唤醒观察者，关掉页面也会继续生效">
                 <input
                   type="checkbox"
-                  checked={prefs.autoInspect}
-                  disabled={!prefs.enabled}
-                  onChange={e => updatePrefs({ autoInspect: e.target.checked })}
+                  checked={config.auto_inspect}
+                  disabled={!config.enabled}
+                  onChange={e => { void patchKernelConfig({ auto_inspect: e.target.checked }) }}
                 />
                 <span>自动巡检</span>
+              </label>
+              <label className={css.autoCheck} title="观察者产出的纯 JS 蓝图直接由后端校验并自动落盘（蓝图工作台支持一键撤销）">
+                <input
+                  type="checkbox"
+                  checked={config.auto_apply_blueprint}
+                  disabled={!config.enabled}
+                  onChange={e => { void patchKernelConfig({ auto_apply_blueprint: e.target.checked }) }}
+                />
+                <span>自动应用蓝图</span>
               </label>
               {observerTaskId && (
                 <button
                   type="button"
                   className={css.subtleBtn}
                   disabled={sending || observerRunning}
-                  onClick={resetObserverSession}
-                  title="清空并重新开启本任务的观察者对话"
+                  onClick={() => { void resetObserverSession() }}
+                  title="解除当前绑定并重新开启本任务的观察者会话"
                 >
                   重置
                 </button>
@@ -808,9 +697,11 @@ function BlueprintObserverInner({
             {lastTriggerLabel && (
               <div className={css.triggerNote}>最近触发：{lastTriggerLabel}</div>
             )}
+            {link?.last_apply_notice && (
+              <div className={css.triggerNote}>{link.last_apply_notice}</div>
+            )}
           </div>
 
-          {/* Dedicated Observer Chat Transcript */}
           <div className={css.transcriptWrap}>
             <div ref={transcriptRef} className={css.transcript}>
               {observerTaskId && observerTask && (observerSession.events.length > 0 || observerRunning) ? (
@@ -824,12 +715,12 @@ function BlueprintObserverInner({
                 })
               ) : (
                 <div className={css.emptyState}>
-                  <strong>专属于当前会话的只读观察者</strong>
+                  <strong>内核驱动的只读观察者</strong>
                   <p>
-                    观察者拥有对主会话 DB、架构蓝图与工作区源码的全局只读视野，会随计划推进自主判断是否走偏，并在会话完成后沉淀蓝图线索，绝不修改任何代码。
+                    观察者生命周期、自动巡检和纯 JS 蓝图落盘均由 Rust 后端实时操控（不依赖前端页面是否打开），绝不修改任何业务源码。
                   </p>
                   <p>
-                    你可以点上方<strong>「立即巡检 DB」</strong>，或者直接在下面和观察者对话；确认方案后，再由你拍板插嘴或停止主会话。
+                    开启后，每次主会话完成都会在后端自动沉淀可执行蓝图；也可以随时点上方<strong>「立即巡检 DB」</strong>或在下方直接对话。
                   </p>
                 </div>
               )}
@@ -839,13 +730,8 @@ function BlueprintObserverInner({
             )}
           </div>
 
-          {/* AI-proposed confirmation push card — ONLY shown when the Observer actually raises a decision */}
           {hasUnhandledSuggestion && activeSuggestion && (
-            <div
-              className={css.confirmCard}
-              role="region"
-              aria-label="观察者待确认方案"
-            >
+            <div className={css.confirmCard} role="region" aria-label="观察者待确认方案">
               <div className={css.confirmCardHeader}>
                 <span className={clsx(css.confirmEyebrow, css[`eyebrow_${activeSuggestion.severity}`])}>
                   <span className={css.confirmEyebrowDot} aria-hidden="true" />
@@ -857,7 +743,7 @@ function BlueprintObserverInner({
                   title="忽略这条建议"
                   aria-label="忽略"
                   onClick={() => {
-                    markSuggestionHandled(activeSuggestion.id, activeSuggestion.title)
+                    void markSuggestionHandled(activeSuggestion.id, activeSuggestion.title)
                     setDecisionText('')
                   }}
                 >
@@ -886,7 +772,7 @@ function BlueprintObserverInner({
                     type="button"
                     className={css.confirmGhostBtn}
                     onClick={() => {
-                      markSuggestionHandled(activeSuggestion.id, activeSuggestion.title)
+                      void markSuggestionHandled(activeSuggestion.id, activeSuggestion.title)
                       setDecisionText('')
                     }}
                   >
@@ -937,7 +823,6 @@ function BlueprintObserverInner({
             </div>
           )}
 
-          {/* Observer Chat Composer */}
           <footer className={css.composer}>
             <div className={css.inputCard}>
               <textarea
@@ -964,10 +849,10 @@ function BlueprintObserverInner({
                   fastMode={shownFast}
                   disabled={sending || observerRunning}
                   onSelect={async (provider, id) => {
-                    updatePrefs({ model: { providerId: provider, modelId: id } })
+                    await patchKernelConfig({ provider, model: id })
                   }}
                   onSetGenerationOptions={(nextEffort, nextFast) => {
-                    updatePrefs({ reasoningEffort: nextEffort, fastMode: nextFast })
+                    void patchKernelConfig({ reasoning_effort: nextEffort, fast_mode: nextFast })
                   }}
                 />
                 <span className={css.spacer} />

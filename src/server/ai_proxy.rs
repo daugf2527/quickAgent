@@ -1626,7 +1626,18 @@ pub async fn run(
                 .patch(crate::server::agent_service::update_task)
                 .delete(crate::server::agent_service::cancel_task),
         )
-        .route("/agent/tasks/{task_id}/workspace-file", get(crate::server::agent_service::workspace_file))
+        .route(
+            "/agent/tasks/{task_id}/workspace-file",
+            get(crate::server::agent_service::workspace_file)
+                .put(crate::server::agent_service::save_workspace_file)
+                .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
+        .route(
+            "/agent/tasks/{task_id}/workspace-doc",
+            get(crate::server::agent_service::read_workspace_doc)
+                .patch(crate::server::agent_service::patch_workspace_doc)
+                .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)),
+        )
         .route("/agent/office/local-file", get(crate::server::agent_service::office_local_file))
         .route("/agent/office/reveal-folder", post(crate::server::agent_service::office_reveal_folder))
         .route("/agent/office/recent-docs", get(crate::server::agent_service::office_recent_docs))
@@ -1712,7 +1723,7 @@ pub async fn run(
             "/agent/tasks/{task_id}/attachments/{receipt}",
             get(crate::media::attachments::download),
         )
-        .with_state(agent_state);
+        .with_state(agent_state.clone());
 
     let state = AiProxyState {
         config,
@@ -1783,6 +1794,9 @@ pub async fn run(
     let mut app = if addr.ip().is_loopback() {
         app.merge(crate::server::builtin_plugins::ssh::routes::router())
             .merge(crate::server::builtin_plugins::blueprint::routes::router())
+            .merge(crate::server::builtin_plugins::blueprint::routes::observer_router(
+                agent_state.clone(),
+            ))
     } else {
         app
     };

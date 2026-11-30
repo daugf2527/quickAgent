@@ -522,10 +522,13 @@ mod tests {
         assert!(!failed, "{result}");
         let text = result["declarations"].as_str().unwrap();
         let schemas = result["schemas"].as_array().unwrap();
-        assert_eq!(schemas.len(), 12);
+        assert_eq!(schemas.len(), 17);
         for method in [
             "overview",
             "open",
+            "search",
+            "graph_path",
+            "read_module",
             "read_graph",
             "read_playbook",
             "inspect_session",
@@ -536,6 +539,8 @@ mod tests {
             "upsert_entities",
             "upsert_graph",
             "upsert_playbook",
+            "upsert_module",
+            "upsert_relations",
         ] {
             assert!(text.contains(&format!("function {method}(args:")), "{text}");
             let schema = schemas.iter().find(|s| s["tool"] == format!("blueprint__{method}")).unwrap();

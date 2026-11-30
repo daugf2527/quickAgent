@@ -1,6 +1,7 @@
 use super::{
     impact::{self, ImpactQuery},
     model::*,
+    observer_blueprint::*,
     package::{graph_view, playbook_view},
     store::Store,
     verify,
@@ -700,6 +701,7 @@ fn observer_inbox_submit_dedup_status_and_delete() {
             environment: vec!["201 :3002 为验证实例，:3001 为生产".into()],
             pitfalls: vec!["不要漏更新 resources/src/server/builtin_plugins".into()],
             verify_commands: vec!["curl -s http://127.0.0.1:3002/agent/skill-packages".into()],
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(first.status, ObserverSubmissionStatus::Pending);
@@ -720,6 +722,7 @@ fn observer_inbox_submit_dedup_status_and_delete() {
             environment: vec![],
             pitfalls: vec![],
             verify_commands: vec![],
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(updated.id, first.id);
@@ -1141,4 +1144,438 @@ fn blueprint_extract_from_real_desktop_session() {
     println!("{}", serde_json::to_string_pretty(&dossier["winning_commands"]).unwrap());
 
     assert!(!dossier["class_candidates"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn executable_js_classes_build_knowledge_graph_and_run_chained_methods_in_vm() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    // 1. Base classes in `base.devices`
+    store
+        .upsert_js_module(
+            "base.devices",
+            r#"
+// Base electric vehicle contract
+export class ElectricVehicle {
+  static anchors = ['ev/battery.ts'];
+  static rules = ['禁止跳过 BMS 安全校验'];
+  batteryPct = 88;
+  chargeStatus() {
+    return { kind: 'ev', batteryPct: this.batteryPct };
+  }
+}
+
+// Base smartphone contract
+export class Smartphone {
+  static anchors = ['mobile/modem.ts'];
+  signalDbm = -72;
+  networkStatus() {
+    return { kind: 'phone', signalDbm: this.signalDbm };
+  }
+}
+"#,
+        )
+        .expect("base.devices module should parse & save");
+
+    // 2. Concrete subclasses + Aggregate class in `xiaomi.eco`
+    store
+        .upsert_js_module(
+            "xiaomi.eco",
+            r#"
+import { ElectricVehicle, Smartphone } from '../base/devices.js';
+
+export class XiaomiSU7 extends ElectricVehicle {
+  static anchors = ['ev/su7_drive.ts'];
+  model = 'SU7 Max';
+  evSummary() {
+    return { model: this.model, status: this.chargeStatus() };
+  }
+}
+
+export class Xiaomi15 extends Smartphone {
+  static anchors = ['mobile/xm15.ts'];
+  model = 'Xiaomi 15';
+  phoneSummary() {
+    return { model: this.model, status: this.networkStatus() };
+  }
+}
+
+// Aggregate class combining EV and Phone via composition properties
+export class Xiaomi {
+  ev = new XiaomiSU7();
+  phone = new Xiaomi15();
+
+  // Cross-class chained query method
+  inspectEcosystem() {
+    return {
+      ev: this.ev.evSummary(),
+      phone: this.phone.phoneSummary(),
+    };
+  }
+}
+"#,
+        )
+        .expect("xiaomi.eco module should parse & save");
+
+    // 3. Reject invalid JS syntax cleanly via SWC
+    let bad = store.upsert_js_module("broken.mod", "export class Broken { bad( { }");
+    assert!(bad.is_err(), "invalid JS syntax must be rejected");
+
+    // 4. Verify Knowledge Graph extraction: namespaces, EXTENDS, COMPOSES, CALLS
+    let kg = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
+    assert!(kg.namespaces.contains(&"base.devices".to_string()));
+    assert!(kg.namespaces.contains(&"xiaomi.eco".to_string()));
+    assert_eq!(kg.nodes.len(), 5);
+    assert!(kg.edges.iter().any(|e| {
+        e.relation == Relation::Extends
+            && e.source_entity == "js:xiaomi.eco.XiaomiSU7"
+            && e.target_entity == "js:base.devices.ElectricVehicle"
+    }));
+    assert!(kg.edges.iter().any(|e| {
+        e.relation == Relation::Composes
+            && e.source_entity == "js:xiaomi.eco.Xiaomi"
+            && e.target_entity == "js:xiaomi.eco.XiaomiSU7"
+            && e.source_port == "prop:ev"
+    }));
+    assert!(kg.edges.iter().any(|e| {
+        e.relation == Relation::Calls
+            && e.source_entity == "js:xiaomi.eco.Xiaomi"
+            && e.source_port == "inspectEcosystem"
+            && e.target_entity == "js:xiaomi.eco.XiaomiSU7"
+            && e.target_port == "evSummary"
+    }));
+
+    // 5. Verify Knowledge Graph search & BFS shortest path (`Xiaomi` -> `ElectricVehicle` = 2 hops)
+    let search = super::knowledge_graph::search_knowledge_graph(
+        &store,
+        Some("Xiaomi"),
+        None,
+        None,
+        10,
+    )
+    .unwrap();
+    assert!(search["classes"].as_array().unwrap().len() >= 3);
+    let path = super::knowledge_graph::shortest_path(&store, "Xiaomi", "ElectricVehicle", 6).unwrap();
+    assert_eq!(path["found"], json!(true));
+    assert_eq!(path["hops"], json!(2));
+
+    // 6. Execute bundled pure-JS blueprint classes LIVE in `agent_program::Runtime`!
+    let bundle = super::workspace_blueprint_vm_bundle(dir.path()).expect("bundle should exist");
+    let libs = crate::runtime::agent_program::libraries::builtin();
+    let mut repl = crate::runtime::agent_program::Runtime::new_repl(libs.clone()).unwrap();
+    repl.prepare_segment(&bundle, libs.clone(), false).unwrap();
+    let boot = repl.next();
+    assert!(matches!(boot, crate::runtime::agent_program::State::Returned(_)));
+
+    repl.prepare_segment(
+        "const xm = new BP.xiaomi.eco.Xiaomi(); return xm.inspectEcosystem();",
+        libs,
+        false,
+    )
+    .unwrap();
+    let out = match repl.next() {
+        crate::runtime::agent_program::State::Returned(val) => val,
+        other => panic!("expected Returned, got {other:?}"),
+    };
+    assert_eq!(out["ev"]["model"], json!("SU7 Max"));
+    assert_eq!(out["ev"]["status"]["batteryPct"], json!(88));
+    assert_eq!(out["phone"]["model"], json!("Xiaomi 15"));
+    assert_eq!(out["phone"]["status"]["signalDbm"], json!(-72));
+
+    // 7. Context tail surfaces executable BP SDK and static rules
+    let tail = super::workspace_blueprint_tail(dir.path()).expect("tail should be present");
+    assert!(tail.contains("BP.xiaomi.eco.Xiaomi"));
+    assert!(tail.contains("禁止跳过 BMS 安全校验"));
+}
+
+#[test]
+fn apply_observer_note_dedups_cleans_paths_and_supports_safe_undo() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("web")).unwrap();
+    std::fs::write(dir.path().join("web/index.html"), "<html></html>").unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    // First auto-apply creates playbook + JS module + cleans Windows/line-suffixed/temp anchors
+    let first = store
+        .apply_observer_note(ObserverSubmissionCreate {
+            id: Some("obs-001".into()),
+            source_task_id: "task-1".into(),
+            source_task_title: "更新 web/index.html".into(),
+            observer_task_id: Some("obs-sess-1".into()),
+            source_seq: Some(12),
+            title: "rag-go 前端热更最短路径".into(),
+            trigger: "更新 web/index.html 时".into(),
+            summary: "loadRuntimeAsset 优先读取磁盘 web/index.html".into(),
+            anchor_files: vec![
+                r"web\index.html:42".into(),
+                "tmp/temp.part-1".into(),
+                r"C:\Windows\win.ini".into(),
+                "../escape.txt".into(),
+            ],
+            environment: vec!["201 :9005 隔离端口".into()],
+            pitfalls: vec!["无需重编 53MB 二进制".into()],
+            verify_commands: vec!["curl -s http://127.0.0.1:9005/".into()],
+            modules: vec![ObserverModulePayload {
+                namespace: "web.assets".into(),
+                code: "export class WebAssets { static anchors = ['web/index.html']; check() { return true; } }".into(),
+                summary: "web asset loader".into(),
+            }],
+            relations: Vec::new(),
+        })
+        .expect("first apply should succeed");
+
+    assert_eq!(first["created"], json!(true));
+    let pb_id = first["playbook"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(first["playbook"]["anchor_files"], json!(["web/index.html"]));
+    assert!(store.read_js_module("web.assets").unwrap().is_some());
+
+    // Second auto-apply from another task with same anchor_files merges into existing playbook (no duplicate!)
+    let second = store
+        .apply_observer_note(ObserverSubmissionCreate {
+            id: Some("obs-002".into()),
+            source_task_id: "task-2".into(),
+            source_task_title: "再次更新前端".into(),
+            observer_task_id: None,
+            source_seq: Some(25),
+            title: "不同的中文标题：热更 201 静态页".into(),
+            trigger: "修改前端页面".into(),
+            summary: "补充静态缓存说明".into(),
+            anchor_files: vec!["web/index.html#L10".into()],
+            environment: vec!["上传后即生效".into()],
+            pitfalls: vec!["别误操作 :9000 生产口".into()],
+            verify_commands: Vec::new(),
+            modules: Vec::new(),
+            relations: Vec::new(),
+        })
+        .expect("second apply should merge");
+
+    assert_eq!(second["created"], json!(false));
+    assert_eq!(second["playbook"]["id"], json!(pb_id));
+    let merged_pb = store.playbook(&pb_id).unwrap().unwrap();
+    assert_eq!(merged_pb.pitfalls.len(), 2);
+
+    // Undo second submission restores first playbook state cleanly without deleting the playbook!
+    let undone_second = store.undo_observer_note("obs-002").unwrap();
+    assert_eq!(undone_second.status, ObserverSubmissionStatus::Dismissed);
+    let restored_pb = store.playbook(&pb_id).unwrap().unwrap();
+    assert_eq!(restored_pb.pitfalls.len(), 1);
+
+    // Undo first submission removes newly created playbook & newly created JS module.
+    store.undo_observer_note("obs-001").unwrap();
+    assert!(store.playbook(&pb_id).unwrap().is_none());
+    assert!(store.read_js_module("web.assets").unwrap().is_none());
+}
+
+#[test]
+fn js_module_parses_object_anchors_windows_paths_and_clear_item_id_errors() {
+    let code = r#"
+export class QuickWorkbench {
+  static anchors = [
+    { file: 'frontend\\src\\App.tsx', symbol: 'App' },
+    { path: 'frontend/src/api.ts', name: 'request' },
+    'src\\main.rs#build_app',
+    `src/server/mcp.rs`,
+    { file: '\\\\?\\C:\\Windows\\win.ini', symbol: 'bad' },
+    '../escape.rs',
+  ];
+  static rules = [
+    '规则一',
+    { rule: '规则二' },
+  ];
+  inspect() { return true; }
+}
+"#;
+    let parsed = super::js_modules::parse_js_module("workbench.test", code).unwrap();
+    assert_eq!(parsed.classes.len(), 1);
+    let cls = &parsed.classes[0];
+    assert_eq!(
+        cls.anchors,
+        vec![
+            "frontend/src/App.tsx",
+            "frontend/src/api.ts",
+            "src/main.rs",
+            "src/server/mcp.rs",
+        ]
+    );
+    assert_eq!(cls.rules, vec!["规则一", "规则二"]);
+    assert!(cls.properties.iter().any(|p| {
+        p.kind == PropertyKind::Symbol && p.value == "frontend/src/App.tsx#App"
+    }));
+    assert!(cls.properties.iter().any(|p| {
+        p.kind == PropertyKind::Symbol && p.value == "src/main.rs#build_app"
+    }));
+
+    let err = super::model::item_id("api:AgentApi").unwrap_err().to_string();
+    assert!(err.contains("api:AgentApi"));
+    assert!(err.contains("':'"));
+
+    // Tolerant Observer relation & severity deserialization (never 422 on LLM aliases like `traces` / `warn`)
+    let rel: ObserverRelationPayload = serde_json::from_value(json!({
+        "source_entity": "js:quickagent.architecture.QuickAgentArchitecture",
+        "source_port": "callGraph",
+        "target_entity": "rust.AgentService",
+        "target_port": "handleAgentRequest",
+        "relation": "traces",
+        "severity": "warn",
+        "label": "后端 Agent 请求主链路"
+    }))
+    .expect("LLM relation alias should deserialize cleanly");
+    assert_eq!(rel.relation, Relation::Calls);
+    assert_eq!(rel.severity, Severity::Warning);
+
+    // Pure-JS sequential call order + inline/leading comment become KG edge labels (zero JSON enum needed!)
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store
+        .upsert_js_module(
+            "feature.flow",
+            r#"
+export class AgentService {
+  handleAgentRequest() { return { ok: true }; }
+}
+export class QuickAgentArch {
+  agentService = new AgentService();
+  callGraph() { return ['entry']; }
+  traceFlow() {
+    const g = this.callGraph(); // 梳理整体调用图
+    // 追踪后端 AgentService
+    const b = this.agentService.handleAgentRequest();
+    return { g, b };
+  }
+}
+"#,
+        )
+        .unwrap();
+    let kg = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
+    let call_edges: Vec<_> = kg
+        .edges
+        .iter()
+        .filter(|e| e.source_entity == "js:feature.flow.QuickAgentArch" && e.relation == Relation::Calls)
+        .collect();
+    assert_eq!(call_edges.len(), 2);
+    assert!(call_edges.iter().any(|e| e.label == "#1 梳理整体调用图"));
+    assert!(call_edges.iter().any(|e| e.label == "#2 追踪后端 AgentService"));
+}
+
+#[test]
+fn kernel_observer_daemon_persists_config_parses_pure_js_and_auto_applies_without_frontend() {
+    let state_dir = tempfile::TempDir::new().unwrap();
+    let project_dir = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(project_dir.path().join("src")).unwrap();
+    std::fs::write(project_dir.path().join("src/app.rs"), "fn main() {}\n").unwrap();
+
+    // 1. Durable SQLite config (zero localStorage)
+    let default_cfg = super::observer_daemon::load_config(state_dir.path()).unwrap();
+    assert!(!default_cfg.enabled);
+    assert!(default_cfg.auto_inspect);
+    assert!(default_cfg.auto_apply_blueprint);
+
+    let updated_cfg = super::observer_daemon::update_config(
+        state_dir.path(),
+        super::observer_daemon::ObserverConfigPatch {
+            enabled: Some(true),
+            auto_inspect: Some(true),
+            auto_apply_blueprint: Some(true),
+            provider: Some(Some("gpt-proxy".into())),
+            model: Some(Some("gpt-6.2-sol".into())),
+            reasoning_effort: None,
+            fast_mode: Some(true),
+        },
+    )
+    .unwrap();
+    assert!(updated_cfg.enabled);
+    assert_eq!(updated_cfg.provider.as_deref(), Some("gpt-proxy"));
+    assert_eq!(updated_cfg.model.as_deref(), Some("gpt-6.2-sol"));
+
+    // 2. Seed a main task + linked observer task + observer assistant reply with pure blueprint-js
+    let conn = crate::server::agent_service::open_db(state_dir.path()).unwrap();
+    conn.execute(
+        "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('task_main_1','分析应用','gpt-6.2-sol','completed','2026-11-29T00:00:00Z','2026-11-29T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agent_session_meta(task_id,title,archived,workspace,kind) VALUES ('task_main_1','分析应用',0,?1,'code')",
+        [project_dir.path().to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('task_obs_1','复盘','gpt-6.2-sol','completed','2026-11-29T00:00:01Z','2026-11-29T00:00:01Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agent_session_meta(task_id,title,archived,workspace,kind,watched_task_id) VALUES ('task_obs_1','[观察者] 分析应用',1,?1,'observer','task_main_1')",
+        [project_dir.path().to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    let observer_reply = r#"主会话已完成分析。
+
+```observer-suggestion
+{"should_interject":true,"action":"interject","severity":"warn","title":"检查并发锁","reason":"发现未持锁","interject":"补上 mutex.lock()"}
+```
+
+```blueprint-js namespace=kernel.demo
+/** 内核自动落盘示例 */
+export class AppEntry {
+  static anchors = ['src/app.rs'];
+  static rules = ['禁止跳过路径校验'];
+  inspect() { return io.read('src/app.rs'); }
+}
+export class KernelFlow {
+  app = new AppEntry();
+  trace() {
+    return this.app.inspect(); // 追踪主入口源码
+  }
+}
+```"#;
+    let ev_data = serde_json::json!({
+        "message": { "role": "assistant", "content": [{ "type": "text", "text": observer_reply }] }
+    });
+    conn.execute(
+        "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES ('task_obs_1',12,1700000000,'assistant/message',?1)",
+        [ev_data.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+
+    // 3. Kernel processes finished Observer turn directly (ZERO browser/UI!)
+    let notice = super::observer_daemon::handle_observer_turn_finished_sync(
+        state_dir.path(),
+        "task_obs_1",
+        "task_main_1",
+    )
+    .unwrap();
+    assert!(notice.as_deref().unwrap_or("").contains("内核已自动应用纯 JS 蓝图"));
+
+    // Verify .quickagent/blueprint/modules/kernel/demo.js exists & KG has comment edge!
+    let store = Store::open(project_dir.path()).unwrap();
+    assert!(store.read_js_module("kernel.demo").unwrap().is_some());
+    let kg = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
+    assert!(kg.edges.iter().any(|e| e.label == "#1 追踪主入口源码"));
+
+    // Verify suggestion & dedup seq persisted in SQLite
+    let link = super::observer_daemon::load_link(state_dir.path(), "task_main_1").unwrap();
+    assert_eq!(link.last_applied_seq, 12);
+    assert_eq!(link.latest_suggestion.as_ref().unwrap().title, "检查并发锁");
+
+    // Re-running on same seq deduplicates cleanly (returns None)
+    let second = super::observer_daemon::handle_observer_turn_finished_sync(
+        state_dir.path(),
+        "task_obs_1",
+        "task_main_1",
+    )
+    .unwrap();
+    assert!(second.is_none());
+
+    // Dismiss persists in SQLite
+    let dismissed = super::observer_daemon::dismiss_suggestion(
+        state_dir.path(),
+        "task_main_1",
+        &link.latest_suggestion.unwrap().id,
+        Some("检查并发锁"),
+    )
+    .unwrap();
+    assert_eq!(dismissed.dismissed_titles, vec!["检查并发锁"]);
 }

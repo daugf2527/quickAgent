@@ -1,4 +1,7 @@
-use super::{impact, model::*, runtime_graph, store::Store, verify};
+use super::{
+    impact, js_modules, knowledge_graph, model::*, observer_blueprint::*, runtime_graph,
+    store::Store, verify,
+};
 use crate::server::{
     builtin_plugins::ToolHandler,
     plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
@@ -93,6 +96,45 @@ fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
         }
         "blueprint__open" => {
             runtime_graph::build_runtime_graph(&store, args["graph_id"].as_str())?
+        }
+        "blueprint__search" => knowledge_graph::search_knowledge_graph(
+            &store,
+            args["query"].as_str(),
+            args["namespace"].as_str(),
+            args["file_path"].as_str(),
+            args["limit"].as_u64().unwrap_or(12) as usize,
+        )?,
+        "blueprint__graph_path" => knowledge_graph::shortest_path(
+            &store,
+            args["from"].as_str().context("from class is required")?,
+            args["to"].as_str().context("to class is required")?,
+            args["max_depth"].as_u64().unwrap_or(6) as usize,
+        )?,
+        "blueprint__read_module" => {
+            let ns = args["namespace"].as_str().context("namespace is required")?;
+            let module = store
+                .read_js_module(ns)?
+                .with_context(|| format!("blueprint module `{ns}` not found"))?;
+            let parsed = js_modules::parse_js_module(&module.namespace, &module.code)?;
+            serde_json::to_value(parsed)?
+        }
+        "blueprint__upsert_module" => {
+            let ns = args["namespace"].as_str().context("namespace is required")?;
+            let code = args["code"].as_str().context("code is required")?;
+            let parsed = store.upsert_js_module(ns, code)?;
+            json!({
+                "namespace": parsed.namespace,
+                "rel_file": parsed.rel_file,
+                "classes": parsed.classes.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+                "class_count": parsed.classes.len()
+            })
+        }
+        "blueprint__upsert_relations" => {
+            let incoming: Vec<SemanticRelation> =
+                serde_json::from_value(args["relations"].clone()).unwrap_or_default();
+            let replace_all = args["replace_all"].as_bool().unwrap_or(false);
+            let stored = store.upsert_relations(incoming, replace_all)?;
+            json!({ "relation_count": stored.relations.len() })
         }
         "blueprint__read_graph" => graph_view(
             &store,

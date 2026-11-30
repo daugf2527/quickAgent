@@ -7,11 +7,12 @@ import { BlueprintContext, blueprintApi, fetchBlueprintProjects } from './api.ts
 import { BlueprintNode, type Card } from './BlueprintNode.tsx'
 import { BlueprintEdge, type Wire } from './BlueprintEdge.tsx'
 import { Choices, Drawer, EdgeEditor, EntityEditor, Field, ImpactPanel, newEntity } from './InspectorDrawer.tsx'
+import { JsModuleEditorPanel } from './JsModuleEditorPanel.tsx'
 import { ObserverInboxView } from './ObserverInboxView.tsx'
 import { PlaybookForm, PlaybookViewPanel } from './PlaybookView.tsx'
 import { buildDistillPlaybookPrompt, filterWorkspaceSessions } from './playbookPrompts.ts'
 import { layout } from './layout.ts'
-import { entryKinds, entryLabels, kindColors, projectKinds, type BlueprintProjectStatus, type BlueprintState, type Entity, type EntryKind, type Graph, type GraphEdge, type GraphNode, type GraphView, type Impact, type ObserverSubmission, type PlaybookView, type ProjectKind } from './types.ts'
+import { entryKinds, entryLabels, kindColors, projectKinds, type BlueprintProjectStatus, type BlueprintState, type Entity, type EntryKind, type Graph, type GraphEdge, type GraphNode, type GraphView, type Impact, type KgNode, type KnowledgeGraphResponse, type ObserverSubmission, type PlaybookView, type ProjectKind, type SemanticRelation } from './types.ts'
 import { appConfirm } from '../../components/AppDialog.tsx'
 import type { Task } from '../../api.ts'
 import css from './style.module.css'
@@ -102,6 +103,12 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
   const [playbookView, setPlaybookView] = useState<PlaybookView>()
   const [inboxId, setInboxId] = useState('')
   const currentInboxId = useRef('')
+  const [kgData, setKgData] = useState<KnowledgeGraphResponse>()
+  const [kgMode, setKgMode] = useState(false)
+  const [kgNsFilter, setKgNsFilter] = useState('')
+  const [kgSearch, setKgSearch] = useState('')
+  const [kgFocusedNode, setKgFocusedNode] = useState<string>()
+  const [editingModule, setEditingModule] = useState<{ namespace?: string; isNew?: boolean } | null>(null)
   const [cards, setCards] = useState<Card[]>([])
   const [wires, setWires] = useState<Wire[]>([])
   const [drawer, setDrawer] = useState<Inspect>()
@@ -141,9 +148,11 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
   useEffect(() => () => { void flushLayout() }, [flushLayout])
 
   const choose = useCallback((next: string) => {
-    const switchingFromOther = Boolean(currentPlaybookId.current || currentInboxId.current)
+    const switchingFromOther = Boolean(currentPlaybookId.current || currentInboxId.current || kgMode || editingModule)
     if (currentId.current === next && !switchingFromOther) return
     void flushLayout()
+    setKgMode(false)
+    setEditingModule(null)
     currentPlaybookId.current = ''
     setPlaybookId(''); setPlaybookView(undefined)
     currentInboxId.current = ''
@@ -152,35 +161,72 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
     fitNext.current = true
     setId(next); setView(undefined); setCards([]); setWires([]); setDrawer(undefined); setImpact(undefined)
     impactRequest.current++
+  }, [editingModule, flushLayout, kgMode])
+
+  const chooseKg = useCallback((namespaceFilter = '') => {
+    void flushLayout()
+    setEditingModule(null)
+    currentPlaybookId.current = ''
+    setPlaybookId(''); setPlaybookView(undefined)
+    currentInboxId.current = ''
+    setInboxId('')
+    setKgMode(true)
+    setKgNsFilter(namespaceFilter)
+    setKgFocusedNode(undefined)
+    setDrawer(undefined)
+    fitNext.current = true
+  }, [flushLayout])
+
+  const openModuleEditor = useCallback((namespace?: string, isNew = false) => {
+    void flushLayout()
+    currentPlaybookId.current = ''
+    setPlaybookId(''); setPlaybookView(undefined)
+    currentInboxId.current = ''
+    setInboxId('')
+    setKgMode(false)
+    setDrawer(undefined)
+    setEditingModule(isNew ? { isNew: true } : { ...(namespace ? { namespace } : {}) })
   }, [flushLayout])
 
   const choosePlaybook = useCallback((next: string) => {
-    if (currentPlaybookId.current === next && !currentInboxId.current) return
+    if (currentPlaybookId.current === next && !currentInboxId.current && !kgMode && !editingModule) return
     void flushLayout()
+    setKgMode(false)
+    setEditingModule(null)
     currentInboxId.current = ''
     setInboxId('')
     currentPlaybookId.current = next
     setPlaybookId(next); setPlaybookView(undefined); setDrawer(undefined)
-  }, [flushLayout])
+  }, [editingModule, flushLayout, kgMode])
 
   const chooseInbox = useCallback((next: string) => {
-    if (currentInboxId.current === next) return
+    if (currentInboxId.current === next && !kgMode && !editingModule) return
     void flushLayout()
+    setKgMode(false)
+    setEditingModule(null)
     currentPlaybookId.current = ''
     setPlaybookId(''); setPlaybookView(undefined)
     currentInboxId.current = next
     setInboxId(next); setDrawer(undefined)
-  }, [flushLayout])
+  }, [editingModule, flushLayout, kgMode])
 
   const refresh = useCallback(async (force = false) => {
     if (!force && (writing.current || dragging.current || pending.current)) return
     const sequence = ++reading.current
     try {
       await queue.current
-      const next = await api.state()
+      const [next, nextKg] = await Promise.all([
+        api.state(),
+        api.kg().catch(() => undefined),
+      ])
       if (sequence !== reading.current) return
+      if (nextKg) setKgData(nextKg)
       const playbooks = next.playbooks ?? []
       const inboxItems = next.inbox ?? []
+      if (kgMode || editingModule) {
+        setState(next)
+        return
+      }
       const activeInbox = currentInboxId.current && inboxItems.some(i => i.id === currentInboxId.current)
         ? currentInboxId.current
         : ''
@@ -268,6 +314,128 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
   const focusedEntity = drawer?.type === 'entity' ? drawer.id : drawer?.type === 'impact' ? drawer.entity : undefined
 
   useEffect(() => {
+    if (kgMode && kgData) {
+      const q = kgSearch.trim().toLowerCase()
+      const filteredNodes = kgData.kg.nodes.filter(n => {
+        if (kgNsFilter && !n.namespace.startsWith(kgNsFilter)) return false
+        if (!q) return true
+        return (
+          n.name.toLowerCase().includes(q)
+          || n.namespace.toLowerCase().includes(q)
+          || n.summary.toLowerCase().includes(q)
+          || n.anchors.some(a => a.toLowerCase().includes(q))
+          || n.ports.some(p => p.id.toLowerCase().includes(q))
+        )
+      })
+      const visibleIds = new Set(filteredNodes.map(n => n.id))
+      const visibleEdges = kgData.kg.edges.filter(
+        e => visibleIds.has(e.source_entity) && visibleIds.has(e.target_entity),
+      )
+
+      // Compute connected neighborhood highlight when a KG node is focused.
+      let kgHighlight: { ids: Set<string>; edges: Set<string> } | undefined
+      if (kgFocusedNode && visibleIds.has(kgFocusedNode)) {
+        const ids = new Set<string>([kgFocusedNode])
+        const edges = new Set<string>()
+        for (const e of visibleEdges) {
+          if (e.source_entity === kgFocusedNode || e.target_entity === kgFocusedNode) {
+            ids.add(e.source_entity)
+            ids.add(e.target_entity)
+            edges.add(e.id)
+          }
+        }
+        kgHighlight = { ids, edges }
+      }
+
+      const toEntity = (n: KgNode): Entity => ({
+        id: n.id,
+        name: n.name,
+        namespace: n.namespace,
+        extends: n.extends ?? null,
+        source_kind: n.source_kind,
+        module_file: n.module_file ?? null,
+        kind: n.kind,
+        traits: [],
+        file_path: n.module_file ?? null,
+        summary: n.summary,
+        properties: n.properties,
+        ports: n.ports,
+      })
+
+      const entities = filteredNodes.map(toEntity)
+      const pseudoGraph: Graph = {
+        id: '__kg__',
+        title: '知识图谱',
+        entry_kind: 'custom',
+        entry_summary: '',
+        invariants: [],
+        nodes: entities.map(e => ({ entity_id: e.id })),
+        edges: visibleEdges,
+      }
+      const placed = layout(pseudoGraph, entities)
+      const posMap = new Map(placed.map(p => [p.entity_id, { x: p.x ?? 0, y: p.y ?? 0 }]))
+
+      setCards(current => {
+        const old = new Map(current.map(n => [n.id, n]))
+        return entities.map(e => ({
+          ...old.get(e.id),
+          id: e.id,
+          type: 'blueprint' as const,
+          position: old.get(e.id)?.position ?? posMap.get(e.id) ?? { x: 0, y: 0 },
+          style: { opacity: kgHighlight && !kgHighlight.ids.has(e.id) ? 0.28 : 1 },
+          data: {
+            entity: e,
+            references: visibleEdges.filter(edge => edge.source_entity === e.id || edge.target_entity === e.id).length,
+            inspect: (entityId: string) => setKgFocusedNode(prev => (prev === entityId ? undefined : entityId)),
+            openModule: (ns: string) => openModuleEditor(ns, false),
+            impact: (entityId: string) => setKgFocusedNode(entityId),
+          },
+        }))
+      })
+
+      const resolveSourceHandle = (edge: GraphEdge) => {
+        if (edge.relation === 'extends' || edge.source_port === '__extends__') return 'out:__extends__'
+        if (edge.relation === 'composes' || edge.source_port.startsWith('prop:')) {
+          return 'out:' + (edge.source_port.startsWith('prop:') ? edge.source_port : 'prop:' + edge.source_port)
+        }
+        return edge.source_port ? 'out:' + edge.source_port : 'out:__extends__'
+      }
+      const resolveTargetHandle = (edge: GraphEdge) => {
+        if (edge.relation === 'extends' || edge.relation === 'composes' || edge.target_port === '__class__' || !edge.target_port) {
+          return 'in:__class__'
+        }
+        return 'in:' + edge.target_port
+      }
+
+      setWires(visibleEdges.map(item => ({
+        id: item.id,
+        type: 'blueprint' as const,
+        source: item.source_entity,
+        target: item.target_entity,
+        sourceHandle: resolveSourceHandle(item),
+        targetHandle: resolveTargetHandle(item),
+        style: { opacity: kgHighlight && !kgHighlight.edges.has(item.id) ? 0.22 : 1 },
+        data: {
+          item,
+          inspect: (edgeId: string) => {
+            if (item.origin === 'semantic') {
+              void appConfirm({
+                title: '删除知识图谱关系边',
+                message: `删除连线「${item.label || item.relation}」？`,
+                confirmText: '删除',
+                danger: true,
+              }).then(ok => {
+                if (ok) void act(() => api.deleteRelation(edgeId), false)
+              })
+            } else {
+              setNotice(`由 JS AST 自动解析：${item.relation} (${item.label || '源码定义'})，点击节点 </> 可编辑源码`)
+            }
+          },
+          highlighted: kgHighlight?.edges.has(item.id) ?? false,
+        },
+      })))
+      return
+    }
     if (!graph || !view) return
     const entities = new Map(view.entities.map(e => [e.id, e]))
     setCards(current => {
@@ -278,15 +446,17 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
         const previous = old.get(e.id)
         return [{ ...previous, id: e.id, type: 'blueprint' as const, position: dragging.current || pending.current ? previous?.position ?? { x: n.x ?? 0, y: n.y ?? 0 } : { x: n.x ?? 0, y: n.y ?? 0 },
           style: { opacity: highlight && !highlight.ids.has(e.id) ? .3 : 1 },
-          data: { entity: e, status: view.statuses[e.id], references: state?.references[e.id]?.length ?? 0, focusedPort: focusedEntity === e.id ? activePort : undefined, inspect, addPort, impact: inspectImpact } }]
+          data: { entity: e, status: view.statuses[e.id], references: state?.references[e.id]?.length ?? 0, focusedPort: focusedEntity === e.id ? activePort : undefined, inspect, addPort, openModule: e.source_kind === 'js' && e.namespace ? (ns: string) => openModuleEditor(ns, false) : undefined, impact: inspectImpact } }]
       })
     })
     setWires(current => {
       const old = new Map(current.map(e => [e.id, e]))
-      return graph.edges.map(item => ({ ...old.get(item.id), id: item.id, type: 'blueprint', source: item.source_entity, target: item.target_entity, sourceHandle: 'out:' + item.source_port, targetHandle: 'in:' + item.target_port,
+      return graph.edges.map(item => ({ ...old.get(item.id), id: item.id, type: 'blueprint', source: item.source_entity, target: item.target_entity,
+        sourceHandle: item.relation === 'extends' ? 'out:__extends__' : 'out:' + item.source_port,
+        targetHandle: item.relation === 'extends' || item.relation === 'composes' ? 'in:__class__' : 'in:' + item.target_port,
         style: { opacity: highlight && !highlight.edges.has(item.id) ? .3 : 1 }, data: { item, inspect: inspectEdge, highlighted: highlight?.edges.has(item.id) ?? false } }))
     })
-  }, [graph, view, state?.references, highlight, focusedEntity, activePort, inspect, addPort, inspectImpact, inspectEdge])
+  }, [kgMode, kgData, kgNsFilter, kgSearch, kgFocusedNode, graph, view, state?.references, highlight, focusedEntity, activePort, inspect, addPort, openModuleEditor, inspectImpact, inspectEdge, api])
   useEffect(() => {
     if (!nodesInitialized || !fitNext.current || !cards.length) return
     const frame = requestAnimationFrame(() => {
@@ -321,10 +491,88 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
     clearTimeout(timer.current)
     timer.current = setTimeout(() => void flushLayout(), 250)
   }
+  const connectionToEdgeParts = (link: Connection): { source_port: string; target_port: string; relation: GraphEdge['relation']; label: string } => {
+    const srcHandle = link.sourceHandle ?? ''
+    const dstHandle = link.targetHandle ?? ''
+    const source_port = srcHandle.startsWith('out:') ? srcHandle.slice(4) : srcHandle
+    const target_port = dstHandle.startsWith('in:') ? dstHandle.slice(3) : dstHandle
+    if (source_port === '__extends__') {
+      return { source_port: '__extends__', target_port: '__class__', relation: 'extends', label: 'extends' }
+    }
+    if (source_port.startsWith('prop:')) {
+      return { source_port, target_port: '__class__', relation: 'composes', label: 'has ' + source_port.slice(5) }
+    }
+    return { source_port, target_port, relation: 'calls', label: target_port ? target_port + '()' : 'calls' }
+  }
+
   const connect = (link: Connection) => {
-    if (!graph || !link.sourceHandle || !link.targetHandle || busy) return
-    const draft: GraphEdge = { id: idOf('edge'), source_entity: link.source, source_port: link.sourceHandle.slice(4), target_entity: link.target, target_port: link.targetHandle.slice(3), relation: 'calls', severity: 'info', label: '', invariant: null }
+    if (!link.sourceHandle || !link.targetHandle || busy) return
+    const parts = connectionToEdgeParts(link)
+    if (kgMode) {
+      const rel: SemanticRelation = {
+        source_entity: link.source,
+        source_port: parts.source_port,
+        target_entity: link.target,
+        target_port: parts.target_port,
+        relation: parts.relation,
+        label: parts.label,
+        invariant: null,
+        severity: 'info',
+      }
+      void act(async () => {
+        await api.saveRelations([rel], false)
+        setNotice(`已建立知识图谱连线：${parts.label}`)
+      }, false)
+      return
+    }
+    if (!graph) return
+    const draft: GraphEdge = {
+      id: idOf('edge'),
+      source_entity: link.source,
+      source_port: parts.source_port,
+      target_entity: link.target,
+      target_port: parts.target_port,
+      relation: parts.relation,
+      severity: 'info',
+      label: parts.label === 'calls' ? '' : parts.label,
+      invariant: null,
+    }
     setDrawer({ type: 'edge', id: draft.id, draft })
+  }
+
+  const reconnect = (oldEdge: Wire, nextConn: Connection) => {
+    if (busy || !nextConn.source || !nextConn.target || !nextConn.sourceHandle || !nextConn.targetHandle) return
+    const parts = connectionToEdgeParts(nextConn)
+    if (kgMode) {
+      const existing = oldEdge.data?.item
+      const rel: SemanticRelation = {
+        ...(existing && (existing as { origin?: string }).origin === 'semantic' ? { id: existing.id } : {}),
+        source_entity: nextConn.source,
+        source_port: parts.source_port,
+        target_entity: nextConn.target,
+        target_port: parts.target_port,
+        relation: existing?.relation ?? parts.relation,
+        label: existing?.label || parts.label,
+        invariant: existing?.invariant ?? null,
+        severity: existing?.severity ?? 'info',
+      }
+      void act(async () => {
+        await api.saveRelations([rel], false)
+        setNotice('已重新连线并更新知识图谱')
+      }, false)
+      return
+    }
+    if (!graph) return
+    const prev = graph.edges.find(e => e.id === oldEdge.id)
+    if (!prev) return
+    const updated: GraphEdge = {
+      ...prev,
+      source_entity: nextConn.source,
+      source_port: parts.source_port,
+      target_entity: nextConn.target,
+      target_port: parts.target_port,
+    }
+    saveGraph({ edges: graph.edges.map(e => (e.id === prev.id ? updated : e)) }, false)
   }
   const arrange = () => graph && void act(async () => {
     await api.layout(graph.id, layout(graph, view?.entities ?? []))
@@ -384,8 +632,15 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
   const inspectedEntity = drawer?.type === 'entity' ? drawer.draft ?? state?.entities.find(e => e.id === drawer.id) : undefined
   const inspectedEdge = drawer?.type === 'edge' ? drawer.draft ?? graph?.edges.find(e => e.id === drawer.id) : undefined
   const showCreate = () => setDrawer({ type: 'create' })
-  const headerTitle = activeInboxItem?.title ?? activePlaybook?.playbook.title ?? graph?.title ?? baseName(root)
-  const showSidebar = !folded && (Boolean(state?.exists) || projects.length > 0 || inboxItems.length > 0)
+  const headerTitle = editingModule
+    ? (editingModule.isNew ? '新建可执行 JS 蓝图模块' : `JS 模块 · ${editingModule.namespace}`)
+    : kgMode
+      ? 'UE 知识图谱与可执行类'
+      : activeInboxItem?.title ?? activePlaybook?.playbook.title ?? graph?.title ?? baseName(root)
+  const kgModules = kgData?.modules ?? []
+  const kgTotalNodes = kgData?.kg.nodes.length ?? 0
+  const kgTotalEdges = kgData?.kg.edges.length ?? 0
+  const showSidebar = !folded && (Boolean(state?.exists) || projects.length > 0 || inboxItems.length > 0 || kgTotalNodes > 0)
 
   return <section className={css.workbench} data-theme={dark ? 'dark' : 'light'} data-testid='blueprint-workbench'>
     <header className={css.toolbar}>
@@ -456,12 +711,63 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
           </div>
         </section>}
 
-        {/* Observer battlefield submissions inbox */}
+        {/* Knowledge Graph & Executable JS Class Modules */}
         <section className={projects.length > 0 ? css.sectionDivider : css.inboxSection}>
+          <div className={css.sectionHead}>
+            <h2>知识图谱 · JS 类</h2>
+            <button type='button' className={css.miniAction} title='新建可执行 JS 蓝图类模块' onClick={() => openModuleEditor(undefined, true)}>+ JS</button>
+          </div>
+          <div className={css.navStack}>
+            <button
+              type='button'
+              className={css.kgNavItem}
+              aria-current={kgMode && !kgNsFilter ? 'page' : undefined}
+              onClick={() => chooseKg('')}
+              title='打开 UE 风格知识图谱画布（展示所有 JS 类、继承、组合属性与方法调用连线）'
+            >
+              <span>◈ UE 知识图谱</span>
+              <span className={css.countPill}>{kgTotalNodes}类 · {kgTotalEdges}边</span>
+            </button>
+            {kgModules.map(mod => (
+              <div key={mod.namespace} className={css.moduleNavRow}>
+                <button
+                  type='button'
+                  className={css.moduleNavBtn}
+                  aria-current={editingModule?.namespace === mod.namespace ? 'page' : undefined}
+                  title={`点击编辑 .quickagent/blueprint/modules/${mod.rel_file}（含 ${mod.classes.length} 个类）`}
+                  onClick={() => openModuleEditor(mod.namespace, false)}
+                >
+                  <span className={css.jsMiniTag}>JS</span>
+                  <span className={css.playbookNavTitle}>{mod.namespace}</span>
+                  <span className={css.moduleClassCount}>{mod.classes.length}</span>
+                </button>
+              </div>
+            ))}
+            {!kgModules.length && (
+              <p className={css.sideHint}>点击右上角「+ JS」或让观察者自动沉淀可执行类模块</p>
+            )}
+          </div>
+        </section>
+
+        {/* Observer battlefield submissions inbox */}
+        <section className={css.sectionDivider}>
           <div className={css.sectionHead}>
             <h2>观察者呈报</h2>
             {pendingInboxCount > 0 ? (
-              <span className={css.inboxPendingCount}>{pendingInboxCount} 待审</span>
+              <div className={css.playbookNavActions}>
+                <button
+                  type='button'
+                  className={css.applyAllBtn}
+                  disabled={busy}
+                  title='一键将所有历史待审线索自动应用到项目蓝图'
+                  onClick={() => void act(async () => {
+                    const res = await api.applyAllInbox()
+                    setNotice(`已批量自动应用 ${res.applied} 条蓝图线索`)
+                  }, false)}
+                >
+                  全部应用 ({pendingInboxCount})
+                </button>
+              </div>
             ) : (
               <span className={css.countPill}>{inboxItems.length}</span>
             )}
@@ -503,8 +809,10 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
             </div>
             {playbooks.length > 0 ? <div className={css.navStack}>{playbooks.map(pb => {
               const st = state.verify.playbooks?.[pb.id]?.status ?? 'ok'
-              return <button key={pb.id} type='button' className={css.playbookNavItem} aria-current={playbookId === pb.id && !inboxId ? 'page' : undefined} title={pb.trigger || pb.summary || pb.title} onClick={() => choosePlaybook(pb.id)}>
+              return <button key={pb.id} type='button' className={css.playbookNavItem} aria-current={playbookId === pb.id && !inboxId && !kgMode && !editingModule ? 'page' : undefined} title={pb.trigger || pb.summary || pb.title} onClick={() => choosePlaybook(pb.id)}>
+                {pb.pinned && <span className={css.pinStar} title='已标星锁定'>★</span>}
                 <span className={css.playbookNavTitle}>{pb.title}</span>
+                {pb.source === 'observer_auto' && <span className={css.autoBadge} title='由观察者自动沉淀生效'>自动</span>}
                 <i className={css.statusDot} data-status={st} title={st === 'ok' ? '锚点有效' : st === 'drifted' ? '锚点已变更' : '锚点缺失'} />
               </button>
             })}</div> : <p className={css.sideHint}>暂无最短路径，可从历史会话或观察者呈报一键提炼</p>}
@@ -545,7 +853,115 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
         </>}
       </nav>}
       <div ref={canvas} className={css.canvas} data-testid='blueprint-canvas' onDragOver={e => { if (!playbookId && !inboxId && e.dataTransfer.types.includes('application/blueprint-entity')) e.preventDefault() }} onDrop={e => { if (playbookId || inboxId) return; const entity = e.dataTransfer.getData('application/blueprint-entity'); if (entity) { e.preventDefault(); addEntity(entity) } }}>
-        {inboxId && activeInboxItem ? (
+        {editingModule ? (
+          <JsModuleEditorPanel
+            key={editingModule.isNew ? 'new' : editingModule.namespace}
+            module={editingModule.isNew ? undefined : kgModules.find(m => m.namespace === editingModule.namespace)}
+            isNew={editingModule.isNew}
+            dark={dark}
+            busy={busy}
+            onSave={async (ns, code) => {
+              await api.saveModule(ns, code)
+              setEditingModule({ namespace: ns, isNew: false })
+              await refresh(true)
+              void refreshProjects()
+            }}
+            onDelete={ns => {
+              void appConfirm({
+                title: '删除 JS 蓝图模块',
+                message: `删除模块「${ns}」？对应类将从知识图谱移除。`,
+                confirmText: '删除',
+                danger: true,
+              }).then(ok => {
+                if (ok) void act(async () => {
+                  await api.deleteModule(ns)
+                  setEditingModule(null)
+                  setKgMode(true)
+                }, false)
+              })
+            }}
+            onBackToKg={() => chooseKg('')}
+          />
+        ) : kgMode ? (
+          <div className={css.kgViewWrap}>
+            <div className={css.kgBar}>
+              <input
+                className={css.kgSearchInput}
+                placeholder="搜索命名空间 / 类 / 方法 / 锚点…"
+                value={kgSearch}
+                onChange={e => setKgSearch(e.target.value)}
+              />
+              <div className={css.kgNsPills}>
+                <button
+                  type="button"
+                  className={css.kgNsPill}
+                  data-active={!kgNsFilter || undefined}
+                  onClick={() => setKgNsFilter('')}
+                >
+                  全部 ({kgTotalNodes})
+                </button>
+                {(kgData?.kg.namespaces ?? []).map(ns => (
+                  <button
+                    key={ns}
+                    type="button"
+                    className={css.kgNsPill}
+                    data-active={kgNsFilter === ns || undefined}
+                    onClick={() => setKgNsFilter(prev => (prev === ns ? '' : ns))}
+                  >
+                    {ns}
+                  </button>
+                ))}
+              </div>
+              {kgData && kgData.kg.similar_pairs.length > 0 && (
+                <button
+                  type="button"
+                  className={css.similarHintBtn}
+                  disabled={!sendToAi}
+                  title={kgData.kg.similar_pairs.map(p => `${p.a} ↔ ${p.b}：${p.reason}`).join('\n')}
+                  onClick={() => sendToAi?.(
+                    `请先调用 blueprint.search 核查以下相似蓝图类，决定合并或用 extends 抽取公共基类：\n`
+                    + kgData.kg.similar_pairs.map(p => `- ${p.a} 与 ${p.b}（${p.reason}）`).join('\n'),
+                  )}
+                >
+                  发现 {kgData.kg.similar_pairs.length} 对相似类 · 一键整理
+                </button>
+              )}
+              <button type="button" className={css.primary} onClick={() => openModuleEditor(undefined, true)}>
+                + 新建 JS 类模块
+              </button>
+            </div>
+            <div className={css.kgCanvasBox}>
+              <ReactFlow<Card, Wire>
+                key={'kg:' + kgNsFilter}
+                nodes={cards}
+                edges={wires}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                onNodesChange={onNodes}
+                onEdgesChange={onEdges}
+                onConnect={connect}
+                onReconnect={reconnect}
+                onPaneClick={() => setKgFocusedNode(undefined)}
+                selectionOnDrag
+                panOnDrag={[1, 2]}
+                deleteKeyCode={null}
+                colorMode={dark ? 'dark' : 'light'}
+                minZoom={0.15}
+                maxZoom={2.2}
+                fitView
+              >
+                <Background variant={BackgroundVariant.Dots} color='var(--bp-grid)' gap={20} size={1.2} />
+                <Controls showInteractive={false} />
+                {cards.length > 0 && <MiniMap<Card> className={css.minimap} nodeColor={n => n.data.entity.source_kind === 'js' ? '#8b5cf6' : kindColors[n.data.entity.kind]} pannable zoomable />}
+              </ReactFlow>
+              {!cards.length && (
+                <div className={css.canvasEmpty}>
+                  暂无知识图谱类节点：点击右上角「+ 新建 JS 类模块」用纯 JS 定义类、继承与组合，或等待观察者自动沉淀
+                </div>
+              )}
+            </div>
+          </div>
+        ) : inboxId && activeInboxItem ? (
           <ObserverInboxView
             submission={activeInboxItem}
             existingPlaybooks={playbooks}
@@ -556,6 +972,19 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
               sendToAi(prompt)
             }) : undefined}
             onSaveAsPlaybook={() => saveInboxAsPlaybook(activeInboxItem)}
+            onUndo={activeInboxItem.status === 'applied' ? () => {
+              void appConfirm({
+                title: '撤销自动应用',
+                message: `撤销「${activeInboxItem.title}」的自动应用改动？将恢复旧 Playbook 快照或移除新建条目（已标星条目不受影响）。`,
+                confirmText: '撤销',
+                danger: true,
+              }).then(ok => {
+                if (ok) void act(async () => {
+                  await api.undoInbox(activeInboxItem.id)
+                  setNotice('已撤销该条自动应用')
+                }, false)
+              })
+            } : undefined}
             onSetStatus={status => void act(() => api.updateInboxStatus(activeInboxItem.id, status), false)}
             onDelete={() => {
               const target = activeInboxItem
@@ -595,7 +1024,7 @@ function Workbench({ root, dark }: { root: string; dark: boolean }) {
           />
         ) : <div className={css.empty}><p>正在加载最短路径…</p></div>) : graph ? <>
           <ReactFlow<Card, Wire> key={id} nodes={cards} edges={wires} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={onNodes} onEdgesChange={onEdges}
-            onNodeClick={(_, n) => inspect(n.id)} onEdgeClick={(_, e) => inspectEdge(e.id)} onConnect={connect}
+            onNodeClick={(_, n) => inspect(n.id)} onEdgeClick={(_, e) => inspectEdge(e.id)} onConnect={connect} onReconnect={reconnect}
             onNodeDragStart={() => { dragging.current = true }} onNodeDragStop={(_, n, nodes) => stopDrag(nodes.length ? nodes : [n])}
             onSelectionDragStart={() => { dragging.current = true }} onSelectionDragStop={(_, nodes) => stopDrag(nodes)}
             selectionOnDrag panOnDrag={[1, 2]} deleteKeyCode={null} colorMode={dark ? 'dark' : 'light'} minZoom={.15} maxZoom={2.2}>

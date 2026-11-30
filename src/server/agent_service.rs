@@ -20,6 +20,7 @@ mod office_files;
 mod routes;
 mod streaming;
 mod tools;
+mod workspace_editor;
 
 pub use db::acquire_service_lock_and_recover;
 #[cfg(test)]
@@ -30,9 +31,11 @@ pub(crate) use db::{
 };
 pub use office_files::{office_local_file, office_recent_docs, office_reveal_folder};
 pub use routes::{
-    cancel_task, continue_task, create_draft_task, create_task, get_event, get_events, get_task, list_tasks, workspace_file,
+    cancel_task, continue_task, create_draft_task, create_task, get_event, get_events, get_task, list_tasks, save_workspace_file, workspace_file,
     slash_commands, stream_events, update_task, workspace_files,
 };
+pub use workspace_editor::{patch_workspace_doc, read_workspace_doc};
+pub(crate) use routes::dispatch_internal_turn;
 pub(crate) use streaming::consume_model_stream_observed;
 pub(crate) use tools::{execute_tool, inject_mcp_workspace_root, local_tools};
 

@@ -7,6 +7,9 @@
   "tools": [
     "blueprint__overview",
     "blueprint__open",
+    "blueprint__search",
+    "blueprint__graph_path",
+    "blueprint__read_module",
     "blueprint__read_graph",
     "blueprint__read_playbook",
     "blueprint__inspect_session",
@@ -16,7 +19,9 @@
     "blueprint__verify_sync",
     "blueprint__upsert_entities",
     "blueprint__upsert_graph",
-    "blueprint__upsert_playbook"
+    "blueprint__upsert_playbook",
+    "blueprint__upsert_module",
+    "blueprint__upsert_relations"
   ],
   "pages": [
     {

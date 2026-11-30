@@ -500,7 +500,7 @@ fn model_library_header(libs: &Libraries) -> String {
     declarations::static_library_header(&listed)
 }
 
-fn task_blueprint_root(s: &Session<'_>, libs: &Libraries) -> Option<std::path::PathBuf> {
+pub(super) fn task_blueprint_root(s: &Session<'_>, libs: &Libraries) -> Option<std::path::PathBuf> {
     if !libs.contains_key("blueprint") {
         return None;
     }

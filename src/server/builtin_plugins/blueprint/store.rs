@@ -46,7 +46,7 @@ fn subdir(dir: &Dir, name: &str, create: bool) -> Result<Option<Dir>> {
         Err(e) => Err(e.into()),
     }
 }
-fn read<T: DeserializeOwned>(dir: &Dir, name: &str) -> Result<Option<T>> {
+pub(super) fn read<T: DeserializeOwned>(dir: &Dir, name: &str) -> Result<Option<T>> {
     let file = match dir.open_with(
         name,
         OpenOptions::new().read(true).follow(FollowSymlinks::No),
@@ -69,7 +69,7 @@ fn read<T: DeserializeOwned>(dir: &Dir, name: &str) -> Result<Option<T>> {
         format!("invalid blueprint file {name}")
     })?))
 }
-fn write(dir: &Dir, name: &str, value: &impl Serialize) -> Result<()> {
+pub(super) fn write(dir: &Dir, name: &str, value: &impl Serialize) -> Result<()> {
     // Serialize through Value so object keys are ordered regardless of struct field order.
     let mut bytes = serde_json::to_vec_pretty(&serde_json::to_value(value)?)?;
     bytes.push(b'\n');
@@ -151,10 +151,10 @@ impl Store {
             lock,
         })
     }
-    fn read_lock(&self) -> RwLockReadGuard<'_, ()> {
+    pub(super) fn read_lock(&self) -> RwLockReadGuard<'_, ()> {
         self.lock.read().unwrap_or_else(|e| e.into_inner())
     }
-    fn write_lock(&self) -> RwLockWriteGuard<'_, ()> {
+    pub(super) fn write_lock(&self) -> RwLockWriteGuard<'_, ()> {
         self.lock.write().unwrap_or_else(|e| e.into_inner())
     }
     pub fn source(&self, raw: &str) -> Result<Option<String>> {
@@ -179,7 +179,7 @@ impl Store {
             String::from_utf8(bytes).context("source is not UTF-8")?,
         ))
     }
-    fn dir(&self, create: bool) -> Result<Option<Dir>> {
+    pub(super) fn dir(&self, create: bool) -> Result<Option<Dir>> {
         let Some(parent) = subdir(&self.root_dir, ".quickagent", create)? else {
             return Ok(None);
         };
@@ -191,13 +191,262 @@ impl Store {
         };
         subdir(&dir, "graphs", create)
     }
-    fn playbooks(&self, create: bool) -> Result<Option<Dir>> {
+    pub(super) fn playbooks(&self, create: bool) -> Result<Option<Dir>> {
         let Some(dir) = self.dir(create)? else {
             return Ok(None);
         };
         subdir(&dir, "playbooks", create)
     }
-    fn manifest_unlocked(&self) -> Result<Option<Manifest>> {
+    fn modules_dir(&self, create: bool) -> Result<Option<Dir>> {
+        let Some(dir) = self.dir(create)? else {
+            return Ok(None);
+        };
+        subdir(&dir, "modules", create)
+    }
+    fn list_js_modules_in(
+        dir: &Dir,
+        prefix: &str,
+        out: &mut Vec<super::js_modules::JsModuleFile>,
+    ) -> Result<()> {
+        let mut entries: Vec<String> = Vec::new();
+        for entry in dir.entries()? {
+            let entry = entry?;
+            if let Some(name) = entry.file_name().to_str() {
+                if !name.starts_with('.') {
+                    entries.push(name.to_owned());
+                }
+            }
+        }
+        entries.sort();
+        for name in entries {
+            let meta = match dir.symlink_metadata(&name) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if let Ok(child) = dir.open_dir_nofollow(&name) {
+                    let next_prefix = if prefix.is_empty() {
+                        name
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    Self::list_js_modules_in(&child, &next_prefix, out)?;
+                }
+            } else if meta.is_file() && name.ends_with(".js") {
+                let rel_file = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let Ok((dot_ns, norm_rel)) = super::js_modules::normalize_namespace(&rel_file)
+                else {
+                    continue;
+                };
+                let file = dir.open_with(
+                    &name,
+                    OpenOptions::new().read(true).follow(FollowSymlinks::No),
+                )?;
+                let mut bytes = Vec::new();
+                file.take(super::js_modules::MAX_MODULE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > super::js_modules::MAX_MODULE_BYTES {
+                    continue;
+                }
+                if let Ok(code) = String::from_utf8(bytes) {
+                    out.push(super::js_modules::JsModuleFile {
+                        namespace: dot_ns,
+                        rel_file: norm_rel,
+                        code,
+                        updated_at: String::new(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+    fn list_js_modules_unlocked(&self) -> Result<Vec<super::js_modules::JsModuleFile>> {
+        let Some(dir) = self.modules_dir(false)? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        Self::list_js_modules_in(&dir, "", &mut out)?;
+        out.sort_by(|a, b| a.namespace.cmp(&b.namespace));
+        Ok(out)
+    }
+    pub fn list_js_modules(&self) -> Result<Vec<super::js_modules::JsModuleFile>> {
+        let _r = self.read_lock();
+        self.list_js_modules_unlocked()
+    }
+    pub(super) fn read_js_module_unlocked(
+        &self,
+        namespace: &str,
+    ) -> Result<Option<super::js_modules::JsModuleFile>> {
+        let (dot_ns, rel_file) = super::js_modules::normalize_namespace(namespace)?;
+        let Some(mut dir) = self.modules_dir(false)? else {
+            return Ok(None);
+        };
+        let parts: Vec<&str> = rel_file.split('/').collect();
+        for seg in &parts[..parts.len() - 1] {
+            let Some(next) = subdir(&dir, seg, false)? else {
+                return Ok(None);
+            };
+            dir = next;
+        }
+        let file_name = *parts.last().unwrap();
+        let file = match dir.open_with(
+            file_name,
+            OpenOptions::new().read(true).follow(FollowSymlinks::No),
+        ) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(file.metadata()?.is_file(), "blueprint module is not a file");
+        let mut bytes = Vec::new();
+        file.take(super::js_modules::MAX_MODULE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= super::js_modules::MAX_MODULE_BYTES,
+            "blueprint JS module exceeds size limit"
+        );
+        let code = String::from_utf8(bytes).context("blueprint module is not UTF-8")?;
+        Ok(Some(super::js_modules::JsModuleFile {
+            namespace: dot_ns,
+            rel_file,
+            code,
+            updated_at: String::new(),
+        }))
+    }
+    pub fn read_js_module(&self, namespace: &str) -> Result<Option<super::js_modules::JsModuleFile>> {
+        let _r = self.read_lock();
+        self.read_js_module_unlocked(namespace)
+    }
+    pub(super) fn write_js_module_unlocked(
+        &self,
+        namespace: &str,
+        code: &str,
+    ) -> Result<super::js_modules::ParsedJsModule> {
+        let parsed = super::js_modules::parse_js_module(namespace, code)?;
+        let mut dir = self.modules_dir(true)?.unwrap();
+        let parts: Vec<&str> = parsed.rel_file.split('/').collect();
+        for seg in &parts[..parts.len() - 1] {
+            dir = subdir(&dir, seg, true)?.unwrap();
+        }
+        let file_name = *parts.last().unwrap();
+        let temp = format!(".{}.tmp", crate::server::agent_service::uuid_like());
+        let bytes = code.as_bytes();
+        let result = (|| -> Result<()> {
+            let mut file =
+                dir.open_with(&temp, OpenOptions::new().write(true).create_new(true))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            dir.rename(&temp, &dir, file_name)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&temp);
+        }
+        result?;
+        // Ensure manifest exists so workspace_has_blueprint & workbench immediately see this project.
+        let bp_dir = self.dir(true)?.unwrap();
+        if read::<EntityStore>(&bp_dir, "entities.json")?.is_none() {
+            write(&bp_dir, "entities.json", &EntityStore::default())?;
+        }
+        if self.manifest_unlocked()?.is_none() {
+            self.save_manifest(Manifest::default(), None, None)?;
+        }
+        Ok(parsed)
+    }
+    pub fn upsert_js_module(
+        &self,
+        namespace: &str,
+        code: &str,
+    ) -> Result<super::js_modules::ParsedJsModule> {
+        let _w = self.write_lock();
+        self.write_js_module_unlocked(namespace, code)
+    }
+    pub(super) fn delete_js_module_unlocked(&self, namespace: &str) -> Result<()> {
+        let (_, rel_file) = super::js_modules::normalize_namespace(namespace)?;
+        let Some(mut dir) = self.modules_dir(false)? else {
+            return Ok(());
+        };
+        let parts: Vec<&str> = rel_file.split('/').collect();
+        for seg in &parts[..parts.len() - 1] {
+            let Some(next) = subdir(&dir, seg, false)? else {
+                return Ok(());
+            };
+            dir = next;
+        }
+        let file_name = *parts.last().unwrap();
+        match dir.remove_file(file_name) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn delete_js_module(&self, namespace: &str) -> Result<()> {
+        let _w = self.write_lock();
+        self.delete_js_module_unlocked(namespace)
+    }
+    pub(super) fn relations_unlocked(&self) -> Result<SemanticRelationStore> {
+        let Some(dir) = self.dir(false)? else {
+            return Ok(SemanticRelationStore::default());
+        };
+        Ok(read(&dir, "relations.json")?.unwrap_or_default())
+    }
+    pub fn relations(&self) -> Result<SemanticRelationStore> {
+        let _r = self.read_lock();
+        self.relations_unlocked()
+    }
+    pub fn upsert_relations(
+        &self,
+        incoming: Vec<SemanticRelation>,
+        replace_all: bool,
+    ) -> Result<SemanticRelationStore> {
+        let _w = self.write_lock();
+        let dir = self.dir(true)?.unwrap();
+        let mut store = if replace_all {
+            SemanticRelationStore::default()
+        } else {
+            self.relations_unlocked()?
+        };
+        for mut rel in incoming {
+            rel.source_entity = rel.source_entity.trim().to_owned();
+            rel.target_entity = rel.target_entity.trim().to_owned();
+            if rel.source_entity.is_empty() || rel.target_entity.is_empty() {
+                continue;
+            }
+            if rel.id.trim().is_empty() {
+                rel.id = format!("rel-{}", &crate::server::agent_service::uuid_like()[..8]);
+            }
+            store.relations.retain(|existing| {
+                existing.id != rel.id
+                    && !(existing.source_entity == rel.source_entity
+                        && existing.source_port == rel.source_port
+                        && existing.target_entity == rel.target_entity
+                        && existing.target_port == rel.target_port
+                        && existing.relation == rel.relation)
+            });
+            store.relations.push(rel);
+        }
+        write(&dir, "relations.json", &store)?;
+        Ok(store)
+    }
+    pub fn delete_relation(&self, id: &str) -> Result<SemanticRelationStore> {
+        let _w = self.write_lock();
+        let Some(dir) = self.dir(false)? else {
+            return Ok(SemanticRelationStore::default());
+        };
+        let mut store = self.relations_unlocked()?;
+        store.relations.retain(|r| r.id != id);
+        write(&dir, "relations.json", &store)?;
+        Ok(store)
+    }
+    pub(super) fn manifest_unlocked(&self) -> Result<Option<Manifest>> {
         let Some(dir) = self.dir(false)? else {
             return Ok(None);
         };
@@ -277,7 +526,7 @@ impl Store {
         let _r = self.read_lock();
         self.all_playbooks_unlocked(manifest)
     }
-    fn save_manifest(
+    pub(super) fn save_manifest(
         &self,
         mut m: Manifest,
         kind: Option<ProjectKind>,
@@ -551,6 +800,9 @@ impl Store {
             pitfalls: Vec::new(),
             source_tasks: Vec::new(),
             pinned: false,
+            source: Some("manual".into()),
+            source_task_id: None,
+            auto_applied_at: None,
             updated_at: String::new(),
         });
         if let Some(title) = update.title {
@@ -679,140 +931,6 @@ impl Store {
             &format!("{id}.json"),
             &graph,
         )
-    }
-    pub fn inbox(&self) -> Result<Vec<ObserverSubmission>> {
-        let _r = self.read_lock();
-        let Some(dir) = self.dir(false)? else {
-            return Ok(Vec::new());
-        };
-        let mut store: ObserverInboxStore = read(&dir, "inbox.json")?.unwrap_or_default();
-        store
-            .submissions
-            .sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
-        Ok(store.submissions)
-    }
-    pub fn submit_observer_note(
-        &self,
-        input: ObserverSubmissionCreate,
-    ) -> Result<ObserverSubmission> {
-        let _w = self.write_lock();
-        let title = input.title.trim().to_owned();
-        ensure!(!title.is_empty(), "submission title is required");
-        let source_task_id = input.source_task_id.trim().to_owned();
-        ensure!(!source_task_id.is_empty(), "source_task_id is required");
-        let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => {
-                graph_id(id)?;
-                id.to_owned()
-            }
-            None => format!(
-                "obs-{}",
-                &crate::server::agent_service::uuid_like()[..8]
-            ),
-        };
-        let clean_list = |items: Vec<String>, posix_paths: bool| -> Vec<String> {
-            let mut out = Vec::new();
-            for item in items {
-                let trimmed = if posix_paths {
-                    normalize_rel_path(&item)
-                } else {
-                    item.trim().to_owned()
-                };
-                if !trimmed.is_empty() && !out.contains(&trimmed) {
-                    out.push(trimmed);
-                }
-            }
-            out
-        };
-        let now = chrono::Utc::now().to_rfc3339();
-        let dir = self.dir(true)?.unwrap();
-        let mut store: ObserverInboxStore = read(&dir, "inbox.json")?.unwrap_or_default();
-        if let Some(existing) = store.submissions.iter_mut().find(|item| {
-            item.id == id
-                || (input.source_seq.is_some()
-                    && item.source_task_id == source_task_id
-                    && item.source_seq == input.source_seq)
-        }) {
-            existing.title = title;
-            existing.trigger = input.trigger.trim().to_owned();
-            existing.summary = input.summary.trim().to_owned();
-            existing.anchor_files = clean_list(input.anchor_files, true);
-            existing.environment = clean_list(input.environment, false);
-            existing.pitfalls = clean_list(input.pitfalls, false);
-            existing.verify_commands = clean_list(input.verify_commands, false);
-            if !input.source_task_title.trim().is_empty() {
-                existing.source_task_title = input.source_task_title.trim().to_owned();
-            }
-            if input.observer_task_id.is_some() {
-                existing.observer_task_id = input.observer_task_id;
-            }
-            existing.updated_at = now;
-            let updated = existing.clone();
-            write(&dir, "inbox.json", &store)?;
-            return Ok(updated);
-        }
-        let submission = ObserverSubmission {
-            id,
-            source_task_id,
-            source_task_title: input.source_task_title.trim().to_owned(),
-            observer_task_id: input.observer_task_id,
-            source_seq: input.source_seq,
-            title,
-            trigger: input.trigger.trim().to_owned(),
-            summary: input.summary.trim().to_owned(),
-            anchor_files: clean_list(input.anchor_files, true),
-            environment: clean_list(input.environment, false),
-            pitfalls: clean_list(input.pitfalls, false),
-            verify_commands: clean_list(input.verify_commands, false),
-            status: ObserverSubmissionStatus::Pending,
-            merged_playbook_id: None,
-            created_at: now.clone(),
-            updated_at: now,
-        };
-        store.submissions.push(submission.clone());
-        store
-            .submissions
-            .sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
-        store.submissions.truncate(80);
-        write(&dir, "inbox.json", &store)?;
-        Ok(submission)
-    }
-    pub fn update_observer_note_status(
-        &self,
-        id: &str,
-        patch: ObserverSubmissionPatch,
-    ) -> Result<ObserverSubmission> {
-        let _w = self.write_lock();
-        graph_id(id)?;
-        let dir = self.dir(false)?.context("blueprint inbox not found")?;
-        let mut store: ObserverInboxStore = read(&dir, "inbox.json")?.unwrap_or_default();
-        let entry = store
-            .submissions
-            .iter_mut()
-            .find(|item| item.id == id)
-            .context("observer submission not found")?;
-        entry.status = patch.status;
-        if let Some(pb) = patch.merged_playbook_id {
-            entry.merged_playbook_id = Some(pb);
-        }
-        entry.updated_at = chrono::Utc::now().to_rfc3339();
-        let updated = entry.clone();
-        write(&dir, "inbox.json", &store)?;
-        Ok(updated)
-    }
-    pub fn delete_observer_note(&self, id: &str) -> Result<()> {
-        let _w = self.write_lock();
-        graph_id(id)?;
-        let Some(dir) = self.dir(false)? else {
-            return Ok(());
-        };
-        let mut store: ObserverInboxStore = read(&dir, "inbox.json")?.unwrap_or_default();
-        let before = store.submissions.len();
-        store.submissions.retain(|item| item.id != id);
-        if store.submissions.len() != before {
-            write(&dir, "inbox.json", &store)?;
-        }
-        Ok(())
     }
 }
 fn edge_ports(all: &BTreeMap<String, Entity>, edge: &BlueprintEdge) -> bool {

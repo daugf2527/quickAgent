@@ -2,7 +2,7 @@ import type { AgentEvent, SkillPackage } from './api.ts'
 import { resolveFileLinkPaths } from './fileLinkPaths.ts'
 import { buildStudioCatalog } from './officeStudio.ts'
 
-export const TEXT_PREVIEW_LIMIT = 512 * 1024
+export const TEXT_PREVIEW_LIMIT = 2 * 1024 * 1024
 export type PreviewTheme = 'light' | 'dark'
 export type OpenFilePreview = (path: string, options?: { line?: number; url?: string }) => void
 export type PendingOpen = { slotId: string; fileUrl: string; filename: string; filePath?: string | undefined; seq: number }

@@ -204,7 +204,8 @@
             "type": "object",
             "properties": {
               "id": {
-                "type": "string"
+                "type": "string",
+                "description": "Entity ID using only ASCII letters, digits, '.', '_', or '-' (no ':' prefix; e.g. 'api.AgentApi', not 'api:AgentApi')"
               },
               "name": {
                 "type": "string"
@@ -432,7 +433,8 @@
             "type": "object",
             "properties": {
               "id": {
-                "type": "string"
+                "type": "string",
+                "description": "Entity ID using only ASCII letters, digits, '.', '_', or '-' (no ':' prefix; e.g. 'api.AgentApi', not 'api:AgentApi')"
               },
               "source_entity": {
                 "type": "string"
@@ -597,6 +599,137 @@
       "required": [
         "id"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__search",
+    "description": "Search across all blueprint namespaces, executable JS classes, methods, properties, anchors, knowledge-graph relations, and playbooks; also returns similar-class merge hints.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Keyword, class name, method name, rule, or anchor fragment"
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Optional namespace prefix filter (e.g. 'xiaomi.ev' or 'web')"
+        },
+        "file_path": {
+          "type": "string",
+          "description": "Optional workspace-relative file path filter"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "workspace_root": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__graph_path",
+    "description": "Find the shortest knowledge-graph relation path between two classes across extends, composes, calls, must_sync, and guards edges.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Source class name, qualified name (ns.Class), or node ID"
+        },
+        "to": {
+          "type": "string",
+          "description": "Target class name, qualified name (ns.Class), or node ID"
+        },
+        "max_depth": {
+          "type": "integer"
+        },
+        "workspace_root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__read_module",
+    "description": "Read the pure-JS source code and AST metadata of an executable blueprint namespace module.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Module namespace (e.g. 'xiaomi.ev' or 'web/server.js')"
+        },
+        "workspace_root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__upsert_module",
+    "description": "Validate with SWC and save a pure-JS executable blueprint class module under .quickagent/blueprint/modules/<namespace>.js. Preloaded into run_js as BP.<namespace>.<Class>.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Dot or slash namespace (e.g. 'xiaomi.ev', 'base.vehicle', 'app.rag_go')"
+        },
+        "code": {
+          "type": "string",
+          "description": "Valid ES6+ JavaScript source containing exported classes, extends, composition properties, static anchors (strings or { file, symbol } objects), static rules, and runnable methods"
+        }
+      },
+      "required": [
+        "namespace",
+        "code"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__upsert_relations",
+    "description": "Add or replace explicit cross-class knowledge-graph semantic relations (calls, extends, composes, must_sync, guards, triggers, reads, writes).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "relations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "source_entity": { "type": "string" },
+              "source_port": { "type": "string" },
+              "target_entity": { "type": "string" },
+              "target_port": { "type": "string" },
+              "relation": {
+                "type": "string",
+                "enum": ["calls", "triggers", "http", "reads", "writes", "emits", "must_sync", "guards", "extends", "composes"]
+              },
+              "label": { "type": "string" },
+              "invariant": { "type": "string" },
+              "severity": { "type": "string", "enum": ["info", "warning", "critical"] }
+            },
+            "required": ["source_entity", "target_entity"]
+          }
+        },
+        "replace_all": { "type": "boolean" }
+      },
+      "required": ["relations"],
       "additionalProperties": false
     }
   }

@@ -21,6 +21,23 @@ export interface ObserverSuggestion {
   readonly sourceSeq?: number | undefined
 }
 
+export interface ObserverBlueprintModule {
+  readonly namespace: string
+  readonly code: string
+  readonly summary?: string | undefined
+}
+
+export interface ObserverBlueprintRelation {
+  readonly source_entity: string
+  readonly source_port?: string | undefined
+  readonly target_entity: string
+  readonly target_port?: string | undefined
+  readonly relation?: string | undefined
+  readonly label?: string | undefined
+  readonly invariant?: string | undefined
+  readonly severity?: string | undefined
+}
+
 export interface ObserverBlueprintNote {
   readonly title: string
   readonly trigger: string
@@ -29,6 +46,8 @@ export interface ObserverBlueprintNote {
   readonly environment: string[]
   readonly pitfalls: string[]
   readonly verify_commands: string[]
+  readonly modules?: readonly ObserverBlueprintModule[] | undefined
+  readonly relations?: readonly ObserverBlueprintRelation[] | undefined
   readonly sourceSeq?: number | undefined
 }
 
@@ -51,6 +70,7 @@ export interface StalledInFlightTool {
 export interface ObserverPrefs {
   readonly enabled: boolean
   readonly autoInspect: boolean
+  readonly autoApplyBlueprint: boolean
   readonly width: number
   readonly model?: { readonly providerId: string; readonly modelId: string } | undefined
   readonly reasoningEffort?: string | null | undefined
@@ -70,6 +90,7 @@ const DISMISSED_KEY = 'blueprint_observer_dismissed_v1'
 const DEFAULT_PREFS: ObserverPrefs = {
   enabled: false,
   autoInspect: true,
+  autoApplyBlueprint: true,
   width: 400,
 }
 
@@ -97,6 +118,7 @@ export function loadObserverPrefs(storage?: Pick<Storage, 'getItem'>): ObserverP
     return {
       enabled: parsed.enabled === true,
       autoInspect: parsed.autoInspect !== false,
+      autoApplyBlueprint: parsed.autoApplyBlueprint !== false,
       width,
       ...(model ? { model } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -364,7 +386,7 @@ export function buildObserverInspectPrompt(input: {
     case 'plan_phase':
       return `[主会话动态] 计划推进${detail}（状态：${input.watchedStatus}）。请围绕本轮核心目标与验收重点轻量查看进展；正常推进则简述主线进度即可，仅在明显偏离核心目标、触碰硬红线或卡死时介入。${extra}${dismissedNote}`
     case 'turn_completed':
-      return `[主会话动态] 主会话本轮已完成（状态：${input.watchedStatus}）。请对照本轮核心目标复盘结果；如本次沉淀了值得复用的业务模块/锚点文件/环境约束或踩坑经验，请在末尾附 blueprint-note 呈报给蓝图工作台。${extra}${dismissedNote}`
+      return `[主会话动态] 主会话本轮已完成（状态：${input.watchedStatus}）。请对照本轮核心目标复盘结果；如本次沉淀了值得复用的业务模块、跨类调用链、源码锚点或安全红线，请在末尾直接附纯 JS 代码块 \`\`\`blueprint-js namespace=xxx\`\`\` 呈报给蓝图工作台（方法体里的调用顺序和行尾 // 注释会自动成为知识图谱连线，无需手写 JSON 枚举）。${extra}${dismissedNote}`
     case 'turn_failed':
       return `[主会话动态] 主会话本轮报错中断${detail}（状态：${input.watchedStatus}）。请自主分析根因并判断是否需要给主会话提供纠偏建议。${extra}${dismissedNote}`
     case 'stalled_tool':
@@ -391,7 +413,7 @@ export function buildObserverUserChatPrompt(input: {
 }
 
 export function buildObserverBlueprintReportPrompt(): string {
-  return '请复盘主会话截至目前的实战进展、关键改动的锚点文件、环境约束（端口/目录/服务隔离）、踩过的坑与有效验收命令，提炼成一份精炼的战地蓝图呈报，并在回复末尾附 ```blueprint-note``` JSON 代码块呈报给架构蓝图工作台。'
+  return '请复盘主会话截至目前的实战进展、核心模块边界、源码锚点与红线，直接输出一个或多个可执行纯 JS 蓝图模块（```blueprint-js namespace=模块命名空间```），用类属性组合与方法体调用顺序串联各层逻辑，并在每条调用语句旁用 `// 中文说明` 写清连线意图，呈报给架构蓝图工作台。'
 }
 
 function toStringList(raw: unknown): string[] {
@@ -406,13 +428,104 @@ function toStringList(raw: unknown): string[] {
   return out
 }
 
+function firstString(rec: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = rec[key]
+    if (typeof val === 'string' && val.trim()) return val.trim()
+  }
+  return ''
+}
+
+function firstStringList(rec: Record<string, unknown>, keys: readonly string[]): string[] {
+  for (const key of keys) {
+    const list = toStringList(rec[key])
+    if (list.length > 0) return list
+  }
+  return []
+}
+
+function parseModulesList(raw: unknown): ObserverBlueprintModule[] {
+  if (!Array.isArray(raw)) return []
+  const out: ObserverBlueprintModule[] = []
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec) continue
+    const namespace = firstString(rec, ['namespace', 'ns', 'module', 'path'])
+    const code = typeof rec.code === 'string' ? rec.code.trim() : ''
+    if (namespace && code) {
+      out.push({
+        namespace,
+        code,
+        ...(typeof rec.summary === 'string' && rec.summary.trim() ? { summary: rec.summary.trim() } : {}),
+      })
+    }
+  }
+  return out
+}
+
+function parseRelationsList(raw: unknown): ObserverBlueprintRelation[] {
+  if (!Array.isArray(raw)) return []
+  const out: ObserverBlueprintRelation[] = []
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec) continue
+    const source_entity = firstString(rec, ['source_entity', 'from', 'source'])
+    const target_entity = firstString(rec, ['target_entity', 'to', 'target'])
+    if (!source_entity || !target_entity) continue
+    out.push({
+      source_entity,
+      target_entity,
+      ...(typeof rec.source_port === 'string' ? { source_port: rec.source_port.trim() } : {}),
+      ...(typeof rec.target_port === 'string' ? { target_port: rec.target_port.trim() } : {}),
+      ...(typeof rec.relation === 'string' ? { relation: rec.relation.trim() } : {}),
+      ...(typeof rec.label === 'string' ? { label: rec.label.trim() } : {}),
+      ...(typeof rec.invariant === 'string' && rec.invariant.trim() ? { invariant: rec.invariant.trim() } : {}),
+      ...(typeof rec.severity === 'string' ? { severity: rec.severity.trim() } : {}),
+    })
+  }
+  return out
+}
+
+function parseBlueprintJsFences(assistantText: string): ObserverBlueprintModule[] {
+  const regex = /```blueprint-js(?:\s+([^\n\r]*))?\r?\n([\s\S]*?)```/giu
+  const out: ObserverBlueprintModule[] = []
+  for (const match of assistantText.matchAll(regex)) {
+    const header = (match[1] ?? '').trim()
+    const code = (match[2] ?? '').trim()
+    if (!code) continue
+    const nsMatch = /(?:namespace|ns|module)\s*=\s*([^\s"'`]+)/iu.exec(header)
+      ?? /^([a-zA-Z0-9_./-]+)$/u.exec(header)
+    const rawNs = nsMatch?.[1]?.trim() ?? ''
+    const classMatch = /\bexport\s+class\s+([A-Za-z_][A-Za-z0-9_]*)/u.exec(code)
+      ?? /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)/u.exec(code)
+    const fallbackNs = classMatch?.[1]
+      ? `observer.${classMatch[1].replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}`
+      : 'observer.module'
+    const namespace = rawNs || fallbackNs
+    const summaryMatch = /\/\*\*([\s\S]*?)\*\//u.exec(code)
+    const summary = summaryMatch?.[1]
+      ? summaryMatch[1].replace(/^\s*\*\s?/gm, '').trim().split(/\r?\n/)[0]?.trim() ?? ''
+      : ''
+    out.push({
+      namespace,
+      code,
+      ...(summary ? { summary } : {}),
+    })
+  }
+  return out
+}
+
 /**
- * Extract the latest `blueprint-note` JSON block from an Observer assistant message.
+ * Extract pure-JS `blueprint-js` blocks and/or the latest `blueprint-note` JSON block
+ * from an Observer assistant message.
+ * Pure `blueprint-js` requires ZERO JSON from the LLM; legacy `blueprint-note` JSON
+ * remains supported for backward compatibility.
  */
 export function parseObserverBlueprintNote(
   assistantText: string,
   sourceSeq?: number,
 ): ObserverBlueprintNote | null {
+  const fencedModules = parseBlueprintJsFences(assistantText)
   const regex = /```blueprint-note\s*([\s\S]*?)```/gu
   let lastParsed: Record<string, unknown> | null = null
   for (const match of assistantText.matchAll(regex)) {
@@ -420,24 +533,48 @@ export function parseObserverBlueprintNote(
     if (!body || !body.startsWith('{')) continue
     try {
       const rec = asRecord(JSON.parse(body))
-      if (rec && typeof rec.title === 'string' && rec.title.trim()) {
+      if (rec && firstString(rec, ['title', 'area', 'topic', 'name'])) {
         lastParsed = rec
       }
     } catch {
       // Skip malformed blocks.
     }
   }
-  if (!lastParsed) return null
-  const title = typeof lastParsed.title === 'string' ? lastParsed.title.trim() : ''
+  if (!lastParsed) {
+    if (fencedModules.length === 0) return null
+    const first = fencedModules[0]!
+    const title = first.summary || `纯 JS 蓝图：${fencedModules.map(m => m.namespace).join(', ')}`
+    return {
+      title,
+      trigger: `需要查询或追踪 ${fencedModules.map(m => m.namespace).join(' / ')} 相关模块链路时`,
+      summary: fencedModules.map(m => m.summary || m.namespace).join('；'),
+      anchor_files: [],
+      environment: [],
+      pitfalls: [],
+      verify_commands: [],
+      modules: fencedModules,
+      sourceSeq,
+    }
+  }
+  const title = firstString(lastParsed, ['title', 'area', 'topic', 'name'])
   if (!title) return null
+  const jsonModules = parseModulesList(lastParsed.modules)
+  const seenNs = new Set(jsonModules.map(m => m.namespace))
+  const modules = [
+    ...jsonModules,
+    ...fencedModules.filter(m => !seenNs.has(m.namespace)),
+  ]
+  const relations = parseRelationsList(lastParsed.relations)
   return {
     title,
-    trigger: typeof lastParsed.trigger === 'string' ? lastParsed.trigger.trim() : '',
-    summary: typeof lastParsed.summary === 'string' ? lastParsed.summary.trim() : '',
-    anchor_files: toStringList(lastParsed.anchor_files),
-    environment: toStringList(lastParsed.environment),
-    pitfalls: toStringList(lastParsed.pitfalls),
-    verify_commands: toStringList(lastParsed.verify_commands),
+    trigger: firstString(lastParsed, ['trigger', 'when', 'scenario']),
+    summary: firstString(lastParsed, ['summary', 'conclusion', 'description']),
+    anchor_files: firstStringList(lastParsed, ['anchor_files', 'anchors', 'files']),
+    environment: firstStringList(lastParsed, ['environment', 'reusable_constraints', 'constraints']),
+    pitfalls: firstStringList(lastParsed, ['pitfalls', 'rules', 'warnings']),
+    verify_commands: firstStringList(lastParsed, ['verify_commands', 'verification_playbook', 'verify']),
+    ...(modules.length > 0 ? { modules } : {}),
+    ...(relations.length > 0 ? { relations } : {}),
     sourceSeq,
   }
 }
@@ -613,6 +750,7 @@ export function stripObserverSuggestionFence(raw: string): string {
   let stripped = raw
     .replace(/\r?\n*```observer-suggestion\s*[\s\S]*?```\s*/giu, '\n')
     .replace(/\r?\n*```blueprint-note\s*[\s\S]*?```\s*/giu, '\n')
+    .replace(/\r?\n*```blueprint-js[^\n\r]*\r?\n[\s\S]*?```\s*/giu, '\n')
     .replace(/\r?\n*```json\s*\{[\s\S]*?"should_interject"[\s\S]*?\}\s*```\s*/giu, '\n')
     .trim()
   if (note) {

@@ -444,13 +444,63 @@ export interface ProjectNotes {
   readonly content: string
 }
 
+export class ApiError extends Error {
+  readonly status: number
+  readonly body: unknown
+  constructor(message: string, status: number, body: unknown) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.body = body
+  }
+}
+
+export interface WorkspaceDocSnapshot {
+  readonly path: string
+  readonly version: string
+  readonly bytes: number
+  readonly line_ending: 'crlf' | 'lf'
+  readonly truncated: boolean
+  readonly binary: boolean
+  readonly editable: boolean
+  readonly readonly_reason: string | null
+  readonly text: string
+}
+
+export interface WorkspaceLineEdit {
+  readonly start_line: number
+  readonly end_line: number
+  readonly lines: readonly string[]
+}
+
+export interface PatchWorkspaceDocResponse {
+  readonly ok: boolean
+  readonly path: string
+  readonly version: string
+  readonly bytes: number
+  readonly changed: boolean
+  readonly line_ending: 'crlf' | 'lf'
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
   const text = await response.text()
-  const body: unknown = text === '' ? {} : JSON.parse(text)
+  let body: unknown = {}
+  if (text !== '') {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      if (!response.ok) {
+        throw new ApiError(text.trim() || `HTTP ${response.status} ${response.statusText}`.trim(), response.status, text)
+      }
+      throw new Error(`Invalid JSON response (HTTP ${response.status})`)
+    }
+  }
   if (!response.ok) {
-    const message = typeof body === 'object' && body !== null && 'error' in body ? String(body.error) : response.statusText
-    throw new Error(message)
+    const message = typeof body === 'object' && body !== null && 'error' in body
+      ? String((body as { error: unknown }).error)
+      : (response.statusText || `HTTP ${response.status}`)
+    throw new ApiError(message, response.status, body)
   }
   return body as T
 }
@@ -628,6 +678,23 @@ export const api = {
   changes: (id: string, turn: number) => request<ChangesSummary>(`${task(id)}/changes/${turn}`),
   changeDiff: (id: string, turn: number, index: number, path?: string) => request<FileDiff>(`${task(id)}/changes/${turn}/files/${index}${path === undefined ? '' : `?path=${encodeURIComponent(path)}`}`, { cache: 'no-store' }),
   undoChanges: (id: string, turn: number) => post<ChangesSummary>(`${task(id)}/changes/${turn}/undo`, {}),
+  saveWorkspaceFile: (id: string, path: string, content: string) =>
+    put<{ ok: boolean; path: string; bytes: number; changed: boolean }>(`${task(id)}/workspace-file`, { path, content }),
+  readWorkspaceDoc: (id: string, path: string, signal?: AbortSignal) =>
+    request<WorkspaceDocSnapshot>(
+      `${task(id)}/workspace-doc?${new URLSearchParams({ path })}`,
+      { cache: 'no-store', ...(signal ? { signal } : {}) },
+    ),
+  patchWorkspaceDoc: (
+    id: string,
+    payload: {
+      path: string
+      base_version?: string | undefined
+      edits?: readonly WorkspaceLineEdit[] | undefined
+      content?: string | undefined
+      force?: boolean | undefined
+    },
+  ) => patch<PatchWorkspaceDocResponse>(`${task(id)}/workspace-doc`, payload),
   createSession: async (workspace?: string, kind: 'chat' | 'code' | 'observer' | 'blueprint' = 'code', watchedTaskId?: string) => (
     await post<{ task_id: string }>('/agent/sessions', {
       workspace,

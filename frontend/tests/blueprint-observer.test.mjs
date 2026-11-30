@@ -161,7 +161,7 @@ test('buildObserverInspectPrompt emits pure factual signals (no tail micromanage
     watchedStatus: 'completed',
     trigger: { kind: 'turn_completed', label: '主会话本轮结束复核', latestSeq: 30 },
   })
-  assert.match(donePrompt, /blueprint-note/)
+  assert.match(donePrompt, /blueprint-js/)
 
   const chatPrompt = buildObserverUserChatPrompt({
     watchedTaskId: 'task_abc123',
@@ -308,4 +308,67 @@ test('parseObserverBlueprintNote extracts battlefield blueprint submissions and 
   assert.match(stripped, /主会话已完成 201 :3002 升级/)
   assert.match(stripped, /已呈报战地蓝图线索：\*\*201 :3002 升级规范\*\*/)
   assert.doesNotMatch(stripped, /blueprint-note/)
+})
+
+test('parseObserverBlueprintNote tolerates field aliases, parses JS modules/relations, and defaults autoApplyBlueprint to true', () => {
+  const storage = memoryStorage()
+  assert.equal(loadObserverPrefs(storage).autoApplyBlueprint, true)
+
+  const reply = [
+    '```blueprint-note',
+    JSON.stringify({
+      area: 'Xiaomi 生态组合类',
+      when: '查询车机与手机状态时',
+      conclusion: '使用聚合属性组合 EV 与 Smartphone 子类',
+      anchors: ['ev/su7.ts', 'mobile/xm15.ts'],
+      reusable_constraints: ['保持 BMS 安全校验'],
+      rules: ['禁止直接多继承'],
+      verification_playbook: ['node --test'],
+      modules: [
+        { namespace: 'xiaomi.eco', code: 'export class Xiaomi { ev = new XiaomiSU7(); }' },
+      ],
+      relations: [
+        { from: 'js:xiaomi.eco.Xiaomi', to: 'js:base.devices.ElectricVehicle', relation: 'must_sync', label: 'BMS 约束' },
+      ],
+    }),
+    '```',
+  ].join('\n')
+
+  const note = parseObserverBlueprintNote(reply, 99)
+  assert.ok(note)
+  assert.equal(note.title, 'Xiaomi 生态组合类')
+  assert.equal(note.trigger, '查询车机与手机状态时')
+  assert.deepEqual(note.anchor_files, ['ev/su7.ts', 'mobile/xm15.ts'])
+  assert.deepEqual(note.environment, ['保持 BMS 安全校验'])
+  assert.deepEqual(note.verify_commands, ['node --test'])
+  assert.equal(note.modules?.length, 1)
+  assert.equal(note.modules?.[0]?.namespace, 'xiaomi.eco')
+  assert.equal(note.relations?.length, 1)
+  assert.equal(note.relations?.[0]?.source_entity, 'js:xiaomi.eco.Xiaomi')
+})
+
+test('parseObserverBlueprintNote extracts pure-JS blueprint-js fences with zero JSON', () => {
+  const reply = [
+    '主会话已完成文件在线编辑分析。',
+    '```blueprint-js namespace=feature.file_edit',
+    '/** 代码文件预览与原子保存蓝图 */',
+    'export class FileEditFlow {',
+    '  inspect() { return true; }',
+    '}',
+    '```',
+    '```observer-suggestion',
+    '{"should_interject":false,"action":"interject","severity":"tip","title":"","reason":"正常完成","interject":""}',
+    '```',
+  ].join('\n')
+
+  const note = parseObserverBlueprintNote(reply, 108)
+  assert.ok(note)
+  assert.equal(note.title, '代码文件预览与原子保存蓝图')
+  assert.equal(note.modules?.length, 1)
+  assert.equal(note.modules?.[0]?.namespace, 'feature.file_edit')
+  assert.match(note.modules?.[0]?.code ?? '', /export class FileEditFlow/)
+
+  const stripped = stripObserverSuggestionFence(reply)
+  assert.doesNotMatch(stripped, /blueprint-js/)
+  assert.match(stripped, /已呈报战地蓝图线索：\*\*代码文件预览与原子保存蓝图\*\*/)
 })

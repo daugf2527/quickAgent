@@ -19,7 +19,7 @@ export function Drawer({ title, close, children }: { title: string; close: () =>
 export const newProperty = (): EntityProperty => ({ id: 'prop-' + crypto.randomUUID().slice(0, 8), name: '', kind: 'file', value: '', summary: '' })
 export const newPort = (): Port => ({ id: 'port-' + crypto.randomUUID().slice(0, 8), name: '', kind: 'method', direction: 'both', symbol: null, line_start: null, line_end: null, reads: [], summary: '' })
 export const newEntity = (): Entity => ({ id: 'entity-' + crypto.randomUUID().slice(0, 8), name: '', kind: 'service', traits: [], file_path: null, summary: '', properties: [], ports: [] })
-const propertyLabels: Record<PropertyKind, string> = { file: '源码文件', symbol: '文件符号', config: '配置项', env: '环境约束', rule: '业务红线' }
+const propertyLabels: Record<PropertyKind, string> = { file: '源码文件', symbol: '文件符号', config: '配置项', env: '环境约束', rule: '业务红线', class_ref: '类组合引用' }
 function formAction(event: FormEvent) { event.preventDefault() }
 
 function SourcePreview({ api, path, port, anchor }: { api: BlueprintApi; path: string; port: Port; anchor?: Anchor | undefined }) {

@@ -750,6 +750,173 @@ pub struct WorkspaceFileQuery {
     path: String,
 }
 
+#[derive(serde::Deserialize)]
+pub struct SaveWorkspaceFileRequest {
+    pub path: String,
+    pub content: String,
+}
+
+const MAX_WORKSPACE_FILE_SAVE_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn save_workspace_file_under(
+    primary_root: &std::path::Path,
+    fallback_root: Option<&std::path::Path>,
+    raw_path: &str,
+    content: &str,
+) -> Result<(String, usize, bool), (StatusCode, String)> {
+    use crate::server::file_stream;
+    use crate::tools::{ToolError, file_edit};
+
+    if content.len() > MAX_WORKSPACE_FILE_SAVE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "file too large to save via editor (max {} MiB)",
+                MAX_WORKSPACE_FILE_SAVE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+
+    let save_in = |root: &std::path::Path| -> Result<(String, usize, bool), (StatusCode, String)> {
+        let relative = file_stream::workspace_relative(root, raw_path)
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid workspace path".to_string()))?;
+        let rel_str = relative.to_string_lossy().replace('\\', "/");
+        if rel_str.is_empty() || rel_str == "." {
+            return Err((StatusCode::BAD_REQUEST, "invalid workspace path".to_string()));
+        }
+        // Reject symlinks anywhere along an existing target path.
+        let lexical = root.join(&relative);
+        if let Ok(meta) = std::fs::symlink_metadata(&lexical) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "refusing to overwrite symlink or non-regular file".to_string(),
+                ));
+            }
+        }
+        let resolved = file_edit::workspace_path(root, &rel_str).map_err(|err| match err {
+            ToolError::OutsideWorkspace(_)
+            | ToolError::ParentTraversal(_)
+            | ToolError::AbsolutePath(_) => (StatusCode::FORBIDDEN, err.to_string()),
+            ToolError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => {
+                (StatusCode::FORBIDDEN, err.to_string())
+            }
+            _ => (StatusCode::BAD_REQUEST, err.to_string()),
+        })?;
+        // Ensure the parent directory exists before atomic temp-file commit.
+        if !resolved.parent().is_some_and(|p| p.is_dir()) {
+            return Err((
+                StatusCode::NOT_FOUND,
+                "parent directory does not exist".to_string(),
+            ));
+        }
+        // Re-verify existing destination is a regular file (never a symlink/directory).
+        if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "refusing to overwrite symlink or non-regular file".to_string(),
+                ));
+            }
+        }
+        let file_lock = file_edit::file_lock(&resolved);
+        let _guard = file_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let original = file_edit::snapshot(&resolved).map_err(|err| match err {
+            ToolError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => {
+                (StatusCode::FORBIDDEN, err.to_string())
+            }
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        })?;
+        let changed = file_edit::commit(&resolved, original.as_deref(), content.as_bytes())
+            .map_err(|err| match err {
+                ToolError::WriteConflict(msg) => (StatusCode::CONFLICT, msg),
+                ToolError::Io(ref io_err)
+                    if io_err.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    (StatusCode::FORBIDDEN, err.to_string())
+                }
+                _ => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            })?;
+        let display_rel = file_edit::display_relative_or_abs(root, &resolved);
+        Ok((display_rel, content.len(), changed))
+    };
+
+    // For chat sessions with a fallback root, prefer the root where the file already exists.
+    if let Some(fallback) = fallback_root {
+        if fallback != primary_root {
+            let exists_in_primary = file_stream::workspace_relative(primary_root, raw_path)
+                .is_some_and(|rel| file_stream::open_regular(primary_root, &rel).is_ok());
+            if !exists_in_primary {
+                let exists_in_fallback = file_stream::workspace_relative(fallback, raw_path)
+                    .is_some_and(|rel| file_stream::open_regular(fallback, &rel).is_ok());
+                if exists_in_fallback {
+                    return save_in(fallback);
+                }
+            }
+        }
+    }
+
+    save_in(primary_root)
+}
+
+pub async fn save_workspace_file(
+    State(state): State<AgentServiceState>,
+    Path(task_id): Path<String>,
+    Json(request): Json<SaveWorkspaceFileRequest>,
+) -> axum::response::Response {
+    let store = state.workspace.root().to_path_buf();
+    let result = tokio::task::spawn_blocking(move || -> Result<(String, usize, bool), (StatusCode, String)> {
+        let db = open_db(&store)
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+        let (workspace, kind): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT m.workspace, m.kind FROM agent_tasks t LEFT JOIN agent_session_meta m ON m.task_id=t.id WHERE t.id=?1",
+                [&task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "task not found".to_string()))?;
+        if crate::server::plugin_sessions::owner(&store, &task_id)
+            .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+            .is_some()
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "plugin session cannot write workspace files".to_string(),
+            ));
+        }
+        let is_chat = kind.as_deref() == Some("chat");
+        let primary_root = if is_chat {
+            crate::context::session_browser::task_workspace(&store, &task_id)
+                .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?
+        } else {
+            workspace
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| store.clone())
+        };
+        let fallback_root = (is_chat && primary_root != store).then_some(store.as_path());
+        save_workspace_file_under(&primary_root, fallback_root, &request.path, &request.content)
+    })
+    .await;
+
+    match result {
+        Ok(Ok((path, bytes, changed))) => Json(json!({
+            "ok": true,
+            "path": path,
+            "bytes": bytes,
+            "changed": changed,
+        }))
+        .into_response(),
+        Ok(Err((status, error))) => (status, Json(json!({ "error": error }))).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn workspace_file(
     State(state): State<AgentServiceState>,
     Path(task_id): Path<String>,
@@ -999,6 +1166,25 @@ pub async fn cancel_task(
         .into_response()
 }
 
+pub(crate) async fn dispatch_internal_turn(
+    state: AgentServiceState,
+    task_id: String,
+    request: ContinueTaskRequest,
+) -> anyhow::Result<()> {
+    let response = continue_task(State(state), Path(task_id), Json(request))
+        .await
+        .into_response();
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = axum::body::to_bytes(response.into_body(), 16 * 1024)
+        .await
+        .unwrap_or_default();
+    let detail = String::from_utf8_lossy(&body);
+    anyhow::bail!("internal turn dispatch failed ({status}): {detail}");
+}
+
 fn spawn_supervised_task(
     state: AgentServiceState,
     task_id: String,
@@ -1061,5 +1247,79 @@ fn spawn_supervised_task(
             tracing::warn!(task_id = %task_id, error = %error, "could not clean terminal task execution data");
         }
         clear_active_task(&state, &task_id, &run_id).await;
+        crate::server::builtin_plugins::blueprint::observer_daemon::on_task_turn_finished(
+            state.clone(),
+            task_id.clone(),
+        );
     });
+}
+
+#[cfg(test)]
+mod workspace_file_save_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn save_workspace_file_writes_atomically_and_accepts_windows_separators() {
+        let dir = TempDir::new().unwrap();
+        let sub = dir.path().join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("main.ts");
+        std::fs::write(&file, "const a = 1;\r\n").unwrap();
+
+        let (rel, bytes, changed) =
+            save_workspace_file_under(dir.path(), None, r"src\main.ts", "const a = 2;\r\n")
+                .expect("save should succeed");
+        assert_eq!(rel, "src/main.ts");
+        assert_eq!(bytes, "const a = 2;\r\n".len());
+        assert!(changed);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "const a = 2;\r\n");
+
+        // Saving identical content reports changed = false.
+        let (_, _, changed_again) =
+            save_workspace_file_under(dir.path(), None, "src/main.ts", "const a = 2;\r\n")
+                .expect("no-op save should succeed");
+        assert!(!changed_again);
+    }
+
+    #[test]
+    fn save_workspace_file_rejects_traversal_host_state_secrets_and_oversized() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join(".codex-workspace-mcp")).unwrap();
+        std::fs::write(dir.path().join(".env"), "SECRET=1\n").unwrap();
+
+        let traversal = save_workspace_file_under(dir.path(), None, "../escape.txt", "x");
+        assert!(traversal.is_err());
+
+        let state_db = save_workspace_file_under(
+            dir.path(),
+            None,
+            ".codex-workspace-mcp/codex_state.db",
+            "corrupt",
+        );
+        assert!(state_db.is_err());
+
+        let env_write = save_workspace_file_under(dir.path(), None, ".env", "SECRET=2\n");
+        assert_eq!(env_write.unwrap_err().0, StatusCode::FORBIDDEN);
+
+        let huge = "a".repeat(MAX_WORKSPACE_FILE_SAVE_BYTES + 1);
+        let oversized = save_workspace_file_under(dir.path(), None, "big.txt", &huge);
+        assert_eq!(oversized.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn save_workspace_file_uses_chat_fallback_root_when_file_lives_there() {
+        let primary = TempDir::new().unwrap();
+        let fallback = TempDir::new().unwrap();
+        let target = fallback.path().join("notes.md");
+        std::fs::write(&target, "# old\n").unwrap();
+
+        let (rel, _, changed) =
+            save_workspace_file_under(primary.path(), Some(fallback.path()), "notes.md", "# new\n")
+                .expect("fallback save should succeed");
+        assert_eq!(rel, "notes.md");
+        assert!(changed);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# new\n");
+        assert!(!primary.path().join("notes.md").exists());
+    }
 }

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { previewFile, previewKind, previewModule, previewRevision, studioUrl } from '../src/filePreview.ts'
 import { buildInlineCodeDiff, findSessionFileChange } from '../src/filePreviewDiff.ts'
+import { resolveCodeLanguage } from '../src/components/codeLanguages.ts'
 
 const base = '/agent/tasks/task%20id'
 const workspaceCode = previewFile('task id', 'file:///work/src/main.ts', { line: 8 }, '/work')
@@ -72,6 +73,17 @@ test('inline code diff tracks line numbers, hunks, and session change lookup acr
   assert.equal(change.latestTurn, 2)
   assert.equal(change.added, 3)
   assert.equal(change.deleted, 1)
+})
+
+test('code language resolver covers common languages and Windows paths', () => {
+  assert.equal(resolveCodeLanguage('src/App.tsx').label, 'TSX')
+  assert.equal(resolveCodeLanguage('C:\\repo\\src\\main.rs').label, 'Rust')
+  assert.equal(resolveCodeLanguage('backend/InOutController.java').label, 'Java')
+  assert.equal(resolveCodeLanguage('scripts/deploy.ps1').label, 'PowerShell')
+  assert.equal(resolveCodeLanguage('Dockerfile.prod').label, 'Dockerfile')
+  assert.equal(resolveCodeLanguage('Makefile').label, 'Makefile')
+  assert.equal(resolveCodeLanguage('.env.local').label, 'Env')
+  assert.equal(resolveCodeLanguage('notes.unknownext').id, 'plain')
 })
 
 const fallback = fileURLToPath(new URL('../../../ai-ppt-view/node_modules/playwright/index.mjs', import.meta.url))

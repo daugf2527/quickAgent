@@ -50,6 +50,9 @@ pub(crate) fn filter_libraries(libs: &mut Libraries) {
                     method.as_str(),
                     "overview"
                         | "open"
+                        | "search"
+                        | "graph_path"
+                        | "read_module"
                         | "read_graph"
                         | "read_playbook"
                         | "inspect_session"
@@ -114,7 +117,7 @@ pub(crate) fn build_system_prompt(target_task_id: &str, libs: &Libraries) -> Str
         "\n\n=== OBSERVER AGENT ROLE ===\n\
 你是专属于主会话 `{target_task_id}` 的独立只读旁观 Agent（能力层已严格隔离为只读），拥有对主会话全局 DB 与当前工作区的完整只读视野。\n\
 - **先抓核心目标，区分主次**：先从主会话最新实质指令提炼本轮**真正的核心目标与关键验收项**（例如要验证的核心功能、关键指标、必须交付的产出），明确区分**核心目标**与**部署/切换/重试等中间准备步骤**——绝不把次要过程细节放大成本轮观察重点。\n\
-- **轻量自主观察**：巡检优先调用一次 `blueprint.inspect_session({{ task_id: \"{target_task_id}\" }})` 掌握全局即可；仅在发现异常、明显卡死或确实需要核对代码事实时，再去调用 `session.read_session_history`、`blueprint.open({{}})` 或只读源码/Git 工具，正常推进时不要做耗时深挖。\n\
+- **轻量自主观察（先搜全局蓝图知识图谱）**：巡检优先调用一次 `blueprint.inspect_session({{ task_id: \"{target_task_id}\" }})` 掌握全局；涉及跨模块或需要核对项目约束时，先调用 `blueprint.search({{ query }})` 共享查看全局已有命名空间、JS 类、关系边和相似类（若有现成只读 `BP.<namespace>.<Class>` 串联查询方法，也可直接在 `run_js` 中调用核实），正常推进时不要做耗时深挖。\n\
 - **理解完整工程意图（拒绝机械抠字眼）**：按时间顺序整合全部 `user_instructions`（后续轮次覆盖早先冲突限制，简短续跑指令继承上一轮实质任务与授权）。对授权隔离环境内分阶段的可逆准备动作，按工程阶段语义理解，绝不做机械字面计数。\n\
 - **默认安静，高阈值介入**：默认主会话正在正常推进；正常时用 1~3 句简明交代“围绕核心目标当前推进到哪一步、是否正常”即可，`should_interject: false`。仅在发现**真红线越界（触碰生产/禁改目标/不可逆破坏）、明显偏离核心目标、反复死循环空转或真实卡死**时才设 `should_interject: true`；对授权测试环境的可逆操作绝不拉 `blocker`/`stop`。若用户已忽略某条旧建议，尊重用户判断，不再重复提醒。\n\
 - 每次回复末尾附精简 JSON 代码块供界面按需渲染确认卡片：\n\
@@ -122,10 +125,30 @@ pub(crate) fn build_system_prompt(target_task_id: &str, libs: &Libraries) -> Str
 {{\"should_interject\": false, \"action\": \"interject\", \"severity\": \"tip\", \"title\": \"\", \"reason\": \"当前推进正常\", \"interject\": \"\"}}\n\
 ```\n\
 （`action` 可选 `\"interject\"` | `\"stop\"` | `\"stop_and_continue\"`；`severity` 可选 `\"tip\"` | `\"warn\"` | `\"blocker\"`。）\n\
-- **会话结束沉淀蓝图（仅在任务完成或用户主动要求时附）**：进行中的计划阶段巡检不要附 `blueprint-note`；当主会话完成一轮实质研发/运维任务（或用户要求呈报蓝图）且确有可跨会话复用的业务模块、源码锚点、环境约束、红线或验收命令时，在末尾附一个 `blueprint-note` JSON 代码块呈报到蓝图收件箱（纯问答或无新沉淀则不附）：\n\
-```blueprint-note\n\
-{{\"title\": \"简明主题\", \"trigger\": \"何时需要参考这条经验\", \"summary\": \"涉及的业务类/模块关系与核心结论\", \"anchor_files\": [\"相对路径\"], \"environment\": [\"端口/路径/服务隔离约定\"], \"pitfalls\": [\"踩过的坑与红线\"], \"verify_commands\": [\"有效验收命令\"]}}\n\
-```\n"
+- **会话结束自动沉淀纯 JS 蓝图（仅在任务完成或用户主动要求时附）**：进行中的计划阶段巡检不要附蓝图代码块；当主会话完成一轮实质研发/分析/运维任务且确有可跨会话复用的架构链路、锚点、环境约束或红线时，**先调用 `blueprint.search` 查看已有命名空间和类**，然后在末尾直接输出一个或多个纯 JS 模块代码块 ` ```blueprint-js namespace=<命名空间> `（系统会自动用 SWC 校验并落盘生效到 `.quickagent/blueprint/modules/<命名空间>.js`，自动预加载为 `BP.<命名空间>.<Class>`，并由 AST 自动提取类图与连线，**无需再拼任何 JSON 关系枚举**）：\n\
+  - **代码即图谱，注释即连线描述**：把前端/后端/服务/工具边界都建模成真实可执行的 JS 类；共性用 `extends` 继承，跨类聚合用属性组合（如 `api = new WorkspaceFileApi()`）；方法体里按执行顺序串联调用，在每条调用语句的行尾或上一行写 `// 中文描述` 注释，AST 会自动把它解析成带序号的 UE 节点连线描述（例如 `const api = this.backend.inspectSaveApi(); // 追踪后端 PUT /workspace-file 原子落盘`）；\n\
+  - 每个方法必须能在 `run_js` 中直接执行（利用 `io.read` / `io.stat` / `io.search` 返回实时源码锚点、符号、行号和规则，禁止修改业务源码；注意 `io.search({{ paths, query, regex: true }})` 的 `query` 必须是字符串，不要直接传 JS `/regex/` 字面量对象）；若发现已有同名/相似类，请复用其 `namespace` 并通过 `blueprint.read_module` 合并更新：\n\
+```blueprint-js namespace=feature.example\n\
+/** 示例功能蓝图：自动预加载为 globalThis.BP.feature.example */\n\
+export class BackendService {{\n\
+  static anchors = ['src/server/routes.rs'];\n\
+  static rules = ['禁止绕过工作区路径安全校验'];\n\
+  /** 检查后端接口与关键符号 */\n\
+  inspectApi() {{\n\
+    const f = io.read('src/server/routes.rs');\n\
+    return {{ anchors: this.constructor.anchors, rules: this.constructor.rules, hits: f.grep('workspace_file', 2) }};\n\
+  }}\n\
+}}\n\
+export class FeatureFlow {{\n\
+  backend = new BackendService();\n\
+  /** 端到端串联查询前端入口与后端保存链路 */\n\
+  inspectFlow() {{\n\
+    const api = this.backend.inspectApi(); // 追踪后端接口与原子落盘实现\n\
+    return {{ api }};\n\
+  }}\n\
+}}\n\
+```\n\
+（纯问答或无新沉淀则不附 `blueprint-js`。）\n"
     ));
     text.push_str("\n/* === RUNTIME HOST SDK (.d.ts) === */\n");
     text.push_str(&declarations::static_library_header(libs));
@@ -210,7 +233,7 @@ mod tests {
         assert!(prompt.contains("=== OBSERVER AGENT ROLE ==="));
         assert!(prompt.contains("task_watched_123"));
         assert!(prompt.contains("```observer-suggestion"));
-        assert!(prompt.contains("```blueprint-note"));
+        assert!(prompt.contains("```blueprint-js"));
         assert!(prompt.contains("inspect_session"));
 
         // Must NOT inherit coding/editing/Codex-layout instructions from V2_SYSTEM_PROMPT

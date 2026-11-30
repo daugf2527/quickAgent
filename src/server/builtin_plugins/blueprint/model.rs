@@ -26,11 +26,67 @@ kind!(
     PortKind, Method, Event, Route, Tool, Query, Mutation, State, Guard
 );
 kind!(
-    Relation, Calls, Triggers, Http, Reads, Writes, Emits, MustSync, Guards
+    Relation, Calls, Triggers, Http, Reads, Writes, Emits, MustSync, Guards, Extends, Composes
 );
 kind!(Severity, Info, Warning, Critical);
 kind!(PortStatus, Ok, Drifted, Missing);
-kind!(PropertyKind, File, Symbol, Config, Env, Rule);
+kind!(PropertyKind, File, Symbol, Config, Env, Rule, ClassRef);
+
+/// Strip optional `:line`, `:line-end`, `:line:col`, or `#Lline` suffix from an anchor path.
+pub(super) fn strip_line_suffix(raw: &str) -> &str {
+    let s = raw.trim();
+    if let Some((head, tail)) = s.rsplit_once("#L")
+        && !head.is_empty()
+        && tail
+            .split("-L")
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return head;
+    }
+    if !s.contains("://")
+        && let Some((head, tail)) = s.rsplit_once(':')
+        && head.len() > 1
+        && !tail.is_empty()
+        && tail
+            .split(['-', ':'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return head;
+    }
+    s
+}
+
+/// Clean and validate a workspace-relative anchor path across Windows/Linux/macOS.
+/// Rejects absolute paths, Windows drive letters, `..` traversal, and obvious temp artifacts.
+pub(super) fn clean_anchor_path(raw: &str) -> Option<String> {
+    let stripped = strip_line_suffix(raw);
+    let stripped = stripped
+        .strip_prefix(r"\\?\")
+        .or_else(|| stripped.strip_prefix("//?/"))
+        .unwrap_or(stripped);
+    let norm = normalize_rel_path(stripped);
+    if norm.is_empty() || norm == "." || norm.starts_with('/') {
+        return None;
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    if norm.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    let lower = norm.to_ascii_lowercase();
+    if lower.starts_with("tmp/")
+        || lower.starts_with(".staging/")
+        || lower.contains("/.staging/")
+        || lower.ends_with(".tmp")
+        || lower.ends_with(".log")
+        || lower.contains(".part-")
+    {
+        return None;
+    }
+    Some(norm)
+}
 
 /// Normalize workspace-relative paths to POSIX `/` separators for cross-platform storage & matching.
 pub(super) fn normalize_rel_path(raw: &str) -> String {
@@ -62,7 +118,7 @@ pub(super) fn graph_id(id: &str) -> Result<()> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
-        "invalid graph ID"
+        "invalid graph ID `{id}` (use 1..=128 ASCII letters, digits, '-', or '_')"
     );
     Ok(())
 }
@@ -73,7 +129,7 @@ pub(super) fn item_id(id: &str) -> Result<()> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
-        "invalid entity, port or edge ID"
+        "invalid entity, port or edge ID `{id}` (use 1..=128 ASCII letters, digits, '.', '_', or '-'; do not use ':' prefixes like `js:` or `api:`)"
     );
     Ok(())
 }
@@ -113,6 +169,8 @@ pub(super) struct PlaybookSummary {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +200,12 @@ pub(super) struct Playbook {
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub source_task_id: Option<String>,
+    #[serde(default)]
+    pub auto_applied_at: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 impl Playbook {
@@ -153,6 +217,7 @@ impl Playbook {
             summary: self.summary.clone(),
             anchor_count: self.anchor_files.len(),
             pinned: self.pinned,
+            source: self.source.clone(),
             updated_at: self.updated_at.clone(),
         }
     }
@@ -207,6 +272,10 @@ pub(super) struct EntityProperty {
 pub(super) struct Entity {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub namespace: String,
+    #[serde(default)]
+    pub extends: Option<String>,
     pub kind: EntityKind,
     #[serde(default)]
     pub traits: Vec<String>,
@@ -329,75 +398,29 @@ pub(super) struct VerifyReport {
     pub playbooks: BTreeMap<String, PlaybookStatus>,
 }
 
-kind!(ObserverSubmissionStatus, Pending, Merged, Dismissed);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct ObserverSubmission {
+pub(super) struct SemanticRelation {
     pub id: String,
-    pub source_task_id: String,
+    pub source_entity: String,
     #[serde(default)]
-    pub source_task_title: String,
+    pub source_port: String,
+    pub target_entity: String,
     #[serde(default)]
-    pub observer_task_id: Option<String>,
+    pub target_port: String,
     #[serde(default)]
-    pub source_seq: Option<i64>,
-    pub title: String,
+    pub relation: Relation,
     #[serde(default)]
-    pub trigger: String,
+    pub label: String,
     #[serde(default)]
-    pub summary: String,
+    pub invariant: Option<String>,
     #[serde(default)]
-    pub anchor_files: Vec<String>,
+    pub severity: Severity,
     #[serde(default)]
-    pub environment: Vec<String>,
-    #[serde(default)]
-    pub pitfalls: Vec<String>,
-    #[serde(default)]
-    pub verify_commands: Vec<String>,
-    #[serde(default)]
-    pub status: ObserverSubmissionStatus,
-    #[serde(default)]
-    pub merged_playbook_id: Option<String>,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
+    pub source: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct ObserverInboxStore {
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct SemanticRelationStore {
     #[serde(default)]
-    pub submissions: Vec<ObserverSubmission>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct ObserverSubmissionCreate {
-    pub id: Option<String>,
-    pub source_task_id: String,
-    #[serde(default)]
-    pub source_task_title: String,
-    #[serde(default)]
-    pub observer_task_id: Option<String>,
-    #[serde(default)]
-    pub source_seq: Option<i64>,
-    pub title: String,
-    #[serde(default)]
-    pub trigger: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub anchor_files: Vec<String>,
-    #[serde(default)]
-    pub environment: Vec<String>,
-    #[serde(default)]
-    pub pitfalls: Vec<String>,
-    #[serde(default)]
-    pub verify_commands: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct ObserverSubmissionPatch {
-    pub status: ObserverSubmissionStatus,
-    #[serde(default)]
-    pub merged_playbook_id: Option<String>,
+    pub relations: Vec<SemanticRelation>,
 }

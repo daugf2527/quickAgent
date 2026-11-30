@@ -5,6 +5,7 @@ import css from './style.module.css'
 
 const statusLabel: Record<ObserverSubmission['status'], string> = {
   pending: '待处理',
+  applied: '已自动应用',
   merged: '已合入蓝图',
   dismissed: '已忽略',
 }
@@ -24,6 +25,7 @@ export function ObserverInboxView({
   busy,
   onMergeWithAi,
   onSaveAsPlaybook,
+  onUndo,
   onSetStatus,
   onDelete,
   onOpenSession,
@@ -35,6 +37,7 @@ export function ObserverInboxView({
   busy: boolean
   onMergeWithAi?: ((prompt: string) => void) | undefined
   onSaveAsPlaybook: () => void
+  onUndo?: (() => void) | undefined
   onSetStatus: (status: ObserverSubmission['status']) => void
   onDelete: () => void
   onOpenSession?: ((taskId: string) => void) | undefined
@@ -88,6 +91,17 @@ export function ObserverInboxView({
           >
             直接存为最短路径
           </button>
+          {submission.status === 'applied' && onUndo && (
+            <button
+              type="button"
+              className={`${css.subtleButton} ${css.warning}`}
+              disabled={busy}
+              onClick={onUndo}
+              title="撤销本次自动应用（恢复旧 Playbook 快照或删除新建条目，不影响已标星条目）"
+            >
+              撤销自动应用
+            </button>
+          )}
           {submission.status === 'pending' ? (
             <button
               type="button"

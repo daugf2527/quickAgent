@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 import type { Task } from '../../api.ts'
-import type { BlueprintProjectStatus, BlueprintState, Entity, Graph, GraphNode, GraphView, Impact, ObserverSubmission, ObserverSubmissionStatus, Playbook, PlaybookUpdate, PlaybookView, ProjectKind, Source, Verify } from './types.ts'
+import type { BlueprintProjectStatus, BlueprintState, Entity, Graph, GraphNode, GraphView, Impact, KnowledgeGraphResponse, ObserverSubmission, ObserverSubmissionStatus, ParsedJsModule, Playbook, PlaybookUpdate, PlaybookView, ProjectKind, SemanticRelation, Source, Verify } from './types.ts'
 
 export interface BlueprintProjectOption {
   readonly path: string
@@ -60,7 +60,16 @@ export function blueprintApi(workspaceRoot: string) {
         status,
         ...(mergedPlaybookId ? { merged_playbook_id: mergedPlaybookId } : {}),
       }),
+    undoInbox: (id: string) => request<ObserverSubmission>('/inbox/' + encodeURIComponent(id) + '/undo', 'POST'),
+    applyAllInbox: () => request<{ applied: number; errors: string[] }>('/inbox/apply-all', 'POST'),
     deleteInbox: (id: string) => request('/inbox/' + encodeURIComponent(id), 'DELETE'),
+    kg: () => request<KnowledgeGraphResponse>('/kg'),
+    listModules: () => request<{ modules: ParsedJsModule[]; errors: string[] }>('/modules'),
+    saveModule: (namespace: string, code: string) => request<ParsedJsModule>('/modules', 'PUT', { namespace, code }),
+    deleteModule: (namespace: string) => request('/modules', 'DELETE', undefined, { namespace }),
+    saveRelations: (relations: SemanticRelation[], replaceAll = false) =>
+      request('/relations', 'PUT', { relations, replace_all: replaceAll }),
+    deleteRelation: (id: string) => request('/relations', 'DELETE', undefined, { id }),
   }
 }
 export type BlueprintApi = ReturnType<typeof blueprintApi>

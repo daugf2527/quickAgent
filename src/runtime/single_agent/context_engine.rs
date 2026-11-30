@@ -160,7 +160,33 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         .await?;
 
         // Every new user turn ALWAYS starts with a brand-new empty JS VM!
-        w.program = Some(Runtime::new_repl(libs.clone())?);
+        let mut repl = Runtime::new_repl(libs.clone())?;
+        // Preload executable JS Blueprint classes (`BP.<namespace>.<Class>`) if present.
+        if let Some(bp_root) = model_call::task_blueprint_root(s, &libs)
+            && let Some(bundle) =
+                crate::server::builtin_plugins::blueprint::workspace_blueprint_vm_bundle(&bp_root)
+        {
+            let preload_ok = (|| -> anyhow::Result<()> {
+                repl.prepare_segment(&bundle, libs.clone(), false)?;
+                loop {
+                    match repl.next() {
+                        crate::runtime::agent_program::State::Returned(_) => return Ok(()),
+                        crate::runtime::agent_program::State::Failed(err) => {
+                            anyhow::bail!("blueprint preload failed: {err}")
+                        }
+                        crate::runtime::agent_program::State::Action(_)
+                        | crate::runtime::agent_program::State::Waiting => {
+                            anyhow::bail!("blueprint preload cannot invoke host actions at top level")
+                        }
+                    }
+                }
+            })();
+            if let Err(err) = preload_ok {
+                tracing::warn!(error = %err, "skipping executable JS blueprint preload");
+                repl = Runtime::new_repl(libs.clone())?;
+            }
+        }
+        w.program = Some(repl);
         w.next_ref_id = 1;
         // The model only sees text: an admitted image is registered as durable
         // image_artifact_id visual material and a file keeps its attachment_id with

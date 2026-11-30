@@ -1,10 +1,10 @@
 export const entityKinds = ['trigger_ui', 'trigger_api', 'trigger_job', 'service', 'store', 'external', 'test_guard'] as const
 export const entryKinds = ['ui_page', 'service_api', 'background_job', 'cli_command', 'custom'] as const
 export const projectKinds = ['fullstack', 'frontend', 'backend', 'cli', 'library'] as const
-export const propertyKinds = ['file', 'symbol', 'config', 'env', 'rule'] as const
+export const propertyKinds = ['file', 'symbol', 'config', 'env', 'rule', 'class_ref'] as const
 export const portKinds = ['event', 'method', 'route', 'tool', 'query', 'mutation', 'state', 'guard'] as const
 export const directions = ['in', 'out', 'both'] as const
-export const relations = ['triggers', 'http', 'calls', 'reads', 'writes', 'emits', 'must_sync', 'guards'] as const
+export const relations = ['triggers', 'http', 'calls', 'reads', 'writes', 'emits', 'must_sync', 'guards', 'extends', 'composes'] as const
 export const severities = ['info', 'warning', 'critical'] as const
 export type EntityKind = typeof entityKinds[number]
 export type EntryKind = typeof entryKinds[number]
@@ -12,7 +12,20 @@ export type ProjectKind = typeof projectKinds[number]
 export type PropertyKind = typeof propertyKinds[number]
 export type EntityProperty = { id: string; name: string; kind: PropertyKind; value: string; summary: string }
 export type Port = { id: string; name: string; direction: typeof directions[number]; kind: typeof portKinds[number]; symbol: string | null; line_start: number | null; line_end: number | null; reads?: string[]; summary: string }
-export type Entity = { id: string; name: string; kind: EntityKind; traits: string[]; file_path: string | null; summary: string; properties?: EntityProperty[]; ports: Port[] }
+export type Entity = {
+  id: string
+  name: string
+  namespace?: string
+  extends?: string | null
+  source_kind?: 'js' | 'entity'
+  module_file?: string | null
+  kind: EntityKind
+  traits: string[]
+  file_path: string | null
+  summary: string
+  properties?: EntityProperty[]
+  ports: Port[]
+}
 export type MethodChain = { graph_id: string; graph_title?: string; entry: string; steps: string[]; expression: string; files: string[]; invariants: string[] }
 export type GraphSummary = { id: string; title: string; entry_kind: EntryKind; entry_summary: string }
 export type GraphNode = { entity_id: string; x?: number; y?: number }
@@ -24,6 +37,8 @@ export type PlaybookSummary = {
   trigger: string
   summary: string
   anchor_count: number
+  pinned?: boolean
+  source?: string | null
   updated_at: string
 }
 export type Playbook = {
@@ -39,6 +54,8 @@ export type Playbook = {
   environment?: string[]
   pitfalls: string[]
   source_tasks: string[]
+  pinned?: boolean
+  source?: string | null
   updated_at: string
 }
 export type PlaybookUpdate = Partial<Omit<Playbook, 'updated_at'>> & {
@@ -54,7 +71,7 @@ export type PlaybookView = {
   playbook: Playbook
   status: PlaybookStatus
 }
-export type ObserverSubmissionStatus = 'pending' | 'merged' | 'dismissed'
+export type ObserverSubmissionStatus = 'pending' | 'applied' | 'merged' | 'dismissed'
 export type ObserverSubmission = {
   id: string
   source_task_id: string
@@ -70,8 +87,70 @@ export type ObserverSubmission = {
   verify_commands: string[]
   status: ObserverSubmissionStatus
   merged_playbook_id?: string | null
+  applied_action?: string | null
   created_at: string
   updated_at: string
+}
+export type ParsedJsModule = {
+  namespace: string
+  rel_file: string
+  code: string
+  exported_names: string[]
+  classes: {
+    id: string
+    namespace: string
+    name: string
+    extends?: string | null
+    summary: string
+    anchors: string[]
+    rules: string[]
+  }[]
+}
+export type KgNode = {
+  id: string
+  namespace: string
+  name: string
+  kind: EntityKind
+  source_kind: 'js' | 'entity'
+  module_file?: string | null
+  extends?: string | null
+  summary: string
+  anchors: string[]
+  rules: string[]
+  properties: EntityProperty[]
+  ports: Port[]
+}
+export type KgEdge = GraphEdge & { origin?: 'ast' | 'semantic' | 'graph' }
+export type SimilarClassHint = {
+  a: string
+  b: string
+  reason: string
+  shared_anchors: string[]
+}
+export type KnowledgeGraphSnapshot = {
+  namespaces: string[]
+  nodes: KgNode[]
+  edges: KgEdge[]
+  similar_pairs: SimilarClassHint[]
+  module_count: number
+  playbook_count: number
+}
+export type KnowledgeGraphResponse = {
+  kg: KnowledgeGraphSnapshot
+  modules: ParsedJsModule[]
+  module_errors: string[]
+}
+export type SemanticRelation = {
+  id?: string
+  source_entity: string
+  source_port: string
+  target_entity: string
+  target_port: string
+  relation: GraphEdge['relation']
+  label: string
+  invariant: string | null
+  severity: GraphEdge['severity']
+  source?: string | null
 }
 export type Manifest = { version: number; project_kind: ProjectKind; last_synced_commit: string | null; updated_at: string; graphs: GraphSummary[]; playbooks?: PlaybookSummary[] }
 export type Anchor = { status: 'ok' | 'drifted' | 'missing'; suggested_line?: number }

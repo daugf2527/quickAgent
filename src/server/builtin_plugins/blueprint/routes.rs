@@ -1,6 +1,10 @@
 use super::{
     impact::{self, ImpactQuery},
+    js_modules,
+    knowledge_graph,
     model::*,
+    observer_blueprint::*,
+    observer_daemon::{self, ObserverConfigPatch},
     package::{graph_view, playbook_view},
     store::Store,
     verify,
@@ -8,7 +12,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -43,6 +47,19 @@ pub(crate) fn router() -> Router {
         .route("/api/blueprint/impact", get(read_impact))
         .route("/api/blueprint/verify", get(read_verify))
         .route("/api/blueprint/source", get(read_source))
+        .route("/api/blueprint/kg", get(read_knowledge_graph))
+        .route("/api/blueprint/search", get(search_kg))
+        .route(
+            "/api/blueprint/modules",
+            get(list_modules).put(upsert_module).delete(delete_module),
+        )
+        .route(
+            "/api/blueprint/relations",
+            get(read_relations).put(upsert_relations).delete(delete_relation),
+        )
+        .route("/api/blueprint/apply-observer-note", post(apply_observer_note))
+        .route("/api/blueprint/inbox/apply-all", post(apply_all_inbox))
+        .route("/api/blueprint/inbox/{id}/undo", post(undo_inbox))
         .route("/api/blueprint/inbox", post(submit_inbox))
         .route(
             "/api/blueprint/inbox/{id}",
@@ -423,4 +440,304 @@ async fn delete_inbox(Query(root): Query<Root>, Path(id): Path<String>) -> Respo
         Ok(json!({"ok":true}))
     })
     .await
+}
+
+#[derive(Deserialize)]
+struct SearchKgQuery {
+    workspace_root: PathBuf,
+    query: Option<String>,
+    namespace: Option<String>,
+    file_path: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct ModuleQuery {
+    workspace_root: PathBuf,
+    namespace: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ModuleUpsertBody {
+    namespace: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct RelationsUpsertBody {
+    relations: Vec<SemanticRelation>,
+    #[serde(default)]
+    replace_all: bool,
+}
+
+#[derive(Deserialize)]
+struct DeleteRelationQuery {
+    workspace_root: PathBuf,
+    id: String,
+}
+
+async fn read_knowledge_graph(Query(root): Query<Root>) -> Response {
+    run(root.workspace_root, |store| {
+        let kg = knowledge_graph::build_knowledge_graph(store)?;
+        let (modules, module_errors) = knowledge_graph::load_parsed_modules(store);
+        Ok(json!({
+            "kg": kg,
+            "modules": modules,
+            "module_errors": module_errors
+        }))
+    })
+    .await
+}
+
+async fn search_kg(Query(q): Query<SearchKgQuery>) -> Response {
+    run(q.workspace_root, move |store| {
+        knowledge_graph::search_knowledge_graph(
+            store,
+            q.query.as_deref(),
+            q.namespace.as_deref(),
+            q.file_path.as_deref(),
+            q.limit.unwrap_or(20),
+        )
+    })
+    .await
+}
+
+async fn list_modules(Query(q): Query<ModuleQuery>) -> Response {
+    run(q.workspace_root, move |store| {
+        if let Some(ns) = q.namespace.as_deref().filter(|s| !s.trim().is_empty()) {
+            let module = store.read_js_module(ns)?.context("module not found")?;
+            let parsed = js_modules::parse_js_module(&module.namespace, &module.code)?;
+            return Ok(serde_json::to_value(parsed)?);
+        }
+        let (modules, errors) = knowledge_graph::load_parsed_modules(store);
+        Ok(json!({ "modules": modules, "errors": errors }))
+    })
+    .await
+}
+
+async fn upsert_module(
+    Query(root): Query<Root>,
+    Json(body): Json<ModuleUpsertBody>,
+) -> Response {
+    run(root.workspace_root, move |store| {
+        let parsed = store.upsert_js_module(&body.namespace, &body.code)?;
+        Ok(serde_json::to_value(parsed)?)
+    })
+    .await
+}
+
+async fn delete_module(Query(q): Query<ModuleQuery>) -> Response {
+    run(q.workspace_root, move |store| {
+        let ns = q.namespace.as_deref().context("namespace is required")?;
+        store.delete_js_module(ns)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+}
+
+async fn read_relations(Query(root): Query<Root>) -> Response {
+    run(root.workspace_root, |store| {
+        Ok(serde_json::to_value(store.relations()?)?)
+    })
+    .await
+}
+
+async fn upsert_relations(
+    Query(root): Query<Root>,
+    Json(body): Json<RelationsUpsertBody>,
+) -> Response {
+    run(root.workspace_root, move |store| {
+        Ok(serde_json::to_value(
+            store.upsert_relations(body.relations, body.replace_all)?,
+        )?)
+    })
+    .await
+}
+
+async fn delete_relation(Query(q): Query<DeleteRelationQuery>) -> Response {
+    run(q.workspace_root, move |store| {
+        Ok(serde_json::to_value(store.delete_relation(&q.id)?)?)
+    })
+    .await
+}
+
+async fn apply_observer_note(
+    Query(root): Query<Root>,
+    Json(args): Json<ObserverSubmissionCreate>,
+) -> Response {
+    run(root.workspace_root, move |store| {
+        store.apply_observer_note(args)
+    })
+    .await
+}
+
+async fn undo_inbox(Query(root): Query<Root>, Path(id): Path<String>) -> Response {
+    run(root.workspace_root, move |store| {
+        Ok(serde_json::to_value(store.undo_observer_note(&id)?)?)
+    })
+    .await
+}
+
+async fn apply_all_inbox(Query(root): Query<Root>) -> Response {
+    run(root.workspace_root, |store| store.apply_all_pending_inbox()).await
+}
+
+// ============================================================================
+// Kernel Observer Daemon Control API (loopback + same-origin, zero localStorage)
+// ============================================================================
+
+pub(crate) fn observer_router(state: crate::server::agent_service::AgentServiceState) -> Router {
+    Router::new()
+        .route(
+            "/api/blueprint/observer/config",
+            get(get_observer_config).put(put_observer_config),
+        )
+        .route("/api/blueprint/observer/state", get(get_observer_state))
+        .route("/api/blueprint/observer/inspect", post(post_observer_inspect))
+        .route("/api/blueprint/observer/chat", post(post_observer_chat))
+        .route("/api/blueprint/observer/dismiss", post(post_observer_dismiss))
+        .route("/api/blueprint/observer/reset", post(post_observer_reset))
+        .with_state(state)
+        .layer(DefaultBodyLimit::max(512 * 1024))
+        .layer(middleware::from_fn(local_browser))
+}
+
+#[derive(Deserialize)]
+struct ObserverStateQuery {
+    watched_task_id: String,
+}
+
+#[derive(Deserialize)]
+struct ObserverInspectBody {
+    watched_task_id: String,
+    #[serde(default)]
+    trigger_kind: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ObserverChatBody {
+    watched_task_id: String,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct ObserverDismissBody {
+    watched_task_id: String,
+    suggestion_id: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ObserverResetBody {
+    watched_task_id: String,
+}
+
+async fn get_observer_config(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || observer_daemon::load_config(&root)).await {
+        Ok(Ok(cfg)) => Json(json!({ "config": cfg })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer config read failed" }))).into_response(),
+    }
+}
+
+async fn put_observer_config(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Json(patch): Json<ObserverConfigPatch>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || observer_daemon::update_config(&root, patch)).await {
+        Ok(Ok(cfg)) => Json(json!({ "config": cfg })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer config update failed" }))).into_response(),
+    }
+}
+
+async fn get_observer_state(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Query(q): Query<ObserverStateQuery>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    let watched = q.watched_task_id;
+    match tokio::task::spawn_blocking(move || -> Result<Value> {
+        let config = observer_daemon::load_config(&root)?;
+        let link = observer_daemon::load_link(&root, &watched)?;
+        Ok(json!({ "config": config, "link": link }))
+    })
+    .await
+    {
+        Ok(Ok(val)) => Json(val).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer state read failed" }))).into_response(),
+    }
+}
+
+async fn post_observer_inspect(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Json(body): Json<ObserverInspectBody>,
+) -> Response {
+    let kind = body
+        .trigger_kind
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "manual".to_owned());
+    match observer_daemon::trigger_inspect(state, body.watched_task_id, kind, body.detail).await {
+        Ok(observer_task_id) => Json(json!({ "observer_task_id": observer_task_id })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn post_observer_chat(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Json(body): Json<ObserverChatBody>,
+) -> Response {
+    match observer_daemon::dispatch_observer_prompt(
+        state,
+        body.watched_task_id,
+        body.message,
+        None,
+        false,
+    )
+    .await
+    {
+        Ok(observer_task_id) => Json(json!({ "observer_task_id": observer_task_id })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn post_observer_dismiss(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Json(body): Json<ObserverDismissBody>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || {
+        observer_daemon::dismiss_suggestion(
+            &root,
+            &body.watched_task_id,
+            &body.suggestion_id,
+            body.title.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(link)) => Json(json!({ "link": link })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer dismiss failed" }))).into_response(),
+    }
+}
+
+async fn post_observer_reset(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Json(body): Json<ObserverResetBody>,
+) -> Response {
+    let root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || observer_daemon::reset_link(&root, &body.watched_task_id)).await {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer reset failed" }))).into_response(),
+    }
 }

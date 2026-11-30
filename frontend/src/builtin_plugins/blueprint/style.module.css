@@ -829,6 +829,88 @@
 .distillToggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--bp-second); cursor: pointer; }
 .distillToggle input[type='checkbox'] { width: auto; accent-color: var(--bp-accent); }
 
+/* ---------- UE Blueprint Pins, Namespace Headers & Knowledge Graph ---------- */
+.card[data-js-class] { border-color: color-mix(in srgb, #8b5cf6 46%, var(--bp-line-strong)); }
+.nodeHead { position: relative; }
+.ueNodeIcon { flex: none; font-size: 13px; line-height: 1; }
+.nodeTitleStack { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+.nodeNamespace { font-size: 9.5px; color: var(--bp-muted); font-family: var(--ds-font-family-code, monospace); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jsBadge { flex: none; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, #8b5cf6 18%, transparent); color: #8b5cf6; letter-spacing: 0.03em; }
+.workbench .codePinBtn { flex: none; font-size: 10.5px; font-weight: 700; font-family: var(--ds-font-family-code, monospace); padding: 1px 6px; border-radius: 5px; border: 1px solid color-mix(in srgb, #8b5cf6 35%, var(--bp-line)); background: var(--bp-card); color: #8b5cf6; }
+.workbench .codePinBtn:hover { background: color-mix(in srgb, #8b5cf6 14%, var(--bp-card)); }
+.extendsHint { font-size: 10.5px; color: #8b5cf6; }
+.extendsHint code { color: inherit; font-weight: 600; }
+
+/* UE Pin Handles */
+.classPinIn, .extendsPinOut {
+  width: 10px !important;
+  height: 10px !important;
+  border-radius: 2px !important;
+  transform: translateY(-50%) rotate(45deg);
+  background: #a855f7 !important;
+  border: 2px solid var(--bp-card) !important;
+  z-index: 3;
+  cursor: crosshair;
+}
+.propWrap { position: relative; display: flex; align-items: center; }
+.refPinOut {
+  width: 10px !important;
+  height: 10px !important;
+  border-radius: 50% !important;
+  background: #0ea5e9 !important;
+  border: 2px solid var(--bp-card) !important;
+  z-index: 3;
+  cursor: crosshair;
+}
+.propTag[data-kind='class_ref'] { background: color-mix(in srgb, #0ea5e9 18%, transparent); color: #0284c7; }
+.execPin {
+  width: 11px !important;
+  height: 11px !important;
+  border-radius: 2px !important;
+  clip-path: polygon(0 10%, 65% 10%, 100% 50%, 65% 90%, 0 90%);
+  background: var(--bp-accent) !important;
+  border: 0 !important;
+  z-index: 3;
+  cursor: crosshair;
+}
+.execPin:hover, .refPinOut:hover, .classPinIn:hover, .extendsPinOut:hover {
+  box-shadow: 0 0 8px currentColor;
+}
+.edgeLabel[data-relation='extends'] { border-color: color-mix(in srgb, #a855f7 50%, var(--bp-line)); color: #9333ea; }
+.edgeLabel[data-relation='composes'] { border-color: color-mix(in srgb, #0ea5e9 50%, var(--bp-line)); color: #0284c7; }
+
+/* Sidebar KG & Module Tree */
+.workbench .kgNavItem { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 6px 8px; border-radius: 8px; font-weight: 600; font-size: 12px; color: var(--bp-text); }
+.moduleNavRow { display: flex; align-items: center; }
+.workbench .moduleNavBtn { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; text-align: left; }
+.jsMiniTag { flex: none; font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px; background: color-mix(in srgb, #8b5cf6 16%, transparent); color: #8b5cf6; }
+.moduleClassCount { margin-left: auto; font-size: 10px; color: var(--bp-muted); }
+.pinStar { color: #f59e0b; font-size: 11px; flex: none; }
+.autoBadge { flex: none; font-size: 9.5px; padding: 1px 5px; border-radius: 999px; background: color-mix(in srgb, var(--bp-accent) 14%, transparent); color: var(--bp-accent-hover); }
+.workbench .applyAllBtn { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--bp-accent); color: #fff; border: 0; }
+.workbench .applyAllBtn:hover:not(:disabled) { filter: brightness(1.08); }
+.inboxStatusBadge[data-status='applied'] { background: var(--bp-accent-soft); color: var(--bp-accent-hover); }
+.inboxDot[data-status='applied'] { background: var(--bp-accent); }
+
+/* UE Knowledge Graph View & Inline JS Module Editor */
+.kgViewWrap { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; height: 100%; }
+.kgBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--bp-line); background: var(--bp-soft); flex: none; }
+.kgSearchInput { width: 200px; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--bp-line-strong); background: var(--bp-card); color: inherit; font-size: 12px; }
+.kgNsPills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.workbench .kgNsPill { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--bp-line); background: var(--bp-card); font-size: 11px; color: var(--bp-second); }
+.workbench .kgNsPill[data-active] { border-color: #8b5cf6; background: color-mix(in srgb, #8b5cf6 14%, var(--bp-card)); color: #8b5cf6; font-weight: 600; }
+.workbench .similarHintBtn { padding: 4px 10px; border-radius: 999px; border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--bp-line)); background: color-mix(in srgb, #f59e0b 12%, var(--bp-card)); color: #b45309; font-size: 11px; font-weight: 600; }
+.kgCanvasBox { position: relative; flex: 1; min-height: 0; width: 100%; }
+
+.moduleEditorPane { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; width: 100%; }
+.moduleEditorHeader { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--bp-line); background: var(--bp-soft); flex: none; }
+.moduleNsField { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--bp-second); }
+.moduleNsField input { width: 190px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--bp-line-strong); background: var(--bp-card); color: inherit; font-family: var(--ds-font-family-code, monospace); font-size: 12px; }
+.moduleFilePath { font-size: 11px; color: var(--bp-muted); }
+.moduleHeaderActions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.savedPill { font-size: 11.5px; color: var(--bp-accent-hover); font-weight: 600; }
+.moduleEditorBody { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
 @media (max-width: 1050px) {
   .drawer { position: absolute; right: 0; top: 0; bottom: 0; box-shadow: -6px 0 22px rgba(15, 23, 42, 0.14); }
 }

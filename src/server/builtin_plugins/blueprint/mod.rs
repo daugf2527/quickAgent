@@ -1,6 +1,10 @@
 mod impact;
+mod js_modules;
+mod knowledge_graph;
 mod model;
 pub(crate) mod observer;
+mod observer_blueprint;
+pub(crate) mod observer_daemon;
 mod package;
 pub(crate) mod routes;
 mod runtime_graph;
@@ -25,8 +29,59 @@ static TAIL_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 pub(crate) fn workspace_has_blueprint(root: &Path) -> bool {
-    std::fs::symlink_metadata(root.join(".quickagent/blueprint/manifest.json"))
+    if std::fs::symlink_metadata(root.join(".quickagent/blueprint/manifest.json"))
         .is_ok_and(|m| m.is_file())
+    {
+        return true;
+    }
+    has_js_modules_dir(&root.join(".quickagent/blueprint/modules"))
+}
+
+fn has_js_modules_dir(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() && has_js_modules_dir(&p) {
+            return true;
+        }
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Build the executable JS class SDK bootstrap script (`const BP = ...`) for `run_js`
+/// from all workspace `.quickagent/blueprint/modules/**/*.js` files.
+pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
+    if !has_js_modules_dir(&root.join(".quickagent/blueprint/modules")) {
+        return None;
+    }
+    let store = Store::open(root).ok()?;
+    let (modules, _) = knowledge_graph::load_parsed_modules(&store);
+    js_modules::bundle_modules_for_vm(&modules).ok().flatten()
+}
+
+fn bump_tree_stamp(dir: &Path, stamp: &mut u128) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            bump_tree_stamp(&p, stamp);
+        } else if let Ok(meta) = std::fs::metadata(&p)
+            && let Ok(mod_t) = meta.modified()
+            && let Ok(dur) = mod_t.duration_since(UNIX_EPOCH)
+        {
+            *stamp = stamp
+                .wrapping_mul(131)
+                .wrapping_add(dur.as_nanos() ^ (meta.len() as u128));
+        }
+    }
 }
 
 fn dir_stamp(dir: &Path) -> u128 {
@@ -41,14 +96,9 @@ fn dir_stamp(dir: &Path) -> u128 {
     };
     bump(&dir.join("manifest.json"));
     bump(&dir.join("entities.json"));
-    for sub in ["graphs", "playbooks"] {
-        if let Ok(rd) = std::fs::read_dir(dir.join(sub)) {
-            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            entries.sort();
-            for p in entries {
-                bump(&p);
-            }
-        }
+    bump(&dir.join("relations.json"));
+    for sub in ["graphs", "playbooks", "modules"] {
+        bump_tree_stamp(&dir.join(sub), &mut stamp);
     }
     stamp
 }
@@ -58,11 +108,21 @@ pub(crate) fn workspace_blueprint_hint(root: &Path) -> Option<String> {
         return None;
     }
     let store = Store::open(root).ok()?;
-    let manifest = store.manifest().ok()??;
+    let manifest = store.manifest().ok().flatten();
+    let (js_mods, _) = knowledge_graph::load_parsed_modules(&store);
+    let js_class_count: usize = js_mods.iter().map(|m| m.classes.len()).sum();
+    let graph_count = manifest.as_ref().map(|m| m.graphs.len()).unwrap_or(0);
+    let pb_count = manifest.as_ref().map(|m| m.playbooks.len()).unwrap_or(0);
+    let bp_sdk_note = if js_class_count > 0 {
+        format!(
+            " Live executable JS Blueprint SDK (`BP`) is ALREADY preloaded in `run_js` with {js_class_count} classes across {} namespaces — BEFORE scanning the repo from scratch, run the relevant `new BP.<namespace>.<Class>().<method>()` directly in `run_js` (or call `blueprint.search({{ query }})`) to fetch live verified cross-module anchors, symbols, line ranges, and rules in one step.",
+            js_mods.len()
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
-        "[Project Blueprint] Available (.quickagent/blueprint, {} graphs, {} playbooks). Before editing cross-layer code or shared modules, call `const bp = blueprint.open({{}})` to search project relations/memory (`bp.find(keyword)`) or follow executable class method-chains (`bp.chains()`, `bp.<Class>.<method>()...`, `.anchors()`, `.invariants()`); discover full write schemas via `host.contracts({{ libraries: [\"blueprint\"] }})`.",
-        manifest.graphs.len(),
-        manifest.playbooks.len()
+        "[Project Blueprint] Available (.quickagent/blueprint: {js_class_count} JS classes, {graph_count} graphs, {pb_count} playbooks).{bp_sdk_note} Search relations/playbooks with `blueprint.search({{ query }})` or trace chains via `const bp = blueprint.open({{}})`; discover full write schemas via `host.contracts({{ libraries: [\"blueprint\"] }})`."
     ))
 }
 
@@ -108,15 +168,35 @@ pub(crate) fn workspace_blueprint_tail(root: &Path) -> Option<String> {
 
 fn compute_blueprint_tail(root: &Path) -> Option<String> {
     let store = Store::open(root).ok()?;
-    let manifest = store.manifest().ok()??;
-    let mut playbooks = store.all_playbooks(&manifest).ok().unwrap_or_default();
-    let graphs = store.all_graphs(&manifest).ok().unwrap_or_default();
-    let entities = store.entities().ok().unwrap_or_default().entities;
+    let manifest = store.manifest().ok().flatten();
+    let mut playbooks = manifest
+        .as_ref()
+        .and_then(|m| store.all_playbooks(m).ok())
+        .unwrap_or_default();
+    let graphs = manifest
+        .as_ref()
+        .and_then(|m| store.all_graphs(m).ok())
+        .unwrap_or_default();
+    let entities = if manifest.is_some() {
+        store.entities().ok().unwrap_or_default().entities
+    } else {
+        Vec::new()
+    };
+    let (js_mods, _) = knowledge_graph::load_parsed_modules(&store);
 
-    // Prioritize pinned playbooks, then most recently updated (not alphabetical ID).
+    // Prioritize: pinned > curated (manual/ai_merged) > observer_auto, then most recently updated.
+    let rank = |pb: &model::Playbook| -> u8 {
+        if pb.pinned {
+            3
+        } else if pb.source.as_deref() == Some("observer_auto") {
+            1
+        } else {
+            2
+        }
+    };
     playbooks.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
+        rank(b)
+            .cmp(&rank(a))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -134,10 +214,72 @@ fn compute_blueprint_tail(root: &Path) -> Option<String> {
         true
     };
 
-    for pb in playbooks.iter().take(6) {
+    // Surface executable JS Blueprint SDK classes first (aggregate/entry classes first, with full parameter signatures).
+    if !js_mods.is_empty() {
+        let _ = push_line("• Executable JS Blueprint SDK (preloaded in `run_js` as `globalThis.BP` — call top-level `[entry]` flow methods directly before blind repo scans):".into());
+        let mut ranked_classes: Vec<(&str, &js_modules::ParsedJsClass, bool, bool)> = Vec::new();
+        for m in &js_mods {
+            for cls in &m.classes {
+                let is_exported = m.exported_names.iter().any(|n| n == &cls.name);
+                let is_entry = cls
+                    .properties
+                    .iter()
+                    .any(|p| p.kind == PropertyKind::ClassRef);
+                ranked_classes.push((m.namespace.as_str(), cls, is_entry, is_exported));
+            }
+        }
+        // Sort: exported aggregate `[entry]` classes first, then other exported classes, then non-exported helpers last.
+        ranked_classes.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+
+        for (ns, cls, is_entry, is_exported) in ranked_classes {
+            if !is_exported {
+                continue;
+            }
+            let methods: Vec<String> = cls
+                .methods
+                .iter()
+                .take(4)
+                .map(|mt| {
+                    let sig = format!("{}({})", mt.name, mt.params.join(", "));
+                    if mt.summary.is_empty() {
+                        sig
+                    } else {
+                        format!("{sig} [{}]", clip_tail_item(&mt.summary, 48))
+                    }
+                })
+                .collect();
+            let tag = if is_entry { " [entry]" } else { "" };
+            let line = if methods.is_empty() {
+                format!("  - `BP.{ns}.{}`{tag}", cls.name)
+            } else {
+                format!("  - `BP.{ns}.{}`{tag}: {}", cls.name, methods.join(", "))
+            };
+            let _ = push_line(clip_tail_item(&line, 240));
+            for rule in cls.rules.iter().take(2) {
+                if !push_line(format!("    · rule: {}", clip_tail_item(rule, 140))) {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut auto_slots = 0usize;
+    let mut shown_playbooks = 0usize;
+    for pb in &playbooks {
+        if shown_playbooks >= 6 {
+            break;
+        }
+        let is_auto = !pb.pinned && pb.source.as_deref() == Some("observer_auto");
+        if is_auto && auto_slots >= 3 {
+            continue;
+        }
         if pb.environment.is_empty() && pb.pitfalls.is_empty() && pb.verify_commands.is_empty() {
             continue;
         }
+        if is_auto {
+            auto_slots += 1;
+        }
+        shown_playbooks += 1;
         // Check lightweight anchor existence (no git subprocess) to flag missing anchors.
         let missing_any = pb
             .anchor_files

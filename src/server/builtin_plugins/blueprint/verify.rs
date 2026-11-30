@@ -208,7 +208,10 @@ pub(super) fn verify(
                         }
                     }
                 }
-                PropertyKind::Config | PropertyKind::Env | PropertyKind::Rule => Anchor {
+                PropertyKind::Config
+                | PropertyKind::Env
+                | PropertyKind::Rule
+                | PropertyKind::ClassRef => Anchor {
                     status: PortStatus::Ok,
                     suggested_line: None,
                 },
