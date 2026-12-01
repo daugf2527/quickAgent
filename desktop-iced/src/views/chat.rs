@@ -1,7 +1,9 @@
 use crate::icons::{
     UiIcon, brand_mark, chevron_icon, material_file_icon, plan_check_icon, ui_icon,
 };
-use crate::kernel::{FileOpenKind, classify_file_open_kind, workspace_basename};
+use crate::kernel::{
+    FileOpenKind, classify_file_open_kind, resolve_preview_image_path, workspace_basename,
+};
 use crate::markdown_view::render_markdown;
 use crate::state::*;
 use crate::text_cache::MacTextCache;
@@ -11,7 +13,8 @@ use crate::widgets::{context_ring, leaf_dot, plan_progress_ring};
 use cosmic_text::Weight as CosmicWeight;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{
-    Id, button, column, container, image, mouse_area, row, space, stack, text, text_editor, tooltip,
+    Id, button, column, container, image, mouse_area, row, space, stack, svg, text, text_editor,
+    tooltip,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
@@ -563,27 +566,151 @@ fn view_conversation<'a>(
                 let bubble_text_w = (bubble_max_w - 36.0).max(220.0);
                 let mut stack_col = column![].spacing(6).align_x(Alignment::End);
 
-                // AttachmentCards cleanly stacked above user bubble (matching React `UserTurnRow`)
+                // AttachmentCards cleanly stacked above user bubble:
+                // - Images render as clickable 56x56 thumbnail blocks (click -> Lightbox zoom)
+                // - PPT / Excel / Word / PDF / code files render as Material-icon + filename blocks
                 if !attachments.is_empty() {
-                    let mut arow = row![].spacing(6).align_y(Alignment::Center);
+                    let ws_opt = app.active_workspace();
+                    let ws_ref = (!ws_opt.is_empty()).then_some(ws_opt.as_str());
+                    let ring_border = app.tone.ring_track();
+                    let user_img_gallery: Vec<LightboxItem> = attachments
+                        .iter()
+                        .filter_map(|a| {
+                            if a.is_image
+                                || matches!(
+                                    classify_file_open_kind(&a.name),
+                                    FileOpenKind::Image { .. }
+                                )
+                            {
+                                resolve_preview_image_path(ws_ref, &a.name).map(|abs| LightboxItem {
+                                    title: workspace_basename(&a.name),
+                                    subtitle: "消息附件图片".into(),
+                                    path: abs,
+                                    task_id: app.active_task_id.clone(),
+                                })
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+
+                    let mut arow = row![].spacing(8).align_y(Alignment::Center);
                     for a in attachments {
-                        let chip = container(
-                            row![
-                                ui_icon(UiIcon::Paperclip, 12.5, rgba(p.brand_deep)),
-                                text(a.name.clone())
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                            ]
-                            .spacing(5)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([5, 10])
-                        .style(move |_| flat_surface(p.bg_tint_solid, capsule_cut_radius()));
-                        arow = arow.push(chip);
+                        let display_name = workspace_basename(&a.name);
+                        let is_img_kind = a.is_image
+                            || matches!(
+                                classify_file_open_kind(&a.name),
+                                FileOpenKind::Image { .. }
+                            );
+                        let card: Element<'a, Message> = if is_img_kind {
+                            let is_svg = matches!(
+                                classify_file_open_kind(&a.name),
+                                FileOpenKind::Image { is_svg: true }
+                            );
+                            let abs = resolve_preview_image_path(ws_ref, &a.name);
+                            let thumb: Element<'a, Message> = match &abs {
+                                Some(pbuf) if is_svg => svg(svg::Handle::from_path(pbuf))
+                                    .width(Length::Fixed(48.0))
+                                    .height(Length::Fixed(48.0))
+                                    .content_fit(ContentFit::Contain)
+                                    .into(),
+                                Some(pbuf) => image(image::Handle::from_path(pbuf))
+                                    .width(Length::Fixed(52.0))
+                                    .height(Length::Fixed(52.0))
+                                    .content_fit(ContentFit::Contain)
+                                    .into(),
+                                None => material_file_icon(&a.name, 26.0),
+                            };
+                            let lb_idx = abs
+                                .as_ref()
+                                .and_then(|pbuf| {
+                                    user_img_gallery.iter().position(|g| &g.path == pbuf)
+                                })
+                                .unwrap_or(0);
+                            let mut btn = button(
+                                container(thumb)
+                                    .width(Length::Fixed(56.0))
+                                    .height(Length::Fixed(56.0))
+                                    .align_x(Alignment::Center)
+                                    .align_y(Alignment::Center),
+                            )
+                            .padding(0)
+                            .style(move |_theme, status| {
+                                let bg = match status {
+                                    button::Status::Hovered | button::Status::Pressed => {
+                                        p.bg_tint_hover
+                                    }
+                                    _ => p.bg_paper,
+                                };
+                                button::Style {
+                                    background: Some(Background::Color(bg)),
+                                    text_color: ink1,
+                                    border: Border {
+                                        color: ring_border,
+                                        width: 1.0,
+                                        radius: 10.0.into(),
+                                    },
+                                    ..button::Style::default()
+                                }
+                            });
+                            if !user_img_gallery.is_empty() {
+                                btn = btn.on_press(Message::OpenLightbox {
+                                    items: user_img_gallery.clone(),
+                                    index: lb_idx,
+                                });
+                            }
+                            composer_tip(btn, format!("点击放大查看 · {display_name}"), p)
+                        } else {
+                            let type_label = attachment_type_label(&a.name);
+                            let short_name = truncate_single_line(&display_name, 22);
+                            let card_btn = button(
+                                row![
+                                    material_file_icon(&a.name, 24.0),
+                                    column![
+                                        text(short_name)
+                                            .size(11.5)
+                                            .font(semibold_font())
+                                            .wrapping(text::Wrapping::None)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink1),
+                                        text(type_label)
+                                            .size(10.0)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink3),
+                                    ]
+                                    .spacing(1),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 11])
+                            .style(move |_theme, status| {
+                                let bg = match status {
+                                    button::Status::Hovered | button::Status::Pressed => {
+                                        p.bg_tint_hover
+                                    }
+                                    _ => p.bg_paper,
+                                };
+                                button::Style {
+                                    background: Some(Background::Color(bg)),
+                                    text_color: ink1,
+                                    border: Border {
+                                        color: ring_border,
+                                        width: 1.0,
+                                        radius: 10.0.into(),
+                                    },
+                                    ..button::Style::default()
+                                }
+                            })
+                            .on_press(Message::PreviewFileAt {
+                                path: a.name.clone(),
+                                lines: None,
+                            });
+                            composer_tip(card_btn, format!("点击预览 · {display_name}"), p)
+                        };
+                        arow = arow.push(card);
                     }
-                    stack_col = stack_col.push(arow);
+                    stack_col = stack_col.push(paper_scroll_x(arow, p));
                 }
 
                 let mut ucol = column![].spacing(6);
@@ -2503,34 +2630,242 @@ fn view_composer<'a>(
 
     let mut card_inner = column![].spacing(10);
 
-    // AttachmentRail inside top of Composer card
+    // Rich AttachmentRail inside top of Composer card:
+    // - Pasted/attached images display as crisp 58x58 thumbnail blocks (click -> full-screen Lightbox)
+    // - PPT / Excel / Word / PDF / code files display as Material file-icon + filename + type blocks
     if !app.composer_attachments.is_empty() {
-        let mut arow = row![].spacing(6).align_y(Alignment::Center);
+        let ws_opt = app.active_workspace();
+        let ws_ref = (!ws_opt.is_empty()).then_some(ws_opt.as_str());
+        let ring_border = app.tone.ring_track();
+
+        let img_gallery: Vec<LightboxItem> = app
+            .composer_attachments
+            .iter()
+            .filter_map(|path| {
+                if matches!(classify_file_open_kind(path), FileOpenKind::Image { .. }) {
+                    resolve_preview_image_path(ws_ref, path).map(|abs| LightboxItem {
+                        title: workspace_basename(path),
+                        subtitle: "输入框附件图片".into(),
+                        path: abs,
+                        task_id: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut arow = row![].spacing(8).align_y(Alignment::Center);
         for (idx, path) in app.composer_attachments.iter().enumerate() {
             let name = workspace_basename(path);
-            arow = arow.push(
-                container(
-                    row![
-                        ui_icon(UiIcon::Paperclip, 12.0, brand_deep),
-                        text(name)
-                            .size(11.5)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        button(ui_icon(UiIcon::Close, 11.0, ink3))
-                            .padding([1, 2])
-                            .style(ghost_button(ink3, coral))
-                            .on_press(Message::RemoveAttachment(idx)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([4, 9])
-                .style(move |_| flat_surface(p.bg_paper, capsule_cut_radius())),
-            );
+            let card: Element<'a, Message> = match classify_file_open_kind(path) {
+                FileOpenKind::Image { is_svg } => {
+                    let abs = resolve_preview_image_path(ws_ref, path);
+                    let thumb: Element<'a, Message> = match &abs {
+                        Some(pbuf) if is_svg => svg(svg::Handle::from_path(pbuf))
+                            .width(Length::Fixed(50.0))
+                            .height(Length::Fixed(50.0))
+                            .content_fit(ContentFit::Contain)
+                            .into(),
+                        Some(pbuf) => image(image::Handle::from_path(pbuf))
+                            .width(Length::Fixed(54.0))
+                            .height(Length::Fixed(54.0))
+                            .content_fit(ContentFit::Contain)
+                            .into(),
+                        None => material_file_icon(path, 26.0),
+                    };
+                    let lb_idx = abs
+                        .as_ref()
+                        .and_then(|pbuf| img_gallery.iter().position(|g| &g.path == pbuf))
+                        .unwrap_or(0);
+
+                    let mut thumb_btn = button(
+                        container(thumb)
+                            .width(Length::Fixed(58.0))
+                            .height(Length::Fixed(58.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center),
+                    )
+                    .padding(0)
+                    .style(move |_theme, status| {
+                        let bg = match status {
+                            button::Status::Hovered | button::Status::Pressed => p.bg_tint_hover,
+                            _ => p.bg_paper,
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: ink1,
+                            border: Border {
+                                color: ring_border,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    });
+                    if !img_gallery.is_empty() {
+                        thumb_btn = thumb_btn.on_press(Message::OpenLightbox {
+                            items: img_gallery.clone(),
+                            index: lb_idx,
+                        });
+                    }
+
+                    let close_btn = container(
+                        button(
+                            container(ui_icon(UiIcon::Close, 9.5, ink2))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .align_x(Alignment::Center)
+                                .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fixed(18.0))
+                        .height(Length::Fixed(18.0))
+                        .padding(0)
+                        .style(move |_theme, status| {
+                            let (bg, fg) = match status {
+                                button::Status::Hovered | button::Status::Pressed => {
+                                    (coral, Color::WHITE)
+                                }
+                                _ => (p.bg_paper, ink2),
+                            };
+                            button::Style {
+                                background: Some(Background::Color(bg)),
+                                text_color: fg,
+                                border: Border {
+                                    color: ring_border,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..button::Style::default()
+                            }
+                        })
+                        .on_press(Message::RemoveAttachment(idx)),
+                    )
+                    .width(Length::Fixed(64.0))
+                    .height(Length::Fixed(64.0))
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Start);
+
+                    let tile = stack![
+                        container(composer_tip(thumb_btn, format!("点击放大查看 · {name}"), p))
+                            .padding(Padding {
+                                top: 5.0,
+                                right: 5.0,
+                                ..Padding::ZERO
+                            }),
+                        close_btn,
+                    ];
+                    tile.into()
+                }
+                _ => {
+                    let type_label = attachment_type_label(path);
+                    let short_name = truncate_single_line(&name, 22);
+                    let open_btn = button(
+                        row![
+                            material_file_icon(path, 28.0),
+                            column![
+                                text(short_name)
+                                    .size(12.0)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                                text(type_label)
+                                    .size(10.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                            ]
+                            .spacing(2),
+                        ]
+                        .spacing(9)
+                        .align_y(Alignment::Center),
+                    )
+                    .height(Length::Fixed(58.0))
+                    .padding([6, 12])
+                    .style(move |_theme, status| {
+                        let bg = match status {
+                            button::Status::Hovered | button::Status::Pressed => p.bg_tint_hover,
+                            _ => p.bg_paper,
+                        };
+                        button::Style {
+                            background: Some(Background::Color(bg)),
+                            text_color: ink1,
+                            border: Border {
+                                color: ring_border,
+                                width: 1.0,
+                                radius: 10.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    })
+                    .on_press(Message::PreviewFileAt {
+                        path: path.clone(),
+                        lines: None,
+                    });
+
+                    let remove_overlay = container(
+                        button(
+                            container(ui_icon(UiIcon::Close, 9.5, ink2))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .align_x(Alignment::Center)
+                                .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fixed(18.0))
+                        .height(Length::Fixed(18.0))
+                        .padding(0)
+                        .style(move |_theme, status| {
+                            let (bg, fg) = match status {
+                                button::Status::Hovered | button::Status::Pressed => {
+                                    (coral, Color::WHITE)
+                                }
+                                _ => (p.bg_paper, ink2),
+                            };
+                            button::Style {
+                                background: Some(Background::Color(bg)),
+                                text_color: fg,
+                                border: Border {
+                                    color: ring_border,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..button::Style::default()
+                            }
+                        })
+                        .on_press(Message::RemoveAttachment(idx)),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Start);
+
+                    let file_card = stack![
+                        container(composer_tip(open_btn, format!("点击预览/打开 · {name}"), p))
+                            .padding(Padding {
+                                top: 5.0,
+                                right: 5.0,
+                                ..Padding::ZERO
+                            }),
+                        remove_overlay,
+                    ];
+                    file_card.into()
+                }
+            };
+            arow = arow.push(card);
         }
-        card_inner = card_inner.push(paper_scroll_x(arow, p));
+        card_inner = card_inner.push(paper_scroll_x(
+            arow.padding(Padding {
+                bottom: 4.0,
+                ..Padding::ZERO
+            }),
+            p,
+        ));
+        card_inner = card_inner.push(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(move |_| flat_surface(ring_border, 0.0.into())),
+        );
     }
 
     let editor_h = app.estimate_composer_height(app.center_content_width());
@@ -3200,6 +3535,36 @@ fn view_visual_evidence_strip<'a>(
         ..Padding::ZERO
     })
     .into()
+}
+
+fn attachment_type_label(path: &str) -> String {
+    let clean = path.split('#').next().unwrap_or(path);
+    let ext = clean
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "pptx" | "ppt" | "odp" => "PowerPoint".into(),
+        "xlsx" | "xls" | "ods" | "csv" => "Excel".into(),
+        "docx" | "doc" | "odt" | "rtf" => "Word".into(),
+        "pdf" => "PDF 文档".into(),
+        "db" | "sqlite" | "sqlite3" => "SQLite".into(),
+        "md" | "mdx" => "Markdown".into(),
+        "rs" => "Rust".into(),
+        "ts" | "tsx" => "TypeScript".into(),
+        "js" | "jsx" | "mjs" | "cjs" => "JavaScript".into(),
+        "py" => "Python".into(),
+        "go" => "Go".into(),
+        "json" => "JSON".into(),
+        "yaml" | "yml" => "YAML".into(),
+        "toml" => "TOML".into(),
+        "html" | "htm" => "HTML".into(),
+        "css" | "scss" => "CSS".into(),
+        "sql" => "SQL".into(),
+        "zip" | "tar" | "gz" | "7z" | "rar" => "压缩包".into(),
+        "" => "文件".into(),
+        other => other.to_ascii_uppercase(),
+    }
 }
 
 fn perm_label(mode: &str) -> &'static str {

@@ -3806,15 +3806,28 @@ pub fn view_image_lightbox_overlay<'a>(
         .style(move |_| flat_surface(p.bg_paper, 16.0.into()));
 
     let stage_img: Element<'a, Message> = if item.path.exists() {
-        container(
+        let is_svg = item
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let visual: Element<'a, Message> = if is_svg {
+            iced::widget::svg(iced::widget::svg::Handle::from_path(&item.path))
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fixed(img_w))
+                .height(Length::Fixed(img_h))
+                .into()
+        } else {
             iced_image(iced_image::Handle::from_path(&item.path))
                 .content_fit(ContentFit::Contain)
                 .width(Length::Fixed(img_w))
-                .height(Length::Fixed(img_h)),
-        )
-        .padding(12)
-        .style(move |_| flat_surface(p.bg_paper, 18.0.into()))
-        .into()
+                .height(Length::Fixed(img_h))
+                .into()
+        };
+        container(visual)
+            .padding(12)
+            .style(move |_| flat_surface(p.bg_paper, 18.0.into()))
+            .into()
     } else {
         container(
             text("本地图片文件不可用")

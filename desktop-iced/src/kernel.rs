@@ -6502,23 +6502,35 @@ end try"#
         {
             let types = String::from_utf8_lossy(&types_out.stdout);
             let has_type = |mime: &str| types.lines().any(|l| l.trim() == mime);
-            if has_type("text/uri-list") {
-                let files = try_uri("wl-paste", &["-n", "-t", "text/uri-list"]);
-                if !files.is_empty() {
-                    return files;
+            for uri_mime in ["text/uri-list", "x-special/gnome-copied-files"] {
+                if has_type(uri_mime) {
+                    let files = try_uri("wl-paste", &["-n", "-t", uri_mime]);
+                    if !files.is_empty() {
+                        return files;
+                    }
                 }
             }
             let has_text = has_type("text/plain")
                 || has_type("text/plain;charset=utf-8")
                 || has_type("UTF8_STRING");
-            if has_type("image/png")
-                && !has_text
-                && let Ok(out) = Command::new("wl-paste").args(["-t", "image/png"]).output()
-                && out.status.success()
-                && out.stdout.len() > 32
-                && std::fs::write(&temp_png, &out.stdout).is_ok()
-            {
-                return vec![temp_png.to_string_lossy().replace('\\', "/")];
+            if !has_text {
+                for (mime, ext) in [
+                    ("image/png", "png"),
+                    ("image/jpeg", "jpg"),
+                    ("image/webp", "webp"),
+                ] {
+                    if has_type(mime)
+                        && let Ok(out) = Command::new("wl-paste").args(["-t", mime]).output()
+                        && out.status.success()
+                        && out.stdout.len() > 32
+                    {
+                        let img_file =
+                            std::env::temp_dir().join(format!("quickagent-paste-{ts}.{ext}"));
+                        if std::fs::write(&img_file, &out.stdout).is_ok() {
+                            return vec![img_file.to_string_lossy().replace('\\', "/")];
+                        }
+                    }
+                }
             }
             return Vec::new();
         }
@@ -6531,27 +6543,41 @@ end try"#
         {
             let types = String::from_utf8_lossy(&targets_out.stdout);
             let has_type = |mime: &str| types.lines().any(|l| l.trim() == mime);
-            if has_type("text/uri-list") {
-                let files = try_uri("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]);
-                if !files.is_empty() {
-                    return files;
+            for uri_mime in ["text/uri-list", "x-special/gnome-copied-files"] {
+                if has_type(uri_mime) {
+                    let files =
+                        try_uri("xclip", &["-selection", "clipboard", "-t", uri_mime, "-o"]);
+                    if !files.is_empty() {
+                        return files;
+                    }
                 }
             }
             let has_text = has_type("UTF8_STRING")
                 || has_type("text/plain;charset=utf-8")
                 || has_type("text/plain");
-            if has_type("image/png")
-                && !has_text
-                && let Ok(out) = Command::new("xclip")
-                    .args(["-selection", "clipboard", "-t", "image/png", "-o"])
-                    .output()
-                && out.status.success()
-                && out.stdout.len() > 32
-                && std::fs::write(&temp_png, &out.stdout).is_ok()
-            {
-                return vec![temp_png.to_string_lossy().replace('\\', "/")];
+            if !has_text {
+                for (mime, ext) in [
+                    ("image/png", "png"),
+                    ("image/jpeg", "jpg"),
+                    ("image/webp", "webp"),
+                ] {
+                    if has_type(mime)
+                        && let Ok(out) = Command::new("xclip")
+                            .args(["-selection", "clipboard", "-t", mime, "-o"])
+                            .output()
+                        && out.status.success()
+                        && out.stdout.len() > 32
+                    {
+                        let img_file =
+                            std::env::temp_dir().join(format!("quickagent-paste-{ts}.{ext}"));
+                        if std::fs::write(&img_file, &out.stdout).is_ok() {
+                            return vec![img_file.to_string_lossy().replace('\\', "/")];
+                        }
+                    }
+                }
             }
         }
+        let _ = &temp_png;
         Vec::new()
     }
 }

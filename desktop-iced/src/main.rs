@@ -242,6 +242,10 @@ impl QuickAgentApp {
             Event::Window(window::Event::Resized(size)) => {
                 Some(Message::WindowResized(size.width, size.height))
             }
+            Event::Window(window::Event::FileDropped(path)) => {
+                let norm = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
+                Some(Message::AttachmentsPicked(vec![norm]))
+            }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Escape) => Some(Message::KeyShortcut(ShortcutKey::Escape)),
                 Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("k") => {
@@ -426,8 +430,10 @@ impl QuickAgentApp {
                             "请帮我梳理右侧文件预览和 Composer 输入体验的收口要点：\n1. 支持多行自适应高度与 Shift+Enter 换行\n2. 核对 Hero 态工作区快速切换菜单的留白与层次\n3. 验证跨平台 Ctrl+V 粘贴截图与文件附件胶囊",
                         );
                         self.state.composer_attachments = vec![
-                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                             "desktop/icons/icon.png".into(),
+                            "reports/Q4产品汇报.pptx".into(),
+                            "metrics/营收明细.xlsx".into(),
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                         ];
                     }
                     Some("search") => {
