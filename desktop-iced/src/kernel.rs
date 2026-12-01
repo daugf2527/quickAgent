@@ -6029,18 +6029,67 @@ pub fn format_structured_work_item(task: &str, done: &str, progress_pct: u8) -> 
     )
 }
 
-pub fn is_image_path(path: &str) -> bool {
-    let ext = path
+/// Unified file-click classification matching React `filePreview.ts`:
+/// - Images -> display inline image / lightbox (raster or SVG)
+/// - Office / PDF / SQLite -> launch matching Studio plugin
+/// - Code / Text / Markdown -> open editable code editor
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOpenKind {
+    Image { is_svg: bool },
+    Plugin { slot_id: &'static str },
+    Code { is_markdown: bool },
+}
+
+fn normalized_file_ext(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('"');
+    let without_hash = trimmed.split('#').next().unwrap_or(trimmed);
+    without_hash
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(path)
+        .unwrap_or(without_hash)
         .rsplit_once('.')
-        .map(|(_, e)| e.to_lowercase())
-        .unwrap_or_default();
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+pub fn is_image_path(path: &str) -> bool {
     matches!(
-        ext.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico"
+        normalized_file_ext(path).as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif"
     )
+}
+
+pub fn is_svg_path(path: &str) -> bool {
+    normalized_file_ext(path) == "svg"
+}
+
+pub fn office_plugin_slot_for_path(path: &str) -> Option<&'static str> {
+    match normalized_file_ext(path).as_str() {
+        "pdf" => Some("pdf"),
+        "doc" | "docx" | "rtf" => Some("word"),
+        "xls" | "xlsx" => Some("excel"),
+        "ppt" | "pptx" => Some("ppt"),
+        "sqlite" | "sqlite3" | "db" => Some("database"),
+        _ => None,
+    }
+}
+
+pub fn classify_file_open_kind(path: &str) -> FileOpenKind {
+    let ext = normalized_file_ext(path);
+    if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif"
+    ) {
+        return FileOpenKind::Image {
+            is_svg: ext == "svg",
+        };
+    }
+    if let Some(slot_id) = office_plugin_slot_for_path(path) {
+        return FileOpenKind::Plugin { slot_id };
+    }
+    FileOpenKind::Code {
+        is_markdown: matches!(ext.as_str(), "md" | "markdown" | "mdx"),
+    }
 }
 
 pub fn resolve_preview_image_path(workspace: Option<&str>, rel_path: &str) -> Option<PathBuf> {
@@ -8061,5 +8110,45 @@ mod tests {
         assert_eq!(link.observer_task_id.as_deref(), Some("obs-1"));
         assert_eq!(link.dismissed_suggestion_ids, vec!["sug-1", "sug-2"]);
         assert_eq!(link.dismissed_titles, vec!["Old warning"]);
+    }
+
+    #[test]
+    fn classify_file_open_kind_routes_code_images_and_office_plugins_cross_platform() {
+        assert_eq!(
+            classify_file_open_kind("desktop-iced/src/main.rs#L12-L20"),
+            FileOpenKind::Code { is_markdown: false }
+        );
+        assert_eq!(
+            classify_file_open_kind(r"C:\repo\docs\README.md"),
+            FileOpenKind::Code { is_markdown: true }
+        );
+        assert_eq!(
+            classify_file_open_kind("shots/hero.png"),
+            FileOpenKind::Image { is_svg: false }
+        );
+        assert_eq!(
+            classify_file_open_kind(r"\\?\D:\assets\logo.SVG"),
+            FileOpenKind::Image { is_svg: true }
+        );
+        assert_eq!(
+            classify_file_open_kind("docs/spec.PDF"),
+            FileOpenKind::Plugin { slot_id: "pdf" }
+        );
+        assert_eq!(
+            classify_file_open_kind("reports/q4.docx"),
+            FileOpenKind::Plugin { slot_id: "word" }
+        );
+        assert_eq!(
+            classify_file_open_kind("benchmarks/matrix.xlsx"),
+            FileOpenKind::Plugin { slot_id: "excel" }
+        );
+        assert_eq!(
+            classify_file_open_kind("slides/deck.pptx"),
+            FileOpenKind::Plugin { slot_id: "ppt" }
+        );
+        assert_eq!(
+            classify_file_open_kind("data/app.sqlite3"),
+            FileOpenKind::Plugin { slot_id: "database" }
+        );
     }
 }

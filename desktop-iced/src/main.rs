@@ -636,7 +636,7 @@ impl QuickAgentApp {
                         }
                         tasks_out.push(operation::snap_to_end(views::chat::chat_scroll_id()));
                     }
-                    Some("right_preview_tabs") | Some("right_preview_image") => {
+                    Some("right_preview_tabs") | Some("right_preview_image") | Some("right_preview_editor") => {
                         let show_image = shot_state.as_deref() == Some("right_preview_image");
                         self.state.hero_mode = false;
                         self.state.right_open = true;
@@ -684,6 +684,9 @@ impl QuickAgentApp {
                         .join("\n");
                         let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                             .join("../desktop/icons/icon.png");
+                        let sample_editor = iced::widget::text_editor::Content::with_text(&sample_rs);
+                        let md_text = "# QuickAgent Desktop Parity\n\n- **G07**: Multi-tab file preview & `#L` jump\n".to_string();
+                        let md_editor = iced::widget::text_editor::Content::with_text(&md_text);
                         self.state.open_preview_tabs = vec![
                             OpenPreviewTab {
                                 path: "desktop-iced/src/views/right_panel.rs".into(),
@@ -699,8 +702,13 @@ impl QuickAgentApp {
                                 }),
                                 highlight_lines: Some((15, 22)),
                                 is_image: false,
+                                is_svg: false,
                                 image_path: None,
                                 markdown_source: false,
+                                edit_mode: !show_image && shot_state.as_deref() == Some("right_preview_editor"),
+                                editor: sample_editor,
+                                dirty: false,
+                                saving: false,
                                 loading: false,
                                 error: None,
                             },
@@ -709,17 +717,22 @@ impl QuickAgentApp {
                                 doc: Some(WorkspaceDoc {
                                     path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                                     version: "v1".into(),
-                                    bytes: 120,
+                                    bytes: md_text.len(),
                                     line_ending: "lf".into(),
                                     truncated: false,
                                     binary: false,
                                     editable: true,
-                                    text: "# QuickAgent Desktop Parity\n\n- **G07**: Multi-tab file preview & `#L` jump\n".into(),
+                                    text: md_text,
                                 }),
                                 highlight_lines: None,
                                 is_image: false,
+                                is_svg: false,
                                 image_path: None,
                                 markdown_source: false,
+                                edit_mode: false,
+                                editor: md_editor,
+                                dirty: false,
+                                saving: false,
                                 loading: false,
                                 error: None,
                             },
@@ -728,8 +741,13 @@ impl QuickAgentApp {
                                 doc: None,
                                 highlight_lines: None,
                                 is_image: true,
+                                is_svg: false,
                                 image_path: icon_path.is_file().then_some(icon_path),
                                 markdown_source: false,
+                                edit_mode: false,
+                                editor: iced::widget::text_editor::Content::new(),
+                                dirty: false,
+                                saving: false,
                                 loading: false,
                                 error: None,
                             },
@@ -737,10 +755,14 @@ impl QuickAgentApp {
                         self.state.active_preview_idx = if show_image { 2 } else { 0 };
                         self.state.workspace_files = vec![
                             "desktop-iced/src/views/right_panel.rs".into(),
-                            "desktop-iced/src/kernel.rs".into(),
-                            "desktop-iced/src/main.rs".into(),
+                            "frontend/src/App.tsx".into(),
+                            "scripts/check.py".into(),
                             "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                             "desktop/icons/icon.png".into(),
+                            "docs/architecture.pdf".into(),
+                            "docs/quarterly-report.docx".into(),
+                            "benchmarks/latency.xlsx".into(),
+                            "docs/release-deck.pptx".into(),
                         ];
                         if !show_image {
                             let target_y = (15usize.saturating_sub(5) as f32)
@@ -2892,12 +2914,30 @@ impl QuickAgentApp {
                 })
             }
             Message::PreviewFileAt { path, lines } => {
+                let ws = self.state.active_workspace();
+                let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
+
+                // Unified React-aligned click routing:
+                // 1) Office / PDF / SQLite -> launch corresponding Studio plugin
+                // 2) Images (raster + SVG) -> display image inline + Lightbox
+                // 3) Code / Text / Markdown -> open editable code editor (or #L jump / Markdown render)
+                let kind = classify_file_open_kind(&norm_path);
+                if let FileOpenKind::Plugin { slot_id } = kind {
+                    return self.update(Message::OpenOfficeInWebEditor {
+                        path: norm_path,
+                        slot_id: slot_id.to_string(),
+                    });
+                }
+
                 self.state.right_open = true;
                 self.state.inspector_tab = InspectorTab::Preview;
                 self.state.observer.open = false;
-                let ws = self.state.active_workspace();
-                let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
-                let is_img = is_image_path(&norm_path);
+
+                let (is_img, is_svg, default_edit_mode) = match kind {
+                    FileOpenKind::Image { is_svg } => (true, is_svg, false),
+                    FileOpenKind::Code { is_markdown } => (false, false, !is_markdown && lines.is_none()),
+                    FileOpenKind::Plugin { .. } => unreachable!(),
+                };
 
                 let already_loaded = if let Some(idx) = self
                     .state
@@ -2909,9 +2949,11 @@ impl QuickAgentApp {
                     let tab = &mut self.state.open_preview_tabs[idx];
                     if lines.is_some() {
                         tab.highlight_lines = lines;
+                        tab.edit_mode = false;
                     }
                     if is_img {
                         tab.is_image = true;
+                        tab.is_svg = is_svg;
                         tab.image_path = resolve_preview_image_path(Some(&ws), &norm_path);
                         tab.loading = false;
                         true
@@ -2929,8 +2971,13 @@ impl QuickAgentApp {
                         doc: None,
                         highlight_lines: lines,
                         is_image: is_img,
+                        is_svg,
                         image_path: img_path,
                         markdown_source: false,
+                        edit_mode: default_edit_mode,
+                        editor: iced::widget::text_editor::Content::new(),
+                        dirty: false,
+                        saving: false,
                         loading: !is_img,
                         error: None,
                     });
@@ -3004,8 +3051,14 @@ impl QuickAgentApp {
                     let tab = &mut self.state.open_preview_tabs[idx];
                     tab.loading = false;
                     tab.error = None;
+                    tab.editor = iced::widget::text_editor::Content::with_text(&doc.text);
+                    tab.dirty = false;
+                    tab.saving = false;
+                    if doc.binary {
+                        tab.edit_mode = false;
+                    }
                     tab.doc = Some(doc);
-                    if idx == self.state.active_preview_idx {
+                    if idx == self.state.active_preview_idx && !tab.edit_mode {
                         scroll_target = tab.highlight_lines.map(|(s, _)| s);
                     }
                 }
@@ -3034,8 +3087,101 @@ impl QuickAgentApp {
             Message::TogglePreviewMarkdown => {
                 if let Some(tab) = self.state.active_preview_tab_mut() {
                     tab.markdown_source = !tab.markdown_source;
+                    if tab.markdown_source {
+                        tab.edit_mode = true;
+                    } else {
+                        tab.edit_mode = false;
+                    }
                 }
                 Task::none()
+            }
+            Message::PreviewToggleEditMode => {
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    if tab.doc.as_ref().is_some_and(|d| !d.binary) {
+                        tab.edit_mode = !tab.edit_mode;
+                        if tab.edit_mode
+                            && matches!(
+                                classify_file_open_kind(&tab.path),
+                                FileOpenKind::Code { is_markdown: true }
+                            )
+                        {
+                            tab.markdown_source = true;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::PreviewEditorAction(action) => {
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    let is_edit = action.is_edit();
+                    tab.editor.perform(action);
+                    if is_edit {
+                        tab.dirty = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::PreviewSaveActiveFile => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接，无法保存文件", true);
+                };
+                let ws = self.state.active_workspace();
+                let Some(tab) = self.state.active_preview_tab_mut() else {
+                    return Task::none();
+                };
+                if tab.saving || tab.is_image {
+                    return Task::none();
+                }
+                let path = tab.path.clone();
+                let base_ver = tab.doc.as_ref().map(|d| d.version.clone()).unwrap_or_default();
+                let next_text = tab.editor.text();
+                tab.saving = true;
+                Task::perform(
+                    async move {
+                        let p_clone = path.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            client
+                                .patch_workspace_doc(Some(&ws), &p_clone, &base_ver, &next_text, false)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                        (path, res)
+                    },
+                    |(p, r)| Message::PreviewFileSaved(p, r),
+                )
+            }
+            Message::PreviewFileSaved(path, res) => {
+                let mut notice = None;
+                if let Some(tab) = self
+                    .state
+                    .open_preview_tabs
+                    .iter_mut()
+                    .find(|t| t.path == path)
+                {
+                    tab.saving = false;
+                    match res {
+                        Ok(resp) => {
+                            tab.dirty = false;
+                            let saved_text = tab.editor.text();
+                            if let Some(doc) = &mut tab.doc {
+                                doc.version = resp.version;
+                                doc.bytes = resp.bytes;
+                                doc.line_ending = resp.line_ending;
+                                doc.text = saved_text;
+                            }
+                            notice = Some((format!("已保存 {}", workspace_basename(&path)), false));
+                        }
+                        Err(err) => {
+                            notice = Some((format!("保存失败：{err}"), true));
+                        }
+                    }
+                }
+                if let Some((msg, is_err)) = notice {
+                    self.notify_toast(msg, is_err)
+                } else {
+                    Task::none()
+                }
             }
 
             // FlowView
@@ -4223,24 +4369,141 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::GitSelectRepoFile(path) => {
-                self.state.git.tab = Some(GitTab::Files);
+                let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
                 let ws = self.state.active_workspace();
+                match classify_file_open_kind(&norm_path) {
+                    FileOpenKind::Plugin { slot_id } => {
+                        return self.update(Message::OpenOfficeInWebEditor {
+                            path: norm_path,
+                            slot_id: slot_id.to_string(),
+                        });
+                    }
+                    FileOpenKind::Image { is_svg } => {
+                        self.state.git.tab = Some(GitTab::Files);
+                        self.state.git.active_file_path = norm_path.clone();
+                        self.state.git.active_file_text.clear();
+                        self.state.git.active_file_editor = iced::widget::text_editor::Content::new();
+                        self.state.git.active_file_version.clear();
+                        self.state.git.active_file_dirty = false;
+                        self.state.git.active_file_saving = false;
+                        self.state.git.active_file_image =
+                            resolve_preview_image_path(Some(&ws), &norm_path);
+                        self.state.git.active_file_is_svg = is_svg;
+                        return Task::none();
+                    }
+                    FileOpenKind::Code { .. } => {}
+                }
+
+                self.state.git.tab = Some(GitTab::Files);
+                self.state.git.active_file_path = norm_path.clone();
+                self.state.git.active_file_image = None;
+                self.state.git.active_file_is_svg = false;
+                self.state.git.active_file_dirty = false;
+                self.state.git.active_file_saving = false;
+                let client_opt = self.state.client.clone();
+                let tid_opt = self.state.active_task_id.clone();
                 Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || {
-                            let content = read_repo_file_text(&ws, &path);
-                            (path, content)
+                        let p_clone = norm_path.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            if let (Some(client), Some(tid)) = (client_opt, tid_opt.as_deref()) {
+                                client
+                                    .read_workspace_doc(tid, &p_clone)
+                                    .map_err(|e| format!("{e:#}"))
+                            } else {
+                                let content = read_repo_file_text(&ws, &p_clone);
+                                Ok(WorkspaceDoc {
+                                    path: p_clone,
+                                    version: String::new(),
+                                    bytes: content.len(),
+                                    line_ending: "lf".into(),
+                                    truncated: false,
+                                    binary: false,
+                                    editable: true,
+                                    text: content,
+                                })
+                            }
                         })
                         .await
-                        .unwrap_or_default()
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                        (norm_path, res)
                     },
-                    |(p, c)| Message::GitRepoFileLoaded(p, c),
+                    |(p, r)| Message::GitRepoFileLoaded(p, r),
                 )
             }
-            Message::GitRepoFileLoaded(path, text) => {
+            Message::GitRepoFileLoaded(path, res) => {
                 self.state.git.active_file_path = path;
-                self.state.git.active_file_text = text;
+                match res {
+                    Ok(doc) => {
+                        self.state.git.active_file_text = doc.text.clone();
+                        self.state.git.active_file_editor =
+                            iced::widget::text_editor::Content::with_text(&doc.text);
+                        self.state.git.active_file_version = doc.version;
+                        self.state.git.active_file_dirty = false;
+                        self.state.git.active_file_saving = false;
+                        Task::none()
+                    }
+                    Err(err) => {
+                        self.state.git.active_file_text = err.clone();
+                        self.state.git.active_file_editor =
+                            iced::widget::text_editor::Content::with_text(&err);
+                        self.state.git.active_file_dirty = false;
+                        self.notify_toast(format!("读取文件失败：{err}"), true)
+                    }
+                }
+            }
+            Message::GitEditorAction(action) => {
+                let is_edit = action.is_edit();
+                self.state.git.active_file_editor.perform(action);
+                if is_edit {
+                    self.state.git.active_file_dirty = true;
+                }
                 Task::none()
+            }
+            Message::GitSaveActiveFile => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接，无法保存文件", true);
+                };
+                if self.state.git.active_file_path.is_empty()
+                    || self.state.git.active_file_image.is_some()
+                    || self.state.git.active_file_saving
+                {
+                    return Task::none();
+                }
+                let ws = self.state.active_workspace();
+                let path = self.state.git.active_file_path.clone();
+                let base_ver = self.state.git.active_file_version.clone();
+                let next_text = self.state.git.active_file_editor.text();
+                self.state.git.active_file_saving = true;
+                Task::perform(
+                    async move {
+                        let p_clone = path.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            client
+                                .patch_workspace_doc(Some(&ws), &p_clone, &base_ver, &next_text, false)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                        (path, res)
+                    },
+                    |(p, r)| Message::GitFileSaved(p, r),
+                )
+            }
+            Message::GitFileSaved(path, res) => {
+                self.state.git.active_file_saving = false;
+                match res {
+                    Ok(resp) => {
+                        self.state.git.active_file_dirty = false;
+                        self.state.git.active_file_version = resp.version;
+                        self.state.git.active_file_text = self.state.git.active_file_editor.text();
+                        Task::batch([
+                            self.notify_toast(format!("已保存 {}", workspace_basename(&path)), false),
+                            self.update(Message::LoadGit),
+                        ])
+                    }
+                    Err(err) => self.notify_toast(format!("保存失败：{err}"), true),
+                }
             }
             Message::GitSendFileToChat(path) => {
                 self.state.active_dock = ActiveDock::Home;
@@ -5120,23 +5383,51 @@ impl QuickAgentApp {
                 self.notify_toast(format!("已调用系统应用打开 {}", workspace_basename(&clean)), false)
             }
             Message::OpenOfficeInWebEditor { path, slot_id } => {
-                let Some(client) = self.state.client.as_ref() else {
-                    return self.notify_toast("本地内核尚未连接", true);
-                };
                 let clean = strip_verbatim_prefix(&path).replace('\\', "/");
                 let fname = workspace_basename(&clean);
+                let ws = self.state.active_workspace();
+                let abs_path = {
+                    let p_obj = Path::new(&clean);
+                    if p_obj.is_absolute() || ws.trim().is_empty() {
+                        clean.clone()
+                    } else {
+                        strip_verbatim_prefix(&Path::new(&ws).join(&clean).to_string_lossy())
+                            .replace('\\', "/")
+                    }
+                };
+                let Some(client) = self.state.client.as_ref() else {
+                    // Offline fallback: still open via OS default app if file exists locally
+                    if Path::new(&abs_path).is_file() {
+                        let _ = open_path_in_os(Path::new(&abs_path));
+                        return self.notify_toast(format!("内核离线，已用系统应用打开 {fname}"), false);
+                    }
+                    return self.notify_toast("本地内核尚未连接，无法打开插件", true);
+                };
+
+                // Build an HTTP file URL that HTML plugins (`pdf` / `word` / `excel` / `ppt` / `markdown` / `database`) can `fetch(file)` directly.
+                let file_param = if clean.starts_with("http://")
+                    || clean.starts_with("https://")
+                    || clean.starts_with("/agent/")
+                {
+                    clean.clone()
+                } else if let Some(tid) = self.state.active_task_id.as_deref()
+                    && !Path::new(&clean).is_absolute()
+                {
+                    format!(
+                        "/agent/tasks/{}/workspace-file?path={}",
+                        urlencoding::encode(tid),
+                        urlencoding::encode(&clean),
+                    )
+                } else {
+                    format!("/agent/office/local-file?path={}", urlencoding::encode(&abs_path))
+                };
+
                 let theme_str = if self.state.tone.is_dark() { "dark" } else { "light" };
                 let matched_card = self
                     .state
                     .studio_catalog
                     .iter()
-                    .find(|c| c.slot_id == slot_id && c.ready && c.owner.is_some() && c.page.is_some())
-                    .or_else(|| {
-                        self.state
-                            .studio_catalog
-                            .iter()
-                            .find(|c| c.ready && c.owner.is_some() && c.page.is_some())
-                    });
+                    .find(|c| c.slot_id == slot_id && c.ready && c.owner.is_some() && c.page.is_some());
                 if let Some(card) = matched_card
                     && let (Some(owner), Some(page)) = (card.owner.as_deref(), card.page.as_deref())
                 {
@@ -5145,12 +5436,20 @@ impl QuickAgentApp {
                         owner,
                         page,
                         Some("edit"),
-                        Some(&clean),
+                        Some(&file_param),
                         Some(&fname),
                         Some(theme_str),
                     );
                     let _ = open_path_in_os(Path::new(&url));
-                    return self.notify_toast(format!("已在浏览器中打开内置 Web 编辑器：{fname}"), false);
+                    return self.notify_toast(format!("已打开「{}」插件：{fname}", card.title), false);
+                }
+                // If no dedicated HTML plugin is installed for this slot, fall back to system app cleanly.
+                if Path::new(&abs_path).is_file() {
+                    let _ = open_path_in_os(Path::new(&abs_path));
+                    return self.notify_toast(
+                        format!("未安装 {slot_id} 插件，已调用系统应用打开 {fname}"),
+                        false,
+                    );
                 }
                 let fallback_url = format!("{}/", client.base_url);
                 let _ = open_path_in_os(Path::new(&fallback_url));

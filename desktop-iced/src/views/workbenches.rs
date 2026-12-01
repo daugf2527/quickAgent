@@ -3,7 +3,7 @@
 //! 2. Git Workbench (Commit Graph Canvas + Working Tree Stage/Commit/Branch/Stash + Recursive Files)
 //! 3. Daily Report Workbench (Monthly Calendar + History Load/Update + 3-Part Editor + Guide + Auth)
 
-use crate::icons::{DockIcon, UiIcon, brand_mark, dock_icon, ui_icon};
+use crate::icons::{DockIcon, UiIcon, brand_mark, dock_icon, material_file_icon, ui_icon};
 use crate::kernel::{
     DiffLineKind, KgGraph, build_calendar_month_cells, compact_relative_time,
     compute_diff_render_lines, layout_git_graph, workspace_basename,
@@ -16,10 +16,12 @@ use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_fon
 use crate::widgets::leaf_dot;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, row, space, text, text_editor, text_input};
+use iced::widget::{
+    button, column, container, image as iced_image, row, space, svg, text, text_editor, text_input,
+};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer,
-    Size, Theme,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme,
 };
 
 // =========================================================================
@@ -3176,7 +3178,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         let active = tab == GitTab::Files && app.git.active_file_path == *f;
         let code_opt = changed_map.get(f.as_str()).copied();
         let mut r = row![
-            ui_icon(UiIcon::Doc, 12.5, if active { brand } else { ink3 }),
+            material_file_icon(f, 15.0),
             text(f.clone())
                 .size(11.5)
                 .font(if active { semibold_font() } else { mono_font() })
@@ -3749,11 +3751,15 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         }
         GitTab::Files => {
             let active_path = app.git.active_file_path.as_str();
-            let header_bar = row![
-                ui_icon(UiIcon::Doc, 14.5, brand_deep),
+            let mut header_bar = row![
+                if active_path.is_empty() {
+                    ui_icon(UiIcon::Doc, 14.5, brand_deep)
+                } else {
+                    material_file_icon(active_path, 16.0)
+                },
                 typo::title(
                     if active_path.is_empty() {
-                        "点击左侧仓库文件树打开代码"
+                        "点击左侧仓库文件树打开代码、图片或 Office/PDF 插件"
                     } else {
                         active_path
                     },
@@ -3761,48 +3767,127 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     p,
                 ),
                 space::horizontal(),
-                if !active_path.is_empty() {
-                    Element::from(
-                        button(
-                            text("引用到 AI 对话 ↗")
-                                .size(11.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([4, 11])
-                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
-                        .on_press(Message::GitSendFileToChat(active_path.to_string())),
-                    )
-                } else {
-                    space().into()
-                },
             ]
             .spacing(8)
             .align_y(Alignment::Center);
 
-            container(
-                column![
-                    header_bar,
-                    container(paper_scroll(
-                        text(if app.git.active_file_text.is_empty() {
-                            "在左侧文件树选择任意文件即可在此只读查看源码。".to_string()
-                        } else {
-                            app.git.active_file_text.chars().take(16000).collect::<String>()
-                        })
-                        .size(11.5)
-                        .font(mono_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+            if !active_path.is_empty() && app.git.active_file_image.is_none() {
+                if app.git.active_file_dirty {
+                    header_bar = header_bar.push(typo::status_pill("未保存", TextTone::Warning, p));
+                }
+                if app.git.active_file_dirty || app.git.active_file_saving {
+                    header_bar = header_bar.push(leaf_primary_btn(
+                        if app.git.active_file_saving { "保存中…" } else { "保存修改" },
                         p,
-                    ))
+                        Message::GitSaveActiveFile,
+                    ));
+                }
+            }
+
+            if !active_path.is_empty() {
+                header_bar = header_bar.push(
+                    button(
+                        text("引用到 AI 对话 ↗")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([4, 11])
+                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+                    .on_press(Message::GitSendFileToChat(active_path.to_string())),
+                );
+            }
+
+            let file_stage: Element<'a, Message> = if let Some(img_path) = &app.git.active_file_image {
+                let lb_item = LightboxItem {
+                    title: workspace_basename(active_path),
+                    subtitle: active_path.to_string(),
+                    path: img_path.clone(),
+                    task_id: app.active_task_id.clone(),
+                };
+                let visual: Element<'a, Message> = if app.git.active_file_is_svg {
+                    svg(svg::Handle::from_path(img_path))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Contain)
+                        .into()
+                } else {
+                    iced_image(iced_image::Handle::from_path(img_path))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Contain)
+                        .into()
+                };
+                container(
+                    column![
+                        container(visual)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .padding(16)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+                        row![
+                            typo::caption(active_path, p),
+                            space::horizontal(),
+                            leaf_primary_btn(
+                                "在灯箱中放大",
+                                p,
+                                Message::OpenLightbox {
+                                    items: vec![lb_item],
+                                    index: 0,
+                                },
+                            ),
+                        ]
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(10)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                .into()
+            } else if active_path.is_empty() {
+                container(
+                    column![
+                        ui_icon(UiIcon::Code, 24.0, ink3),
+                        typo::secondary("在左侧文件树选择代码文件即可直接编辑保存；图片将直接展示；Office / PDF 将打开对应插件。", p),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .padding(24)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                .into()
+            } else {
+                let editor = text_editor(&app.git.active_file_editor)
+                    .on_action(Message::GitEditorAction)
+                    .font(mono_font())
+                    .size(12.5)
                     .padding(14)
+                    .height(Length::Fill)
+                    .style(daily_editor_style(p.bg_paper, p));
+                container(editor)
+                    .padding(4)
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
-                ]
-                .spacing(10)
-                .height(Length::Fill),
+                    .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                    .into()
+            };
+
+            container(
+                column![header_bar, file_stage]
+                    .spacing(10)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
             )
             .width(Length::Fill)
             .height(Length::Fill)

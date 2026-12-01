@@ -889,6 +889,10 @@ pub enum Message {
     RefreshActivePreviewTab,
     WorkspaceDocLoaded(String, Result<WorkspaceDoc, String>),
     TogglePreviewMarkdown,
+    PreviewToggleEditMode,
+    PreviewEditorAction(text_editor::Action),
+    PreviewSaveActiveFile,
+    PreviewFileSaved(String, Result<PatchDocResponse, String>),
 
     // FlowView
     LoadTaskFrames,
@@ -987,7 +991,10 @@ pub enum Message {
     GitSelectWorkingDiff(String, bool),
     GitDiffLoaded(String, String),
     GitSelectRepoFile(String),
-    GitRepoFileLoaded(String, String),
+    GitRepoFileLoaded(String, Result<WorkspaceDoc, String>),
+    GitEditorAction(text_editor::Action),
+    GitSaveActiveFile,
+    GitFileSaved(String, Result<PatchDocResponse, String>),
     GitSendFileToChat(String),
     GitOpDone(Result<String, String>),
 
@@ -1301,6 +1308,12 @@ pub struct GitUiState {
     pub active_diff_text: String,
     pub active_file_path: String,
     pub active_file_text: String,
+    pub active_file_editor: text_editor::Content,
+    pub active_file_version: String,
+    pub active_file_dirty: bool,
+    pub active_file_saving: bool,
+    pub active_file_image: Option<std::path::PathBuf>,
+    pub active_file_is_svg: bool,
     pub loading: bool,
 }
 
@@ -1525,14 +1538,19 @@ pub struct CodeChatDockState {
     pub dismissed_context_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct OpenPreviewTab {
     pub path: String,
     pub doc: Option<WorkspaceDoc>,
     pub highlight_lines: Option<(usize, usize)>,
     pub is_image: bool,
+    pub is_svg: bool,
     pub image_path: Option<std::path::PathBuf>,
     pub markdown_source: bool,
+    pub edit_mode: bool,
+    pub editor: text_editor::Content,
+    pub dirty: bool,
+    pub saving: bool,
     pub loading: bool,
     pub error: Option<String>,
 }

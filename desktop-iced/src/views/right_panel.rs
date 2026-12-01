@@ -2,9 +2,10 @@
 //! interactive `FlowView` canvas, and detachable `BlueprintObserver` drawer —
 //! all in Pure Paper Flat style.
 
-use crate::icons::{UiIcon, brand_mark, tool_icon_badge, ui_icon};
+use crate::icons::{UiIcon, brand_mark, material_file_icon, tool_icon_badge, ui_icon};
 use crate::kernel::{
-    DiffLineKind, compact_relative_time, compute_diff_render_lines, workspace_basename,
+    DiffLineKind, FileOpenKind, classify_file_open_kind, compact_relative_time,
+    compute_diff_render_lines, workspace_basename,
 };
 use crate::markdown_view::render_markdown;
 use crate::state::*;
@@ -13,9 +14,28 @@ use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use iced::widget::{
-    Id, button, column, container, image, row, scrollable, space, text, text_input, tooltip,
+    Id, button, column, container, image, row, scrollable, space, svg, text, text_editor,
+    text_input, tooltip,
 };
-use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Theme};
+
+fn preview_code_editor_style(
+    p: Palette,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    move |_theme, _status| text_editor::Style {
+        background: Background::Color(p.bg_paper),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        },
+        placeholder: ink3,
+        value: ink1,
+        selection: p.brand_soft,
+    }
+}
 
 pub const PREVIEW_CODE_LINE_HEIGHT: f32 = 19.0;
 
@@ -214,7 +234,7 @@ pub fn view_right_inspector<'a>(
                     container(
                         column![
                             row![
-                                ui_icon(UiIcon::Doc, 13.0, brand_deep),
+                                material_file_icon(&diff.path, 15.0),
                                 text(diff.path.clone())
                                     .size(11.5)
                                     .font(semibold_font())
@@ -222,7 +242,7 @@ pub fn view_right_inspector<'a>(
                                     .color(ink1),
                                 space::horizontal(),
                                 button(
-                                    text("预览")
+                                    text("打开")
                                         .size(10.5)
                                         .shaping(text::Shaping::Advanced)
                                         .color(brand_deep),
@@ -324,6 +344,7 @@ pub fn view_right_inspector<'a>(
                             row![
                                 button(
                                     row![
+                                        material_file_icon(&f.path, 14.0),
                                         text(name.to_string())
                                             .size(11.5)
                                             .font(if active { semibold_font() } else { mono_font() })
@@ -411,11 +432,7 @@ pub fn view_right_inspector<'a>(
                     let base = workspace_basename(&tab.path);
                     let label = truncate_tab_label(&base, 14);
                     let mut pill_row = row![
-                        ui_icon(
-                            UiIcon::Doc,
-                            12.0,
-                            if is_active { brand_deep } else { ink3 },
-                        ),
+                        material_file_icon(&tab.path, 14.0),
                         text(label)
                             .size(11.5)
                             .font(if is_active {
@@ -429,6 +446,10 @@ pub fn view_right_inspector<'a>(
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center);
+
+                    if tab.dirty {
+                        pill_row = pill_row.push(leaf_dot(5.5, rgba(p.ochre)));
+                    }
 
                     if let Some((start, end)) = tab.highlight_lines {
                         let badge_txt = if start == end {
@@ -516,20 +537,24 @@ pub fn view_right_inspector<'a>(
             // 2. Active tab toolbar (path + #L range pill + Markdown toggle / Lightbox zoom / Copy / Refresh)
             let mut toolbar = row![].spacing(6).align_y(Alignment::Center);
             if let Some(tab) = active_tab {
-                let path_display = truncate_tab_label(&tab.path, 34);
+                let path_display = truncate_tab_label(&tab.path, 22);
                 toolbar = toolbar.push(
-                    text(path_display)
-                        .size(11.0)
-                        .font(mono_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
+                    container(
+                        text(path_display)
+                            .size(11.0)
+                            .font(mono_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
                 );
                 if let Some((start, end)) = tab.highlight_lines {
                     let loc = if start == end {
-                        format!(":L{start}")
+                        format!("L{start}")
                     } else {
-                        format!(":L{start}-L{end}")
+                        format!("L{start}-{end}")
                     };
                     toolbar = toolbar.push(
                         container(
@@ -543,31 +568,72 @@ pub fn view_right_inspector<'a>(
                         .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
                     );
                 }
-                toolbar = toolbar.push(space::horizontal());
 
-                if !tab.is_image && is_markdown_path(&tab.path) {
-                    toolbar = toolbar.push(
-                        button(
-                            text(if tab.markdown_source {
-                                "渲染"
-                            } else {
-                                "源码"
-                            })
-                            .size(10.5)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                        )
-                        .padding([3, 8])
-                        .style(flat_button(
-                            p.bg_paper,
-                            p.bg_tint_hover,
-                            ink1,
-                            capsule_cut_radius(),
-                        ))
-                        .on_press(Message::TogglePreviewMarkdown),
-                    );
+                if !tab.is_image && tab.doc.as_ref().is_some_and(|d| !d.binary) {
+                    if is_markdown_path(&tab.path) {
+                        toolbar = toolbar.push(
+                            button(
+                                text(if tab.markdown_source {
+                                    "渲染"
+                                } else {
+                                    "编辑源码"
+                                })
+                                .size(10.5)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                            )
+                            .padding([3, 8])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::TogglePreviewMarkdown),
+                        );
+                    } else {
+                        toolbar = toolbar.push(
+                            button(
+                                text(if tab.edit_mode { "行号视图" } else { "编辑代码" })
+                                    .size(10.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if tab.edit_mode { ink2 } else { brand_deep }),
+                            )
+                            .padding([3, 8])
+                            .style(flat_button(
+                                if tab.edit_mode { p.bg_paper } else { p.brand_soft },
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::PreviewToggleEditMode),
+                        );
+                    }
+
+                    if tab.edit_mode && (tab.dirty || tab.saving) {
+                        toolbar = toolbar.push(
+                            button(
+                                text(if tab.saving { "保存中…" } else { "保存" })
+                                    .size(10.5)
+                                    .font(bold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(p.brand_ink),
+                            )
+                            .padding([3, 10])
+                            .style(flat_button(
+                                brand,
+                                brand_deep,
+                                p.brand_ink,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::PreviewSaveActiveFile),
+                        );
+                    }
                 }
 
                 toolbar = toolbar.push(
@@ -650,10 +716,19 @@ pub fn view_right_inspector<'a>(
                             path: img_path.clone(),
                             task_id: app.active_task_id.clone(),
                         };
-                        let img_el = image(image::Handle::from_path(img_path))
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .content_fit(ContentFit::Contain);
+                        let img_el: Element<'a, Message> = if tab.is_svg {
+                            svg(svg::Handle::from_path(img_path))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .content_fit(ContentFit::Contain)
+                                .into()
+                        } else {
+                            image(image::Handle::from_path(img_path))
+                                .width(Length::Fill)
+                                .height(Length::Fill)
+                                .content_fit(ContentFit::Contain)
+                                .into()
+                        };
                         column![
                             container(img_el)
                                 .width(Length::Fill)
@@ -779,7 +854,7 @@ pub fn view_right_inspector<'a>(
                             .align_y(Alignment::Center)
                             .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
                         );
-                    } else if is_markdown_path(&tab.path) && !tab.markdown_source {
+                    } else if is_markdown_path(&tab.path) && !tab.markdown_source && !tab.edit_mode {
                         let md_el = render_markdown(
                             &doc.text,
                             (app.right_panel_width - 54.0).max(180.0),
@@ -791,6 +866,22 @@ pub fn view_right_inspector<'a>(
                         col = col.push(
                             container(paper_scroll(md_el, p).width(Length::Fill).height(Length::Fill))
                                 .padding(12)
+                                .width(Length::Fill)
+                                .height(Length::FillPortion(7))
+                                .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
+                        );
+                    } else if tab.edit_mode {
+                        // Direct editable code editor (`CodeFileEditor` parity)
+                        let editor = text_editor(&tab.editor)
+                            .on_action(Message::PreviewEditorAction)
+                            .font(mono_font())
+                            .size(12.0)
+                            .padding(10)
+                            .height(Length::Fill)
+                            .style(preview_code_editor_style(p));
+                        col = col.push(
+                            container(editor)
+                                .padding(4)
                                 .width(Length::Fill)
                                 .height(Length::FillPortion(7))
                                 .style(move |_| flat_surface(p.bg_paper, 14.0.into())),
@@ -928,34 +1019,41 @@ pub fn view_right_inspector<'a>(
                 );
             }
 
-            // 4. Compact workspace file picker list below preview
+            // 4. Compact workspace file picker list below preview (Material icons + kind hint)
             let mut flist = column![].spacing(2);
             for path in app.workspace_files.iter().take(60) {
                 let active = active_tab.is_some_and(|t| t.path == *path);
-                let opened = app.open_preview_tabs.iter().any(|t| t.path == *path);
+                let kind_badge: Option<&'static str> = match classify_file_open_kind(path) {
+                    FileOpenKind::Plugin { .. } => Some("插件 ↗"),
+                    FileOpenKind::Image { .. } => Some("图片"),
+                    FileOpenKind::Code { .. } => None,
+                };
+                let mut frow = row![
+                    material_file_icon(path, 15.0),
+                    text(path.clone())
+                        .size(11.5)
+                        .font(if active { semibold_font() } else { mono_font() })
+                        .wrapping(text::Wrapping::None)
+                        .color(if active { ink1 } else { ink2 }),
+                    space::horizontal(),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+
+                if let Some(badge) = kind_badge {
+                    frow = frow.push(
+                        text(badge)
+                            .size(10.0)
+                            .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    );
+                }
+
                 flist = flist.push(
-                    button(
-                        row![
-                            ui_icon(
-                                UiIcon::Doc,
-                                12.5,
-                                if active {
-                                    brand_deep
-                                } else if opened {
-                                    brand
-                                } else {
-                                    ink3
-                                },
-                            ),
-                            text(path.clone())
-                                .size(11.2)
-                                .font(if active { semibold_font() } else { mono_font() })
-                                .wrapping(text::Wrapping::None)
-                                .color(if active { ink1 } else { ink2 }),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
+                    button(frow)
                     .width(Length::Fill)
                     .padding([4, 8])
                     .style(flat_button(

@@ -873,9 +873,184 @@ pub fn ensure_linux_desktop_icon() {
     }
 }
 
+// =========================================================================
+// CLASSIC MATERIAL ICON THEME FILE & FOLDER SVGs (Aligned to React `RichFileIcon.tsx`)
+// =========================================================================
+
+const MAT_AUDIO: &[u8] = include_bytes!("../assets/material-icons/audio.svg");
+const MAT_C: &[u8] = include_bytes!("../assets/material-icons/c.svg");
+const MAT_CONSOLE: &[u8] = include_bytes!("../assets/material-icons/console.svg");
+const MAT_CPP: &[u8] = include_bytes!("../assets/material-icons/cpp.svg");
+const MAT_CSS: &[u8] = include_bytes!("../assets/material-icons/css.svg");
+const MAT_DATABASE: &[u8] = include_bytes!("../assets/material-icons/database.svg");
+const MAT_DOCKER: &[u8] = include_bytes!("../assets/material-icons/docker.svg");
+const MAT_DOCUMENT: &[u8] = include_bytes!("../assets/material-icons/document.svg");
+const MAT_FILE: &[u8] = include_bytes!("../assets/material-icons/file.svg");
+const MAT_FOLDER: &[u8] = include_bytes!("../assets/material-icons/folder.svg");
+const MAT_FOLDER_OPEN: &[u8] = include_bytes!("../assets/material-icons/folder-open.svg");
+const MAT_GIT: &[u8] = include_bytes!("../assets/material-icons/git.svg");
+const MAT_GO: &[u8] = include_bytes!("../assets/material-icons/go.svg");
+const MAT_HTML: &[u8] = include_bytes!("../assets/material-icons/html.svg");
+const MAT_IMAGE: &[u8] = include_bytes!("../assets/material-icons/image.svg");
+const MAT_JAVA: &[u8] = include_bytes!("../assets/material-icons/java.svg");
+const MAT_JAVASCRIPT: &[u8] = include_bytes!("../assets/material-icons/javascript.svg");
+const MAT_JSON: &[u8] = include_bytes!("../assets/material-icons/json.svg");
+const MAT_KOTLIN: &[u8] = include_bytes!("../assets/material-icons/kotlin.svg");
+const MAT_LOCK: &[u8] = include_bytes!("../assets/material-icons/lock.svg");
+const MAT_MARKDOWN: &[u8] = include_bytes!("../assets/material-icons/markdown.svg");
+const MAT_PDF: &[u8] = include_bytes!("../assets/material-icons/pdf.svg");
+const MAT_POWERPOINT: &[u8] = include_bytes!("../assets/material-icons/powerpoint.svg");
+const MAT_PYTHON: &[u8] = include_bytes!("../assets/material-icons/python.svg");
+const MAT_REACT: &[u8] = include_bytes!("../assets/material-icons/react.svg");
+const MAT_REACT_TS: &[u8] = include_bytes!("../assets/material-icons/react_ts.svg");
+const MAT_RUST: &[u8] = include_bytes!("../assets/material-icons/rust.svg");
+const MAT_SETTINGS: &[u8] = include_bytes!("../assets/material-icons/settings.svg");
+const MAT_SWIFT: &[u8] = include_bytes!("../assets/material-icons/swift.svg");
+const MAT_TABLE: &[u8] = include_bytes!("../assets/material-icons/table.svg");
+const MAT_TOML: &[u8] = include_bytes!("../assets/material-icons/toml.svg");
+const MAT_TYPESCRIPT: &[u8] = include_bytes!("../assets/material-icons/typescript.svg");
+const MAT_VIDEO: &[u8] = include_bytes!("../assets/material-icons/video.svg");
+const MAT_VUE: &[u8] = include_bytes!("../assets/material-icons/vue.svg");
+const MAT_WORD: &[u8] = include_bytes!("../assets/material-icons/word.svg");
+const MAT_XML: &[u8] = include_bytes!("../assets/material-icons/xml.svg");
+const MAT_YAML: &[u8] = include_bytes!("../assets/material-icons/yaml.svg");
+const MAT_ZIP: &[u8] = include_bytes!("../assets/material-icons/zip.svg");
+
+/// Resolve the classic Material Icon Theme SVG bytes for any POSIX or Windows file path.
+pub fn material_file_icon_bytes(path_or_name: &str) -> &'static [u8] {
+    let trimmed = path_or_name.trim().trim_matches('"');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed);
+    let lower = base.to_ascii_lowercase();
+
+    // Special filenames (matching VS Code Material Icon Theme)
+    if lower == "dockerfile" || lower.starts_with("dockerfile.") || lower == ".dockerignore" {
+        return MAT_DOCKER;
+    }
+    if lower == ".gitignore"
+        || lower == ".gitattributes"
+        || lower == ".gitmodules"
+        || lower == ".gitkeep"
+    {
+        return MAT_GIT;
+    }
+    if lower.ends_with(".lock")
+        || lower == "package-lock.json"
+        || lower == "pnpm-lock.yaml"
+        || lower == "yarn.lock"
+    {
+        return MAT_LOCK;
+    }
+    if lower == ".env"
+        || lower.starts_with(".env.")
+        || lower == ".editorconfig"
+        || lower == ".npmrc"
+        || lower == ".prettierrc"
+        || lower == ".eslintrc"
+    {
+        return MAT_SETTINGS;
+    }
+
+    let ext = match lower.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < lower.len() => &lower[dot + 1..],
+        _ => "",
+    };
+
+    match ext {
+        // Office & Documents
+        "pdf" => MAT_PDF,
+        "doc" | "docx" | "rtf" => MAT_WORD,
+        "xls" | "xlsx" | "csv" | "tsv" => MAT_TABLE,
+        "ppt" | "pptx" => MAT_POWERPOINT,
+        "md" | "markdown" | "mdx" => MAT_MARKDOWN,
+        "sql" | "db" | "sqlite" | "sqlite3" => MAT_DATABASE,
+        // Media & Archives
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "avif" => MAT_IMAGE,
+        "zip" | "tar" | "gz" | "tgz" | "rar" | "7z" | "xz" | "bz2" => MAT_ZIP,
+        "mp3" | "wav" | "ogg" | "m4a" | "flac" => MAT_AUDIO,
+        "mp4" | "mov" | "webm" | "mkv" | "avi" => MAT_VIDEO,
+        // Code & Config
+        "rs" => MAT_RUST,
+        "ts" | "mts" | "cts" => MAT_TYPESCRIPT,
+        "tsx" => MAT_REACT_TS,
+        "js" | "mjs" | "cjs" => MAT_JAVASCRIPT,
+        "jsx" => MAT_REACT,
+        "py" | "pyw" | "pyi" => MAT_PYTHON,
+        "go" => MAT_GO,
+        "java" => MAT_JAVA,
+        "kt" | "kts" => MAT_KOTLIN,
+        "swift" => MAT_SWIFT,
+        "c" | "h" => MAT_C,
+        "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => MAT_CPP,
+        "vue" => MAT_VUE,
+        "html" | "htm" | "xhtml" => MAT_HTML,
+        "css" | "scss" | "sass" | "less" => MAT_CSS,
+        "json" | "jsonc" | "jsonl" | "ndjson" => MAT_JSON,
+        "yaml" | "yml" => MAT_YAML,
+        "toml" => MAT_TOML,
+        "xml" | "xsd" | "xsl" | "plist" => MAT_XML,
+        "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" => MAT_CONSOLE,
+        "ini" | "cfg" | "conf" | "properties" | "env" => MAT_SETTINGS,
+        "txt" | "log" => MAT_DOCUMENT,
+        "" => MAT_DOCUMENT,
+        _ => MAT_FILE,
+    }
+}
+
+/// Renders the classic full-color Material Icon Theme SVG for a file path.
+pub fn material_file_icon<'a, M: 'a>(path_or_name: &str, size: f32) -> Element<'a, M> {
+    let bytes = material_file_icon_bytes(path_or_name);
+    iced::widget::svg(Handle::from_memory(bytes))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+/// Renders the classic Material Icon Theme SVG for an Office Studio slot (`ppt`, `word`, `excel`, `pdf`, `markdown`, `database`).
+pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, M> {
+    let bytes = match slot_id {
+        "ppt" => MAT_POWERPOINT,
+        "word" => MAT_WORD,
+        "excel" => MAT_TABLE,
+        "pdf" => MAT_PDF,
+        "markdown" => MAT_MARKDOWN,
+        "database" => MAT_DATABASE,
+        _ => MAT_DOCUMENT,
+    };
+    iced::widget::svg(Handle::from_memory(bytes))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+/// Renders the classic Material Icon Theme folder SVG (closed or open).
+pub fn material_folder_icon<'a, M: 'a>(open: bool, size: f32) -> Element<'a, M> {
+    let bytes = if open { MAT_FOLDER_OPEN } else { MAT_FOLDER };
+    iced::widget::svg(Handle::from_memory(bytes))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_file_icon_resolves_code_images_office_and_windows_paths() {
+        assert_eq!(material_file_icon_bytes("desktop-iced/src/main.rs"), MAT_RUST);
+        assert_eq!(material_file_icon_bytes(r"C:\repo\frontend\App.tsx"), MAT_REACT_TS);
+        assert_eq!(material_file_icon_bytes("docs/spec.PDF"), MAT_PDF);
+        assert_eq!(material_file_icon_bytes("report.docx"), MAT_WORD);
+        assert_eq!(material_file_icon_bytes("metrics.xlsx"), MAT_TABLE);
+        assert_eq!(material_file_icon_bytes("deck.pptx"), MAT_POWERPOINT);
+        assert_eq!(material_file_icon_bytes("shots/preview.png"), MAT_IMAGE);
+        assert_eq!(material_file_icon_bytes("Cargo.lock"), MAT_LOCK);
+        assert_eq!(material_file_icon_bytes("Dockerfile"), MAT_DOCKER);
+        assert_eq!(material_file_icon_bytes(".gitignore"), MAT_GIT);
+    }
 
     #[test]
     fn hair_veined_svg_generates_valid_mask_with_tapered_veins() {

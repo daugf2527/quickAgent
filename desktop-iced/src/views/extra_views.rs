@@ -2,7 +2,10 @@
 //! plus all Modal overlays (`Settings`, `ChatHistory`, `Workspace`, `Memory`,
 //! `ProjectNotes`, `ConfirmDialog`, and floating `Toasts`) in Pure-Paper Flat Poster style.
 
-use crate::icons::{DockIcon, UiIcon, dock_icon, ui_icon};
+use crate::icons::{
+    DockIcon, UiIcon, dock_icon, material_file_icon, material_folder_icon, material_studio_icon,
+    ui_icon,
+};
 use crate::kernel::{build_calendar_month_cells, join_remote_posix, parent_remote_posix};
 use crate::state::*;
 use crate::theme::*;
@@ -561,11 +564,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 let mut item_row = row![
                     button(
                         row![
-                            ui_icon(
-                                if is_dir { UiIcon::Folder } else { UiIcon::Doc },
-                                12.5,
-                                if is_dir { brand } else { ink3 },
-                            ),
+                            if is_dir {
+                                material_folder_icon(false, 15.0)
+                            } else {
+                                material_file_icon(&e.name, 15.0)
+                            },
                             text(e.name.clone())
                                 .size(11.5)
                                 .font(mono_font())
@@ -926,11 +929,13 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         let formats = card.formats.join(" / ");
         let mut ccol = column![
             row![
-                leaf_dot(7.5, if card.ready { brand } else { rgba(p.ink_4) }),
+                material_studio_icon(&card.slot_id, 20.0),
                 typo::title(card.title.clone(), TitleLevel::H4, p)
                     .wrapping(text::Wrapping::None),
+                space::horizontal(),
+                leaf_dot(7.0, if card.ready { brand } else { rgba(p.ink_4) }),
             ]
-            .spacing(7)
+            .spacing(8)
             .align_y(Alignment::Center),
             typo::secondary(card.subtitle.clone(), p),
         ]
@@ -1007,23 +1012,36 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             recents_col = recents_col.push(
                 container(
                     row![
-                        container(ui_icon(UiIcon::Doc, 14.0, brand_deep))
-                            .width(Length::Fixed(28.0))
-                            .height(Length::Fixed(28.0))
-                            .align_x(Alignment::Center)
-                            .align_y(Alignment::Center)
-                            .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
-                        column![
-                            typo::title(doc.name.clone(), TitleLevel::H5, p),
-                            text(doc.path.clone())
-                                .size(11.0)
-                                .font(mono_font())
-                                .color(ink3),
-                        ]
-                        .spacing(2)
-                        .width(Length::Fill),
                         button(
-                            text("Web 编辑器 ↗")
+                            row![
+                                container(material_file_icon(&doc.name, 20.0))
+                                    .width(Length::Fixed(32.0))
+                                    .height(Length::Fixed(32.0))
+                                    .align_x(Alignment::Center)
+                                    .align_y(Alignment::Center)
+                                    .style(move |_| flat_surface(p.bg_paper, leaf_stamp_radius())),
+                                column![
+                                    typo::title(doc.name.clone(), TitleLevel::H5, p),
+                                    text(doc.path.clone())
+                                        .size(11.0)
+                                        .font(mono_font())
+                                        .color(ink3),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding(0)
+                        .style(ghost_button(ink1, brand_deep))
+                        .on_press(Message::OpenOfficeInWebEditor {
+                            path: doc.path.clone(),
+                            slot_id: doc.slot_id.clone(),
+                        }),
+                        button(
+                            text("插件打开 ↗")
                                 .size(11.0)
                                 .font(semibold_font())
                                 .wrapping(text::Wrapping::None)
@@ -3028,7 +3046,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                             list = list.push(
                                 button(
                                     row![
-                                        ui_icon(UiIcon::Paperclip, 14.0, brand_deep),
+                                        material_file_icon(&it.name, 16.0),
                                         text(it.name.clone())
                                             .size(12.5)
                                             .font(semibold_font())

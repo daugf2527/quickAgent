@@ -1,5 +1,7 @@
-use crate::icons::{UiIcon, brand_mark, chevron_icon, plan_check_icon, ui_icon};
-use crate::kernel::workspace_basename;
+use crate::icons::{
+    UiIcon, brand_mark, chevron_icon, material_file_icon, plan_check_icon, ui_icon,
+};
+use crate::kernel::{FileOpenKind, classify_file_open_kind, workspace_basename};
 use crate::markdown_view::render_markdown;
 use crate::state::*;
 use crate::text_cache::MacTextCache;
@@ -1054,10 +1056,16 @@ fn view_conversation<'a>(
                     .font(semibold_font())
                     .color(ink1),
             );
+            let open_lbl = match classify_file_open_kind(&f.path) {
+                FileOpenKind::Plugin { .. } => "插件打开",
+                FileOpenKind::Image { .. } => "看图",
+                FileOpenKind::Code { .. } => "编辑",
+            };
             flist = flist.push(
                 row![
                     button(
                         row![
+                            material_file_icon(&f.path, 15.0),
                             path_row,
                             space::horizontal(),
                             text(format!("+{}", f.added))
@@ -1083,7 +1091,7 @@ fn view_conversation<'a>(
                     ))
                     .on_press(Message::SelectDiffFile(turn_num, f.path.clone())),
                     button(
-                        text("预览")
+                        text(open_lbl)
                             .size(11.0)
                             .shaping(text::Shaping::Advanced)
                             .color(ink2),
