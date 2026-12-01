@@ -1,27 +1,29 @@
-use crate::font_engine::{RasterizedText, SelectableTextLayout};
+use crate::font_engine::{RasterizedText, SelectableGlyph, SelectableLine, SelectableTextLayout};
 use crate::theme::{flat_surface, leaf_dual_radius};
 use iced::advanced::clipboard::Kind as ClipboardKind;
 use iced::advanced::image as adv_image;
 use iced::advanced::layout::{self, Layout, Limits, Node};
 use iced::advanced::overlay;
 use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::text::{self as adv_text, Paragraph as _};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::keyboard::{self, Key};
 use iced::widget::image::{FilterMethod, Handle as ImageHandle};
 use iced::widget::{container, image, stack, text};
 use iced::{
-    Alignment, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
-    Theme, Vector, mouse,
+    Alignment, Border, Color, Element, Event, Font, Length, Padding, Pixels, Point, Rectangle,
+    Renderer, Size, Theme, Vector, mouse,
 };
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-/// Cached Mac-2x rasterized text bitmap ready for zero-cost frame rendering,
-/// paired with exact shaped glyph coordinates for native drag-to-select & copy.
+/// Cached Mac-2x rasterized text bitmap (kept for legacy compatibility / tests).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CachedMacText {
     pub handle: ImageHandle,
     pub logical_width: f32,
@@ -40,6 +42,7 @@ impl From<RasterizedText> for CachedMacText {
     }
 }
 
+#[allow(dead_code)]
 impl CachedMacText {
     pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
         image(self.handle.clone())
@@ -49,19 +52,14 @@ impl CachedMacText {
             .filter_method(FilterMethod::Linear)
             .into()
     }
+}
 
-    /// Render this crisp Mac-2x text block with native mouse drag selection,
-    /// double-click word selection, triple-click paragraph selection, cross-block drag,
-    /// and `Ctrl+C` / `Cmd+C` (plus right-click) clipboard copy.
-    pub fn view_selectable<'a, M: 'a>(&self, selection_color: Color) -> Element<'a, M> {
-        Element::new(SelectableMacText {
-            handle: self.handle.clone(),
-            logical_width: self.logical_width,
-            logical_height: self.logical_height,
-            layout: Arc::clone(&self.layout),
-            selection_color,
-        })
-    }
+/// Owned styled text run for native GPU-crisp `SelectableRichText` (`cryoglyph` `Paragraph`).
+#[derive(Debug, Clone)]
+pub struct OwnedTextSpan {
+    pub text: String,
+    pub color: Color,
+    pub font: Font,
 }
 
 // =========================================================================
@@ -299,11 +297,64 @@ fn selection_coordinator() -> &'static Mutex<SelectionCoordinator> {
     COORD.get_or_init(|| Mutex::new(SelectionCoordinator::default()))
 }
 
+type NativeParagraph = <Renderer as adv_text::Renderer>::Paragraph;
+
+/// Build exact logical-pixel glyph hit-test layout directly from iced's native `cryoglyph`
+/// `Paragraph::buffer()`, guaranteeing 0.0px error between rendered GPU glyphs and mouse selection.
+fn selectable_layout_from_paragraph(paragraph: &NativeParagraph) -> SelectableTextLayout {
+    let buffer = paragraph.buffer();
+    let mut plain_text = String::new();
+    let mut line_base_offsets = Vec::with_capacity(buffer.lines.len());
+    for (i, line) in buffer.lines.iter().enumerate() {
+        if i > 0 {
+            plain_text.push('\n');
+        }
+        line_base_offsets.push(plain_text.len());
+        plain_text.push_str(line.text());
+    }
+
+    let mut sel_lines = Vec::new();
+    for run in buffer.layout_runs() {
+        let base = line_base_offsets.get(run.line_i).copied().unwrap_or(0);
+        let mut glyphs = Vec::with_capacity(run.glyphs.len());
+        for g in run.glyphs {
+            let b0 = (base + g.start).min(plain_text.len());
+            let b1 = (base + g.end).min(plain_text.len());
+            glyphs.push(SelectableGlyph {
+                x0: g.x,
+                x1: g.x + g.w,
+                byte_start: b0,
+                byte_end: b1,
+            });
+        }
+        let line_start = glyphs.iter().map(|g| g.byte_start).min().unwrap_or(base);
+        let line_end = glyphs
+            .iter()
+            .map(|g| g.byte_end)
+            .max()
+            .unwrap_or(line_start);
+        sel_lines.push(SelectableLine {
+            y_top: run.line_top,
+            y_bottom: run.line_top + run.line_height,
+            byte_start: line_start,
+            byte_end: line_end,
+            glyphs,
+        });
+    }
+    SelectableTextLayout {
+        plain_text,
+        lines: sel_lines,
+    }
+}
+
 struct SelectableTextState {
     id: u64,
     last_click_time: Option<Instant>,
     last_click_pos: Point,
     click_count: u8,
+    paragraph: NativeParagraph,
+    layout: SelectableTextLayout,
+    cached_key: (u64, u32),
 }
 
 impl Default for SelectableTextState {
@@ -314,19 +365,59 @@ impl Default for SelectableTextState {
             last_click_time: None,
             last_click_pos: Point::ORIGIN,
             click_count: 0,
+            paragraph: NativeParagraph::default(),
+            layout: SelectableTextLayout::default(),
+            cached_key: (0, 0),
         }
     }
 }
 
-struct SelectableMacText {
-    handle: ImageHandle,
-    logical_width: f32,
-    logical_height: f32,
-    layout: Arc<SelectableTextLayout>,
+/// Native GPU-crisp (`cryoglyph` `Paragraph`) rich-text widget with 1:1 mouse drag selection,
+/// double-click word/CJK selection, triple-click block selection, cross-block drag,
+/// and `Ctrl+C` / `Cmd+C` (plus right-click) clipboard copy.
+struct SelectableRichText {
+    spans: Vec<OwnedTextSpan>,
+    font_size: f32,
+    line_height: f32,
+    max_width: f32,
+    base_font: Font,
+    default_color: Color,
     selection_color: Color,
+    content_hash: u64,
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
+pub fn selectable_rich_text<'a, M: 'a>(
+    spans: Vec<OwnedTextSpan>,
+    font_size: f32,
+    line_height: f32,
+    max_width: f32,
+    base_font: Font,
+    default_color: Color,
+    selection_color: Color,
+) -> Element<'a, M> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in &spans {
+        s.text.hash(&mut h);
+        color_to_rgba8(s.color).hash(&mut h);
+        format!("{:?}", s.font).hash(&mut h);
+    }
+    (font_size * 10.0).round().to_bits().hash(&mut h);
+    (line_height * 10.0).round().to_bits().hash(&mut h);
+    let content_hash = h.finish();
+
+    Element::new(SelectableRichText {
+        spans,
+        font_size,
+        line_height,
+        max_width,
+        base_font,
+        default_color,
+        selection_color,
+        content_hash,
+    })
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SelectableTextState>()
     }
@@ -336,17 +427,42 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(
-            Length::Fixed(self.logical_width),
-            Length::Fixed(self.logical_height),
-        )
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
-    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
+    fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
+        let state = tree.state.downcast_mut::<SelectableTextState>();
+        let max_w = limits.max().width.min(self.max_width).max(16.0);
+        let key = (self.content_hash, (max_w * 4.0).round() as u32);
+        if state.cached_key != key {
+            let adv_spans: Vec<adv_text::Span<'_, (), Font>> = self
+                .spans
+                .iter()
+                .map(|s| {
+                    adv_text::Span::new(s.text.as_str())
+                        .color(s.color)
+                        .font(s.font)
+                })
+                .collect();
+            state.paragraph = NativeParagraph::with_spans(adv_text::Text {
+                content: adv_spans.as_slice(),
+                bounds: Size::new(max_w, f32::INFINITY),
+                size: Pixels(self.font_size),
+                line_height: adv_text::LineHeight::Absolute(Pixels(self.line_height)),
+                font: self.base_font,
+                align_x: adv_text::Alignment::Default,
+                align_y: iced::alignment::Vertical::Top,
+                shaping: adv_text::Shaping::Advanced,
+                wrapping: adv_text::Wrapping::WordOrGlyph,
+            });
+            state.layout = selectable_layout_from_paragraph(&state.paragraph);
+            state.cached_key = key;
+        }
+        let min = state.paragraph.min_bounds();
         Node::new(limits.resolve(
-            Length::Fixed(self.logical_width),
-            Length::Fixed(self.logical_height),
-            Size::new(self.logical_width, self.logical_height),
+            Length::Shrink,
+            Length::Shrink,
+            Size::new(min.width.ceil().min(max_w), min.height.ceil().max(1.0)),
         ))
     }
 
@@ -389,16 +505,16 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
                         if let Ok(mut coord) = selection_coordinator().lock() {
                             match state.click_count {
                                 2 => {
-                                    let idx = self
+                                    let idx = state
                                         .layout
                                         .hit_test(pos.x - bounds.x, pos.y - bounds.y);
-                                    let (s, e) = self.layout.word_bounds_at(idx);
-                                    let txt = self.layout.slice(s, e).to_string();
+                                    let (s, e) = state.layout.word_bounds_at(idx);
+                                    let txt = state.layout.slice(s, e).to_string();
                                     coord.set_exact(state.id, pos, bounds, s, e, txt);
                                 }
                                 3 => {
-                                    let full = self.layout.plain_text.len();
-                                    let txt = self.layout.plain_text.clone();
+                                    let full = state.layout.plain_text.len();
+                                    let txt = state.layout.plain_text.clone();
                                     coord.set_exact(state.id, pos, bounds, 0, full, txt);
                                 }
                                 _ => {
@@ -409,7 +525,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
                         shell.capture_event();
                         shell.request_redraw();
                     } else if let Ok(mut coord) = selection_coordinator().lock() {
-                        // Clicking outside clears an existing selection (unless another SelectableMacText
+                        // Clicking outside clears an existing selection (unless another SelectableRichText
                         // just started a new selection at this exact cursor coordinate).
                         if coord.mode != SelectionMode::None && coord.last_press_pos != Some(pos) {
                             coord.clear();
@@ -519,9 +635,9 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
         let state = tree.state.downcast_ref::<SelectableTextState>();
 
         let local_range = if let Ok(mut coord) = selection_coordinator().lock() {
-            let range = coord.compute_local_range(state.id, bounds, &self.layout);
+            let range = coord.compute_local_range(state.id, bounds, &state.layout);
             if let Some((a, b)) = range {
-                let slice = self.layout.slice(a, b);
+                let slice = state.layout.slice(a, b);
                 if !slice.is_empty() {
                     coord
                         .slices
@@ -538,7 +654,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
         };
 
         if let Some((a, b)) = local_range {
-            for (rx, ry, rw, rh) in self.layout.selection_rects(a, b) {
+            for (rx, ry, rw, rh) in state.layout.selection_rects(a, b) {
                 renderer.fill_quad(
                     renderer::Quad {
                         bounds: Rectangle {
@@ -558,10 +674,11 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
             }
         }
 
-        adv_image::Renderer::draw_image(
+        adv_text::Renderer::fill_paragraph(
             renderer,
-            adv_image::Image::new(self.handle.clone()).filter_method(FilterMethod::Linear),
-            bounds,
+            &state.paragraph,
+            bounds.position(),
+            self.default_color,
             *viewport,
         );
     }

@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use cosmic_text::{
     Attrs, Buffer, CacheKeyFlags, Color, Family, FontSystem, Hinting, Metrics, Shaping, Style,
     SwashCache, Weight, Wrap,
@@ -125,6 +127,53 @@ pub struct SelectableTextLayout {
 }
 
 impl SelectableTextLayout {
+    /// Extract exact logical-pixel line and glyph hit-test coordinates directly from a shaped
+    /// `cosmic_text::Buffer` (zero extra shaping — matches `cryoglyph` GPU rendering 1:1).
+    pub fn from_buffer(buffer: &Buffer) -> Self {
+        let mut plain_text = String::new();
+        let mut line_base_offsets = Vec::with_capacity(buffer.lines.len());
+        for (i, line) in buffer.lines.iter().enumerate() {
+            if i > 0 {
+                plain_text.push('\n');
+            }
+            line_base_offsets.push(plain_text.len());
+            plain_text.push_str(line.text());
+        }
+
+        let mut sel_lines = Vec::new();
+        for run in buffer.layout_runs() {
+            let base = line_base_offsets.get(run.line_i).copied().unwrap_or(0);
+            let mut glyphs = Vec::with_capacity(run.glyphs.len());
+            for g in run.glyphs {
+                let b0 = (base + g.start).min(plain_text.len());
+                let b1 = (base + g.end).min(plain_text.len());
+                glyphs.push(SelectableGlyph {
+                    x0: g.x,
+                    x1: g.x + g.w,
+                    byte_start: b0,
+                    byte_end: b1,
+                });
+            }
+            let line_start = glyphs.iter().map(|g| g.byte_start).min().unwrap_or(base);
+            let line_end = glyphs
+                .iter()
+                .map(|g| g.byte_end)
+                .max()
+                .unwrap_or(line_start);
+            sel_lines.push(SelectableLine {
+                y_top: run.line_top,
+                y_bottom: run.line_top + run.line_height,
+                byte_start: line_start,
+                byte_end: line_end,
+                glyphs,
+            });
+        }
+        Self {
+            plain_text,
+            lines: sel_lines,
+        }
+    }
+
     pub fn clamp_boundary(&self, idx: usize) -> usize {
         let mut i = idx.min(self.plain_text.len());
         while i > 0 && !self.plain_text.is_char_boundary(i) {
@@ -455,52 +504,13 @@ impl PptFontEngine {
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         // Compute tight logical bounding box AND capture exact glyph geometry for mouse selection.
-        let mut plain_text = String::new();
-        let mut line_base_offsets = Vec::with_capacity(buffer.lines.len());
-        for (i, line) in buffer.lines.iter().enumerate() {
-            if i > 0 {
-                plain_text.push('\n');
-            }
-            line_base_offsets.push(plain_text.len());
-            plain_text.push_str(line.text());
-        }
-
         let mut measured_w: f32 = 1.0;
         let mut measured_h: f32 = 0.0;
-        let mut sel_lines = Vec::new();
         for run in buffer.layout_runs() {
             measured_w = measured_w.max(run.line_w);
             measured_h = measured_h.max(run.line_top + run.line_height);
-            let base = line_base_offsets.get(run.line_i).copied().unwrap_or(0);
-            let mut glyphs = Vec::with_capacity(run.glyphs.len());
-            for g in run.glyphs {
-                let b0 = (base + g.start).min(plain_text.len());
-                let b1 = (base + g.end).min(plain_text.len());
-                glyphs.push(SelectableGlyph {
-                    x0: g.x,
-                    x1: g.x + g.w,
-                    byte_start: b0,
-                    byte_end: b1,
-                });
-            }
-            let line_start = glyphs.iter().map(|g| g.byte_start).min().unwrap_or(base);
-            let line_end = glyphs
-                .iter()
-                .map(|g| g.byte_end)
-                .max()
-                .unwrap_or(line_start);
-            sel_lines.push(SelectableLine {
-                y_top: run.line_top,
-                y_bottom: run.line_top + run.line_height,
-                byte_start: line_start,
-                byte_end: line_end,
-                glyphs,
-            });
         }
-        let selectable_layout = Arc::new(SelectableTextLayout {
-            plain_text,
-            lines: sel_lines,
-        });
+        let selectable_layout = Arc::new(SelectableTextLayout::from_buffer(&buffer));
         let logical_width = measured_w.ceil().clamp(1.0, max_width);
         // Add a small vertical breathing pad (2px) so deep descenders never clip.
         let logical_height = (measured_h + 2.0).ceil().max(line_height.ceil());
