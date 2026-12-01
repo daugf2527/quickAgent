@@ -148,7 +148,7 @@ fn find_kernel_binary() -> Result<PathBuf> {
     {
         candidates.push(dir.join(sidecar_name));
         candidates.push(dir.join(exe_name));
-        // macOS `.app/Contents/MacOS/quickagent-gpui` -> `../Resources/`
+        // macOS `.app/Contents/MacOS/quickagent-iced` -> `../Resources/`
         if let Some(contents_dir) = dir.parent() {
             let res_dir = contents_dir.join("Resources");
             candidates.push(res_dir.join(sidecar_name));
@@ -3115,7 +3115,7 @@ impl KernelClient {
     }
 }
 
-/// Persisted GPUI desktop UI preferences stored in `desktop_data_dir()/gpui-prefs.json`.
+/// Persisted desktop UI preferences stored in `desktop_data_dir()/iced-prefs.json`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiPrefs {
     #[serde(default)]
@@ -4118,10 +4118,10 @@ pub fn latest_turn_duration_ms(events: &[AgentEventItem], running: bool) -> Opti
     Some((normalize(end_ts) - normalize(start_ts)).max(0))
 }
 
-/// Normalize ``[`label`](url)`` -> `[label](url)` so `gpui-component` `TextView::markdown`
-/// does not emit overlapping `(0..len)` `InlineCode` + `Link` highlights on the same node.
+/// Normalize ``[`label`](url)`` -> `[label](url)` so markdown link renderers
+/// do not emit overlapping inline-code and link spans on the same node.
 #[allow(dead_code)]
-pub fn sanitize_markdown_for_gpui(raw: &str) -> String {
+pub fn sanitize_markdown_links(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0usize;
@@ -5626,7 +5626,7 @@ pub fn build_calendar_month_cells(
     cells
 }
 
-/// Case-insensitive UTF-8 safe byte ranges matching `needle` inside `haystack` (for `gpui::StyledText`).
+/// Case-insensitive UTF-8 safe byte ranges matching `needle` inside `haystack`.
 pub fn find_highlight_ranges(haystack: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
     let terms: Vec<String> = needle
         .split_whitespace()
@@ -7284,7 +7284,7 @@ mod tests {
     #[test]
     fn sanitize_markdown_strips_backticks_inside_links() {
         let input = "- [`src/server/routes.rs`](file:///d:/a/routes.rs)：核心路由\n- `plain_code`";
-        let output = sanitize_markdown_for_gpui(input);
+        let output = sanitize_markdown_links(input);
         assert_eq!(
             output,
             "- [src/server/routes.rs](file:///d:/a/routes.rs)：核心路由\n- `plain_code`"
