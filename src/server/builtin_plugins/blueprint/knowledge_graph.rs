@@ -106,6 +106,52 @@ fn tokenize(raw: &str) -> BTreeSet<String> {
     tokens
 }
 
+/// Infer an architectural `EntityKind` from a JS class name and namespace.
+pub(super) fn infer_js_class_kind(name: &str, namespace: &str) -> EntityKind {
+    let lower = name.to_ascii_lowercase();
+    let ns_lower = namespace.to_ascii_lowercase();
+    if lower.ends_with("test")
+        || lower.ends_with("spec")
+        || lower.ends_with("guard")
+        || ns_lower.contains("test")
+    {
+        EntityKind::TestGuard
+    } else if lower.ends_with("store")
+        || lower.ends_with("repo")
+        || lower.ends_with("repository")
+        || lower.ends_with("cache")
+        || lower.ends_with("storage")
+        || lower.ends_with("db")
+    {
+        EntityKind::Store
+    } else if lower.ends_with("route")
+        || lower.ends_with("routes")
+        || lower.ends_with("controller")
+        || lower.ends_with("api")
+        || lower.ends_with("endpoint")
+        || lower.ends_with("handler")
+    {
+        EntityKind::TriggerApi
+    } else if lower.ends_with("page")
+        || lower.ends_with("view")
+        || lower.ends_with("component")
+        || lower.ends_with("panel")
+        || lower.ends_with("modal")
+        || lower.ends_with("workbench")
+    {
+        EntityKind::TriggerUi
+    } else if lower.ends_with("job")
+        || lower.ends_with("cron")
+        || lower.ends_with("worker")
+        || lower.ends_with("daemon")
+        || lower.ends_with("scheduler")
+    {
+        EntityKind::TriggerJob
+    } else {
+        EntityKind::Service
+    }
+}
+
 /// Parse all workspace JS blueprint modules, ignoring unparseable files safely with diagnostics.
 pub(super) fn load_parsed_modules(store: &Store) -> (Vec<ParsedJsModule>, Vec<String>) {
     let Ok(raw_modules) = store.list_js_modules() else {
@@ -186,15 +232,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                 })
                 .collect();
 
-            let kind = if cls
-                .properties
-                .iter()
-                .any(|p| p.kind == PropertyKind::ClassRef)
-            {
-                EntityKind::Service
-            } else {
-                EntityKind::Service
-            };
+            let kind = infer_js_class_kind(&cls.name, &cls.namespace);
 
             nodes.push(KgNode {
                 id: cls.id.clone(),

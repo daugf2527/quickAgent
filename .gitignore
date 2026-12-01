@@ -24,3 +24,6 @@
 /scratch/
 __pycache__/
 *.py[cod]
+
+# Blueprint observer inbox contains machine-local SQLite task_ids; keep modules/ & playbooks/ shareable.
+.quickagent/blueprint/inbox.json

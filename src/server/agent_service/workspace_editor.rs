@@ -372,6 +372,19 @@ pub(crate) fn patch_workspace_doc_under(
             "either edits or content must be provided",
         ));
     }
+    if req
+        .content
+        .as_deref()
+        .is_some_and(|c| c.len() > MAX_WORKSPACE_DOC_SAVE_BYTES)
+    {
+        return Err(DocError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "file too large to save via editor (max {} MiB)",
+                MAX_WORKSPACE_DOC_SAVE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
 
     let save_in = |root: &FsPath| -> Result<PatchWorkspaceDocResponse, DocError> {
         let (relative, rel_str) = normalize_relative_path(root, &req.path)?;
@@ -427,7 +440,11 @@ pub(crate) fn patch_workspace_doc_under(
             ""
         };
 
-        let had_crlf = original_text.contains("\r\n");
+        let had_crlf = if original_bytes.is_empty() {
+            req.content.as_deref().is_some_and(|c| c.contains("\r\n"))
+        } else {
+            original_text.contains("\r\n")
+        };
         let original_lf = if had_crlf {
             original_text.replace("\r\n", "\n")
         } else {

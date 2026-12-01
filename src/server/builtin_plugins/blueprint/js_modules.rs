@@ -113,6 +113,10 @@ pub(super) struct ParsedJsModule {
     pub classes: Vec<ParsedJsClass>,
     #[serde(default)]
     pub exported_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub export_aliases: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_export: Option<String>,
 }
 
 /// Normalize a module namespace or relative path (`xiaomi/ev.js` or `xiaomi.ev`)
@@ -687,32 +691,60 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
     let mut import_map = BTreeMap::<String, String>::new();
     let mut local_classes = BTreeSet::<String>::new();
     let mut exported_names = Vec::<String>::new();
+    let mut export_aliases = Vec::<(String, String)>::new();
+    let mut default_export: Option<String> = None;
 
-    // First pass: collect imports and local class names.
+    let push_export = |list: &mut Vec<String>, name: String| {
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    };
+
+    // First pass: collect imports (named, default, namespace) and exported symbols.
     for item in &module.body {
         match item {
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
                 let spec = import.src.value.to_string_lossy();
                 if let Some(src_ns) = resolve_import_namespace(&dot_ns, &spec) {
                     for specifier in &import.specifiers {
-                        if let ast::ImportSpecifier::Named(named) = specifier {
-                            let local = named.local.sym.to_string();
-                            let imported = named
-                                .imported
-                                .as_ref()
-                                .map(|n| match n {
-                                    ast::ModuleExportName::Ident(id) => id.sym.to_string(),
-                                    ast::ModuleExportName::Str(s) => {
-                                        s.value.to_string_lossy().into_owned()
-                                    }
-                                })
-                                .unwrap_or_else(|| local.clone());
-                            import_map.insert(local.clone(), format!("{src_ns}.{imported}"));
-                            imports.push(JsImportBinding {
-                                local,
-                                imported,
-                                source_namespace: src_ns.clone(),
-                            });
+                        match specifier {
+                            ast::ImportSpecifier::Named(named) => {
+                                let local = named.local.sym.to_string();
+                                let imported = named
+                                    .imported
+                                    .as_ref()
+                                    .map(|n| match n {
+                                        ast::ModuleExportName::Ident(id) => id.sym.to_string(),
+                                        ast::ModuleExportName::Str(s) => {
+                                            s.value.to_string_lossy().into_owned()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| local.clone());
+                                import_map.insert(local.clone(), format!("{src_ns}.{imported}"));
+                                imports.push(JsImportBinding {
+                                    local,
+                                    imported,
+                                    source_namespace: src_ns.clone(),
+                                });
+                            }
+                            ast::ImportSpecifier::Default(def) => {
+                                let local = def.local.sym.to_string();
+                                import_map.insert(local.clone(), format!("{src_ns}.{local}"));
+                                imports.push(JsImportBinding {
+                                    local,
+                                    imported: "default".into(),
+                                    source_namespace: src_ns.clone(),
+                                });
+                            }
+                            ast::ImportSpecifier::Namespace(ns_spec) => {
+                                let local = ns_spec.local.sym.to_string();
+                                import_map.insert(local.clone(), src_ns.clone());
+                                imports.push(JsImportBinding {
+                                    local,
+                                    imported: "*".into(),
+                                    source_namespace: src_ns.clone(),
+                                });
+                            }
                         }
                     }
                 }
@@ -722,23 +754,79 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
                     ast::Decl::Class(cls) => {
                         let name = cls.ident.sym.to_string();
                         local_classes.insert(name.clone());
-                        exported_names.push(name);
+                        push_export(&mut exported_names, name);
                     }
-                    ast::Decl::Fn(f) => exported_names.push(f.ident.sym.to_string()),
+                    ast::Decl::Fn(f) => push_export(&mut exported_names, f.ident.sym.to_string()),
                     ast::Decl::Var(v) => {
                         for decl in &v.decls {
                             if let ast::Pat::Ident(id) = &decl.name {
-                                exported_names.push(id.id.sym.to_string());
+                                push_export(&mut exported_names, id.id.sym.to_string());
                             }
                         }
                     }
                     _ => {}
                 }
             }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(export)) => {
+                match &export.decl {
+                    ast::DefaultDecl::Class(cls_expr) => {
+                        if let Some(ident) = &cls_expr.ident {
+                            let name = ident.sym.to_string();
+                            local_classes.insert(name.clone());
+                            push_export(&mut exported_names, name.clone());
+                            default_export = Some(name);
+                        } else {
+                            default_export = Some("__bp_default".into());
+                        }
+                    }
+                    ast::DefaultDecl::Fn(fn_expr) => {
+                        if let Some(ident) = &fn_expr.ident {
+                            let name = ident.sym.to_string();
+                            push_export(&mut exported_names, name.clone());
+                            default_export = Some(name);
+                        } else {
+                            default_export = Some("__bp_default".into());
+                        }
+                    }
+                    _ => {
+                        default_export = Some("__bp_default".into());
+                    }
+                }
+            }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(_)) => {
+                default_export = Some("__bp_default".into());
+            }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(named)) => {
+                if named.src.is_none() {
+                    for spec in &named.specifiers {
+                        if let ast::ExportSpecifier::Named(n) = spec {
+                            let orig = match &n.orig {
+                                ast::ModuleExportName::Ident(id) => id.sym.to_string(),
+                                ast::ModuleExportName::Str(s) => s.value.to_string_lossy().into_owned(),
+                            };
+                            let exported = n
+                                .exported
+                                .as_ref()
+                                .map(|e| match e {
+                                    ast::ModuleExportName::Ident(id) => id.sym.to_string(),
+                                    ast::ModuleExportName::Str(s) => s.value.to_string_lossy().into_owned(),
+                                })
+                                .unwrap_or_else(|| orig.clone());
+                            if exported == "default" {
+                                default_export = Some(orig);
+                            } else if exported == orig {
+                                push_export(&mut exported_names, orig);
+                            } else {
+                                export_aliases.push((orig, exported));
+                            }
+                        }
+                    }
+                }
+            }
             ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::Class(cls))) => {
                 let name = cls.ident.sym.to_string();
                 local_classes.insert(name.clone());
-                exported_names.push(name);
+                push_export(&mut exported_names, name);
             }
             _ => {}
         }
@@ -746,23 +834,36 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
 
     let source_lines: Vec<&str> = code.lines().collect();
 
-    // Second pass: inspect every top-level class declaration.
+    // Second pass: inspect every top-level class declaration (including `export default class Foo`).
     let mut classes = Vec::new();
     for item in &module.body {
-        let (decl_span, cls_decl) = match item {
+        let (decl_span, name, cls_ref): (swc_common::Span, String, &ast::Class) = match item {
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(exp)) => match &exp.decl {
-                ast::Decl::Class(cls) => (exp.span, cls),
+                ast::Decl::Class(cls) => (exp.span, cls.ident.sym.to_string(), &cls.class),
                 _ => continue,
             },
-            ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::Class(cls))) => (cls.span(), cls),
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(exp)) => {
+                match &exp.decl {
+                    ast::DefaultDecl::Class(cls_expr) => {
+                        let name = cls_expr
+                            .ident
+                            .as_ref()
+                            .map(|id| id.sym.to_string())
+                            .unwrap_or_else(|| "DefaultExport".to_owned());
+                        (exp.span, name, &cls_expr.class)
+                    }
+                    _ => continue,
+                }
+            }
+            ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::Class(cls))) => {
+                (cls.span(), cls.ident.sym.to_string(), &cls.class)
+            }
             _ => continue,
         };
-        let name = cls_decl.ident.sym.to_string();
         let line_start = map.lookup_char_pos(decl_span.lo).line;
         let line_end = map.lookup_char_pos(decl_span.hi).line;
         let summary = leading_comment(&comments, decl_span.lo);
-        let extends = cls_decl
-            .class
+        let extends = cls_ref
             .super_class
             .as_deref()
             .and_then(expr_class_ref)
@@ -774,7 +875,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
         let mut prop_classes = BTreeMap::<String, String>::new();
 
         // Collect properties first so method body visitors can resolve `this.<prop>.<method>()`.
-        for member in &cls_decl.class.body {
+        for member in &cls_ref.body {
             if let ast::ClassMember::ClassProp(prop) = member
                 && let Some(prop_name) = prop_name_str(&prop.key)
             {
@@ -861,7 +962,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
         }
 
         // Also scan constructor `this.ev = new XiaomiSU7()` assignments for composition!
-        for member in &cls_decl.class.body {
+        for member in &cls_ref.body {
             if let ast::ClassMember::Constructor(ctor) = member
                 && let Some(body) = &ctor.body
             {
@@ -895,7 +996,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
 
         // Extract class methods and analyze their call chains & file anchors.
         let mut methods = Vec::new();
-        for member in &cls_decl.class.body {
+        for member in &cls_ref.body {
             if let ast::ClassMember::Method(method) = member
                 && let Some(m_name) = prop_name_str(&method.key)
             {
@@ -983,6 +1084,8 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
         imports,
         classes,
         exported_names,
+        export_aliases,
+        default_export,
     })
 }
 
@@ -1002,41 +1105,63 @@ fn strip_module_syntax(source: &str) -> Result<String> {
         .map_err(|e| anyhow::anyhow!("module parse failed: {}", e.kind().msg()))?;
 
     let offset = |pos: BytePos| (pos - file.start_pos).0 as usize;
-    let mut edits: Vec<(usize, usize)> = Vec::new();
+    // Each edit is `(start, end, replacement_prefix_on_last_line)`.
+    let mut edits: Vec<(usize, usize, &'static str)> = Vec::new();
     for item in &module.body {
         match item {
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(imp)) => {
-                edits.push((offset(imp.span.lo), offset(imp.span.hi)));
+                edits.push((offset(imp.span.lo), offset(imp.span.hi), ""));
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(exp)) => {
                 let start = offset(exp.span.lo);
                 let decl_start = offset(exp.decl.span().lo);
                 if decl_start > start {
-                    edits.push((start, decl_start));
+                    edits.push((start, decl_start, ""));
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(exp)) => {
                 let start = offset(exp.span.lo);
                 let decl_start = offset(exp.decl.span().lo);
+                let is_named = match &exp.decl {
+                    ast::DefaultDecl::Class(c) => c.ident.is_some(),
+                    ast::DefaultDecl::Fn(f) => f.ident.is_some(),
+                    _ => false,
+                };
                 if decl_start > start {
-                    edits.push((start, decl_start));
+                    edits.push((
+                        start,
+                        decl_start,
+                        if is_named { "" } else { "const __bp_default = " },
+                    ));
+                }
+            }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(exp)) => {
+                let start = offset(exp.span.lo);
+                let expr_start = offset(exp.expr.span().lo);
+                if expr_start > start {
+                    edits.push((start, expr_start, "const __bp_default = "));
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(exp)) => {
-                edits.push((offset(exp.span.lo), offset(exp.span.hi)));
+                edits.push((offset(exp.span.lo), offset(exp.span.hi), ""));
             }
             _ => {}
         }
     }
     edits.sort_by(|a, b| b.0.cmp(&a.0));
     let mut out = source.to_owned();
-    for (start, end) in edits {
+    for (start, end, prefix) in edits {
         if start <= end && end <= out.len() {
-            let blank: String = out[start..end]
-                .chars()
-                .map(|c| if c == '\n' { '\n' } else { ' ' })
-                .collect();
-            out.replace_range(start..end, &blank);
+            let newlines: String = out[start..end].chars().filter(|&c| c == '\n').collect();
+            let replacement = if prefix.is_empty() {
+                out[start..end]
+                    .chars()
+                    .map(|c| if c == '\n' { '\n' } else { ' ' })
+                    .collect::<String>()
+            } else {
+                format!("{newlines}{prefix}")
+            };
+            out.replace_range(start..end, &replacement);
         }
     }
     Ok(out)
@@ -1135,14 +1260,24 @@ pub(super) fn bundle_modules_for_vm(modules: &[ParsedJsModule]) -> Result<Option
     for m in &ordered {
         let stripped = strip_module_syntax(&m.code)?;
         js.push_str(&format!("\n// --- blueprint module: {} ---\n(() => {{\n", m.namespace));
-        // Bind imported symbols from target namespaces.
+        // Bind imported symbols from target namespaces (named, default, and namespace imports).
         for imp in &m.imports {
             let ns_json = serde_json::to_string(&imp.source_namespace)?;
-            let prop_json = serde_json::to_string(&imp.imported)?;
-            js.push_str(&format!(
-                "  const {} = __ns({})[{}];\n",
-                imp.local, ns_json, prop_json
-            ));
+            if imp.imported == "*" {
+                js.push_str(&format!("  const {} = __ns({});\n", imp.local, ns_json));
+            } else if imp.imported == "default" {
+                let local_json = serde_json::to_string(&imp.local)?;
+                js.push_str(&format!(
+                    "  const {} = (__ns({})[\"default\"] !== undefined ? __ns({})[\"default\"] : __ns({})[{}]);\n",
+                    imp.local, ns_json, ns_json, ns_json, local_json
+                ));
+            } else {
+                let prop_json = serde_json::to_string(&imp.imported)?;
+                js.push_str(&format!(
+                    "  const {} = __ns({})[{}];\n",
+                    imp.local, ns_json, prop_json
+                ));
+            }
         }
         js.push_str(&stripped);
         js.push('\n');
@@ -1152,6 +1287,17 @@ pub(super) fn bundle_modules_for_vm(modules: &[ParsedJsModule]) -> Result<Option
             let key_json = serde_json::to_string(name)?;
             js.push_str(&format!(
                 "  if (typeof {name} !== 'undefined') {{ __target[{key_json}] = {name}; }}\n"
+            ));
+        }
+        for (orig, exported) in &m.export_aliases {
+            let key_json = serde_json::to_string(exported)?;
+            js.push_str(&format!(
+                "  if (typeof {orig} !== 'undefined') {{ __target[{key_json}] = {orig}; }}\n"
+            ));
+        }
+        if let Some(def_sym) = &m.default_export {
+            js.push_str(&format!(
+                "  if (typeof {def_sym} !== 'undefined') {{ __target[\"default\"] = {def_sym}; }}\n"
             ));
         }
         // Also expose unambiguous class names directly on `bp.<ClassName>` for ergonomic access.

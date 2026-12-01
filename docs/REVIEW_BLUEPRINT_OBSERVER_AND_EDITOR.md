@@ -35,14 +35,14 @@
 
 ---
 
-## 三、发现的瑕疵与后续待办清单
+## 三、发现的瑕疵与后续待办清单（2026-12-01 收口进度）
 
-| 优先级 | 问题 | 涉及位置 | 建议改进方案 |
-| :--- | :--- | :--- | :--- |
-| **P1** | **双套保存接口并存，安全策略存在分歧** | `src/server/agent_service/routes.rs` (`save_workspace_file_under`) vs `src/server/agent_service/workspace_editor.rs` (`patch_workspace_doc_under`) | 旧 `PUT /workspace-file` 仅检查终点符号链接（未逐段检查父目录）、未预先剥离 `\\?\`、无 SHA-256 乐观锁且无二进制拦截。确认无外部依赖后，让 `PUT /workspace-file` 内部直接委托给 `patch_workspace_doc_under`（兼容全量 `content` + `force: true`）或逐步下线，收敛为单一路径与安全实现。 |
-| **P2** | **JS 模块打包器仅支持具名导入与常规类导出** | `src/server/builtin_plugins/blueprint/js_modules.rs:698-717`, `1018-1024` | 目前只处理了 `import { A } from ...`，未处理默认导入（`import A from ...`）、命名空间导入（`import * as ns from ...`）及 `export default <expr>` 表达式导出；建议补齐，防止 AI 生成的标准 ESM 写法静默失效。 |
-| **P2** | **每轮 REPL 重复全量解析与打包蓝图模块** | `src/runtime/single_agent/context_engine.rs:165-168`, `js_modules.rs:1047-1172` | 每次新用户轮次都会重新扫描 `.quickagent/blueprint/modules/` 并用 SWC 解析和打包。模块规模增长后，可在 `Store` 层按 `(rel_file, mtime, len)` 指纹做内存缓存，指纹不变时直接复用打包结果。 |
-| **P2** | **前端单测受 Node 版本限制** | `frontend/tests/blueprint-observer.test.mjs`, `frontend/tests/file-preview.test.mjs` | 测试文件直接 `import` `.ts` 源码，在 Node `v22.5.1` 上运行 `npm test` 会触发 `ERR_UNKNOWN_FILE_EXTENSION`（需 Node `>= 22.6` 才带 `--experimental-strip-types`，或 Node `>= 23.6` 原生支持）。建议在 `frontend/package.json` 固定测试加载器（如 `tsx --test`）或在 `engines.node` 明确版本要求。 |
-| **P3** | **知识图谱节点类型分支恒等（疑似漏改）** | `src/server/builtin_plugins/blueprint/knowledge_graph.rs:189-197` | `if cls.properties.iter().any(\|p\| p.kind == PropertyKind::ClassRef) { EntityKind::Service } else { EntityKind::Service }` 两个分支返回完全相同的值。建议明确组合类与叶子类的 `EntityKind` 区分，或移除冗余判断。 |
-| **P3** | **`.quickagent/` 仓库版本管理策略待约定** | `.quickagent/blueprint/inbox.json` vs `.quickagent/blueprint/modules/` | `modules/` 与 `playbooks/` 属于可共享的项目知识资产，但 `inbox.json` 包含本机 SQLite 的临时 `task_id`。建议在 `.gitignore` 中忽略 `.quickagent/blueprint/inbox.json`（或按团队约定决定是否仅入库 `modules/`）。 |
-| **P3** | **多端能力复用机会（`desktop-iced`）** | `desktop-iced/src/views/right_panel.rs` | Rust 内核已完成 `GET/PATCH /workspace-doc` 增量文档引擎，后续 `desktop-iced` 若扩展右侧文件内联编辑与乐观锁冲突提示，可直接复用同一套协议。 |
+| 优先级 | 状态 | 问题 | 涉及位置 | 处理结果 / 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **P1** | ✅ 已修复 | **双套保存接口并存，安全策略存在分歧** | `src/server/agent_service/routes.rs` (`save_workspace_file_under`) vs `src/server/agent_service/workspace_editor.rs` (`patch_workspace_doc_under`) | `PUT /workspace-file` 已统一委托至 `patch_workspace_doc_under`（共享先剥离 `\\?\`、逐段 `reject_symlink_chain`、二进制拦截、CRLF 保留与可选 `base_version` 乐观锁），并补齐二进制与父目录符号链接单测。 |
+| **P2** | ✅ 已修复 | **JS 模块打包器仅支持具名导入与常规类导出** | `src/server/builtin_plugins/blueprint/js_modules.rs` | 已补齐默认导入（`import A from ...`）、命名空间导入（`import * as ns from ...`）、`export default class/fn`、`export default <expr>` 与别名重导出（`export { a as b }`），已通过真实 JS VM 执行单测。 |
+| **P2** | ✅ 已修复 | **每轮 REPL 重复全量解析与打包蓝图模块** | `src/server/builtin_plugins/blueprint/mod.rs` (`workspace_blueprint_vm_bundle`) | 已新增按 `(rel_file, mtime, len)` 目录树指纹索引的内存缓存 `VM_BUNDLE_CACHE`，模块未变更时直接复用打包脚本，变更后立即失效重建。 |
+| **P2** | ✅ 已修复 | **前端单测受 Node 版本限制** | `frontend/package.json` | 已在 `engines.node` 声明 `>=22.18.0`（原生支持 `.ts` 类型剥离），实测 Node `v22.22.1` 下 `blueprint-observer.test.mjs` 10/10 通过。 |
+| **P3** | ✅ 已修复 | **知识图谱节点类型分支恒等（疑似漏改）** | `src/server/builtin_plugins/blueprint/knowledge_graph.rs` | 已替换为 `infer_js_class_kind(name, namespace)`，按类/命名空间语义稳定区分 `Store`、`TriggerApi`、`TriggerUi`、`TriggerJob`、`TestGuard` 与 `Service`。 |
+| **P3** | ✅ 已修复 | **`.quickagent/` 仓库版本管理策略待约定** | `.gitignore` | 已在 `.gitignore` 忽略 `.quickagent/blueprint/inbox.json`（含本机 SQLite 临时 `task_id`），保留 `modules/` 与 `playbooks/` 可共享入库。 |
+| **P3** | 📋 后续规划 | **多端能力复用机会（`desktop-iced`）** | `desktop-iced/src/views/right_panel.rs` | Rust 内核已完成 `GET/PATCH /workspace-doc` 增量文档引擎，后续 `desktop-iced` 扩展右侧文件内联编辑与乐观锁冲突提示时可直接复用同一套协议。 |

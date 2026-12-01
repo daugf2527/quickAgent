@@ -28,6 +28,9 @@ use store::Store;
 static TAIL_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
+static VM_BUNDLE_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 pub(crate) fn workspace_has_blueprint(root: &Path) -> bool {
     if std::fs::symlink_metadata(root.join(".quickagent/blueprint/manifest.json"))
         .is_ok_and(|m| m.is_file())
@@ -53,15 +56,78 @@ fn has_js_modules_dir(dir: &Path) -> bool {
     false
 }
 
+/// Compute a deterministic `(rel_file, mtime, len)` fingerprint for `.quickagent/blueprint/modules`.
+fn modules_tree_stamp(base: &Path, dir: &Path, stamp: &mut u128, count: &mut usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            modules_tree_stamp(base, &p, stamp, count);
+        } else if p.is_file()
+            && p.extension().and_then(|e| e.to_str()) == Some("js")
+            && let Ok(meta) = std::fs::metadata(&p)
+        {
+            *count += 1;
+            let rel = p
+                .strip_prefix(base)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for b in rel.bytes() {
+                *stamp = stamp.wrapping_mul(131).wrapping_add(b as u128);
+            }
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            *stamp = stamp
+                .wrapping_mul(131)
+                .wrapping_add(mtime_nanos ^ (meta.len() as u128));
+        }
+    }
+}
+
 /// Build the executable JS class SDK bootstrap script (`const BP = ...`) for `run_js`
 /// from all workspace `.quickagent/blueprint/modules/**/*.js` files.
+/// Cached in memory by `(rel_file, mtime, len)` fingerprint so repeated REPL turns avoid
+/// re-parsing and re-bundling unchanged modules.
 pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
-    if !has_js_modules_dir(&root.join(".quickagent/blueprint/modules")) {
+    let modules_dir = root.join(".quickagent/blueprint/modules");
+    let mut stamp: u128 = 17;
+    let mut js_count: usize = 0;
+    modules_tree_stamp(&modules_dir, &modules_dir, &mut stamp, &mut js_count);
+    let cache_key = crate::tools::file_edit::strip_verbatim_prefix(root);
+    if js_count == 0 {
+        if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
+            cache.remove(&cache_key);
+        }
         return None;
     }
-    let store = Store::open(root).ok()?;
-    let (modules, _) = knowledge_graph::load_parsed_modules(&store);
-    js_modules::bundle_modules_for_vm(&modules).ok().flatten()
+    if let Ok(cache) = VM_BUNDLE_CACHE.lock()
+        && let Some((cached_stamp, cached_bundle)) = cache.get(&cache_key)
+        && *cached_stamp == stamp
+    {
+        return cached_bundle.clone();
+    }
+
+    let computed = (|| -> Option<String> {
+        let store = Store::open(root).ok()?;
+        let (modules, _) = knowledge_graph::load_parsed_modules(&store);
+        js_modules::bundle_modules_for_vm(&modules).ok().flatten()
+    })();
+
+    if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(cache_key, (stamp, computed.clone()));
+    }
+    computed
 }
 
 fn bump_tree_stamp(dir: &Path, stamp: &mut u128) {

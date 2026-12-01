@@ -1579,3 +1579,109 @@ export class KernelFlow {
     .unwrap();
     assert_eq!(dismissed.dismissed_titles, vec!["检查并发锁"]);
 }
+
+#[test]
+fn js_modules_support_default_namespace_imports_exports_and_bundle_cache() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    // 1. Module exporting default class + named alias
+    store
+        .upsert_js_module(
+            "core.base",
+            r#"
+export default class BaseStore {
+  static anchors = ['src/store.rs'];
+  readKey() { return 'base-ok'; }
+}
+const helper = () => 42;
+export { helper as getAnswer };
+"#,
+        )
+        .unwrap();
+
+    // 2. Module exporting default expression
+    store
+        .upsert_js_module(
+            "core.config",
+            r#"
+export default { version: 3, mode: 'strict' };
+"#,
+        )
+        .unwrap();
+
+    // 3. Consumer using default import + namespace import + class extension
+    store
+        .upsert_js_module(
+            "app.routes",
+            r#"
+import BaseStore from '../core/base.js';
+import * as baseNs from '../core/base.js';
+import cfg from '../core/config.js';
+
+export class ApiRoutes extends BaseStore {
+  static anchors = ['src/routes.rs'];
+  inspect() {
+    return `${this.readKey()}:${baseNs.getAnswer()}:${cfg.version}:${cfg.mode}`;
+  }
+}
+"#,
+        )
+        .unwrap();
+
+    // Verify EntityKind inference distinguishes Store / TriggerApi
+    let kg = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
+    let base_node = kg.nodes.iter().find(|n| n.name == "BaseStore").unwrap();
+    assert_eq!(base_node.kind, EntityKind::Store);
+    let route_node = kg.nodes.iter().find(|n| n.name == "ApiRoutes").unwrap();
+    assert_eq!(route_node.kind, EntityKind::TriggerApi);
+
+    // Bundle & execute inside real JS VM
+    let bundle_1 = super::workspace_blueprint_vm_bundle(dir.path()).expect("bundle present");
+    let bundle_2 = super::workspace_blueprint_vm_bundle(dir.path()).expect("cached bundle");
+    assert_eq!(bundle_1, bundle_2);
+
+    let libs = crate::runtime::agent_program::libraries::builtin();
+    let mut vm = crate::runtime::agent_program::Runtime::new_repl(libs.clone()).unwrap();
+    vm.prepare_segment(&bundle_1, libs.clone(), false).unwrap();
+    assert!(matches!(
+        vm.next(),
+        crate::runtime::agent_program::State::Returned(_)
+    ));
+
+    let state = vm
+        .append_segment(
+            r#"
+            const r = new BP.app.routes.ApiRoutes();
+            return {
+                val: r.inspect(),
+                ver: BP.core.config.default.version,
+                ans: BP.core.base.getAnswer(),
+            };
+            "#,
+            libs,
+            true,
+        )
+        .unwrap();
+    match state {
+        crate::runtime::agent_program::State::Returned(val) => {
+            assert_eq!(val["val"], "base-ok:42:3:strict");
+            assert_eq!(val["ver"], 3);
+            assert_eq!(val["ans"], 42);
+        }
+        other => panic!("unexpected VM state: {other:?}"),
+    }
+
+    // Mutating a module must invalidate the VM bundle cache immediately.
+    store
+        .upsert_js_module(
+            "core.config",
+            r#"
+export default { version: 4, mode: 'turbo' };
+"#,
+        )
+        .unwrap();
+    let bundle_3 = super::workspace_blueprint_vm_bundle(dir.path()).expect("rebuilt bundle");
+    assert_ne!(bundle_1, bundle_3);
+    assert!(bundle_3.contains("turbo"));
+}

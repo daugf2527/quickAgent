@@ -754,109 +754,36 @@ pub struct WorkspaceFileQuery {
 pub struct SaveWorkspaceFileRequest {
     pub path: String,
     pub content: String,
+    #[serde(default)]
+    pub base_version: Option<String>,
+    #[serde(default)]
+    pub force: bool,
 }
 
-const MAX_WORKSPACE_FILE_SAVE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
+const MAX_WORKSPACE_FILE_SAVE_BYTES: usize = super::workspace_editor::MAX_WORKSPACE_DOC_SAVE_BYTES;
 
+/// Legacy `PUT /workspace-file` entry point, converged onto the unified Thick-Kernel
+/// `workspace_editor::patch_workspace_doc_under` security boundary (pre-lexical `\\?\`
+/// stripping, per-segment symlink chain rejection, binary guard, CRLF preservation,
+/// and optional SHA-256 optimistic concurrency locking).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn save_workspace_file_under(
     primary_root: &std::path::Path,
     fallback_root: Option<&std::path::Path>,
     raw_path: &str,
     content: &str,
 ) -> Result<(String, usize, bool), (StatusCode, String)> {
-    use crate::server::file_stream;
-    use crate::tools::{ToolError, file_edit};
-
-    if content.len() > MAX_WORKSPACE_FILE_SAVE_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "file too large to save via editor (max {} MiB)",
-                MAX_WORKSPACE_FILE_SAVE_BYTES / (1024 * 1024)
-            ),
-        ));
-    }
-
-    let save_in = |root: &std::path::Path| -> Result<(String, usize, bool), (StatusCode, String)> {
-        let relative = file_stream::workspace_relative(root, raw_path)
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "invalid workspace path".to_string()))?;
-        let rel_str = relative.to_string_lossy().replace('\\', "/");
-        if rel_str.is_empty() || rel_str == "." {
-            return Err((StatusCode::BAD_REQUEST, "invalid workspace path".to_string()));
-        }
-        // Reject symlinks anywhere along an existing target path.
-        let lexical = root.join(&relative);
-        if let Ok(meta) = std::fs::symlink_metadata(&lexical) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    "refusing to overwrite symlink or non-regular file".to_string(),
-                ));
-            }
-        }
-        let resolved = file_edit::workspace_path(root, &rel_str).map_err(|err| match err {
-            ToolError::OutsideWorkspace(_)
-            | ToolError::ParentTraversal(_)
-            | ToolError::AbsolutePath(_) => (StatusCode::FORBIDDEN, err.to_string()),
-            ToolError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => {
-                (StatusCode::FORBIDDEN, err.to_string())
-            }
-            _ => (StatusCode::BAD_REQUEST, err.to_string()),
-        })?;
-        // Ensure the parent directory exists before atomic temp-file commit.
-        if !resolved.parent().is_some_and(|p| p.is_dir()) {
-            return Err((
-                StatusCode::NOT_FOUND,
-                "parent directory does not exist".to_string(),
-            ));
-        }
-        // Re-verify existing destination is a regular file (never a symlink/directory).
-        if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    "refusing to overwrite symlink or non-regular file".to_string(),
-                ));
-            }
-        }
-        let file_lock = file_edit::file_lock(&resolved);
-        let _guard = file_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let original = file_edit::snapshot(&resolved).map_err(|err| match err {
-            ToolError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::PermissionDenied => {
-                (StatusCode::FORBIDDEN, err.to_string())
-            }
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-        })?;
-        let changed = file_edit::commit(&resolved, original.as_deref(), content.as_bytes())
-            .map_err(|err| match err {
-                ToolError::WriteConflict(msg) => (StatusCode::CONFLICT, msg),
-                ToolError::Io(ref io_err)
-                    if io_err.kind() == std::io::ErrorKind::PermissionDenied =>
-                {
-                    (StatusCode::FORBIDDEN, err.to_string())
-                }
-                _ => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-            })?;
-        let display_rel = file_edit::display_relative_or_abs(root, &resolved);
-        Ok((display_rel, content.len(), changed))
+    let req = super::workspace_editor::PatchWorkspaceDocRequest {
+        path: raw_path.to_owned(),
+        base_version: None,
+        edits: Vec::new(),
+        content: Some(content.to_owned()),
+        force: true,
     };
-
-    // For chat sessions with a fallback root, prefer the root where the file already exists.
-    if let Some(fallback) = fallback_root {
-        if fallback != primary_root {
-            let exists_in_primary = file_stream::workspace_relative(primary_root, raw_path)
-                .is_some_and(|rel| file_stream::open_regular(primary_root, &rel).is_ok());
-            if !exists_in_primary {
-                let exists_in_fallback = file_stream::workspace_relative(fallback, raw_path)
-                    .is_some_and(|rel| file_stream::open_regular(fallback, &rel).is_ok());
-                if exists_in_fallback {
-                    return save_in(fallback);
-                }
-            }
-        }
-    }
-
-    save_in(primary_root)
+    let resp = super::workspace_editor::patch_workspace_doc_under(primary_root, fallback_root, &req)
+        .map_err(|err| (err.status, err.message))?;
+    Ok((resp.path, resp.bytes, resp.changed))
 }
 
 pub async fn save_workspace_file(
@@ -896,7 +823,20 @@ pub async fn save_workspace_file(
                 .unwrap_or_else(|| store.clone())
         };
         let fallback_root = (is_chat && primary_root != store).then_some(store.as_path());
-        save_workspace_file_under(&primary_root, fallback_root, &request.path, &request.content)
+        let doc_req = super::workspace_editor::PatchWorkspaceDocRequest {
+            path: request.path,
+            base_version: request.base_version,
+            edits: Vec::new(),
+            content: Some(request.content),
+            force: request.force,
+        };
+        let resp = super::workspace_editor::patch_workspace_doc_under(
+            &primary_root,
+            fallback_root,
+            &doc_req,
+        )
+        .map_err(|err| (err.status, err.message))?;
+        Ok((resp.path, resp.bytes, resp.changed))
     })
     .await;
 
@@ -1321,5 +1261,26 @@ mod workspace_file_save_tests {
         assert!(changed);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "# new\n");
         assert!(!primary.path().join("notes.md").exists());
+    }
+
+    #[test]
+    fn save_workspace_file_enforces_unified_binary_and_symlink_chain_guards() {
+        let dir = TempDir::new().unwrap();
+        let bin_file = dir.path().join("data.bin");
+        std::fs::write(&bin_file, b"\x00\x01\x02PNG").unwrap();
+        let err = save_workspace_file_under(dir.path(), None, "data.bin", "overwrite")
+            .expect_err("binary file must not be overwritten via text editor");
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        #[cfg(unix)]
+        {
+            let outside = TempDir::new().unwrap();
+            std::fs::write(outside.path().join("secret.txt"), "top-secret").unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("linked_dir")).unwrap();
+            let sym_err =
+                save_workspace_file_under(dir.path(), None, "linked_dir/secret.txt", "pwned")
+                    .expect_err("intermediate directory symlink must be rejected");
+            assert_eq!(sym_err.0, StatusCode::FORBIDDEN);
+        }
     }
 }
