@@ -1605,12 +1605,18 @@ fn view_plan_progress<'a>(
     let ring_accent = if has_blocked { coral } else { brand };
     let check_hex = if is_dark { "#29be8f" } else { "#1d9e75" };
 
+    let ring_track = if is_dark {
+        Color::from_rgb8(0x2F, 0x41, 0x3C)
+    } else {
+        Color::from_rgb8(0xCE, 0xDF, 0xD7)
+    };
+
     let mut header_row = row![
         plan_progress_ring(
             ratio,
             all_done,
             has_blocked,
-            p.bg_tint_hover,
+            ring_track,
             ring_accent,
             check_hex,
             if has_blocked { coral } else { brand_deep },
@@ -2670,26 +2676,68 @@ fn view_composer<'a>(
             tip_parts.push(format!("会话费用 ${:.4}", ctx.cost_usd));
         }
 
-        let mut ctx_row = row![context_ring(ratio, p.bg_tint_hover, ring_color)]
-            .spacing(5)
+        let ring_track = app.tone.ring_track();
+        let pill_bg = if ratio >= 0.85 {
+            p.coral_soft
+        } else if ratio >= 0.60 {
+            p.ochre_soft
+        } else {
+            p.bg_paper
+        };
+        let pct_color = if ratio >= 0.85 {
+            coral
+        } else if ratio >= 0.60 {
+            ochre
+        } else {
+            ink1
+        };
+        let pct_display = if ctx.budget > 0 {
+            (ratio.clamp(0.0, 1.0) * 100.0).round() as u8
+        } else {
+            ctx.percent.min(100)
+        };
+
+        let mut ctx_row = row![context_ring(ratio, ring_track, ring_color)]
+            .spacing(6)
             .align_y(Alignment::Center);
-        if ratio >= 0.85 {
+
+        if ctx.cache_hit_rate.is_none() {
             ctx_row = ctx_row.push(
-                text(format!("{}%", ctx.percent))
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(coral),
-            );
-        }
-        if let Some(hit) = ctx.cache_hit_rate {
-            ctx_row = ctx_row.push(
-                text(format!("缓存 {hit}%"))
-                    .size(11.0)
+                text("上下文")
+                    .size(11.5)
                     .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                    .color(ink2),
             );
         }
-        right_controls = right_controls.push(composer_tip(ctx_row, tip_parts.join(" · "), p));
+        ctx_row = ctx_row.push(
+            text(format!("{pct_display}%"))
+                .size(11.5)
+                .font(mono_font())
+                .color(pct_color),
+        );
+        if let Some(hit) = ctx.cache_hit_rate {
+            ctx_row = ctx_row
+                .push(text("·").size(11.5).color(rgba(p.ink_4)))
+                .push(
+                    row![
+                        text("缓存")
+                            .size(11.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        text(format!("{hit}%"))
+                            .size(11.5)
+                            .font(mono_font())
+                            .color(ink1),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::Center),
+                );
+        }
+
+        let ctx_pill = container(ctx_row)
+            .padding([4, 9])
+            .style(move |_| flat_surface(pill_bg, capsule_cut_radius()));
+        right_controls = right_controls.push(composer_tip(ctx_pill, tip_parts.join(" · "), p));
     }
 
     let current_model = app

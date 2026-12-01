@@ -120,6 +120,16 @@ impl PaperTone {
         matches!(self, PaperTone::FlatInk)
     }
 
+    /// High-contrast subtle track color for circular progress gauges (`context_ring`, `plan_progress_ring`)
+    /// so the full 360° ring track stays clearly legible on both paper and composer surfaces.
+    pub fn ring_track(self) -> Color {
+        match self {
+            PaperTone::PureWhite => Color::from_rgb8(0xCE, 0xDF, 0xD7),
+            PaperTone::WarmCotton => Color::from_rgb8(0xD4, 0xCE, 0xC0),
+            PaperTone::FlatInk => Color::from_rgb8(0x2F, 0x41, 0x3C),
+        }
+    }
+
     pub fn iced_theme(self) -> Theme {
         if self.is_dark() {
             Theme::Dark
