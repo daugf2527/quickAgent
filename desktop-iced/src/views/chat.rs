@@ -1065,7 +1065,7 @@ fn view_conversation<'a>(
                 row![
                     button(
                         row![
-                            material_file_icon(&f.path, 15.0),
+                            material_file_icon(&f.path, 16.0),
                             path_row,
                             space::horizontal(),
                             text(format!("+{}", f.added))

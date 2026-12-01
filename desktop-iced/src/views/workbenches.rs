@@ -3178,7 +3178,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         let active = tab == GitTab::Files && app.git.active_file_path == *f;
         let code_opt = changed_map.get(f.as_str()).copied();
         let mut r = row![
-            material_file_icon(f, 15.0),
+            material_file_icon(f, 16.0),
             text(f.clone())
                 .size(11.5)
                 .font(if active { semibold_font() } else { mono_font() })

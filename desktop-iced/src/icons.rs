@@ -999,16 +999,158 @@ pub fn material_file_icon_bytes(path_or_name: &str) -> &'static [u8] {
     }
 }
 
-/// Renders the classic full-color Material Icon Theme SVG for a file path.
-pub fn material_file_icon<'a, M: 'a>(path_or_name: &str, size: f32) -> Element<'a, M> {
-    let bytes = material_file_icon_bytes(path_or_name);
-    iced::widget::svg(Handle::from_memory(bytes))
+/// Rasterize a Material SVG via `resvg` with 4x supersampling, premultiplied box downsample,
+/// straight-alpha un-premultiplication (fixing `iced_wgpu 0.14`'s double-premultiply dark fringe),
+/// and 2-pass transparent RGB bleed so GPU bilinear filtering never halos black.
+fn rasterize_material_svg_straight_rgba(svg_bytes: &[u8], dst_px: u32) -> Option<Vec<u8>> {
+    let dst_px = dst_px.clamp(16, 128);
+    let ss: u32 = 4;
+    let src_px = dst_px * ss;
+
+    let opts = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(svg_bytes, &opts).ok()?;
+    let tree_size = tree.size();
+    if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
+        return None;
+    }
+
+    let mut pixmap = tiny_skia::Pixmap::new(src_px, src_px)?;
+    let scale = (src_px as f32 / tree_size.width()).min(src_px as f32 / tree_size.height());
+    let offset_x = (src_px as f32 - tree_size.width() * scale) * 0.5;
+    let offset_y = (src_px as f32 - tree_size.height() * scale) * 0.5;
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(offset_x, offset_y);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // 1. Box-filter downsample 4x4 in premultiplied RGBA space (exact area coverage)
+    let src = pixmap.data();
+    let mut out = vec![0u8; (dst_px * dst_px * 4) as usize];
+    let samples = (ss * ss) as u32;
+    for y in 0..dst_px {
+        for x in 0..dst_px {
+            let mut pr = 0u32;
+            let mut pg = 0u32;
+            let mut pb = 0u32;
+            let mut pa = 0u32;
+            for sy in 0..ss {
+                let row_off = ((y * ss + sy) * src_px + x * ss) as usize * 4;
+                for sx in 0..ss {
+                    let i = row_off + (sx as usize) * 4;
+                    pr += src[i] as u32;
+                    pg += src[i + 1] as u32;
+                    pb += src[i + 2] as u32;
+                    pa += src[i + 3] as u32;
+                }
+            }
+            let a = (pa + samples / 2) / samples;
+            let di = ((y * dst_px + x) * 4) as usize;
+            if a == 0 {
+                out[di] = 0;
+                out[di + 1] = 0;
+                out[di + 2] = 0;
+                out[di + 3] = 0;
+            } else {
+                // 2. Un-premultiply to straight RGBA for iced_wgpu's SrcAlpha/OneMinusSrcAlpha pipeline
+                let r = ((pr * 255 + pa / 2) / pa).min(255) as u8;
+                let g = ((pg * 255 + pa / 2) / pa).min(255) as u8;
+                let b = ((pb * 255 + pa / 2) / pa).min(255) as u8;
+                out[di] = r;
+                out[di + 1] = g;
+                out[di + 2] = b;
+                out[di + 3] = a.min(255) as u8;
+            }
+        }
+    }
+
+    // 3. Bleed neighbor RGB into fully transparent pixels (2 passes) so bilinear sampling never pulls black
+    let w = dst_px as usize;
+    let h = dst_px as usize;
+    let mut has_color: Vec<bool> = (0..w * h).map(|i| out[i * 4 + 3] > 0).collect();
+    for _ in 0..2 {
+        let prev = out.clone();
+        let prev_has = has_color.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if prev_has[idx] {
+                    continue;
+                }
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut cnt = 0u32;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && nx < w as isize && ny >= 0 && ny < h as isize {
+                            let ni = ny as usize * w + nx as usize;
+                            if prev_has[ni] {
+                                sr += prev[ni * 4] as u32;
+                                sg += prev[ni * 4 + 1] as u32;
+                                sb += prev[ni * 4 + 2] as u32;
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    out[idx * 4] = (sr / cnt) as u8;
+                    out[idx * 4 + 1] = (sg / cnt) as u8;
+                    out[idx * 4 + 2] = (sb / cnt) as u8;
+                    has_color[idx] = true;
+                }
+            }
+        }
+    }
+
+    Some(out)
+}
+
+fn cached_material_handle(svg_bytes: &'static [u8], size: f32) -> iced::widget::image::Handle {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    // 2x target pixels stays in the [1.0x, 2.0x] GPU bilinear sweet spot across 100%/125%/150%/200% DPI.
+    let dst_px = ((size.round() as u32).saturating_mul(2)).clamp(24, 96);
+    let key = (svg_bytes.as_ptr() as usize, dst_px);
+
+    static CACHE: OnceLock<Mutex<HashMap<(usize, u32), iced::widget::image::Handle>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(h) = guard.get(&key)
+    {
+        return h.clone();
+    }
+
+    let handle = match rasterize_material_svg_straight_rgba(svg_bytes, dst_px) {
+        Some(rgba) => iced::widget::image::Handle::from_rgba(dst_px, dst_px, rgba),
+        None => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, handle.clone());
+    }
+    handle
+}
+
+fn material_icon_widget<'a, M: 'a>(svg_bytes: &'static [u8], size: f32) -> Element<'a, M> {
+    let handle = cached_material_handle(svg_bytes, size);
+    iced::widget::image(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .filter_method(iced::widget::image::FilterMethod::Linear)
         .into()
 }
 
-/// Renders the classic Material Icon Theme SVG for an Office Studio slot (`ppt`, `word`, `excel`, `pdf`, `markdown`, `database`).
+/// Renders the classic full-color Material Icon Theme icon (crisp straight-alpha supersampled).
+pub fn material_file_icon<'a, M: 'a>(path_or_name: &str, size: f32) -> Element<'a, M> {
+    material_icon_widget(material_file_icon_bytes(path_or_name), size)
+}
+
+/// Renders the classic Material Icon Theme icon for an Office Studio slot (`ppt`, `word`, `excel`, `pdf`, `markdown`, `database`).
 pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, M> {
     let bytes = match slot_id {
         "ppt" => MAT_POWERPOINT,
@@ -1019,19 +1161,13 @@ pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, 
         "database" => MAT_DATABASE,
         _ => MAT_DOCUMENT,
     };
-    iced::widget::svg(Handle::from_memory(bytes))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+    material_icon_widget(bytes, size)
 }
 
-/// Renders the classic Material Icon Theme folder SVG (closed or open).
+/// Renders the classic Material Icon Theme folder icon (closed or open).
 pub fn material_folder_icon<'a, M: 'a>(open: bool, size: f32) -> Element<'a, M> {
     let bytes = if open { MAT_FOLDER_OPEN } else { MAT_FOLDER };
-    iced::widget::svg(Handle::from_memory(bytes))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .into()
+    material_icon_widget(bytes, size)
 }
 
 #[cfg(test)]
@@ -1050,6 +1186,19 @@ mod tests {
         assert_eq!(material_file_icon_bytes("Cargo.lock"), MAT_LOCK);
         assert_eq!(material_file_icon_bytes("Dockerfile"), MAT_DOCKER);
         assert_eq!(material_file_icon_bytes(".gitignore"), MAT_GIT);
+
+        // Straight-alpha rasterizer must preserve vivid yellow RGB on semi-transparent JS edges (no dark fringe).
+        let rgba = rasterize_material_svg_straight_rgba(MAT_JAVASCRIPT, 32)
+            .expect("javascript svg should rasterize");
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        let semi_transparent_vivid = rgba
+            .chunks_exact(4)
+            .filter(|px| px[3] > 20 && px[3] < 230 && px[0] > 220 && px[1] > 180)
+            .count();
+        assert!(
+            semi_transparent_vivid > 0,
+            "expected vivid un-premultiplied yellow edge pixels without dark fringe"
+        );
     }
 
     #[test]

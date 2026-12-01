@@ -234,7 +234,7 @@ pub fn view_right_inspector<'a>(
                     container(
                         column![
                             row![
-                                material_file_icon(&diff.path, 15.0),
+                                material_file_icon(&diff.path, 16.0),
                                 text(diff.path.clone())
                                     .size(11.5)
                                     .font(semibold_font())
@@ -344,7 +344,7 @@ pub fn view_right_inspector<'a>(
                             row![
                                 button(
                                     row![
-                                        material_file_icon(&f.path, 14.0),
+                                        material_file_icon(&f.path, 16.0),
                                         text(name.to_string())
                                             .size(11.5)
                                             .font(if active { semibold_font() } else { mono_font() })
@@ -422,7 +422,7 @@ pub fn view_right_inspector<'a>(
         }
         InspectorTab::Preview => {
             let active_tab = app.active_preview_tab();
-            let mut col = column![].spacing(8).height(Length::Fill);
+            let mut col = column![].spacing(8).width(Length::Fill).height(Length::Fill);
 
             // 1. G07 Horizontal scrollable pure-paper multi-tab bar
             if !app.open_preview_tabs.is_empty() {
@@ -432,7 +432,7 @@ pub fn view_right_inspector<'a>(
                     let base = workspace_basename(&tab.path);
                     let label = truncate_tab_label(&base, 14);
                     let mut pill_row = row![
-                        material_file_icon(&tab.path, 14.0),
+                        material_file_icon(&tab.path, 16.0),
                         text(label)
                             .size(11.5)
                             .font(if is_active {
@@ -1029,7 +1029,7 @@ pub fn view_right_inspector<'a>(
                     FileOpenKind::Code { .. } => None,
                 };
                 let mut frow = row![
-                    material_file_icon(path, 15.0),
+                    material_file_icon(path, 16.0),
                     text(path.clone())
                         .size(11.5)
                         .font(if active { semibold_font() } else { mono_font() })
@@ -1101,7 +1101,12 @@ pub fn view_right_inspector<'a>(
             left: 14.0,
         });
 
-    container(column![header, body_wrap].spacing(0).height(Length::Fill))
+    container(
+        column![header, body_wrap]
+            .spacing(0)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
         .width(Length::Fixed(app.right_panel_width))
         .height(Length::Fill)
         .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
@@ -2689,7 +2694,12 @@ pub fn view_observer_drawer<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
             left: 14.0,
         });
 
-    container(column![header, body_wrap].spacing(0).height(Length::Fill))
+    container(
+        column![header, body_wrap]
+            .spacing(0)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
         .width(Length::Fixed(app.right_panel_width))
         .height(Length::Fill)
         .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))

@@ -565,9 +565,9 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     button(
                         row![
                             if is_dir {
-                                material_folder_icon(false, 15.0)
+                                material_folder_icon(false, 16.0)
                             } else {
-                                material_file_icon(&e.name, 15.0)
+                                material_file_icon(&e.name, 16.0)
                             },
                             text(e.name.clone())
                                 .size(11.5)
