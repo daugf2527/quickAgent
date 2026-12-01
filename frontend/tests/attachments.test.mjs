@@ -9,10 +9,10 @@ test('host composer selects, pastes, drops, removes and submits DSH receipt atta
   if(req.url!=='/agent/attachment-test')return next()
   const html=await server.transformIndexHtml(req.url,`<!doctype html><meta charset="utf-8"><div id="root"></div><script type="module">
 import React from 'react';import {createRoot} from 'react-dom/client';
-import {Composer} from '/agent/src/components/Composer.tsx';import {CordisProvider} from '/agent/src/cordis/react.tsx';import {api} from '/agent/src/api.ts';
+import {Composer} from '/agent/src/components/Composer.tsx';import {HostRuntimeProvider} from '/agent/src/host/runtime.tsx';import {api} from '/agent/src/api.ts';
 const ctx={agentApi:{commands:async()=>({commands:[]})}};
 async function submit(prompt,mode,files){try{const content=[];for(const f of files.files){const r=await api.upload('test-task',f,files.signal,p=>files.onProgress('上传 '+p+'%'));content.push({type:'file',receiptId:r.receiptId});}await api.prompt('test-task',prompt,{content,requestId:files.requestId});return true;}catch(e){window.lastSubmitError=e.message;return false;}}
-createRoot(document.getElementById('root')).render(React.createElement(CordisProvider,{context:ctx},React.createElement(Composer,{variant:'hero',disabled:false,running:false,onSubmit:submit,note:undefined})));
+createRoot(document.getElementById('root')).render(React.createElement(HostRuntimeProvider,{runtime:ctx},React.createElement(Composer,{variant:'hero',disabled:false,running:false,onSubmit:submit,note:undefined})));
 </script>`);res.setHeader('Content-Type','text/html');res.end(html)
  })}}]})
  let browser

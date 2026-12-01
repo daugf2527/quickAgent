@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import css from './NoteProposal.module.css'
 
 export const PREFILL_EVENT = 'composer:prefill'

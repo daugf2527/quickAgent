@@ -5,7 +5,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconCodeOutlineRegular,
-  IconCordisPluginOutlineRegular,
+  IconPluginOutlineRegular,
   IconDarkOutlineRegular,
   IconDatabaseOutlineRegular,
   IconLightOutlineRegular,
@@ -505,7 +505,7 @@ export function SettingsModal({
     { id: 'general', label: '通用', icon: <IconSettingsOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'models', label: '模型与提供商', icon: <IconDatabaseOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'tools', label: '专用模型', icon: <IconCodeOutlineRegular className={rootCss.navIcon} size={18} /> },
-    { id: 'plugins', label: '插件状态', icon: <IconCordisPluginOutlineRegular className={rootCss.navIcon} size={18} /> },
+    { id: 'plugins', label: '插件状态', icon: <IconPluginOutlineRegular className={rootCss.navIcon} size={18} /> },
   ]
 
   return createPortal(
@@ -1301,8 +1301,8 @@ export function SettingsModal({
               <div className={pluginsCss.section}>
                 <div className={clsx(modelsCss.modelListHead, modelsCss.pageHead)}>
                   <div className={modelsCss.cardHeadText}>
-                    <h2 className={modelsCss.title}>Cordis 插件树</h2>
-                    <p className={modelsCss.intro}>检视 Rust 运行时与浏览器 Cordis 挂载的插件实例、依赖服务与生命周期事件。</p>
+                    <h2 className={modelsCss.title}>插件树</h2>
+                    <p className={modelsCss.intro}>检视 Rust 运行时与页面插件挂载的插件实例、依赖服务与生命周期事件。</p>
                   </div>
                   <button type="button" className={modelsCss.secondaryButton} onClick={loadPlugins}>
                     刷新状态
@@ -1373,7 +1373,7 @@ export function SettingsModal({
 
                 <div className={pluginsCss.catalog}>
                   <div className={pluginsCss.catalogHeading}>
-                    <h3>Rust Cordis 插件</h3>
+                    <h3>Rust 运行时插件</h3>
                     <span>{pluginsData?.plugins.filter(plugin => !mcpServers.some(server => server.id === plugin.id)).length ?? 0}</span>
                   </div>
                   <ul className={pluginsCss.cards}>

@@ -38,7 +38,7 @@ export interface CodeBlockProps {
   lineNumberStart?: number | undefined
   /** Show the language and copy header; false when the caller supplies a toolbar. Defaults to true. */
   showHeader?: boolean | undefined
-  /** Copy-button idle label; the owner passes localized copy (this package is cordis-free, so copy arrives via props). */
+  /** Copy-button idle label; the owner passes localized copy (this package owns no shell, so copy arrives via props). */
   copyLabel: string
   /** Copy-button label during the post-copy confirmation window. */
   copiedLabel: string

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import css from './NoteProposal.module.css'
 
 type Phase = 'pending' | 'saving' | 'saved' | 'dismissed'

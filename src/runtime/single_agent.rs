@@ -172,6 +172,7 @@ impl AgentTurnRunner<'_> {
             )
             .await?;
 
+            context.deliver_plugin_jobs(&mut w, None).await?;
             context.deliver_interjections(&mut w, None).await?;
             let estimated_request = context.maybe_fold_before_request(&mut w, &libs).await?;
             match model
@@ -206,9 +207,8 @@ impl AgentTurnRunner<'_> {
                 }
                 NextAction::FinalReply(markdown) => {
                     if context
-                        .deliver_interjections(&mut w, Some(&markdown))
+                        .deliver_before_finish(&mut w, Some(&markdown))
                         .await?
-                        > 0
                     {
                         continue;
                     }

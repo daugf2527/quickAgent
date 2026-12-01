@@ -9,7 +9,7 @@ export function JsonBlock({ label, payload, defaultOpen = false, truncatedLabel 
   label: string
   payload: unknown
   defaultOpen?: boolean
-  /** Footer appended when the body exceeds the char cap, given the full length (this package is cordis-free, so copy arrives via props). */
+  /** Footer appended when the body exceeds the char cap, given the full length (this package owns no shell, so copy arrives via props). */
   truncatedLabel: (total: number) => string
 }) {
   const [open, setOpen] = useState(defaultOpen)

@@ -14,8 +14,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { AgentEvent, SettingsData, Task } from '../../api.ts'
-import { useAgentApi } from '../../cordis/react.tsx'
-import type { AgentSlotProps } from '../../cordis/slot-contract.ts'
+import { useAgentApi } from '../../host/runtime.tsx'
+import { ChatView } from '../../components/ChatView.tsx'
 import { startHorizontalResize } from '../../components/dragResize.ts'
 import { PREFILL_EVENT, type PrefillDetail } from '../../components/RewindControl.tsx'
 import { ScrollToBottom, transcriptScroller, useScrollToBottom } from '../../components/ScrollToBottom.tsx'
@@ -38,7 +38,6 @@ export interface BlueprintObserverHostProps {
   readonly watchedEvents: readonly AgentEvent[]
   readonly watchedRunning: boolean
   readonly workspaceRoot: string
-  readonly renderSlot: AgentSlotProps['renderSlot']
   readonly onMainSessionUpdated: () => void
   readonly onOpenTask: (taskId: string) => void
   readonly onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
@@ -148,7 +147,6 @@ function BlueprintObserverInner({
   watchedTask,
   watchedRunning,
   workspaceRoot,
-  renderSlot,
   onMainSessionUpdated,
   onOpenTask,
   onFilePreview,
@@ -705,14 +703,14 @@ function BlueprintObserverInner({
           <div className={css.transcriptWrap}>
             <div ref={transcriptRef} className={css.transcript}>
               {observerTaskId && observerTask && (observerSession.events.length > 0 || observerRunning) ? (
-                renderSlot('agent.chat', {
+                <ChatView {...{
                   events: displayObserverEvents,
                   task: observerTask,
                   running: observerRunning,
                   onOpenTask,
                   onChangesUpdated: observerSession.reload,
                   onFilePreview: handleObserverFilePreview,
-                })
+                }} />
               ) : (
                 <div className={css.emptyState}>
                   <strong>内核驱动的只读观察者</strong>

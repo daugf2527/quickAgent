@@ -192,7 +192,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/agent/src/dsh/theme/base.css';
 import { Composer } from '/agent/src/components/Composer.tsx';
-import { CordisProvider } from '/agent/src/cordis/react.tsx';
+import { HostRuntimeProvider } from '/agent/src/host/runtime.tsx';
 
 function App() {
   const [key, setKey] = useState('A');
@@ -204,5 +204,5 @@ function App() {
     }));
 }
 const agentApi = { commands: async () => ({ commands: [] }), files: async () => ({ files: [] }) };
-createRoot(document.getElementById('root')).render(React.createElement(CordisProvider, { context: { agentApi } }, React.createElement(App)));
+createRoot(document.getElementById('root')).render(React.createElement(HostRuntimeProvider, { runtime: { agentApi } }, React.createElement(App)));
 ` + '</script></body></html>'

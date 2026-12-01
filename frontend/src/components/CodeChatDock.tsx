@@ -4,8 +4,8 @@ import type { PermissionMode, SettingsData, Task } from '../api.ts'
 import { useChatPermissionMode } from '../permissionMode.ts'
 import { AttachmentRail, useAttachmentDraft } from './Attachments.tsx'
 import { WORKSPACE_PATH_TYPE } from '../codeChat.ts'
-import { useAgentApi, useCordis } from '../cordis/react.tsx'
-import type { AgentSlotProps } from '../cordis/slot-contract.ts'
+import { useAgentApi, useCodeChat } from '../host/runtime.tsx'
+import { ChatView } from './ChatView.tsx'
 import { randomId } from '../randomId.ts'
 import { clipboardHasFileUriList, extractClipboardFiles, isPasteShortcut, readFallbackClipboardFiles } from '../clipboardPaste.ts'
 import { useSession, type Session } from '../useSession.ts'
@@ -73,9 +73,8 @@ function asNonEmptyString(value: unknown): string | undefined {
 }
 
 /** Chat docked beside a page, VS Code style: asks about the file in view and files dropped on it. */
-export function CodeChatDock({ workspace, renderSlot, onOpenInChat, onFilePreview, diagnostic, viewContext, sessions, embeddedLauncher, hideLauncher, linkedTaskId, linkedSession, openSignal }: {
+export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnostic, viewContext, sessions, embeddedLauncher, hideLauncher, linkedTaskId, linkedSession, openSignal }: {
   workspace: string
-  renderSlot: AgentSlotProps['renderSlot']
   onOpenInChat: (taskId: string) => void
   onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
   diagnostic?: { text: string; kind?: 'prompt' } | undefined
@@ -88,7 +87,7 @@ export function CodeChatDock({ workspace, renderSlot, onOpenInChat, onFilePrevie
   openSignal?: number | undefined
 }) {
   const api = useAgentApi()
-  const chat = useCordis().codeChat
+  const chat = useCodeChat()
   const context = useSyncExternalStore(chat.subscribe, chat.getSnapshot)
   const [open, setOpen] = useState(false)
   const [width, setWidth] = useState(savedWidth)
@@ -637,14 +636,14 @@ export function CodeChatDock({ workspace, renderSlot, onOpenInChat, onFilePrevie
       )}
       <div ref={transcript} className={css.body}>
         {taskId && task && (session.events.length > 0 || running)
-          ? renderSlot('agent.chat', {
+          ? <ChatView {...{
             events: session.events,
             task,
             running,
             onOpenTask: onOpenInChat,
             onChangesUpdated: session.reload,
             ...(onFilePreview ? { onFilePreview: handleFilePreview } : {}),
-          })
+          }} />
           : effectiveMode === 'chat'
             ? <div className={css.greeting}>
               <strong>👋 你好！我是 QuickAgent 助手</strong>

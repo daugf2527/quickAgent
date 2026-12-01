@@ -1,6 +1,6 @@
 import type { PendingOpen, PreviewTheme } from '../filePreview.ts'
 import type { StudioAskAiRequest, StudioViewContext } from '../plugins/protocol.ts'
-import { usePluginPages } from '../plugins/react.tsx'
+import { usePluginPagesSnapshot } from '../host/runtime.tsx'
 
 /** One plugin page shown on its own, outside the plugin list. */
 export function PluginPageHost({ owner, page, workspaceRoot, pendingOpen, theme, onStudioContext, onAskAi }: {
@@ -12,7 +12,7 @@ export function PluginPageHost({ owner, page, workspaceRoot, pendingOpen, theme,
   onStudioContext?: ((context: StudioViewContext | null) => void) | undefined
   onAskAi?: ((request: StudioAskAiRequest) => void) | undefined
 }) {
-  const { packages, pages, errors } = usePluginPages()
+  const { packages, pages, errors } = usePluginPagesSnapshot()
   const installed = packages.find(item => item.id === owner)
   const contribution = pages.find(item => item.owner === owner && item.scope === installed?.scope && item.id === page)
   if (!installed?.enabled || !contribution) {

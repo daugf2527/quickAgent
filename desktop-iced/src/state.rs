@@ -55,6 +55,22 @@ pub enum ChatSubView {
 pub enum InspectorTab {
     Preview,
     Changes,
+    Observer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelPickerTarget {
+    Main,
+    CodeChat,
+    Observer,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModelPickerPopoverState {
+    pub target: Option<ModelPickerTarget>,
+    /// Currently focused `(provider_id, model_id)` in the floating picker so its
+    /// exact supported reasoning effort levels render in the attached right sub-card.
+    pub focused_model: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,7 +801,6 @@ pub enum Message {
     SelectChatSubView(ChatSubView),
     ToggleRightPanel,
     SelectInspectorTab(InspectorTab),
-    ToggleObserverDrawer,
     OpenModal(ModalKind),
     OpenSettingsTab(SettingsTab),
     CloseModal,
@@ -853,9 +868,17 @@ pub enum Message {
     SendPrompt,
     QueuePrompt,
     CancelRunningTask,
-    ToggleModelMenu,
+    OpenModelPicker(ModelPickerTarget),
+    CloseModelPicker,
+    FocusModelInPicker(String, String),
+    CommitModelSelection {
+        target: ModelPickerTarget,
+        provider: String,
+        model: String,
+        effort: String,
+    },
+    ToggleFastMode(ModelPickerTarget),
     SelectModel(String, String),
-    SetReasoningEffort(String),
     TogglePermMenu,
     SelectPermissionMode(String),
     ToggleRiskAcknowledge,
@@ -900,8 +923,14 @@ pub enum Message {
     SelectFlowTurn(Option<usize>),
     SelectFlowFrame(Option<String>),
 
-    // Blueprint Observer Drawer
+    // Blueprint Observer Drawer & Per-Session Toggle
     ObserverStateLoaded(Result<ObserverStateResponse, String>),
+    ObserverEventsLoaded {
+        observer_task_id: String,
+        events: Vec<AgentEventItem>,
+    },
+    ObserverToggleSessionEnabled,
+    ObserverOpenTab,
     ObserverDraftChanged(String),
     ObserverInspectNow,
     ObserverSendChat,
@@ -1092,7 +1121,7 @@ pub enum Message {
     // Keyboard shortcut dispatch
     KeyShortcut(ShortcutKey),
 
-    // Companion CodeChatDock (G03)
+    // Companion CodeChatDock (G03 — full main-composer capabilities)
     ToggleCodeChatDock,
     OpenCodeChatDock,
     CodeChatSetMode(SidebarMode),
@@ -1105,8 +1134,13 @@ pub enum Message {
         task_id: String,
         events: Vec<AgentEventItem>,
     },
-    CodeChatDraftChanged(String),
+    CodeChatEditorAction(text_editor::Action),
+    CodeChatTogglePermMenu,
+    CodeChatPickAttachment,
+    CodeChatRemoveAttachment(usize),
     CodeChatSend,
+    CodeChatQueuePrompt,
+    CodeChatInterjectPrompt,
     CodeChatSent {
         task_id: String,
         result: Result<(), String>,
@@ -1409,8 +1443,15 @@ pub struct FlowUiState {
 pub struct ObserverUiState {
     pub open: bool,
     pub state: Option<ObserverStateResponse>,
+    pub events: Vec<AgentEventItem>,
+    pub blocks: Vec<TranscriptBlock>,
+    pub cached_context: Option<ContextUsageSummary>,
     pub draft: String,
     pub loading: bool,
+    pub sending: bool,
+    pub model_menu_open: bool,
+    /// Per-session explicit toggle state keyed by `watched_task_id`.
+    pub enabled_sessions: std::collections::HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1530,7 +1571,12 @@ pub struct CodeChatDockState {
     pub task_id: Option<String>,
     pub events: Vec<AgentEventItem>,
     pub blocks: Vec<TranscriptBlock>,
+    pub cached_context: Option<ContextUsageSummary>,
     pub draft: String,
+    pub draft_editor: text_editor::Content,
+    pub attachments: Vec<String>,
+    pub perm_menu_open: bool,
+    pub model_menu_open: bool,
     pub sending: bool,
     pub sessions_open: bool,
     pub session_scope: CodeChatScope,
@@ -1585,7 +1631,7 @@ pub enum ResizeSide {
     DailyRight,
     /// Daily Report Guide markdown editor vs live preview split
     DailyGuideSplit,
-    /// Plugins MCP servers vs Cordis runtime plugins split
+    /// Plugins MCP servers vs builtin runtime plugins split
     PluginsSplit,
 }
 
@@ -1718,6 +1764,8 @@ pub struct AppRuntime {
     pub composer_attachments: Vec<String>,
     pub permission_mode: String,
     pub reasoning_effort: String,
+    pub fast_mode: bool,
+    pub model_picker: ModelPickerPopoverState,
     pub workspace_menu_open: bool,
     pub model_menu_open: bool,
     pub perm_menu_open: bool,
@@ -2018,6 +2066,121 @@ impl AppRuntime {
             }
         }
         self.select_editor = text_editor::Content::with_text(&buf);
+    }
+
+    /// Resolve the active main/companion model's valid reasoning effort strictly
+    /// against its declared `reasoning_efforts` (empty when model has no thinking levels).
+    pub fn resolved_main_effort(&self) -> String {
+        let Some(summary) = self.settings_summary.as_ref() else {
+            return String::new();
+        };
+        let Some(opt) = summary.active_model() else {
+            return String::new();
+        };
+        let pref = if !self.reasoning_effort.is_empty() {
+            Some(self.reasoning_effort.as_str())
+        } else if !summary.reasoning_effort.is_empty() {
+            Some(summary.reasoning_effort.as_str())
+        } else {
+            None
+        };
+        resolve_effort(pref, &opt.reasoning_efforts, opt.default_effort.as_deref())
+    }
+
+    /// Resolve the Observer's active `(provider, model)` (falling back to main orchestrator model)
+    /// and its valid reasoning effort strictly against that model's declared capabilities.
+    pub fn resolved_observer_model_and_effort(&self) -> (String, String, bool, String) {
+        let cfg = self.observer.state.as_ref().map(|s| &s.config);
+        let explicit_p = cfg
+            .and_then(|c| c.provider.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let explicit_m = cfg
+            .and_then(|c| c.model.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let is_follow_main = explicit_m.is_none();
+        let (prov, model) = if let Some(m) = explicit_m {
+            (explicit_p.unwrap_or("").to_owned(), m.to_owned())
+        } else if let Some(s) = self.settings_summary.as_ref() {
+            (s.orchestrator_provider.clone(), s.orchestrator_model.clone())
+        } else {
+            (String::new(), String::new())
+        };
+        let eff_raw = cfg
+            .and_then(|c| c.reasoning_effort.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        let effort = if let Some(opt) = self
+            .settings_summary
+            .as_ref()
+            .and_then(|s| s.find_model(&prov, &model))
+        {
+            resolve_effort(
+                eff_raw.or(if is_follow_main {
+                    Some(self.reasoning_effort.as_str())
+                } else {
+                    None
+                }),
+                &opt.reasoning_efforts,
+                opt.default_effort.as_deref(),
+            )
+        } else {
+            eff_raw.unwrap_or("").to_owned()
+        };
+        (prov, model, is_follow_main, effort)
+    }
+
+    pub fn set_code_chat_draft(&mut self, text: impl Into<String>) {
+        let s = text.into();
+        self.code_chat.draft_editor = text_editor::Content::with_text(&s);
+        self.code_chat.draft = s;
+    }
+
+    /// True when the active session is a normal user session that can bind a Blueprint Observer.
+    pub fn can_observe_active_task(&self) -> bool {
+        if self.hero_mode {
+            return false;
+        }
+        let Some(task) = self.active_task() else {
+            return false;
+        };
+        let title = task.title.as_deref().unwrap_or("");
+        !title.starts_with("[观察者]")
+    }
+
+    /// Whether the Blueprint Observer is switched ON for the currently active session (`watched_task_id`).
+    pub fn observer_enabled_for_active(&self) -> bool {
+        if !self.can_observe_active_task() {
+            return false;
+        }
+        let Some(tid) = self.active_task_id.as_deref() else {
+            return false;
+        };
+        if let Some(&explicit) = self.observer.enabled_sessions.get(tid) {
+            return explicit;
+        }
+        self.observer
+            .state
+            .as_ref()
+            .map(|s| s.config.enabled && s.link.observer_task_id.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn observer_is_running(&self) -> bool {
+        if self.observer.sending {
+            return true;
+        }
+        let Some(obs_tid) = self
+            .observer
+            .state
+            .as_ref()
+            .and_then(|s| s.link.observer_task_id.as_deref())
+        else {
+            return false;
+        };
+        self.tasks
+            .iter()
+            .find(|t| t.task_id == obs_tid)
+            .map(|t| t.is_running())
+            .unwrap_or(false)
     }
 
     pub fn push_toast(&mut self, text: impl Into<String>, is_error: bool) -> u64 {

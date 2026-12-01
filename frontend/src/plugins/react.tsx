@@ -1,12 +1,10 @@
-import { useMemo, useSyncExternalStore } from 'react'
-import { useAgentApi, useCordis } from '../cordis/react.tsx'
+import { useMemo } from 'react'
+import { useAgentApi } from '../host/runtime.tsx'
 import type { SkillPackage } from '../api.ts'
+import type { PluginPageTools } from './protocol.ts'
 
-export function usePluginPages() {
-  const pages = useCordis().pluginPages
-  return useSyncExternalStore(pages.subscribe, pages.getSnapshot)
-}
-export function usePluginTools(owner: SkillPackage) {
+/** The pages' own tools: only those their package declares, through its scoped seat. */
+export function usePluginTools(owner: SkillPackage): PluginPageTools {
   const api = useAgentApi()
   return useMemo(() => ({
     call: <T,>(name: string, args: unknown): Promise<T> => {

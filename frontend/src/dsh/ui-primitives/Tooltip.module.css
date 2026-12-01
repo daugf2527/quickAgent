@@ -21,6 +21,25 @@
 
 .bubble[data-portal] { z-index: 1100; }
 
+.bubble[data-variant='popover'] {
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, #e5e7eb);
+  border-radius: 12px;
+  background: var(--dsw-specific-menu, #fff);
+  backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+  color: var(--dsw-alias-label-primary, #18181b);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgb(0 0 0 / 16%));
+  font-family: var(--ds-font-family-code, monospace);
+  font-size: 12px;
+}
+
+:global(body[data-ds-dark-theme]) .bubble[data-variant='popover'] {
+  background: var(--dsw-specific-menu, #242427);
+  color: var(--dsw-alias-label-primary, #fafafa);
+}
+
+
 .bubble[data-side='right'] {
   transform: translateY(-50%);
 }

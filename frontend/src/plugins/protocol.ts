@@ -1,6 +1,8 @@
-import type { Context } from '@deepseek-ai/cordis'
+import type * as ReactNS from 'react'
 import type { ComponentType } from 'react'
-import type { SkillPackage } from '../api.ts'
+import type { api, SkillPackage } from '../api.ts'
+import type { PluginPagesStore } from './pages.ts'
+import type { PluginHost } from './host.ts'
 
 import type { PendingOpen, PreviewTheme } from '../filePreview.ts'
 
@@ -55,12 +57,31 @@ export interface PluginPageProps {
   onStudioContext?: ((context: StudioViewContext | null) => void) | undefined
   onAskAi?: ((request: StudioAskAiRequest) => void) | undefined
 }
-export interface FrontendConfig { owner: SkillPackage }
-/** Same Cordis registration contract for project modules and installed modules. */
+/** Tools a page may call: only the ones its own package declares. */
+export interface PluginPageTools {
+  call<T>(name: string, args: unknown): Promise<T>
+}
+/** The React face a page module gets handed instead of importing the primitives itself. */
+export interface FrontendPluginUi {
+  readonly React: typeof ReactNS
+  readonly usePluginTools: (owner: SkillPackage) => PluginPageTools
+}
+/** What a frontend module receives: the host API, its page seat, and its own scoped transport. */
+export interface FrontendPluginContext {
+  readonly agentApi: typeof api
+  readonly pluginPages: PluginPagesStore
+  readonly pluginHost: PluginHost
+  readonly pluginUi: FrontendPluginUi
+  /** Contribute one page the package declares; the manager disposes it on unload. */
+  registerPage(id: string, entry: string, component: ComponentType<PluginPageProps>): void
+  /** Register a cleanup that runs when the package unloads. */
+  onDispose(cleanup: () => void): void
+}
+/** One registration contract for project modules and installed modules alike. */
 export interface FrontendPlugin {
-  name: string
-  inject: string[]
-  apply(ctx: Context, config: FrontendConfig): void | Promise<void>
+  readonly name: string
+  readonly requires?: readonly string[]
+  apply(ctx: FrontendPluginContext, options: { owner: SkillPackage }): void | (() => void) | Promise<void | (() => void)>
 }
 export interface PageContribution {
   owner: string

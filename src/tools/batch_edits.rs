@@ -4,10 +4,11 @@ use crate::{
     tools::{TextEdit, Workspace},
 };
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
     fs,
     path::{Path, PathBuf},
 };
@@ -17,30 +18,36 @@ const MAX_FILES: usize = 32;
 const MAX_BYTES_PER_FILE: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct FileEdit {
-    path: String,
     edits: Vec<TextEdit>,
     expected_code_hash: Option<String>,
     #[serde(default)]
     replace_all: bool,
 }
 
-pub fn paths(root: &Path, args: &Value) -> Result<Vec<PathBuf>> {
+#[cfg(windows)]
+fn path_identity(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn path_identity(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+fn resolve_paths(root: &Path, args: &Value) -> Result<Vec<PathBuf>> {
     let files = args["files"].as_array().context("files must be an array")?;
     ensure!(
         (1..=MAX_FILES).contains(&files.len()),
         "files must contain 1 to {MAX_FILES} entries"
     );
-    let root = root.canonicalize()?;
-    let mut seen = BTreeSet::new();
-    let mut unique = Vec::with_capacity(files.len());
-    for f in files {
-        let p = file_edit::workspace_path(
-            &root,
-            f["path"].as_str().context("edit path is required")?,
+    files.iter().map(|file| {
+        let path = file_edit::workspace_path(
+            root,
+            file["path"].as_str().context("edit path is required")?,
         )?;
-        let rel = p.strip_prefix(&root)?;
+        let rel = path.strip_prefix(root)?;
         ensure!(
             !rel.components().any(|c| c
                 .as_os_str()
@@ -49,23 +56,89 @@ pub fn paths(root: &Path, args: &Value) -> Result<Vec<PathBuf>> {
                     || s.eq_ignore_ascii_case(".codex-workspace-mcp"))),
             "cannot edit Git metadata or agent state"
         );
-        #[cfg(windows)]
-        let identity = p.to_string_lossy().to_lowercase();
-        #[cfg(not(windows))]
-        let identity = p.clone();
-        if seen.insert(identity) {
-            unique.push(p);
-        }
-    }
-    Ok(unique)
+        Ok(path)
+    }).collect()
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("batch preflight failed; no files changed: file_index={file_index}, path={path}, edit_index={edit_index:?}")]
+fn unique_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    paths.iter().filter(|p| seen.insert(path_identity(p))).cloned().collect()
+}
+
+pub fn paths(root: &Path, args: &Value) -> Result<Vec<PathBuf>> {
+    Ok(unique_paths(&resolve_paths(&root.canonicalize()?, args)?))
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PreflightFailureItem {
+    file_index: usize,
+    path: String,
+    edit_index: Option<usize>,
+    error: String,
+}
+
+#[derive(Debug)]
 pub(crate) struct PreflightFailure {
-    pub file_index: usize,
-    pub path: String,
-    pub edit_index: Option<usize>,
+    pub failed_files: Vec<PreflightFailureItem>,
+}
+
+impl std::error::Error for PreflightFailure {}
+
+impl fmt::Display for PreflightFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "batch preflight failed; no files changed: ")?;
+        for (i, failure) in self.failed_files.iter().enumerate() {
+            if i > 0 {
+                write!(f, "\n")?;
+            }
+            write!(f, "file_index={}, path={}, edit_index={:?}: {}",
+                failure.file_index, failure.path, failure.edit_index, failure.error)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct EditGroup {
+    request: FileEdit,
+    // Original file index, path, and the range in the merged edit list.
+    entries: Vec<(usize, String, std::ops::Range<usize>)>,
+    merge_error: Option<anyhow::Error>,
+}
+
+impl EditGroup {
+    fn push(&mut self, index: usize, file: &Value) {
+        let start = self.request.edits.len();
+        if let Err(error) = self.merge(file) {
+            self.merge_error.get_or_insert(error);
+        }
+        self.entries.push((index, file["path"].as_str().unwrap().to_owned(), start..self.request.edits.len()));
+    }
+
+    fn merge(&mut self, file: &Value) -> Result<()> {
+        let mut request: FileEdit = serde_json::from_value(file.clone()).context("invalid file edit")?;
+        match (&self.request.expected_code_hash, request.expected_code_hash) {
+            (Some(a), Some(b)) if a != &b => anyhow::bail!("conflicting expected_code_hash for {}", file["path"]),
+            (None, Some(hash)) => self.request.expected_code_hash = Some(hash),
+            _ => {}
+        }
+        if request.replace_all {
+            for edit in &mut request.edits {
+                edit.replace_all = true;
+            }
+        }
+        self.request.edits.extend(request.edits);
+        Ok(())
+    }
+
+    fn failures(&self, failed_edit: Option<usize>, error: &str) -> Vec<PreflightFailureItem> {
+        self.entries.iter().map(|(file_index, path, edits)| PreflightFailureItem {
+            file_index: *file_index,
+            path: path.clone(),
+            edit_index: failed_edit.filter(|i| edits.contains(i)).map(|i| i - edits.start),
+            error: error.to_owned(),
+        }).collect()
+    }
 }
 
 fn edit_index(error: &anyhow::Error) -> Option<usize> {
@@ -155,14 +228,12 @@ fn publish(
 
 pub fn apply(workspace: &Workspace, args: &Value) -> Result<Value> {
     let root = workspace.root().canonicalize()?;
-    let targets = paths(&root, args)?;
-    let atomic = args["atomic"].as_bool().unwrap_or(true);
+    let resolved = resolve_paths(&root, args)?;
+    let targets = unique_paths(&resolved);
+    let atomic = args["atomic"].as_bool().unwrap_or(false);
     let files = args["files"].as_array().unwrap();
     let mut lock_paths = targets.clone();
-    #[cfg(windows)]
-    lock_paths.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-    #[cfg(not(windows))]
-    lock_paths.sort();
+    lock_paths.sort_by_key(|path| path_identity(path));
     let locks = lock_paths
         .iter()
         .map(|p| file_edit::file_lock(p))
@@ -172,69 +243,51 @@ pub fn apply(workspace: &Workspace, args: &Value) -> Result<Value> {
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
         .collect::<Vec<_>>();
     ensure!(
-        targets == paths(&root, args)?,
+        resolved == resolve_paths(&root, args)?,
         "batch file location changed while waiting for locks"
     );
-    let mut merged: Vec<(PathBuf, FileEdit)> = Vec::with_capacity(targets.len());
-    let mut index_by_path: std::collections::BTreeMap<_, usize> = std::collections::BTreeMap::new();
-    for file in files {
-        let mut request = serde_json::from_value::<FileEdit>(file.clone()).context("invalid file edit")?;
-        if request.replace_all {
-            for edit in &mut request.edits {
-                edit.replace_all = true;
-            }
-        }
-        let path = file_edit::workspace_path(&root, &request.path)?;
-        #[cfg(windows)]
-        let identity = path.to_string_lossy().to_lowercase();
-        #[cfg(not(windows))]
-        let identity = path.clone();
-        if let Some(&slot) = index_by_path.get(&identity) {
-            let existing = &mut merged[slot].1;
-            match (&existing.expected_code_hash, &request.expected_code_hash) {
-                (Some(a), Some(b)) if a != b => {
-                    anyhow::bail!("conflicting expected_code_hash for {}", request.path);
-                }
-                (None, Some(hash)) => existing.expected_code_hash = Some(hash.clone()),
-                _ => {}
-            }
-            existing.edits.extend(request.edits);
-        } else {
-            index_by_path.insert(identity, merged.len());
-            merged.push((path, request));
-        }
+    let index_by_path: BTreeMap<_, _> = targets.iter().enumerate()
+        .map(|(slot, path)| (path_identity(path), slot)).collect();
+    let mut groups: Vec<EditGroup> = targets.iter().map(|_| EditGroup::default()).collect();
+    for (index, (path, file)) in resolved.iter().zip(files).enumerate() {
+        groups[index_by_path[&path_identity(path)]].push(index, file);
     }
     let mut used = 0usize;
-    let mut prepared = Vec::with_capacity(merged.len());
-    for (file_index, (path, request)) in merged.iter().enumerate() {
-        let edit = prepare(path, request)
-            .with_context(|| format!("{}", request.path))
-            .and_then(|edit| {
-                used = used
-                    .saturating_add(edit.original.len())
-                    .saturating_add(edit.updated.len());
-                ensure!(
-                    used <= MAX_TOTAL_BYTES,
-                    "batch exceeds 24 MiB combined content budget"
-                );
-                Ok(edit)
-            });
-        if atomic {
-            prepared.push(Ok(edit.map_err(|error| {
-                let edit_index = edit_index(&error);
-                error.context(PreflightFailure { file_index, path: request.path.clone(), edit_index })
-            })?));
-        } else {
-            prepared.push(edit);
-        }
+    let mut prepared = Vec::with_capacity(groups.len());
+    for (path, group) in targets.iter().zip(&mut groups) {
+        let edit = match group.merge_error.take() {
+            Some(error) => Err(error),
+            None => prepare(path, &group.request),
+        }.and_then(|edit| {
+            let next = used + edit.original.len() + edit.updated.len();
+            ensure!(next <= MAX_TOTAL_BYTES, "batch exceeds 24 MiB combined content budget");
+            used = next;
+            Ok(edit)
+        });
+        prepared.push(edit);
     }
     if atomic {
-        for (path, edit) in targets.iter().zip(&prepared) {
-            ensure!(
-                file_edit::snapshot(path)?.as_deref() == Some(&edit.as_ref().unwrap().original),
-                "batch preflight conflict at {}; no files changed",
-                path.display()
-            );
+        let mut failed_files = Vec::new();
+        for ((path, group), edit) in targets.iter().zip(&groups).zip(&prepared) {
+            match edit {
+                Err(error) => failed_files.extend(group.failures(edit_index(error), &format!("{error:#}"))),
+                Ok(edit) => {
+                    let checked = file_edit::snapshot(path).and_then(|snapshot| {
+                        if snapshot.as_deref() == Some(&edit.original) {
+                            Ok(())
+                        } else {
+                            Err(crate::tools::ToolError::WriteConflict("file changed during batch preflight".into()))
+                        }
+                    });
+                    if let Err(error) = checked {
+                        failed_files.extend(group.failures(None, &error.to_string()));
+                    }
+                }
+            }
+        }
+        if !failed_files.is_empty() {
+            failed_files.sort_by_key(|item| item.file_index);
+            return Err(PreflightFailure { failed_files }.into());
         }
     }
     let outcomes = publish(&targets, &prepared, atomic)?;
@@ -242,11 +295,9 @@ pub fn apply(workspace: &Workspace, args: &Value) -> Result<Value> {
     let mut files = Vec::new();
     let mut changed = 0;
     let mut failed = 0;
-    for (file_index, ((path, edit), outcome)) in targets.into_iter().zip(prepared).zip(outcomes).enumerate() {
-        let rel = path
-            .strip_prefix(&root)?
-            .to_string_lossy()
-            .replace('\\', "/");
+    let mut failed_files = Vec::new();
+    for (((path, group), edit), outcome) in targets.into_iter().zip(groups).zip(prepared).zip(outcomes) {
+        let rel = file_edit::display_relative_or_abs(&root, &path);
         match outcome {
             Ok(wrote) => {
                 let updated = edit.unwrap().updated;
@@ -256,18 +307,22 @@ pub fn apply(workspace: &Workspace, args: &Value) -> Result<Value> {
             }
             Err(error) => {
                 failed += 1;
-                files.push(json!({"file_index":file_index,"path":rel,"edit_index":edit.as_ref().err().and_then(edit_index),"changed":false,"error":format!("{error:#}")}));
+                let failures = group.failures(edit.as_ref().err().and_then(edit_index), &format!("{error:#}"));
+                let site = failures.iter().find(|site| site.edit_index.is_some()).unwrap_or(&failures[0]);
+                files.push(json!({"file_index":site.file_index,"path":rel,"edit_index":site.edit_index,"changed":false,"error":site.error}));
+                failed_files.extend(failures);
             }
         }
     }
-    Ok(json!({"atomic":atomic,"changed":changed,"failed":failed,"files":files}))
+    failed_files.sort_by_key(|item| item.file_index);
+    Ok(json!({"atomic":atomic,"changed":changed,"failed":failed,"files":files,"failed_files":failed_files}))
 }
 
 pub fn definitions() -> Vec<Value> {
     vec![
-        json!({"name":NAME,"description":"Apply exact text edits across files. By default preflight every file before writing and roll back prior writes if publishing fails. For independent files, atomic=false enables per-file atomic commits without rolling back successful files.","inputSchema":{"type":"object","required":["files"],"properties":{
-        "atomic":{"type":"boolean","default":true},"files":{"type":"array","minItems":1,"maxItems":MAX_FILES,"items":{
-            "type":"object","required":["path","edits"],"properties":{"path":{"type":"string"},"expected_code_hash":{"type":"string"},"replace_all":{"type":"boolean","default":false,"description":"Replace all occurrences of every edit's old_text in this file"},"edits":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["old_text","new_text"],"properties":{"old_text":{"type":"string"},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1,"description":"Disambiguate nearby exact old_text matches using a 1-based start line"},"replace_all":{"type":"boolean","default":false}}}}}}}}}}),
+        json!({"name":NAME,"description":"Apply text edits across files. By default each file is atomic and successful files are kept. Use failed_files to retry unsuccessful files. Set atomic=true for cross-file all-or-nothing edits.","inputSchema":{"type":"object","required":["files"],"properties":{
+        "atomic":{"type":"boolean","default":false,"description":"Default false: commit each file independently and report failed_files. Set true only when all files must succeed together."},"files":{"type":"array","minItems":1,"maxItems":MAX_FILES,"items":{
+            "type":"object","required":["path","edits"],"properties":{"path":{"type":"string"},"expected_code_hash":{"type":"string"},"replace_all":{"type":"boolean","default":false,"description":"Replace all occurrences of every edit's old_text in this file"},"edits":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["old_text","new_text"],"properties":{"old_text":{"type":"string"},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1,"description":"Disambiguate nearby old_text matches using a 1-based start line"},"replace_all":{"type":"boolean","default":false}}}}}}}}}}),
     ]
 }
 
@@ -286,22 +341,85 @@ mod tests {
     }
 
     #[test]
-    fn default_preflight_writes_nothing_when_second_edit_fails() {
+    fn default_non_atomic_commits_valid_files_and_reports_only_failed_file() {
         let (root, work) = fixture();
-        let mut args = json!({"files":[{"path":"a.txt","edits":[{"old_text":"old A","new_text":"new A"}]},{"path":"b.txt","edits":[{"old_text":"missing","new_text":"new B"}]}]});
-        assert!(
-            apply(&work, &args)
-                .unwrap_err()
-                .to_string()
-                .contains("no files changed")
-        );
+        let args = json!({"files":[{"path":"a.txt","edits":[{"old_text":"old A","new_text":"new A"}]},{"path":"b.txt","edits":[{"old_text":"missing","new_text":"new B"}]}]});
+        let value = apply(&work, &args).unwrap();
+        assert_eq!(value["atomic"], false);
+        assert_eq!(value["changed"], 1);
+        assert_eq!(value["failed"], 1);
+        assert_eq!(value["failed_files"].as_array().unwrap().len(), 1);
+        assert_eq!(value["failed_files"][0]["file_index"], 1);
+        assert_eq!(value["failed_files"][0]["path"], "b.txt");
+        assert_eq!(value["failed_files"][0]["edit_index"], 0);
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"new A\r\n");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old B\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_atomic_true_writes_nothing_and_collects_all_preflight_failures() {
+        let (root, work) = fixture();
+        fs::write(root.join("c.txt"), "old C\n").unwrap();
+        let args = json!({"atomic":true,"files":[
+            {"path":"a.txt","edits":[{"old_text":"old A","new_text":"new A"}]},
+            {"path":"b.txt","edits":[{"old_text":"old B\nmissing B","new_text":"new B"}]},
+            {"path":"c.txt","edits":[{"old_text":"old C","new_text":"new C"},
+                                     {"old_text":"new C\nmissing C","new_text":"unexpected"}]}
+        ]});
+        let error = apply(&work, &args).unwrap_err();
+        let failures = &error.downcast_ref::<PreflightFailure>().unwrap().failed_files;
+        assert_eq!(failures.len(), 2);
+        assert_eq!((failures[0].file_index, failures[0].path.as_str(), failures[0].edit_index), (1, "b.txt", Some(0)));
+        assert_eq!((failures[1].file_index, failures[1].path.as_str(), failures[1].edit_index), (2, "c.txt", Some(1)));
+        let message = error.to_string();
+        assert!(message.starts_with("batch preflight failed; no files changed"));
+        assert_eq!(message.matches("The closest lines").count(), 2, "{message}");
         assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old A\r\n");
         assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"old B\n");
-        args["atomic"] = json!(false);
+        assert_eq!(fs::read(root.join("c.txt")).unwrap(), b"old C\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_file_remains_atomic_when_second_edit_in_same_file_fails() {
+        let (root, work) = fixture();
+        let args = json!({"files":[{"path":"a.txt","edits":[
+            {"old_text":"old A","new_text":"new A"}, {"old_text":"missing","new_text":"never"}
+        ]}]});
+        let value = apply(&work, &args).unwrap();
+        assert_eq!(value["changed"], 0);
+        assert_eq!(value["failed"], 1);
+        assert_eq!(value["failed_files"][0]["edit_index"], 1);
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old A\r\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_duplicate_entries_keep_original_indices_and_retry_together() {
+        let (root, work) = fixture();
+        let mut args = json!({"files":[
+            {"path":"a.txt","edits":[{"old_text":"old A","new_text":"new A"}]},
+            {"path":"b.txt","edits":[{"old_text":"old B","new_text":"new B"}]},
+            {"path":"./a.txt","edits":[{"old_text":"missing","new_text":"final A"}]}
+        ]});
         let value = apply(&work, &args).unwrap();
         assert_eq!(value["changed"], 1);
         assert_eq!(value["failed"], 1);
-        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"new A\r\n");
+        let failures = value["failed_files"].as_array().unwrap();
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[0]["file_index"], 0);
+        assert!(failures[0]["edit_index"].is_null());
+        assert_eq!(failures[1]["file_index"], 2);
+        assert_eq!(failures[1]["edit_index"], 0);
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"old A\r\n");
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"new B\n");
+        args["files"][2]["edits"][0]["old_text"] = json!("new A");
+        let retry: Vec<_> = failures.iter().map(|item| {
+            args["files"][item["file_index"].as_u64().unwrap() as usize].clone()
+        }).collect();
+        assert_eq!(apply(&work, &json!({"files":retry})).unwrap()["changed"], 1);
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"final A\r\n");
         fs::remove_dir_all(root).unwrap();
     }
 

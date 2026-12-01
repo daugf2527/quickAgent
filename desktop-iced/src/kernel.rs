@@ -605,22 +605,33 @@ impl KernelClient {
         Ok(parse_settings_summary(&raw))
     }
 
-    pub fn set_orchestrator_model(&self, provider_id: &str, model_id: &str) -> Result<()> {
+    pub fn set_generation_options(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        reasoning_effort: Option<&str>,
+        fast_mode: Option<bool>,
+    ) -> Result<()> {
         let current: Value = self.get_json("/agent/settings/data", false)?;
         let revision = current["revision"].as_str().unwrap_or("").to_owned();
         let providers = current["providers"].as_array().cloned().unwrap_or_default();
-        let reasoning_effort = current["reasoning_effort"]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
-        let fast_mode = current["fast_mode"].as_bool().unwrap_or(false);
+        let next_provider = provider_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| current["orchestrator_provider"].as_str().unwrap_or("").to_owned());
+        let next_model = model_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| current["orchestrator_model"].as_str().unwrap_or("").to_owned());
+        let next_effort = reasoning_effort
+            .map(str::to_owned)
+            .unwrap_or_else(|| current["reasoning_effort"].as_str().unwrap_or("").to_owned());
+        let next_fast = fast_mode.unwrap_or_else(|| current["fast_mode"].as_bool().unwrap_or(false));
         let mut payload = json!({
             "revision": revision,
             "providers": providers,
-            "orchestrator_provider": if provider_id.is_empty() { Value::Null } else { json!(provider_id) },
-            "orchestrator_model": if model_id.is_empty() { Value::Null } else { json!(model_id) },
-            "reasoning_effort": reasoning_effort,
-            "fast_mode": fast_mode,
+            "orchestrator_provider": if next_provider.is_empty() { Value::Null } else { json!(next_provider) },
+            "orchestrator_model": if next_model.is_empty() { Value::Null } else { json!(next_model) },
+            "reasoning_effort": next_effort,
+            "fast_mode": next_fast,
         });
         for opt_key in [
             "bash_path",
@@ -3564,6 +3575,74 @@ fn resolve_workspace_file_within_root(workspace_root: &str, rel_path: &str) -> R
     Ok(target_canon)
 }
 
+/// Exact React `reasoningEffort.ts` helper: selectable thinking levels declared by a model (excluding `none`).
+pub fn available_efforts(supported: &[String]) -> Vec<String> {
+    supported
+        .iter()
+        .filter(|lvl| !lvl.is_empty() && !lvl.eq_ignore_ascii_case("none"))
+        .cloned()
+        .collect()
+}
+
+/// Exact React `reasoningEffort.ts` helper: resolve valid effort for a model's declared capabilities.
+pub fn resolve_effort(
+    value: Option<&str>,
+    supported: &[String],
+    preferred: Option<&str>,
+) -> String {
+    let available = available_efforts(supported);
+    if available.is_empty() {
+        return String::new();
+    }
+    if let Some(v) = value
+        && !v.is_empty()
+        && available.iter().any(|l| l == v)
+    {
+        return v.to_owned();
+    }
+    if let Some(pref) = preferred
+        && !pref.is_empty()
+        && available.iter().any(|l| l == pref)
+    {
+        return pref.to_owned();
+    }
+    if available.iter().any(|l| l == "medium") {
+        "medium".into()
+    } else if available.iter().any(|l| l == "high") {
+        "high".into()
+    } else {
+        available.first().cloned().unwrap_or_default()
+    }
+}
+
+pub fn effort_word_zh(effort: &str) -> &str {
+    match effort {
+        "" => "默认",
+        "none" => "关闭",
+        "minimal" => "极简",
+        "low" => "轻量",
+        "medium" => "中等",
+        "high" => "深度",
+        "xhigh" => "超深度",
+        "max" => "最大",
+        other => other,
+    }
+}
+
+pub fn effort_short_label(effort: &str) -> &str {
+    match effort {
+        "" => "",
+        "none" => "Off",
+        "minimal" => "Min",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        other => other,
+    }
+}
+
 pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
     let orchestrator_provider = raw["orchestrator_provider"]
         .as_str()
@@ -3573,6 +3652,11 @@ pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
         .as_str()
         .unwrap_or("")
         .to_owned();
+    let reasoning_effort = raw["reasoning_effort"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let fast_mode = raw["fast_mode"].as_bool().unwrap_or(false);
     let mut models = Vec::new();
     if let Some(providers) = raw["providers"].as_array() {
         for p in providers {
@@ -3583,6 +3667,7 @@ pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
                 .or_else(|| p["name"].as_str().filter(|s| !s.is_empty()))
                 .unwrap_or(&pid)
                 .to_owned();
+            let caps_map = p.get("model_capabilities").and_then(|v| v.as_object());
             if let Some(arr) = p["models"].as_array() {
                 for m in arr {
                     let mid = m
@@ -3591,10 +3676,35 @@ pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
                         .unwrap_or("")
                         .to_owned();
                     if !mid.is_empty() {
+                        let cap = caps_map
+                            .and_then(|map| map.get(&mid))
+                            .or_else(|| m.get("capabilities"));
+                        let reasoning_efforts: Vec<String> = cap
+                            .and_then(|c| c.get("reasoning_efforts"))
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|x| x.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let default_effort = cap
+                            .and_then(|c| c.get("default_effort"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let model_fast_mode = cap
+                            .and_then(|c| c.get("fast_mode"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
                         models.push(ModelOption {
                             provider_id: pid.clone(),
                             provider_name: pname.clone(),
                             model_id: mid,
+                            reasoning_efforts,
+                            default_effort,
+                            fast_mode: model_fast_mode,
                         });
                     }
                 }
@@ -3604,6 +3714,8 @@ pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
     SettingsSummary {
         orchestrator_provider,
         orchestrator_model,
+        reasoning_effort,
+        fast_mode,
         models,
     }
 }
@@ -3721,13 +3833,34 @@ pub struct ModelOption {
     pub provider_id: String,
     pub provider_name: String,
     pub model_id: String,
+    pub reasoning_efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub fast_mode: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SettingsSummary {
     pub orchestrator_provider: String,
     pub orchestrator_model: String,
+    pub reasoning_effort: String,
+    pub fast_mode: bool,
     pub models: Vec<ModelOption>,
+}
+
+impl SettingsSummary {
+    pub fn find_model(&self, provider_id: &str, model_id: &str) -> Option<&ModelOption> {
+        if model_id.is_empty() {
+            return None;
+        }
+        self.models
+            .iter()
+            .find(|m| m.provider_id == provider_id && m.model_id == model_id)
+            .or_else(|| self.models.iter().find(|m| m.model_id == model_id))
+    }
+
+    pub fn active_model(&self) -> Option<&ModelOption> {
+        self.find_model(&self.orchestrator_provider, &self.orchestrator_model)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3969,6 +4102,18 @@ pub struct FileChangeEntry {
 pub struct TurnChangeSummary {
     pub turn: usize,
     pub files: Vec<FileChangeEntry>,
+    pub undo_available: bool,
+}
+
+pub fn show_finished_task_changes(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled" | "interrupted" | "max_steps")
+}
+
+fn recorded_change_is_visible(path: &str) -> bool {
+    // Historical events predate server-side filtering of generated paths.
+    !path.is_empty() && !path.split(['/', '\\']).any(|part| {
+        matches!(part, ".git" | ".codex-workspace-mcp" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__")
+    })
 }
 
 /// Extract per-turn file change summaries from task events (mirrors `frontend/src/changes.ts`).
@@ -4005,8 +4150,7 @@ pub fn extract_turn_changes(events: &[AgentEventItem]) -> Vec<TurnChangeSummary>
 }
 
 fn extract_turn_changes_uncached(events: &[AgentEventItem]) -> Vec<TurnChangeSummary> {
-    let mut turns: std::collections::BTreeMap<usize, Vec<FileChangeEntry>> =
-        std::collections::BTreeMap::new();
+    let mut turns = std::collections::BTreeMap::new();
     let mut current_turn = 1usize;
     for ev in events {
         if ev.event_type == "turn/start" || ev.event_type == "user/message" {
@@ -4014,38 +4158,28 @@ fn extract_turn_changes_uncached(events: &[AgentEventItem]) -> Vec<TurnChangeSum
                 current_turn = (t as usize).max(1);
             }
         }
-        if matches!(
-            ev.event_type.as_str(),
-            "workspace/changes" | "changes/updated" | "turn/changes"
-        ) {
-            let turn_no = ev.data["turn"]
-                .as_u64()
-                .map(|v| (v as usize).max(1))
-                .unwrap_or(current_turn);
+        if matches!(ev.event_type.as_str(), "workspace/changes" | "changes/updated" | "turn/changes") {
+            let turn = ev.data["turn"].as_u64().map(|v| (v as usize).max(1)).unwrap_or(current_turn);
             if let Some(arr) = ev.data["files"].as_array() {
-                let mut entries = Vec::new();
-                for f in arr {
-                    let path = f["path"].as_str().unwrap_or("").to_owned();
-                    if path.is_empty() {
-                        continue;
-                    }
-                    entries.push(FileChangeEntry {
-                        path,
-                        added: f["added"].as_u64().unwrap_or(0) as usize,
-                        deleted: f["deleted"].as_u64().unwrap_or(0) as usize,
-                        reverted: f["reverted"].as_bool().unwrap_or(false),
-                    });
-                }
-                if !entries.is_empty() {
-                    turns.insert(turn_no, entries);
+                let files: Vec<_> = arr.iter().filter_map(|file| {
+                    let path = file["path"].as_str()?;
+                    recorded_change_is_visible(path).then(|| FileChangeEntry {
+                        path: path.to_owned(),
+                        added: file["added"].as_u64().unwrap_or(0) as usize,
+                        deleted: file["deleted"].as_u64().unwrap_or(0) as usize,
+                        reverted: file["reverted"].as_bool().unwrap_or(false),
+                    })
+                }).collect();
+                if files.is_empty() {
+                    turns.remove(&turn);
+                } else {
+                    let undo_available = ev.data["undo_available"].as_bool().unwrap_or(false);
+                    turns.insert(turn, TurnChangeSummary { turn, files, undo_available });
                 }
             }
         }
     }
-    turns
-        .into_iter()
-        .map(|(turn, files)| TurnChangeSummary { turn, files })
-        .collect()
+    turns.into_values().collect()
 }
 
 #[allow(dead_code)]
@@ -4517,9 +4651,13 @@ pub struct ObserverConfig {
     pub auto_inspect: bool,
     pub auto_apply_blueprint: bool,
     #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fast_mode: bool,
 }
 
 #[derive(Deserialize)]
@@ -7026,8 +7164,47 @@ pub struct ContextUsageSummary {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cache_hit_rate: Option<u8>,
+    pub cost_cny: f64,
     pub cost_usd: f64,
+    pub latest_cost: Option<(&'static str, f64)>,
     pub turns_counted: usize,
+}
+
+pub fn format_usage_cost(currency: &str, amount: f64) -> String {
+    let symbol = if currency.eq_ignore_ascii_case("CNY") {
+        "¥"
+    } else {
+        "$"
+    };
+    if amount < 0.1 {
+        format!("{symbol}{amount:.4}")
+    } else {
+        format!("{symbol}{amount:.2}")
+    }
+}
+
+impl ContextUsageSummary {
+    pub fn formatted_session_cost(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.cost_cny > 0.0 {
+            parts.push(format_usage_cost("CNY", self.cost_cny));
+        }
+        if self.cost_usd > 0.0 {
+            parts.push(format_usage_cost("USD", self.cost_usd));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" / "))
+        }
+    }
+
+    pub fn formatted_latest_cost(&self) -> Option<String> {
+        self.latest_cost
+            .as_ref()
+            .filter(|(_, amt)| *amt > 0.0)
+            .map(|(cur, amt)| format_usage_cost(cur, *amt))
+    }
 }
 
 pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
@@ -7058,7 +7235,9 @@ fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUs
     let mut output_tokens = 0u64;
     let mut cache_read_tokens = 0u64;
     let mut cache_write_tokens = 0u64;
+    let mut cost_cny = 0.0_f64;
     let mut cost_usd = 0.0_f64;
+    let mut latest_cost: Option<(&'static str, f64)> = None;
     let mut turns_counted = 0usize;
 
     for ev in events {
@@ -7101,7 +7280,10 @@ fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUs
                         .or_else(|| u["cache_write_tokens"].as_u64())
                         .unwrap_or(0);
                 } else if ev.data["source"].as_str() == Some("provider_usage") {
-                    input_tokens += ev.data["input_tokens"].as_u64().unwrap_or(0);
+                    input_tokens += ev.data["input_tokens"]
+                        .as_u64()
+                        .or_else(|| ev.data["uncached_input_tokens"].as_u64())
+                        .unwrap_or(0);
                     output_tokens += ev.data["output_tokens"].as_u64().unwrap_or(0);
                     cache_read_tokens += ev.data["cache_read_tokens"]
                         .as_u64()
@@ -7109,8 +7291,26 @@ fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUs
                         .unwrap_or(0);
                     cache_write_tokens += ev.data["cache_write_tokens"].as_u64().unwrap_or(0);
                 }
-                if let Some(c) = ev.data["cost_usd"].as_f64() {
+                // Match React `contextUsage.ts`: prefer `cost_currency` + `cost_amount`, with legacy `cost_usd` fallback.
+                if let (Some(cur), Some(amt)) = (
+                    ev.data["cost_currency"].as_str(),
+                    ev.data["cost_amount"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                ) {
+                    if cur.eq_ignore_ascii_case("CNY") {
+                        cost_cny += amt;
+                        latest_cost = Some(("CNY", amt));
+                    } else if cur.eq_ignore_ascii_case("USD") {
+                        cost_usd += amt;
+                        latest_cost = Some(("USD", amt));
+                    }
+                } else if let Some(c) = ev.data["cost_usd"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
                     cost_usd += c;
+                    latest_cost = Some(("USD", c));
                 }
             }
             "turn/end" => {
@@ -7130,12 +7330,33 @@ fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUs
                             .or_else(|| u["cached_tokens"].as_u64())
                             .unwrap_or(0);
                     }
-                    if let Some(c) = u["cost_usd"].as_f64() {
+                    if let Some(c) = u["cost_usd"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                    {
                         cost_usd += c;
+                        latest_cost = Some(("USD", c));
                     }
                 }
-                if let Some(c) = ev.data["cost_usd"].as_f64() {
+                if let (Some(cur), Some(amt)) = (
+                    ev.data["cost_currency"].as_str(),
+                    ev.data["cost_amount"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                ) {
+                    if cur.eq_ignore_ascii_case("CNY") {
+                        cost_cny += amt;
+                        latest_cost = Some(("CNY", amt));
+                    } else if cur.eq_ignore_ascii_case("USD") {
+                        cost_usd += amt;
+                        latest_cost = Some(("USD", amt));
+                    }
+                } else if let Some(c) = ev.data["cost_usd"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
                     cost_usd += c;
+                    latest_cost = Some(("USD", c));
                 }
             }
             _ => {}
@@ -7158,7 +7379,9 @@ fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUs
         cache_read_tokens,
         cache_write_tokens,
         cache_hit_rate,
+        cost_cny,
         cost_usd,
+        latest_cost,
         turns_counted,
     })
 }
@@ -7723,6 +7946,32 @@ mod tests {
     }
 
     #[test]
+    fn edited_files_card_requires_a_terminal_task_and_filters_legacy_build_output() {
+        for status in ["draft", "running", "cancelling", "queued", "in_progress", ""] {
+            assert!(!show_finished_task_changes(status));
+        }
+        for status in ["completed", "cancelled", "interrupted", "failed", "max_steps"] {
+            assert!(show_finished_task_changes(status));
+        }
+        let event = |seq, files| AgentEventItem {
+            seq,
+            event_type: "workspace/changes".into(),
+            time: 0,
+            data: json!({ "turn": 2, "files": files, "undo_available": true }),
+        };
+        let first = event(1, json!([
+            {"path":"target/investigations/builds/debug/.cargo-build-lock","added":6805},
+            {"path":r"frontend\node_modules\artifact.js","added":99},
+            {"path":"src/lib.rs","added":3}
+        ]));
+        let changes = extract_turn_changes(std::slice::from_ref(&first));
+        assert_eq!(changes[0].files.len(), 1);
+        assert_eq!(changes[0].files[0].added, 3);
+        assert!(changes[0].undo_available);
+        assert!(extract_turn_changes(&[first, event(2, json!([]))]).is_empty());
+    }
+
+    #[test]
     fn cross_platform_paths_anchors_changes_and_shell_install_parse() {
         assert_eq!(strip_verbatim_prefix(r"\\?\C:\Users\dev\repo"), r"C:\Users\dev\repo");
         assert_eq!(strip_verbatim_prefix(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");
@@ -7983,6 +8232,84 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 10000);
         assert_eq!(usage.cache_hit_rate, Some(33)); // 10000 / (20000 + 10000)
         assert!((usage.cost_usd - 0.0125).abs() < 1e-6);
+        assert_eq!(usage.formatted_session_cost().as_deref(), Some("$0.0125"));
+
+        // CNY provider billing (`cost_currency` + `cost_amount`) matching React `contextUsage.ts`
+        let cny_events = vec![
+            AgentEventItem {
+                seq: 1,
+                time: 0,
+                event_type: "context/usage".into(),
+                data: json!({
+                    "actor": "agent",
+                    "source": "provider_usage",
+                    "estimated_input_tokens": 50000,
+                    "input_budget": 200000,
+                    "cached_tokens": 45000,
+                    "uncached_input_tokens": 5000,
+                    "output_tokens": 1200,
+                    "cost_currency": "CNY",
+                    "cost_amount": 0.145
+                }),
+            },
+        ];
+        let cny_usage = extract_context_usage(&cny_events).expect("cny usage");
+        assert!((cny_usage.cost_cny - 0.145).abs() < 1e-6);
+        assert_eq!(cny_usage.formatted_session_cost().as_deref(), Some("¥0.14"));
+        assert_eq!(cny_usage.formatted_latest_cost().as_deref(), Some("¥0.14"));
+
+        // Per-model reasoning_efforts & resolve_effort parity with React `reasoningEffort.ts`
+        let raw_settings = json!({
+            "orchestrator_provider": "deepseek",
+            "orchestrator_model": "deepseek-flash",
+            "reasoning_effort": "high",
+            "fast_mode": false,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "display_name": "DeepSeek",
+                    "models": ["deepseek-flash", "qwen-local"],
+                    "model_capabilities": {
+                        "deepseek-flash": {
+                            "reasoning_efforts": ["none", "low", "high", "max"],
+                            "default_effort": "high",
+                            "fast_mode": false
+                        },
+                        "qwen-local": {
+                            "reasoning_efforts": [],
+                            "default_effort": null,
+                            "fast_mode": false
+                        }
+                    }
+                },
+                {
+                    "id": "openai",
+                    "display_name": "OpenAI",
+                    "models": ["gpt-6.2-sol"],
+                    "model_capabilities": {
+                        "gpt-6.2-sol": {
+                            "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+                            "default_effort": "medium",
+                            "fast_mode": true
+                        }
+                    }
+                }
+            ]
+        });
+        let summary = parse_settings_summary(&raw_settings);
+        let flash = summary.find_model("deepseek", "deepseek-flash").unwrap();
+        assert_eq!(available_efforts(&flash.reasoning_efforts), vec!["low", "high", "max"]);
+        assert_eq!(resolve_effort(Some("medium"), &flash.reasoning_efforts, flash.default_effort.as_deref()), "high");
+        assert_eq!(resolve_effort(Some("max"), &flash.reasoning_efforts, flash.default_effort.as_deref()), "max");
+
+        let sol = summary.find_model("openai", "gpt-6.2-sol").unwrap();
+        assert_eq!(available_efforts(&sol.reasoning_efforts), vec!["low", "medium", "high", "xhigh", "max"]);
+        assert!(sol.fast_mode);
+        assert_eq!(resolve_effort(None, &sol.reasoning_efforts, sol.default_effort.as_deref()), "medium");
+
+        let qwen = summary.find_model("deepseek", "qwen-local").unwrap();
+        assert!(available_efforts(&qwen.reasoning_efforts).is_empty());
+        assert_eq!(resolve_effort(Some("high"), &qwen.reasoning_efforts, qwen.default_effort.as_deref()), "");
 
         let plan = extract_latest_plan(&ctx_events);
         assert_eq!(plan.len(), 1);

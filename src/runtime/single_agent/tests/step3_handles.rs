@@ -430,40 +430,66 @@ async fn step3_turn_scoped_handle_dedup_reuses_ref_and_collapses_unchanged_rerea
 }
 
 #[tokio::test]
-async fn failed_edit_draft_retries_across_vm_segments_without_resending_replacement() {
+async fn failed_edit_draft_retries_only_failed_files_by_default() {
+    retry_failed_edit_draft(false).await;
+}
+
+#[tokio::test]
+async fn atomic_edit_draft_reports_all_failed_files_and_retries_entire_batch() {
+    retry_failed_edit_draft(true).await;
+}
+
+async fn retry_failed_edit_draft(atomic: bool) {
     let ws = TestWorkspace::new("cac-v2-failed-edit-draft");
     let task = "failed-edit-draft";
     let replacement = "xyz0123456789".repeat(100);
     std::fs::write(ws.path().join("a.txt"), "unique\n").unwrap();
     let original = format!("anchor\n{}anchor\n", "padding\n".repeat(39));
     std::fs::write(ws.path().join("b.txt"), &original).unwrap();
+    std::fs::write(ws.path().join("c.txt"), "actual\n").unwrap();
     init_task_row(ws.path(), task);
-    let source = format!(r#"io.apply_edits({{ files: [
+    let atomic_arg = if atomic { "atomic: true, " } else { "" };
+    let source = format!(r#"io.apply_edits({{ {atomic_arg}files: [
       {{ path: 'a.txt', edits: [{{ old_text: 'unique', new_text: 'updated' }}] }},
-      {{ path: 'b.txt', edits: [{{ old_text: 'anchor', new_text: '{}' }}] }}
-    ] }});"#, replacement);
+      {{ path: 'b.txt', edits: [{{ old_text: 'anchor', new_text: '{replacement}' }}] }},
+      {{ path: 'c.txt', edits: [{{ old_text: 'mistyped', new_text: 'fixed' }}] }}
+    ] }});"#);
     let step = Arc::new(AtomicUsize::new(0));
+    let a = ws.path().join("a.txt");
     let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
         let source = source.clone();
         let step = step.clone();
+        let a = a.clone();
         async move {
             let response = match step.fetch_add(1, Ordering::SeqCst) {
                 0 => run_js(&source),
                 1 => {
                     let failure = last_tool_output(&body);
                     assert!(failure.contains("Draft preserved in globalThis.__lastFailedEdit.args"), "{failure}");
-                    assert!(failure.contains("file_index=1"), "{failure}");
-                    run_js(r#"
+                    let expected_a = if atomic { "unique\n" } else { "updated\n" };
+                    assert_eq!(std::fs::read_to_string(a).unwrap(), expected_a);
+                    let repair = r#"
 const draft = globalThis.__lastFailedEdit;
-const site = draft.failed_files[0];
-if (site.file_index !== 1 || site.edit_index !== 0 || site.path !== 'b.txt') throw 'wrong failure location';
+if (draft.failed_files.length !== 2) throw 'missing failures';
+const b = draft.failed_files[0];
+const c = draft.failed_files[1];
+if (b.file_index !== 1 || b.edit_index !== 0 || b.path !== 'b.txt') throw 'wrong b failure location';
+if (c.file_index !== 2 || c.edit_index !== 0 || c.path !== 'c.txt') throw 'wrong c failure location';
 if (globalThis.__failedEdits[0] !== draft) throw 'draft duplicated';
-draft.args.files[site.file_index].edits[site.edit_index].line_hint = 41;
-io.apply_edits(draft.args);
-"#)
+draft.args.files[b.file_index].edits[b.edit_index].line_hint = 41;
+draft.args.files[c.file_index].edits[c.edit_index].old_text = 'actual';
+"#;
+                    let retry = if atomic {
+                        "io.apply_edits(draft.args);"
+                    } else {
+                        "draft.args.files = [draft.args.files[b.file_index], draft.args.files[c.file_index]];\nio.apply_edits(draft.args);"
+                    };
+                    run_js(&format!("{repair}\n{retry}"))
                 }
                 2 => {
-                    assert!(last_tool_output(&body).contains("\"changed\":2"), "{}", last_tool_output(&body));
+                    let output = last_tool_output(&body);
+                    let changed = if atomic { 3 } else { 2 };
+                    assert!(output.contains(&format!("\"changed\":{changed}")), "{output}");
                     completion("Draft recovered.")
                 }
                 other => panic!("unexpected step {other}"),
@@ -479,4 +505,5 @@ io.apply_edits(draft.args);
     assert_eq!(assistant_messages(ws.path(), task), ["Draft recovered."]);
     assert_eq!(std::fs::read_to_string(ws.path().join("a.txt")).unwrap(), "updated\n");
     assert_eq!(std::fs::read_to_string(ws.path().join("b.txt")).unwrap(), format!("anchor\n{}{replacement}\n", "padding\n".repeat(39)));
+    assert_eq!(std::fs::read_to_string(ws.path().join("c.txt")).unwrap(), "fixed\n");
 }

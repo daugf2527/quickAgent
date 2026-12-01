@@ -313,6 +313,9 @@ struct Settings {
     /// Optional host-level capability profile override per plugin ID (`"full"` or `"slim"`).
     /// When set to `"slim"`, acts as a hard ceiling that external plugin requests cannot escalate.
     prompt_profiles: BTreeMap<String, PromptProfile>,
+    /// Optional host-level built-in library allowlist per plugin ID when running in `"slim"` mode
+    /// (always combined with `"host"` and `"session"`, and filtered by `page_allows`).
+    host_libraries: BTreeMap<String, Vec<String>>,
 }
 fn settings_path() -> PathBuf {
     crate::server::ai_proxy::config_path().with_file_name("skill-packages.json")
@@ -346,6 +349,15 @@ impl Registry {
     #[cfg(test)]
     pub(crate) fn use_test_settings_path(&self, path: PathBuf) {
         self.test_settings_path.set(path).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mount_test_manifest(&self, path: &Path) -> String {
+        let mut package = load(path).unwrap();
+        package.scope = Some(99);
+        let id = package.manifest.id.clone();
+        self.entries.write().unwrap().insert(id.clone(), package);
+        id
     }
 
     pub fn is_remote(&self, id: &str) -> bool {
@@ -416,6 +428,19 @@ impl Registry {
             .and_then(|package| package.manifest.prompt_profile)
     }
 
+    pub fn host_libraries(&self, id: &str) -> std::collections::BTreeSet<String> {
+        let host = settings_at(&self.settings_path())
+            .ok()
+            .and_then(|s| s.host_libraries.get(id).cloned());
+        let manifest = self
+            .entries
+            .read()
+            .unwrap()
+            .get(id)
+            .and_then(|package| package.manifest.host_libraries.clone());
+        host.or(manifest).unwrap_or_default().into_iter().collect()
+    }
+
     /// Resolve effective capability profile for a plugin session.
     /// Precedence:
     /// 1. Host `skill-packages.json` `"slim"` lock (hard ceiling: plugin requests cannot escalate to `"full"`).
@@ -464,6 +489,7 @@ impl Registry {
             "id":package.manifest.id,"name":package.manifest.id,"title":package.manifest.title,"library":package.manifest.library,
             "description":package.description,"enabled":package.available(),"toggleable":package.origin != Origin::Builtin || !package.manifest.enabled_by_default,"scope":package.scope,"has_skill":!package.manifest.skill.trim().is_empty(),
             "prompt_profile":self.resolve_prompt_profile(&package.manifest.id, None),
+            "host_libraries":self.host_libraries(&package.manifest.id),
             "tools":package.manifest.tools,"mcp":package.mcp.is_some(),"pages":package.manifest.pages,"package_root":package.root,"origin":package.origin,"inject":package.manifest.inject,"remote":package.remote.is_some(),
         })).collect::<Vec<_>>())
     }
@@ -1741,12 +1767,17 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':r['params']}))
             "library": "kg",
             "title": "KG Demo",
             "skill": "SKILL.md",
-            "prompt_profile": "slim"
+            "prompt_profile": "slim",
+            "host_libraries": ["attachments", "vision"]
         });
         std::fs::write(root.join("plugin.json"), manifest.to_string()).unwrap();
 
         let mut loaded = load(&root).unwrap();
         assert_eq!(loaded.manifest.prompt_profile, Some(PromptProfile::Slim));
+        assert_eq!(
+            loaded.manifest.host_libraries.as_deref(),
+            Some(&["attachments".to_owned(), "vision".to_owned()][..])
+        );
         loaded.scope = Some(1);
 
         let registry = Registry::default();
@@ -1761,18 +1792,26 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':r['params']}))
         // Manifest declares "slim" -> default resolved profile is Slim; explicit "full" can opt up.
         assert_eq!(registry.resolve_prompt_profile("kg-demo", None), PromptProfile::Slim);
         assert_eq!(
+            registry.host_libraries("kg-demo"),
+            std::collections::BTreeSet::from(["attachments".to_owned(), "vision".to_owned()])
+        );
+        assert_eq!(
             registry.resolve_prompt_profile("kg-demo", Some(PromptProfile::Full)),
             PromptProfile::Full
         );
-        // Host "slim" lock overrides explicit "full".
+        // Host "slim" lock overrides explicit "full", and host `host_libraries` overrides manifest.
         std::fs::write(
             &settings_path,
-            json!({"prompt_profiles":{"kg-demo":"slim"}}).to_string(),
+            json!({"prompt_profiles":{"kg-demo":"slim"},"host_libraries":{"kg-demo":["vision"]}}).to_string(),
         )
         .unwrap();
         assert_eq!(
             registry.resolve_prompt_profile("kg-demo", Some(PromptProfile::Full)),
             PromptProfile::Slim
+        );
+        assert_eq!(
+            registry.host_libraries("kg-demo"),
+            std::collections::BTreeSet::from(["vision".to_owned()])
         );
 
         // Inline SKILL.md strips frontmatter cleanly and preserves the Markdown body.

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { SettingsData } from '../../api.ts'
-import { useAgentApi } from '../../cordis/react.tsx'
-import type { AgentSlotProps } from '../../cordis/slot-contract.ts'
+import { useAgentApi } from '../../host/runtime.tsx'
+import { ChatView } from '../../components/ChatView.tsx'
 import { startHorizontalResize } from '../../components/dragResize.ts'
 import { ParchmentQuillIcon } from '../../components/ParchmentQuillIcon.tsx'
 import { ScrollToBottom, transcriptScroller, useScrollToBottom } from '../../components/ScrollToBottom.tsx'
@@ -90,14 +90,12 @@ function baseName(path: string): string {
  */
 export function BlueprintAgentDock({
   workspace,
-  renderSlot,
   command,
   onFinished,
   onFilePreview,
   onOpenTask,
 }: {
   readonly workspace: string
-  readonly renderSlot: AgentSlotProps['renderSlot']
   readonly command?: BlueprintAgentCommand | undefined
   readonly onFinished?: (() => void) | undefined
   readonly onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
@@ -336,14 +334,14 @@ export function BlueprintAgentDock({
       <div className={css.transcriptWrap}>
         <div ref={transcriptRef} className={css.transcript}>
           {taskId && task && (session.events.length > 0 || running) ? (
-            renderSlot('agent.chat', {
+            <ChatView {...{
               events: session.events,
               task,
               running,
               onOpenTask: onOpenTask ?? (() => {}),
               onChangesUpdated: session.reload,
               onFilePreview: handleFilePreview,
-            })
+            }} />
           ) : (
             <div className={css.empty}>
               <ParchmentQuillIcon size={40} variant="emblem" />

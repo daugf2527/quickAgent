@@ -80,6 +80,10 @@ pub struct Manifest {
     /// Optional default capability profile (`"full"` or `"slim"`) for this plugin's sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_profile: Option<PromptProfile>,
+    /// Optional host built-in libraries (e.g. `["attachments", "vision"]`) retained alongside
+    /// `"host"`, `"session"`, and the plugin's own library when `prompt_profile` is `"slim"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_libraries: Option<Vec<String>>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -1,28 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import type { Task } from '../api.ts'
-import type { AgentSlotProps } from '../cordis/slot-contract.ts'
 import type { PreviewTheme } from '../filePreview.ts'
 import type { StudioAskAiRequest, StudioViewContext } from '../plugins/protocol.ts'
-import { useAgentApi } from '../cordis/react.tsx'
-import { usePluginPages } from '../plugins/react.tsx'
+import { useAgentApi, usePluginPagesSnapshot } from '../host/runtime.tsx'
 import { CodeChatDock } from './CodeChatDock.tsx'
 import { Icon } from './WorkbenchIcon.tsx'
 import styles from './SkillPagesView.module.css'
 
 /** Installed skill packages with their pages, and the forms that add more. */
-export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, onBack, renderSlot, theme, sessions, onOpenInChat, onFilePreview }: {
+export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, onBack, theme, sessions, onOpenInChat, onFilePreview }: {
   workspaceRoot: string
   stateWorkspaceRoot?: string | undefined
   onBack: () => void
-  renderSlot: AgentSlotProps['renderSlot']
   theme?: PreviewTheme | undefined
   sessions?: readonly Task[] | undefined
   onOpenInChat: (taskId: string) => void
   onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
 }) {
   const api = useAgentApi()
-  const { packages: allPackages, pages, errors } = usePluginPages()
+  const { packages: allPackages, pages, errors } = usePluginPagesSnapshot()
   const packages = allPackages.filter(item => !item.mcp)
   const [selected, setSelected] = useState<{ owner: string; page: string }>()
   const [pageDraft, setPageDraft] = useState<{ text: string; kind: 'prompt' }>()
@@ -139,7 +136,6 @@ export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, onBack, rend
               <CodeChatDock
                 key={`skill-page:${owner.id}:${page.id}`}
                 workspace={workspaceRoot}
-                renderSlot={renderSlot}
                 onOpenInChat={onOpenInChat}
                 onFilePreview={onFilePreview}
                 diagnostic={pageDraft}

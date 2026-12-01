@@ -76,12 +76,20 @@ pub(crate) fn library_compile_scope(
     if !allow_shell {
         libs.remove("process");
     }
-    if s.plugin.is_some() {
+    if let Some(owner) = s.plugin.as_deref() {
         let slim = s.prompt_profile() == crate::server::plugin_protocol::PromptProfile::Slim;
         if slim {
-            // Slim profile exposes only the minimal `host` and `session` core libraries
-            // alongside the plugin's own declared tool library.
-            libs.retain(|name, _| matches!(name.as_str(), "host" | "session"));
+            // Slim profile exposes only `"host"`, `"session"`, and any built-in host
+            // libraries explicitly allowed for this plugin alongside its own tool library.
+            let extra = s
+                .state
+                .tool_catalog
+                .as_ref()
+                .map(|catalog| catalog.packages.host_libraries(owner))
+                .unwrap_or_default();
+            libs.retain(|name, _| {
+                matches!(name.as_str(), "host" | "session") || extra.contains(name.as_str())
+            });
         }
         for methods in libs.values_mut() {
             methods.retain(|_, tool| host_tools::page_allows(s, tool));

@@ -51,15 +51,17 @@ QuickAgent 走出的是第三条路线 —— **App-first 双向闭环外挂**�
 
 ## 4. 彻底去 DSH / 去 Cordis 清理清单（按优先级）
 
-当前 `desktop-iced/` 与 `bundled_plugins/` 已实现 **0 外部 DSH/Cordis 依赖**，剩余历史残留集中在以下 3 项，可分阶段平滑清理：
+当前 `desktop-iced/`、`bundled_plugins/` 与 `frontend/` 均已实现 **0 外部 DSH/Cordis 依赖**，剩余历史残留集中在以下 3 项，可分阶段平滑清理：
 
-- [ ] **P0 · 文案与文档去品牌化**
-  - 将 `desktop-iced/src/views/extra_views.rs` 中两处 `"Cordis 运行时插件"` 文案改为 `"内置运行时插件"`。
-  - 将 `src/server/plugin_runtime.rs`、`src/server/skill_packages/remote.rs`、`src/model/model_settings.rs` 等文件中的历史注释改为 QuickAgent 自身术语。
+- [x] **P0 · 文案与文档去品牌化**（已完成）
+  - `desktop-iced/src/views/extra_views.rs` 两处 `"Cordis 运行时插件"` 文案已改为 `"内置运行时插件"`（对应分隔条变量同步改名 `plugin_col`），`desktop-iced/src/state.rs` 注释同步更新。
+  - `src/server/plugin_runtime.rs`、`src/server/plugin_sessions.rs` 的历史注释已改为 QuickAgent 自身术语。
+  - 前端命名已清零：`frontend/src/`、`frontend/tests/` 及前端构建配置对 cordis / cosmokit / ui-slots / ui-renderer 零命中（详见 `docs/PLAN_REMOVE_CORDIS.md`）。
 - [ ] **P1 · 移除老配置导入兼容**（确认不再迁移 `~/.dsh` 旧配置后执行）
   - 清理 `src/main.rs` 与 `src/server/ai_proxy.rs` 中的 `import_dsh_config` / `DSH_HOME` / `cordis.patch.yml` 读取逻辑，统一以 QuickAgent 自有 `providers.yml` 为唯一配置源。
 - [ ] **P2 · 退役旧版 React 前端 `frontend/`**（待 `desktop-iced` 完整替代所有日常场景后执行）
-  - 移除 `frontend/package.json` 中的 `@deepseek-ai/cordis`、`@deepseek-ai/cosmokit` 及 `frontend/src/dsh/` 目录，实现整仓零 DSH 遗留代码。
+  - [x] 已移除 `frontend/package.json` 中的 `@deepseek-ai/cordis`、`@deepseek-ai/cosmokit`，删除 `frontend/src/cordis/` 与 `frontend/src/dsh/{cordis,ui-slots,ui-renderer}/`；页面承载改为 `frontend/src/host/runtime.tsx` + `frontend/src/plugins/`（纯 React Context + `PluginPagesStore`/`PluginPageManager`）。
+  - [ ] 其余 `frontend/src/dsh/` 目录随整个 React 前端退役时一并删除。
 
 ---
 

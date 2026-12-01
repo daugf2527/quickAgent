@@ -18,15 +18,14 @@ src/builtin_plugins/
     backend.rs
 frontend/src/builtin_plugins/
   index.ts                     # 前端项目成员 roster
-  shell.ts                     # 基础界面插件，使用 Cordis 插槽
   blueprint/
-    index.ts                   # Cordis name / inject / apply
+    index.ts                   # 前端插件 name / apply（ctx.registerPage 贡献页面）
     page.tsx
     graph.ts
     style.module.css
 ```
 
-内置页面共用项目的 React、Cordis、组件库和构建工程。宿主的技能页面只显示贡献目录，不知道 blueprint 的实现或磁盘路径。后端也不在通用加载器中判断某个插件的工具名。
+内置页面共用项目的 React、组件库和构建工程。宿主的技能页面只显示贡献目录，不知道 blueprint 的实现或磁盘路径。后端也不在通用加载器中判断某个插件的工具名。
 
 ## 清单与实现适配
 
@@ -61,7 +60,7 @@ frontend/src/builtin_plugins/
 
 `tools` 是完整声明。实现可由项目的原生贡献适配器提供，或通过 `command_tools` 的独立程序适配器提供。两者都经过相同清单校验、注册和清理；通用加载器没有 blueprint 特例。原生适配器提供工具 schema、handler 和权限等级，外置包不能借用项目的原生实现。
 
-`renderer: react` 表示 Cordis 页面模块：内置模块的 entry 为项目注册键（例如 `blueprint.workbench`），外置 entry 为包内已构建 JS/MJS 模块。`renderer: html` 是通用 HTML 页面适配器，内置外置均可使用。资源路径不得越出包或页面目录。
+`renderer: react` 表示前端页面模块：内置模块的 entry 为项目注册键（例如 `blueprint.workbench`），外置 entry 为包内已构建 JS/MJS 模块。`renderer: html` 是通用 HTML 页面适配器，内置外置均可使用。资源路径不得越出包或页面目录。
 
 ## 插件页面的业务指令
 
@@ -73,15 +72,19 @@ frontend/src/builtin_plugins/
 模型不能在插件页面里卸载自己的技能；离开页面不向主聊天注入指令，停用插件则撤销能力。
 普通主聊天不会因为安装或启用了某插件就自动加载它，仍保留按需 read_skill/unload_skill。
 
-## 前端 Cordis 贡献
+## 前端插件页面协议（`PluginPagesStore` + `PluginPageManager`）
 
-前端模块均导出 `name`、`inject`、`apply`；name 必须等于清单 id。加载器负责挂载，页面由模块通过服务注册。内置代码可以直接导入共用 React；外置模块也可以使用宿主注入的 React 和插件工具 hook，不需要携带另一份 React：
+前端模块均导出 `name` 与 `apply`（可选 `requires` 仅作说明）；name 必须等于清单 id。
+`PluginPageManager` 每秒轮询 `/agent/skill-packages`，为每个启用的包加载模块，并把
+`FrontendPluginContext`（`agentApi`、`pluginPages`、`pluginHost`、`pluginUi`、
+`registerPage`、`onDispose`）交给它。页面通过 `ctx.registerPage(id, entry, component)`
+贡献；`apply` 也可以直接返回清理函数。内置代码可以直接导入共用 React；外置模块可以
+使用宿主注入的 React 和插件工具 hook，不需要携带另一份 React：
 
 ```javascript
 export default {
   name: 'example',
-  inject: ['pluginPages', 'pluginUi'],
-  apply(ctx, { owner }) {
+  apply(ctx) {
     const { React, usePluginTools } = ctx.pluginUi;
     function Page({ owner }) {
       const tools = usePluginTools(owner);
@@ -90,12 +93,17 @@ export default {
         onClick: async () => setResult(JSON.stringify(await tools.call('example_inspect', {})))
       }, result || '读取');
     }
-    ctx.pluginPages.register(owner, 'view', 'page/plugin.mjs', Page);
+    ctx.registerPage('view', 'page/plugin.mjs', Page);
   }
 };
 ```
 
-`pluginPages.register` 校验清单归属与当前作用域，通过调用者的 `ctx.effect` 注册清理。贡献随所属 Cordis fiber 卸载，不依赖 React 页面组件自行注销。模块可用普通 `inject` 依赖其他前端服务；依赖未就绪时 Cordis 保留 pending 状态。外置模块不通过项目 glob 加入内置 roster，下载目录不改变身份。
+`registerPage` 校验清单归属与当前作用域（包必须已启用、`scope` 一致、且 `(id, entry)`
+在清单中声明），并拒绝同一 `(owner.id, id)` 重复注册；它返回幂等的反注册函数。包被停用、
+移除或 `scope` 变化时，`PluginPageManager` 逆序执行该包的全部清理函数（含 `onDispose`
+回调），页面随包一起消失，不依赖 React 页面组件自行注销。外置模块不通过项目 glob 加入
+内置 roster，下载目录不改变身份。声明了 `renderer: react` 而模块没有注册其页面的内置包，
+会把原因写进 `errors[owner]` 供页面显示。
 
 打开页面不激活 Agent 技能。`usePluginTools(owner)` 将调用绑定到所属包，后端再次检查工具归属。HTML 页使用只允许脚本的 iframe 和 `/agent/skill-page-sdk.js`，通过 `skillPackage.workspace()`、`skillPackage.callTool(name,args)` 调用同一归属接口。
 
@@ -127,7 +135,7 @@ export default {
 
 Agent 自行通过说明判断技能是否适用，read_skill 成功交付正文后才提供专用工具；主 Agent 在同一会话中持续保存有效激活，显式卸载后失效。重载产生新作用域，旧激活失效。MCP 按 Mcp-Session-Id 隔离，通过 GET SSE 发送工具列表变化通知，unload_skill 隐藏一个技能，reset_skill_activation 清空会话技能。MCP 没有用户轮次信号，调用者显式重置。两小时无请求的会话失效。
 
-本实现参考本机 DSH 的 client/modules、ui-renderer、slots.register，以及 Cordis 的 Service、inject、plugin、effect 生命周期。协议与 Rust/前端适配器共享上述思想；DSH npm 包的完整配置和远程服务 wire 协议不是本插件清单。
+本实现的页面承载是自研的 `PluginPagesStore` + `PluginPageManager`：只保留「包拥有页面、卸载即注销」这一条不变量，不依赖任何外部插槽引擎或服务容器。协议由 Rust 清单与前端适配器共享；DSH npm 包的完整配置和远程服务 wire 协议不是本插件清单。
 
 ## 由插件页面执行的工具
 
@@ -136,7 +144,7 @@ Agent 自行通过说明判断技能是否适用，read_skill 成功交付正文
 - Agent 调用这类工具时，宿主把调用交给发起这个任务的页面，等页面交回结果。页面通过插件会话的两个方法与宿主交互：
   - `tool_calls`：`{task_id, page_id, wait_ms}`，领取待执行的调用，最多挂起 25 秒。
   - `tool_result`：`{task_id, page_id, call_id, result}`，交回结果。
-  iframe 和 Cordis 页面都可以通过 `pluginHost.session` 使用这两个方法。
+  iframe 和 React 页面都可以通过 `pluginHost.session` 使用这两个方法。
 - 发送 `prompt` 时带上 `page_id` 的页面，负责这个任务的页面工具；同一任务只认最后一个发送 prompt 的页面。其他页面也可以轮询，但领不到调用。任务还没有负责的页面时（例如宿主刚重启），由第一个来轮询的页面负责。
 - 调用已经排队、但负责的页面 45 秒没有来轮询，或者页面领走调用后 180 秒没有交回结果，工具就返回 `PAGE_CLOSED`，宿主结束这个任务：关闭页面即视为放弃任务。
 - 页面交回的结果格式为 `{ok, content: [{type: "text", text} | {type: "image", mimeType, data, meta?}]}`。图片存成任务的视觉素材（`meta` 存为素材元数据 `image_meta`，例如 `{slide: 3}` 表示这张图是第 3 页），结果中给出 `artifact_id` 和 `images:[{artifact_id, mime_type, meta}]`；JSON 文本原样作为 `data` 传给 Agent。
@@ -170,7 +178,7 @@ Agent 自行通过说明判断技能是否适用，read_skill 成功交付正文
 
 - 宿主页面：`GET /agent/models`。
 - Rust 插件：声明依赖 `model-catalog`，注入 `ModelCatalog` 后调用 `list().await`。
-- Cordis 页面：`ctx.pluginHost.models()`，等价于 `session('models')`。
+- React 页面：`ctx.pluginHost.models()`，等价于 `session('models')`。
 - iframe 页面：`skillPackage.models()`，通过同一个归属与作用域检查。
 - 独立插件页面：认证后的 `/agent/plugins/{id}/session`，传 `connection_handle` 和 `method: "models"`，不要求先创建业务文档。
 
@@ -199,7 +207,7 @@ context 的 `conversation_id` 是根聊天，`execution_id` 是当前执行节�
 `plugin/service`、`plugin/resource` 的业务方法、标识、资源归属均由插件检查。
 
 远程清单可同时声明 `react/module.js` 和 `html/page`。模块注入的 `pluginHost`
-按 Cordis isolation 绑定所属插件；iframe 的消息桥转到同一 facade。
+按插件作用域隔离绑定所属插件；iframe 的消息桥转到同一 facade。
 iframe 只允许脚本，代理响应 CSP 禁止直接网络请求和表单提交；页面只得到工具
 结果和资源内容。模块共享宿主 JavaScript 环境，属于可信代码扩展，不是脚本安全沙箱。
 
@@ -225,11 +233,11 @@ render_slide 的服务端 PNG 由宿主读取并注册为当前任务的视觉�
 `cargo test plugin_conversation_cannot_escape` 验证伪造写文件、终端、跨技能、跨
 会话读取及新一轮权限提升被拒绝。`cargo test remote_` 验证
 Remote 包络、确认、工具映射、页面声明、凭证隔离与卸载。
-`node --test tests/plugin-host.test.mjs tests/plugin-pages.test.mjs` 验证 Cordis 服务
-隔离及页面生命周期。PPT 前端的 `npm run test:ppt-plugin` 在 Chromium 中验证
+`node --test tests/plugin-host.test.mjs tests/plugin-pages.test.mjs` 验证页面宿主隔离
+及页面注册/卸载生命周期。PPT 前端的 `npm run test:ppt-plugin` 在 Chromium 中验证
 模块和 iframe 的持续聊天、选页、只读呈现及工具详情不展示。
 
-`cargo test skill_ -- --nocapture` 验证共同后端协议、来源、依赖、权限、激活与清理。`node --test tests/plugin-pages.test.mjs` 验证 Cordis 页面生命周期；`npm run test:blueprint` 在构建后验证蓝图端到端。构建 Rust 后，`python3 scripts/skill_packages_smoke.py` 在临时 profile/工作区验证安装、RPC、SSE、重载和持久化，不调用模型。MCP 接口参考 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) 与 [Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)。
+`cargo test skill_ -- --nocapture` 验证共同后端协议、来源、依赖、权限、激活与清理。`node --test tests/plugin-pages.test.mjs` 验证页面注册与卸载生命周期；`npm run test:blueprint` 在构建后验证蓝图端到端。构建 Rust 后，`python3 scripts/skill_packages_smoke.py` 在临时 profile/工作区验证安装、RPC、SSE、重载和持久化，不调用模型。MCP 接口参考 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) 与 [Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)。
 
 ## 独立插件页面登录接入
 

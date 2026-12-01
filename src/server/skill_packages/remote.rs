@@ -163,6 +163,7 @@ pub(crate) fn mount_user_package(
         );
         ensure!(old.manifest.library == package.manifest.library, "Plugin library changed; reload plugin");
         ensure!(old.manifest.prompt_profile == package.manifest.prompt_profile, "Plugin prompt profile changed; reload plugin");
+        ensure!(old.manifest.host_libraries == package.manifest.host_libraries, "Plugin host libraries changed; reload plugin");
         ensure!(old.remote.as_ref().is_some_and(|previous| previous.skill == connection.skill), "Plugin skill changed; reload plugin");
         ensure!(old.native.as_ref().zip(package.native.as_ref()).is_some_and(|(previous, current)|
             previous.tools.iter().all(|(name, tool)| current.tools.get(name).is_some_and(|next| next.definition == tool.definition))),
@@ -372,6 +373,20 @@ pub(crate) async fn connect_user(mut config: Config, require_binding: bool) -> R
             PromptProfile::parse(raw).context("plugin prompt_profile must be \"full\" or \"slim\"")
         })
         .transpose()?;
+    let host_libraries = plugin
+        .get("host_libraries")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            let arr = v.as_array().context("plugin host_libraries must be an array")?;
+            arr.iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_owned)
+                        .context("plugin host_libraries items must be strings")
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
     Ok(Package {
         root: PathBuf::new(),
         manifest: Manifest {
@@ -405,6 +420,7 @@ pub(crate) async fn connect_user(mut config: Config, require_binding: bool) -> R
             }),
             local_service: None,
             prompt_profile,
+            host_libraries,
         },
         description,
         scope: None,

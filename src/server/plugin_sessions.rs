@@ -264,7 +264,7 @@ pub fn check(root: &std::path::Path, task: &str, plugin: &str) -> Result<()> {
     );
     Ok(())
 }
-/// Both the Cordis facade and iframe bridge call this endpoint. Neither may
+/// Both the page seat and the iframe bridge call this endpoint. Neither may
 /// choose a workspace, tool allowlist, general session, or permission mode.
 pub async fn request(
     State(state): State<AgentServiceState>,

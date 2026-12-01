@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { DB_SYNC_EVENT, EXCEL_SYNC_EVENT, type DbStudioSyncAction, type ExcelStudioSyncAction, type PluginPageProps } from './protocol.ts'
 import { createPluginHost } from './host.ts'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import { studioUrl } from '../filePreview.ts'
 import css from './html-page.module.css'
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AgentEvent, type Task } from './api.ts'
-import { useAgentApi } from './cordis/react.tsx'
+import { useAgentApi } from './host/runtime.tsx'
 
 export type Connection = 'idle' | 'connecting' | 'connected' | 'reconnecting'
 

@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import type { RequestContext, RequestContextMeta } from '../api.ts'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import css from './RequestContextPanel.module.css'
 import { foldImageData } from '../visual.ts'
 

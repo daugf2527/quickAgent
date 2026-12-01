@@ -428,6 +428,7 @@ fn package(
             attachment_extensions: None,
             local_service: None,
             prompt_profile: None,
+            host_libraries: None,
         },
         description: "Standard MCP server".into(),
         scope: None,

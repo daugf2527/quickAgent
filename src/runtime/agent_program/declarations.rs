@@ -405,7 +405,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "sys_which" => "args: { names: string[] }): { found: Record<string, string | null> }",
                 "sys_listening_ports" => "args?: { port?: number; loopback_only?: boolean }): { ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number; pid?: number; process?: string }>; supported: boolean }",
                 "sys_processes" => "args?: { filter?: string; limit?: number }): { processes: Array<{ pid: number; ppid?: number; name: string; state?: string }>; truncated: boolean; supported: boolean }",
-                "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text: string; new_text: string; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }> }",
+                "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text: string; new_text: string; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }>; failed_files: Array<{ file_index: number; path: string; edit_index: number | null; error: string }> }",
                 "workspace_info" => "args?: { workspace_root?: string }): { workspace_root: string; platform: string; allowed_scope: string; default_ignored_dirs: string[] }",
                 "read_tool_contracts" => "args?: { libraries?: string[]; library?: string; methods?: string[]; overview?: boolean }): { declarations?: string; overview?: string }",
                 "find_library_methods" => "args?: { query?: string; library?: string }): { methods: Array<{ library: string; method: string; tool?: string; orchestration?: boolean; description?: string }> }",
@@ -462,6 +462,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "generate_image" => "args: { prompt: string; model?: string; reference_paths?: string[]; reference_artifact_ids?: string[]; size?: string; quality?: 'low' | 'medium' | 'high' | 'auto'; background?: 'opaque' | 'transparent' | 'auto'; output_path?: string }): { artifact_id: string; visual_artifact: Record<string, unknown>; model: string; mode: 'generate' | 'edit'; size: string; width: number; height: number; bytes: number; output_path?: string; revised_prompt?: string }",
                 _ => "args?: Record<string, unknown>): unknown",
             };
+            if target == "apply_edits" {
+                out.push_str("  /** atomic defaults to false (per-file atomicity). Set true for all-or-nothing batches. failed_files indices refer to the original request. */\n");
+            }
             out.push_str(&format!("  function {method}({sig};\n"));
         }
         if library == "host" {

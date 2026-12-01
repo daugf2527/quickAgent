@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { acceptsPrompt, type AgentInfo, type SettingsData, type Task, type Project } from './api.ts'
 import { defaultsPayload, generationLocked, type GenerationDefaults } from './generationDefaults.ts'
 import { useChatPermissionMode } from './permissionMode.ts'
-import { useAgentApi } from './cordis/react.tsx'
+import { useAgentApi } from './host/runtime.tsx'
 import { t } from './i18n.ts'
 import { useSession } from './useSession.ts'
 

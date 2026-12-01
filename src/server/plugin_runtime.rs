@@ -1,4 +1,4 @@
-//! A small, Rust-native Cordis-style runtime for built-in capabilities.
+//! A small, Rust-native runtime for built-in capabilities.
 //! Scopes form a tree; service dependencies may cross sibling scopes.
 
 use std::{

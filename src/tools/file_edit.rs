@@ -861,8 +861,10 @@ fn select_span(source: &str, spans: &[(usize, usize)], hint: Option<usize>) -> s
     let mut lines = Vec::new();
     let mut best = (usize::MAX, spans[0]);
     let mut second = usize::MAX;
+    let (mut previous, mut line) = (0, 1usize);
     for &(start, end) in spans {
-        let line = source[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+        line += source[previous..start].bytes().filter(|&b| b == b'\n').count();
+        previous = start;
         if lines.len() < 10 {
             lines.push(line);
         }
@@ -886,6 +888,129 @@ fn select_span(source: &str, spans: &[(usize, usize)], hint: Option<usize>) -> s
         "old_text is ambiguous: it occurs {count} times, at {} {list}{suffix}; supply more surrounding text or a 1-based line_hint near a clearly separated match; no edits applied",
         if lines.len() == 1 { "line" } else { "lines" }
     ))
+}
+
+// Compare trimmed lines with an insertion/deletion similarity (2 * LCS / total chars).
+// A single missing delimiter still matches, but unrelated lines score zero.
+fn context_line_similarity(expected: &str, actual: &str) -> f64 {
+    let (expected, actual) = (expected.trim(), actual.trim());
+    if expected == actual {
+        return 1.0;
+    }
+    let mut left = expected.chars().collect::<Vec<_>>();
+    let mut right = actual.chars().collect::<Vec<_>>();
+    let total = left.len() + right.len();
+    let prefix = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+    let suffix = left[prefix..].iter().rev().zip(right[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b).count();
+    left.truncate(left.len() - suffix);
+    right.truncate(right.len() - suffix);
+    let (left, right) = (&left[prefix..], &right[prefix..]);
+    // Bound the quadratic work; long identical lines and small typos still compare normally.
+    if left.len().saturating_mul(right.len()) > 16_384 {
+        return 0.0;
+    }
+    let mut lcs = vec![0; right.len() + 1];
+    for a in left {
+        let mut diagonal = 0;
+        for (j, b) in right.iter().enumerate() {
+            let previous = lcs[j + 1];
+            lcs[j + 1] = if a == b { diagonal + 1 } else { lcs[j].max(previous) };
+            diagonal = previous;
+        }
+    }
+    2.0 * (prefix + suffix + lcs[right.len()]) as f64 / total as f64
+}
+
+fn find_trimmed_context_span(
+    source: &str,
+    old_text: &str,
+    new_text: &str,
+    line_hint: Option<usize>,
+) -> Option<(usize, usize, String)> {
+    let old = normalize(old_text);
+    let new = normalize(new_text);
+    if old == new {
+        return None;
+    }
+    let old_eol = old.ends_with('\n');
+    let new_eol = new.ends_with('\n');
+    let old: Vec<_> = old.split_terminator('\n').collect();
+    let new: Vec<_> = new.split_terminator('\n').collect();
+    if old.len() < 2 {
+        return None;
+    }
+    // Compare literal lines so a requested whitespace change can't be stripped as context.
+    let prefix = old.iter().take(old.len() - 1).zip(&new)
+        .take_while(|(a, b)| a == b).count();
+    let suffix = if old_eol == new_eol {
+        old[prefix..].iter().rev().take(old.len() - prefix - 1)
+            .zip(new[prefix..].iter().rev()).take_while(|(a, b)| a == b).count()
+    } else {
+        0
+    };
+    let old_end = old.len() - suffix;
+    let core = &old[prefix..old_end];
+    if prefix + suffix == 0
+        || core.iter().flat_map(|line| line.chars()).filter(|c| !c.is_whitespace()).take(12).count() < 12
+    {
+        return None;
+    }
+
+    let mut offset = 0;
+    let lines: Vec<_> = source.split_inclusive('\n').map(|chunk| {
+        let body = chunk.strip_suffix('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(chunk);
+        let start = offset;
+        offset += chunk.len();
+        (start, body, offset)
+    }).collect();
+    let core_has_eol = suffix > 0 || old_eol;
+    let matches: Vec<_> = lines.windows(core.len()).filter_map(|block| {
+        let &(start, _, _) = block.first()?;
+        let &(last_start, last, end) = block.last()?;
+        let body_end = last_start + last.len();
+        (block.iter().zip(core).all(|(line, &expected)| line.1 == expected)
+            && (!core_has_eol || body_end < end)).then_some((start, body_end))
+    }).collect();
+    if matches.is_empty() {
+        return None;
+    }
+    // The public hint start is for the original excerpt, including the stripped prefix.
+    let hint = line_hint.filter(|&hint| hint > 0).and_then(|hint| hint.checked_add(prefix));
+    let (start, body_end) = select_span(source, &matches, hint).ok()?;
+    let first = lines.binary_search_by_key(&start, |line| line.0).ok()?;
+    let after = first + core.len();
+    let before = first.checked_sub(prefix)?;
+    let neighbors = lines[before..first].iter().chain(lines.get(after..after + suffix)?);
+    let expected = old[..prefix].iter().chain(&old[old_end..]);
+    let (mut score, mut compared) = (0.0, 0);
+    for (expected, (_, actual, _)) in expected.zip(neighbors) {
+        if expected.trim().is_empty() {
+            if !actual.trim().is_empty() {
+                return None;
+            }
+        } else {
+            score += context_line_similarity(expected, actual);
+            compared += 1;
+        }
+    }
+    if compared == 0 || score < 0.60 * f64::from(compared) {
+        return None;
+    }
+
+    let line_end = lines[after - 1].2;
+    let core_new = &new[prefix..new.len() - suffix];
+    if core_new.is_empty() {
+        // Delete the complete line(s), including their terminator when present.
+        return Some((start, line_end, String::new()));
+    }
+    let eol = newline(source);
+    let mut replacement = core_new.join(eol);
+    if suffix > 0 || new_eol {
+        replacement.push_str(eol);
+    }
+    Some((start, if core_has_eol { line_end } else { body_end }, replacement))
 }
 
 fn adjust_ranges(ranges: &mut Vec<(usize, usize)>, start: usize, end: usize, new_len: usize) {
@@ -937,7 +1062,8 @@ pub fn text_edits_with_ranges_replace_all(
         }
         // Model excerpts commonly use LF for a CRLF file. Match exact bytes first,
         // then newline-normalized bytes, then trailing-whitespace-normalized full lines,
-        // then uniform leading-indentation-shifted full lines (auto-reindenting new_text).
+        // then uniform leading-indentation-shifted full lines (auto-reindenting new_text),
+        // then a unique whole-line core with verified unchanged edge context.
         let normalized = normalize(&edit.old_text).replace('\n', ending);
         let replacement = normalize(&edit.new_text).replace('\n', ending);
         let old_preview = old_text_preview(&edit.old_text);
@@ -987,41 +1113,47 @@ pub fn text_edits_with_ranges_replace_all(
             } else {
                 let (old_base, indent_matches) = find_indent_shifted_spans(&output, &edit.old_text);
                 if indent_matches.is_empty() {
-                    return Err(not_found_error(&output));
-                }
-                let selected_matches: Vec<IndentMatch> = if replace_all || edit.replace_all {
-                    let mut filtered = Vec::new();
-                    let mut cursor = 0usize;
-                    for m in indent_matches {
-                        if m.span.0 >= cursor {
-                            cursor = m.span.1;
-                            filtered.push(m);
-                        }
-                    }
-                    filtered
-                } else {
-                    let raw_spans: Vec<(usize, usize)> = indent_matches.iter().map(|m| m.span).collect();
-                    let chosen = select_span(&output, &raw_spans, edit.line_hint).map_err(invalid)?;
-                    let matched = indent_matches
-                        .into_iter()
-                        .find(|m| m.span == chosen)
-                        .expect("selected span comes from indent_matches");
-                    vec![matched]
-                };
-                let mut reindented = Vec::with_capacity(selected_matches.len());
-                for m in selected_matches {
-                    let Some(new_body) = reindent_replacement(
-                        &edit.new_text,
-                        &old_base,
-                        &m.file_base,
-                        m.mode,
-                        ending,
-                    ) else {
+                    if replace_all || edit.replace_all {
                         return Err(not_found_error(&output));
+                    }
+                    let fallback = find_trimmed_context_span(&output, &edit.old_text, &edit.new_text, edit.line_hint)
+                        .ok_or_else(|| not_found_error(&output))?;
+                    vec![fallback]
+                } else {
+                    let selected_matches: Vec<IndentMatch> = if replace_all || edit.replace_all {
+                        let mut filtered = Vec::new();
+                        let mut cursor = 0usize;
+                        for m in indent_matches {
+                            if m.span.0 >= cursor {
+                                cursor = m.span.1;
+                                filtered.push(m);
+                            }
+                        }
+                        filtered
+                    } else {
+                        let raw_spans: Vec<(usize, usize)> = indent_matches.iter().map(|m| m.span).collect();
+                        let chosen = select_span(&output, &raw_spans, edit.line_hint).map_err(invalid)?;
+                        let matched = indent_matches
+                            .into_iter()
+                            .find(|m| m.span == chosen)
+                            .expect("selected span comes from indent_matches");
+                        vec![matched]
                     };
-                    reindented.push((m.span.0, m.span.1, new_body));
+                    let mut reindented = Vec::with_capacity(selected_matches.len());
+                    for m in selected_matches {
+                        let Some(new_body) = reindent_replacement(
+                            &edit.new_text,
+                            &old_base,
+                            &m.file_base,
+                            m.mode,
+                            ending,
+                        ) else {
+                            return Err(not_found_error(&output));
+                        };
+                        reindented.push((m.span.0, m.span.1, new_body));
+                    }
+                    reindented
                 }
-                reindented
             }
         };
         for (start, end, body) in replacements.into_iter().rev() {
@@ -1214,6 +1346,74 @@ mod tests {
         assert!(err.contains("ambiguous"), "{err}");
     }
 
+    const DECLARATION: &str = "declare module '@deepseek-ai/cordis' { interface Context { pluginHost: PluginHost } }";
+
+    #[test]
+    fn trimmed_context_fallback_heals_single_char_typo_in_unchanged_prefix_without_corrupting_syntax() {
+        let prefix = "  })\n}\n";
+        let mut change = edit(&format!("  }}\n}}\n{DECLARATION}"));
+        change.new_text = "  }\n}".into();
+        for ending in ["", "\n", "\n// next line\n"] {
+            let source = format!("{prefix}{DECLARATION}{ending}");
+            let (updated, ranges) = text_edits_with_ranges(&source, std::slice::from_ref(&change)).unwrap();
+            assert_eq!(updated, format!("{prefix}{}", ending.strip_prefix('\n').unwrap_or(ending)));
+            assert_eq!(ranges, vec![(prefix.len(), prefix.len())]);
+        }
+    }
+
+    #[test]
+    fn trimmed_context_fallback_heals_typo_in_unchanged_suffix_with_crlf() {
+        let source = "  const previousValue = 1;\r\n  });\r\n}\r\n";
+        let mut change = edit("  const previousValue = 1;\n  };\n}\n");
+        change.new_text = "  const nextValue = 2;\n  const anotherValue = 3;\n  };\n}\n".into();
+        assert_eq!(text_edits(source, &[change]).unwrap(),
+                   "  const nextValue = 2;\r\n  const anotherValue = 3;\r\n  });\r\n}\r\n");
+    }
+
+    #[test]
+    fn trimmed_context_fallback_rejects_trivial_short_core_old() {
+        for core in ["}", "break;"] {
+            let mut change = edit(&format!("  }}\n{core}"));
+            change.new_text = "  }".into();
+            let source = format!("  }})\n{core}\n");
+            assert!(matches!(text_edits(&source, &[change]), Err(ToolError::IndexedEdit { index: 0, .. })));
+        }
+    }
+
+    #[test]
+    fn trimmed_context_fallback_rejects_ambiguous_core_old_without_line_hint() {
+        let source = format!("  }})\n{DECLARATION}\n  }})\n{DECLARATION}\n");
+        let mut change = edit(&format!("  }}\n{DECLARATION}"));
+        change.new_text = "  }".into();
+        for hint in [None, Some(0), Some(2)] {
+            change.line_hint = hint;
+            assert!(text_edits(&source, std::slice::from_ref(&change)).is_err(), "hint {hint:?}");
+        }
+        change.line_hint = Some(3);
+        assert_eq!(text_edits(&source, &[change]).unwrap(), format!("  }})\n{DECLARATION}\n  }})\n"));
+    }
+
+    #[test]
+    fn trimmed_context_fallback_rejects_unrelated_surrounding_context() {
+        let mut change = edit(&format!("openSession();\n{DECLARATION}"));
+        change.new_text = "openSession();".into();
+        for source in [format!("########\n{DECLARATION}\n"), format!("{DECLARATION}\n")] {
+            assert!(text_edits(&source, std::slice::from_ref(&change)).is_err());
+        }
+    }
+
+    #[test]
+    fn trimmed_context_fallback_requires_whole_lines_and_is_disabled_for_replace_all() {
+        let mut change = edit(&format!("  }}\n{DECLARATION}"));
+        change.new_text = "  }".into();
+        let substring = format!("  }})\n// {DECLARATION}\n");
+        assert!(text_edits(&substring, std::slice::from_ref(&change)).is_err());
+        let source = format!("  }})\n{DECLARATION}\n");
+        assert!(text_edits_with_ranges_replace_all(&source, std::slice::from_ref(&change), true).is_err());
+        change.replace_all = true;
+        assert!(text_edits(&source, &[change]).is_err());
+    }
+
     #[test]
     fn line_replacement_supports_pure_insert_when_end_equals_start_minus_one() {
         let source = "alpha\nbeta\ngamma\n";
@@ -1395,20 +1595,24 @@ mod tests {
             display_path(Path::new("/Users/dev/project")),
             "/Users/dev/project"
         );
-        assert_eq!(
-            display_relative_or_abs(
-                Path::new(r"\\?\D:\proj"),
-                Path::new(r"\\?\D:\proj\src\main.rs")
-            ),
-            "src/main.rs"
-        );
-        assert_eq!(
-            display_relative_or_abs(
-                Path::new(r"\\?\D:\proj"),
-                Path::new(r"D:\proj\src\main.rs")
-            ),
-            "src/main.rs"
-        );
+        // Windows path components are only parsed by std::path on Windows.
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                display_relative_or_abs(
+                    Path::new(r"\\?\D:\proj"),
+                    Path::new(r"\\?\D:\proj\src\main.rs")
+                ),
+                "src/main.rs"
+            );
+            assert_eq!(
+                display_relative_or_abs(
+                    Path::new(r"\\?\D:\proj"),
+                    Path::new(r"D:\proj\src\main.rs")
+                ),
+                "src/main.rs"
+            );
+        }
         assert_eq!(
             display_relative_or_abs(
                 Path::new(r"\\?\D:\proj"),

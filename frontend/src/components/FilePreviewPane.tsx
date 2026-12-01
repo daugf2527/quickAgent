@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { renderPreviewDiagram } from './PreviewDiagram.tsx'
 import { FileTypeIcon, MarkdownText, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ApiError, type AgentEvent, type SkillPackage, type WorkspaceDocSnapshot, type WorkspaceLineEdit } from '../api.ts'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { languageForPath, useCodeHighlighter } from '../dsh/ui-primitives/code-highlighting.ts'
 import { t } from '../i18n.ts'
@@ -18,7 +18,7 @@ import {
   type PreviewTheme,
 } from '../filePreview.ts'
 import { buildInlineCodeDiff, findSessionFileChange, type InlineDiffResult } from '../filePreviewDiff.ts'
-import { usePluginPages } from '../plugins/react.tsx'
+import { usePluginPagesSnapshot } from '../host/runtime.tsx'
 import { VirtualizedDiffView } from './VirtualizedDiffView.tsx'
 import css from './FilePreviewPane.module.css'
 
@@ -576,7 +576,7 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
   events: readonly AgentEvent[]; root: string
   onSelect: (url: string) => void; onClose: (url: string) => void; onEdit: (slot: string, file: PreviewFile) => void
 }) {
-  const { packages } = usePluginPages()
+  const { packages } = usePluginPagesSnapshot()
   const [refresh, setRefresh] = useState<Record<string, number>>({})
   const [copied, setCopied] = useState('')
   // Open directly in the syntax-highlighted editable code editor; toggle Diff when inspecting line-by-line changes.

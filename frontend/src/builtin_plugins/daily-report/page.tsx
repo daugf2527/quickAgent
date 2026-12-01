@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DAILY_REPORT_SYNC_EVENT, type DailyReportSyncAction, type PluginPageProps } from '../../plugins/protocol.ts'
-import { usePluginPages } from '../../plugins/react.tsx'
+import { usePluginPagesSnapshot } from '../../host/runtime.tsx'
 import {
   DailyError,
   dailyApi,
@@ -797,7 +797,7 @@ function EmbeddedMarkdownGuide({
 }
 
 export default function DailyReportWorkbench({ workspaceRoot, theme, onAskAi, onStudioContext }: PluginPageProps) {
-  const { packages: pluginPackages } = usePluginPages()
+  const { packages: pluginPackages } = usePluginPagesSnapshot()
   const markdownEmbed = useMemo(() => {
     const pkg = pluginPackages.find(
       item => item.enabled && !item.remote && item.id === 'markdown' && item.pages.some(p => p.renderer === 'html'),

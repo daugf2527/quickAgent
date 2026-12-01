@@ -186,9 +186,7 @@ pub(super) async fn proxy_rust_tool(
             Err(err) => {
                 let mut value = json!({"error": format!("{err:#}")});
                 if let Some(failure) = err.downcast_ref::<crate::tools::batch_edits::PreflightFailure>() {
-                    value["failed_files"] = json!([{
-                        "file_index": failure.file_index, "path": failure.path, "edit_index": failure.edit_index,
-                    }]);
+                    value["failed_files"] = json!(failure.failed_files);
                 }
                 (value, true)
             },

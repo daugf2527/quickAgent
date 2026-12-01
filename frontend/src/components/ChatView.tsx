@@ -13,8 +13,8 @@ import {
   Tooltip,
   projectUserText,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useAgentApi } from '../cordis/react.tsx'
-import type { AgentEvent, Task, ChangesSummary } from '../api.ts'
+import { useAgentApi } from '../host/runtime.tsx'
+import { isTerminal, type AgentEvent, type Task, type ChangesSummary } from '../api.ts'
 import { changeSummaries } from '../changes.ts'
 import { ChangesCard } from './ChangesCard.tsx'
 import { splitStudioViewContext } from '../plugins/studioContextText.ts'
@@ -315,6 +315,7 @@ function AssistantTurnView({
   taskId,
   changes,
   trackingError,
+  showChanges,
   onChangesUpdated,
   onFilePreview,
   running,
@@ -327,6 +328,7 @@ function AssistantTurnView({
   taskId: string
   changes: ChangesSummary | undefined
   trackingError: string | undefined
+  showChanges: boolean
   onFilePreview?: OpenFilePreview | undefined
   onChangesUpdated: (() => void) | undefined
   running: boolean
@@ -440,11 +442,9 @@ function AssistantTurnView({
 
       {notes.map(note => <NoteProposal key={note.key} callId={note.callId} rawArguments={note.arguments} workspace={workspace} />)}
 
-      {/* 6. Codex-Style Edited Files Summary Card */}
-      {/* Shown once the turn ends, as Codex does: mid-turn it read as "done". */}
-      {!isTurnRunning && changes && <ChangesCard taskId={taskId} summary={changes} running={running} onChangesUpdated={onChangesUpdated} onFilePreview={onFilePreview} />}
-      {trackingError && <p role="status" className={css.turnNote}>部分改动未能记录：{trackingError}</p>}
-      {!isTurnRunning && !changes && flattenItems(turn.entries).some(item => item.kind === 'tool' && /^(write_file|replace_range|edit_file)$/.test(item.name) && item.result && !item.result.isError) && <p className={css.turnNote}>这轮没有可用的修改前后快照，无法显示准确统计或撤销。</p>}
+      {showChanges && changes && <ChangesCard taskId={taskId} summary={changes} running={running} onChangesUpdated={onChangesUpdated} onFilePreview={onFilePreview} />}
+      {showChanges && trackingError && <p role="status" className={css.turnNote}>部分改动未能记录：{trackingError}</p>}
+      {showChanges && !changes && flattenItems(turn.entries).some(item => item.kind === 'tool' && /^(write_file|replace_range|edit_file)$/.test(item.name) && item.result && !item.result.isError) && <p className={css.turnNote}>这轮没有可用的修改前后快照，无法显示准确统计或撤销。</p>}
       {/* 7. Error or Abort notices if any */}
       {turn.turnEnd && (
         <TurnEnd reason={turn.turnEnd.reason} durationMs={turn.durationMs} />
@@ -640,6 +640,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                       taskId={task?.task_id ?? ''}
                       changes={changes.get(node.turn.turn)}
                       trackingError={trackingErrors.get(node.turn.turn)}
+                      showChanges={!running && !!task && isTerminal(task.status)}
                       onChangesUpdated={onChangesUpdated}
                       onFilePreview={onFilePreview}
                       running={running}

@@ -29,7 +29,7 @@ import React, { useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '/agent/src/dsh/theme/base.css';
 import { Composer } from '/agent/src/components/Composer.tsx';
-import { CordisProvider } from '/agent/src/cordis/react.tsx';
+import { HostRuntimeProvider } from '/agent/src/host/runtime.tsx';
 import { DEFAULT_PERMISSION_MODE, resolvePermissionMode, useChatPermissionMode } from '/agent/src/permissionMode.ts';
 import { api } from '/agent/src/api.ts';
 
@@ -75,7 +75,7 @@ function App() {
     }));
 }
 createRoot(document.getElementById('root')).render(
-  React.createElement(CordisProvider, { context: { agentApi: api } }, React.createElement(App)));
+  React.createElement(HostRuntimeProvider, { runtime: { agentApi: api } }, React.createElement(App)));
 </script></body></html>`)
         res.setHeader('Content-Type', 'text/html')
         res.end(html)
@@ -207,7 +207,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '/agent/src/dsh/theme/base.css';
 import { CodeChatDock } from '/agent/src/components/CodeChatDock.tsx';
-import { CordisProvider } from '/agent/src/cordis/react.tsx';
+import { HostRuntimeProvider } from '/agent/src/host/runtime.tsx';
 import { api } from '/agent/src/api.ts';
 
 window.prompts = [];
@@ -242,10 +242,9 @@ const codeChat = { subscribe: () => () => {}, getSnapshot: () => snapshot, add()
 
 localStorage.clear();
 createRoot(document.getElementById('root')).render(
-  React.createElement(CordisProvider, { context: { agentApi: api, codeChat } },
+  React.createElement(HostRuntimeProvider, { runtime: { agentApi: api, codeChat } },
     React.createElement(CodeChatDock, {
       workspace: '/tmp/demo-repo',
-      renderSlot: () => null,
       onOpenInChat: () => {},
       openSignal: 1,
     })

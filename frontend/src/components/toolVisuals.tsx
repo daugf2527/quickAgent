@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import {
   IconApiOutlineMedium, IconArchiveCheckOutlineMedium, IconArchiveOutlineMedium, IconBranchOutlineMedium,
   IconBrowseOutlineMedium, IconCheckCircleOutlineMedium, IconChecklistOutlineMedium, IconClockOutlineMedium,
-  IconCloseOutlineMedium, IconCompactOutlineMedium, IconCompareSplitOutlineMedium, IconCordisPluginOutlineMedium,
+  IconCloseOutlineMedium, IconCompactOutlineMedium, IconCompareSplitOutlineMedium, IconPluginOutlineMedium,
   IconDatabaseOutlineMedium, IconEditOutlineMedium, IconFolderOpenOutlineMedium, IconGoalOutlineMedium,
   IconInspectOutlineMedium, IconListPenOutlineMedium, IconPaperclipOutlineMedium, IconPinOutlineMedium,
   IconPlayOutlineMedium, IconQuestionOutlineMedium, IconQueueOutlineMedium, IconRefreshOutlineMedium,
@@ -170,7 +170,7 @@ function fallback(name: string): Omit<ToolVisual, 'summary'> {
   if (/list|find/.test(name)) return { tone: 'search', icon: <IconFolderOpenOutlineMedium />, title: '浏览了目录' }
   if (/memory|architecture|business/.test(name)) return { tone: 'context', icon: <IconDatabaseOutlineMedium />, title: '读取了工作区记忆' }
   if (/read|view_file|open|view/.test(name)) return { tone: 'read', icon: <FileTextIcon />, title: '读取了文件' }
-  return { tone: 'neutral', icon: <IconCordisPluginOutlineMedium />, title: name }
+  return { tone: 'neutral', icon: <IconPluginOutlineMedium />, title: name }
 }
 
 /** Icon, colour family, Chinese action title and summary for one tool call.

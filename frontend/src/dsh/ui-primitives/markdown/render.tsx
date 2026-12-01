@@ -41,7 +41,7 @@ import { ImagePreview } from '../ImagePreview.tsx'
 import type { PositionedBlock } from './incremental.ts'
 import css from './MarkdownText.module.css'
 
-/** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
+/** Copy-button labels forwarded to fence CodeBlocks (this package owns no shell, so copy arrives via props). */
 export interface MarkdownCodeLabels {
   /** Copy-button idle label. */
   copyLabel: string

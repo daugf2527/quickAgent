@@ -1,4 +1,4 @@
-/** Localized copy adapters for Cordis-free Markdown primitives. */
+/** Localized copy adapters for the dependency-free Markdown primitives. */
 
 import type { MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from './contract/slots.ts'

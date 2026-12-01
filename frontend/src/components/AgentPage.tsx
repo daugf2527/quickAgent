@@ -8,9 +8,11 @@ import { ChatHistoryModal, flashCss, type HistoryJump } from './ChatHistoryModal
 import { taskTitle, workspaceName } from './Sidebar.tsx'
 import { latestContextUsage } from './contextUsage.ts'
 import { SkillPagesView } from './SkillPagesView.tsx'
+import { ChatView } from './ChatView.tsx'
+import { Composer } from './Composer.tsx'
+import { FlowView } from './FlowView.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
 import { NEW_CHAT_DRAFT } from '../composerDraft.ts'
-import type { AgentSlotProps } from '../cordis/slot-contract.ts'
 import root from '../dsh/conversation/ConversationRoot.module.css'
 import welcomeCss from './Welcome.module.css'
 import readonlyCss from '../dsh/subagent/SubagentReadOnlyComposer.module.css'
@@ -36,10 +38,9 @@ function flash(element: HTMLElement) {
 
 interface PageProps {
   readonly workspace: AgentWorkspace
-  readonly renderSlot: AgentSlotProps['renderSlot']
 }
 
-export function HeroPage({ workspace, renderSlot }: PageProps) {
+export function HeroPage({ workspace }: PageProps) {
   const currentWs = workspace.projects.find(project => project.path === workspace.activeWorkspace)?.path ?? ''
   const wsName = workspaceName(currentWs)
 
@@ -59,7 +60,7 @@ export function HeroPage({ workspace, renderSlot }: PageProps) {
           </h1>
         </div>
         <div className={welcomeCss.composerWrap}>
-          {renderSlot('agent.composer', {
+          <Composer {...{
             variant: 'hero',
             draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
             disabled: !workspace.ready,
@@ -83,16 +84,15 @@ export function HeroPage({ workspace, renderSlot }: PageProps) {
             onSelectPermissionMode: workspace.selectPermissionMode,
             onSubmit: workspace.submit,
             onStop: undefined,
-          })}
+          }} />
         </div>
       </div>
     </main>
   )
 }
 
-export function SkillPackagesPage({ workspace, renderSlot, theme, onBack, onOpenInChat, onFilePreview }: {
+export function SkillPackagesPage({ workspace, theme, onBack, onOpenInChat, onFilePreview }: {
   workspace: AgentWorkspace
-  renderSlot: AgentSlotProps['renderSlot']
   theme?: 'light' | 'dark' | undefined
   onBack: () => void
   onOpenInChat: (taskId: string) => void
@@ -103,7 +103,6 @@ export function SkillPackagesPage({ workspace, renderSlot, theme, onBack, onOpen
       workspaceRoot={workspace.activeWorkspace ?? workspace.info?.workspace ?? ''}
       stateWorkspaceRoot={workspace.info?.workspace ?? ''}
       onBack={onBack}
-      renderSlot={renderSlot}
       theme={theme}
       sessions={workspace.allTasks}
       onOpenInChat={onOpenInChat}
@@ -116,7 +115,6 @@ export type Tab = 'chat' | 'flow' | 'skill-pages'
 
 export function ConversationPage({
   workspace,
-  renderSlot,
   tab,
   setTab,
   rightPanelOpen = true,
@@ -379,8 +377,8 @@ export function ConversationPage({
           <div className={css.session} data-slot="conversation.session" style={tab === 'flow' ? { height: '100%', flex: 1, display: 'flex', flexDirection: 'column' } : undefined}>
             <div className={root.viewArea} style={tab === 'flow' ? { height: '100%', flex: 1, minHeight: 520, display: 'flex' } : undefined}>
               {tab === 'chat'
-                ? <>{renderSlot('agent.chat', { events: session.events, projectedItems: items, task, running, onOpenTask: openTask, onChangesUpdated: session.reload, onRevealRightPanel: revealRightPanel, onFilePreview })}</>
-                : <>{renderSlot('agent.flow', { taskId: workspace.taskId, events: session.events, task, running })}</>}
+                ? <ChatView events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview} />
+                : <FlowView taskId={workspace.taskId} events={session.events} task={task} running={running} />}
             </div>
           </div>
           {tab === 'chat' && (
@@ -405,7 +403,7 @@ export function ConversationPage({
                     </button>
                   </div>
                 )
-              : renderSlot('agent.composer', {
+              : <Composer {...{
                   variant: 'composer',
                   // The text follows the session, not the box: come back and it is still there.
                   draftKey: workspace.taskId ?? NEW_CHAT_DRAFT,
@@ -433,7 +431,7 @@ export function ConversationPage({
                   onStop: stop,
                   onInterject: workspace.interject,
                   contextUsage,
-                })}
+                }} />}
           </div>
         </div>
       </div>

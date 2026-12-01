@@ -156,31 +156,36 @@ async fn step1_anti_cheating_slice_lock_and_per_turn_fresh_vm() {
         0 => run_js("const f = io.read({ path: \"big.txt\" });"),
         // Turn 1, step 2: try to dump > 64KB slice -> must stay capped (> 64KB not inlined)
         1 => run_js("const cheatAll = f.content.slice(0, 68000);"),
-        // Turn 1, step 3: verify 64KB cap kept >64KB slice out of tool output, then finish via native JS `return`!
+        // Turn 1, step 3: verify 64KB cap kept >64KB slice out of tool output, then reply cleanly without run_js!
         2 => {
             let tool_out = last_tool_output(&body);
             assert!(
                 tool_out.contains("> 64KB not inlined"),
                 "64KB cap must prevent >64KB slice from dumping verbatim into tool output: {tool_out}"
             );
-            run_js("return \"Turn 1 done cleanly.\";")
+            completion("Turn 1 done cleanly.")
         }
         // Turn 2, step 1: try referencing Turn 1's `f` -> MUST fail compile (fresh VM!)
         3 => {
             assert_valid_tool_pairing(&body);
             let msgs = body["messages"].as_array().unwrap();
-            // [system, user#1, asst1, tool1, asst2, tool2, asst3, tool3, final_asst#1, user#2]
-            assert_eq!(msgs.len(), 10, "expected full multi-turn Turn 1 + Turn 2 user: {msgs:?}");
-            assert_eq!(msgs[8], json!({"role": "assistant", "content": "Turn 1 done cleanly."}));
-            assert_eq!(msgs[9], json!({"role": "user", "content": "Start fresh turn 2"}));
+            // [system, user#1, asst1, tool1, asst2, tool2, final_asst#1, user#2]
+            assert_eq!(msgs.len(), 8, "expected full multi-turn Turn 1 + Turn 2 user: {msgs:?}");
+            assert_eq!(msgs[6], json!({"role": "assistant", "content": "Turn 1 done cleanly."}));
+            assert_eq!(msgs[7], json!({"role": "user", "content": "Start fresh turn 2"}));
             run_js("const leaked = f.content;")
         }
-        // Turn 2, step 2: verify compile error returned as matching tool message, redeclare `const f` cleanly!
+        // Turn 2, step 2: verify compile error returned as matching tool message, redeclare `const f` and finish!
         4 => {
             assert_valid_tool_pairing(&body);
             let tool_out = last_tool_output(&body);
             assert!(tool_out.contains("COMPILE_ERROR"), "Turn 2 must reject Turn 1 variable: {tool_out}");
-            run_js("const f = \"fresh-turn-2\";\nreturn `Rebound cleanly: ${f}`;")
+            run_js("const f = \"fresh-turn-2\"; f;")
+        }
+        5 => {
+            let tool_out = last_tool_output(&body);
+            assert!(tool_out.contains("fresh-turn-2"), "{tool_out}");
+            completion("Rebound cleanly: fresh-turn-2")
         }
         other => panic!("unexpected round {other}"),
     })
@@ -214,7 +219,7 @@ async fn step1_anti_cheating_slice_lock_and_per_turn_fresh_vm() {
     server.abort();
 
     let reqs = captured.lock().unwrap();
-    assert_eq!(reqs.len(), 5);
+    assert_eq!(reqs.len(), 6);
     // Cross-step & cross-turn KV cache: every request strictly extends the exact prior messages!
     for pair in reqs.windows(2) {
         assert_prefix_immutable(&pair[0], &pair[1]);
@@ -225,20 +230,17 @@ async fn step1_anti_cheating_slice_lock_and_per_turn_fresh_vm() {
 }
 
 #[tokio::test]
-async fn step1_termination_rule_external_tools_continue_pure_memory_projection_finishes() {
+async fn step1_explicit_return_inside_run_js_continues_as_tool_output() {
     let ws = TestWorkspace::new("cac-v2-step1");
     std::fs::write(ws.path().join("sample.rs"), "pub fn bad() { unsafe_call(); }\n").unwrap();
     init_task_row(ws.path(), "step1-term");
 
     let (state, captured, server) = spawn_mock_provider(ws.path(), |idx, body| match idx {
-        // Round 0: external tool call (`io.read`) + premature JS `return`
-        // Because `external_tool_calls > 0`, host MUST execute `io.read`, discard
-        // the premature return, and continue to Round 1!
+        // Round 0: external tool call (`io.read`) + JS `return`
         0 => run_js(
             "const f = io.read({ path: \"sample.rs\" });\nreturn \"PREMATURE_MUST_BE_DISCARDED\";",
         ),
-        // Round 1: pure in-memory JS slicing (`external_tool_calls == 0`) + explicit `return`
-        // Host MUST execute slice into permanent `// =>` AND immediately finish the turn!
+        // Round 1: pure in-memory JS setup + `return "ok";` MUST NOT halt turn!
         1 => {
             let tool_out = last_tool_output(&body);
             assert!(
@@ -250,8 +252,19 @@ async fn step1_termination_rule_external_tools_continue_pure_memory_projection_f
                 "host note must explain discarded premature return: {tool_out}"
             );
             run_js(
-                "const pinned = f.content.trim();\nreturn \"Verified: `sample.rs` calls `unsafe_call()`.\";",
+                "const pinned = f.content.trim();\nreturn \"ok\";",
             )
+        }
+        // Round 2: next step runs with `pinned` still live in VM and `"ok"` in tool output, then finishes cleanly!
+        2 => {
+            let tool_out = last_tool_output(&body);
+            assert!(tool_out.contains("ok"), "pure-JS return value must return as tool output: {tool_out}");
+            run_js("pinned;")
+        }
+        3 => {
+            let tool_out = last_tool_output(&body);
+            assert!(tool_out.contains("unsafe_call()"), "top-level binding must stay live: {tool_out}");
+            completion("Verified: `sample.rs` calls `unsafe_call()`.")
         }
         other => panic!("unexpected round {other}"),
     })
@@ -262,7 +275,7 @@ async fn step1_termination_rule_external_tools_continue_pure_memory_projection_f
         "step1-term".into(),
         "fake".into(),
         "Check sample.rs".into(),
-        5,
+        6,
         CancellationToken::new(),
         1,
         false,
@@ -271,7 +284,7 @@ async fn step1_termination_rule_external_tools_continue_pure_memory_projection_f
     .unwrap();
     server.abort();
 
-    assert_eq!(captured.lock().unwrap().len(), 2);
+    assert_eq!(captured.lock().unwrap().len(), 4);
     assert_eq!(tool_call_count(ws.path(), "step1-term", "read_file"), 1);
     let replies = assistant_messages(ws.path(), "step1-term");
     assert_eq!(replies, vec!["Verified: `sample.rs` calls `unsafe_call()`."]);

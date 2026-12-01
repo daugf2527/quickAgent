@@ -613,6 +613,39 @@
     }
 
 
+    #[test]
+    fn recursive_changes_hide_ignored_files_without_undoing_them() -> Result<()> {
+        let (root, _state) = shell_state()?;
+        let conn = connection(&root)?;
+        conn.execute("UPDATE agent_tasks SET status='completed' WHERE id='t'", [])?;
+        fs::write(root.join(".gitignore"), "*.log\n")?;
+        fs::create_dir_all(root.join("project/target/debug"))?;
+        fs::write(root.join("project/.ignore"), "*.tmp\n!keep.tmp\n")?;
+        let paths = ["source.txt", "target/debug/.cargo-build-lock", "ignored.log", "ignore.tmp", "keep.tmp"];
+        let args = json!({"path":"project", "recursive":true});
+        for path in paths { fs::write(root.join("project").join(path), "before\n")?; }
+        let before = capture(&root, "delete_path", &args)?;
+        for path in paths { fs::remove_file(root.join("project").join(path))?; }
+        let after = capture(&root, "delete_path", &args)?;
+        let result = record(&root, "t", 1, before, after)?;
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["deleted"], 2);
+        assert_eq!(result["files"][0]["path"], "project/keep.tmp");
+        assert_eq!(result["files"][1]["path"], "project/source.txt");
+        assert_eq!(result["undo_available"], true);
+        let retained: usize = conn.query_row("SELECT COUNT(*) FROM agent_change_ledger WHERE task_id='t'", [], |row| row.get(0))?;
+        assert_eq!(retained, 5);
+        let undone = undo(&root, "t", 1)?;
+        assert_eq!(undone["reverted"], true);
+        assert!(root.join("project/source.txt").exists());
+        assert!(root.join("project/keep.tmp").exists());
+        for path in ["target/debug/.cargo-build-lock", "ignored.log", "ignore.tmp"] {
+            assert!(!root.join("project").join(path).exists());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     async fn tracked_edit(state: &AgentServiceState, task: &str, turn: usize, file: &str, old: &str, new: &str) -> Result<()> {
         let cancel = CancellationToken::new();
         let args = json!({"path":file,"edits":[{"old_text":old,"new_text":new}]});

@@ -79,6 +79,78 @@ def paragraphs(shape):
     return out
 
 
+def theme_summary(deck):
+    theme_parts = sorted(n for n in deck.names if re.fullmatch(r'ppt/theme/theme\d+\.xml', n))
+    if not theme_parts:
+        return ''
+    try:
+        root = deck.xml(theme_parts[0])
+    except Exception:
+        return ''
+    colors = []
+    clr_scheme = root.find('.//a:clrScheme', NS)
+    if clr_scheme is not None:
+        for role in ('dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3'):
+            node = clr_scheme.find(q('a:' + role))
+            if node is None:
+                continue
+            srgb = node.find('a:srgbClr', NS)
+            sys_clr = node.find('a:sysClr', NS)
+            val = srgb.get('val') if srgb is not None else (sys_clr.get('lastClr') if sys_clr is not None else None)
+            if val:
+                colors.append(f'{role}:#{val.upper()}')
+    fonts = []
+    for key, label in (('majorFont', '标题字体'), ('minorFont', '正文字体')):
+        fnode = root.find('.//a:' + key, NS)
+        if fnode is None:
+            continue
+        ea = fnode.find('a:ea', NS)
+        latin = fnode.find('a:latin', NS)
+        face = (ea.get('typeface') if ea is not None else None) or (latin.get('typeface') if latin is not None else None)
+        if face and not face.startswith('+'):
+            fonts.append(f'{label}:{face}')
+    parts = []
+    if colors:
+        parts.append('主题色(' + ', '.join(colors) + ')')
+    if fonts:
+        parts.append(', '.join(fonts))
+    return '；'.join(parts)
+
+
+def slide_style_summary(root):
+    fonts, sizes, colors = [], [], []
+    seen_f, seen_s, seen_c = set(), set(), set()
+    for rpr in root.iter():
+        tag = rpr.tag.split('}')[1] if '}' in rpr.tag else rpr.tag
+        if tag in ('rPr', 'defRPr'):
+            sz = rpr.get('sz')
+            if sz and sz.isdigit():
+                pt = round(int(sz) / 100, 1)
+                s_lbl = f'{int(pt) if pt.is_integer() else pt}pt'
+                if s_lbl not in seen_s and len(sizes) < 5:
+                    seen_s.add(s_lbl)
+                    sizes.append(s_lbl)
+            for fn in ('ea', 'latin'):
+                el = rpr.find(q('a:' + fn))
+                face = el.get('typeface') if el is not None else None
+                if face and not face.startswith('+') and face not in seen_f and len(fonts) < 4:
+                    seen_f.add(face)
+                    fonts.append(face)
+        elif tag == 'srgbClr':
+            val = (rpr.get('val') or '').upper()
+            if len(val) == 6 and val not in seen_c and len(colors) < 6:
+                seen_c.add(val)
+                colors.append('#' + val)
+    parts = []
+    if fonts:
+        parts.append('字体 ' + '/'.join(fonts))
+    if sizes:
+        parts.append('字号 ' + '/'.join(sizes))
+    if colors:
+        parts.append('用色 ' + ','.join(colors))
+    return '[页面样式摘要] ' + '；'.join(parts) if parts else ''
+
+
 def rect_cm(shape):
     off = shape.find('.//a:xfrm/a:off', NS)
     ext = shape.find('.//a:xfrm/a:ext', NS)
@@ -188,7 +260,7 @@ def describe_slide(deck, number, part, keep_data=False):
                 target = rels.get(chart.get(R_ID), (None, None))[1]
                 lines.append('[图表：%s]' % name)
                 lines.append(chart_text(deck, target) if target else '（图表数据缺失）')
-    return {'layout': layout, 'lines': lines, 'pictures': pictures, 'notes': notes}
+    return {'layout': layout, 'lines': lines, 'pictures': pictures, 'notes': notes, 'style': slide_style_summary(root)}
 
 
 def main():
@@ -197,11 +269,19 @@ def main():
     order, dims = deck.slides()
     warnings = []
     if mode == 'text':
-        out = ['# 演示文稿：共 %d 页%s' % (len(order), '，页面 %.1f × %.1f cm' % dims if dims else '')]
+        out = [
+            '# 演示文稿：共 %d 页%s' % (len(order), '，页面 %.1f × %.1f cm' % dims if dims else ''),
+            '[来源说明：以下内容与样式摘要由用户上传的 PPTX 文件转化提取。如需直观查看原 PPTX 页面视觉样式、配色与版式，请调用 read_attachment({ attachment_id, page_index: 页码 }) 将对应页渲染为整页截图后再分析。]',
+        ]
+        theme = theme_summary(deck)
+        if theme:
+            out.append('[文稿主题规范] ' + theme)
         index = []
         for number, part in enumerate(order, 1):
             info = describe_slide(deck, number, part)
             out.append('\n## 第 %d 页%s' % (number, '（版式：%s）' % info['layout'] if info['layout'] else ''))
+            if info['style']:
+                out.append(info['style'])
             out.extend(info['lines'] or ['（没有文字内容）'])
             for pic in info['pictures']:
                 unsupported = '' if pic['format'] in ('png', 'jpg', 'jpeg', 'webp', 'gif') else '，该格式暂不能搬运'
@@ -213,6 +293,7 @@ def main():
             index.append({'slide': number, 'pictures': [{k: v for k, v in p.items() if k != 'part'} for p in info['pictures']]})
         if any(p['pictures'] for p in index):
             out.append('\n（要复用图片：read_attachment 带 slide=页码 或 picture=图片编号，会把图片放进项目并返回可用于 addImage 的路径。）')
+        out.append('（要查看任意页的整页视觉样式截图：read_attachment 带 page_index=页码（从 1 开始），再用 vision.analyze_images 分析返回的 artifact_id。）')
         sys.stdout.buffer.write(json.dumps({'text': '\n'.join(out), 'warnings': warnings, 'slides': index}, ensure_ascii=True).encode('ascii'))
     elif mode == 'pictures':
         target = sys.argv[3]

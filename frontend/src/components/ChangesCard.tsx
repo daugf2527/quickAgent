@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { DiffBlock, type DiffBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { DiffBlock, Tooltip, type DiffBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChangesSummary, FileDiff } from '../api.ts'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
+import { visibleChanges } from '../changes.ts'
 import css from './ChangesCard.module.css'
 
 const INITIAL_VISIBLE_COUNT = 3
@@ -134,7 +135,7 @@ export function ChangesCard({
     setBusy(true)
     setError('')
     try {
-      setLocal(await api.undoChanges(taskId, data.turn))
+      setLocal(visibleChanges(await api.undoChanges(taskId, data.turn)))
       setConfirmUndo(false)
       onChangesUpdated?.()
     } catch (failure) {
@@ -144,7 +145,7 @@ export function ChangesCard({
     }
   }
 
-  if (data.total === 0) return null
+  if (running || data.files.length === 0) return null
 
   return (
     <>
@@ -162,7 +163,7 @@ export function ChangesCard({
             </div>
             <div className={css.headerMeta}>
               <span className={css.headingTitle}>
-                {data.reverted ? '已撤销' : '已编辑'} {data.total} 个文件
+                {data.reverted ? '已撤销' : '已编辑'} {data.files.length} 个文件
               </span>
               <div className={css.totals}>
                 {approximate && <small className={css.coarse} title="部分文件过大，行数为估算值">约</small>}<span className={css.totalAdd}>+{totalAdded}</span>
@@ -204,15 +205,17 @@ export function ChangesCard({
 
             return (
               <div key={file.path} className={css.fileActions}>
+              <Tooltip label={file.path} side="top" align="end" delayMs={200} maxWidth={390} variant="popover" portal>
               <button
                 type="button"
                 className={css.fileRow}
                 onClick={() => setSelected(file.path)}
-                title={file.path}
               >
                 <div className={css.filePath}>
-                  {dir && <span className={css.fileDir}>{dir}</span>}
-                  <span className={css.fileName}>{name}</span>
+                  <span className={css.pathLabel}>
+                    {dir && <span className={css.fileDir}>{dir}</span>}
+                    <span className={css.fileName}>{name}</span>
+                  </span>
                   {file.created && <span className={clsx(css.tag, css.tagCreated)}>新建</span>}
                   {file.removed && <span className={clsx(css.tag, css.tagRemoved)}>删除</span>}
                   {file.reverted && <span className={clsx(css.tag, css.tagReverted)}>已撤销</span>}
@@ -229,8 +232,9 @@ export function ChangesCard({
                     </>
                   )}
                 </div>
-              </button>
-              {!file.removed && onFilePreview && <button type="button" className={css.previewBtn} title="预览当前文件" aria-label={'预览 ' + file.path} onClick={() => onFilePreview(file.path)}>预览</button>}
+                </button>
+                </Tooltip>
+                {!file.removed && onFilePreview && <button type="button" className={css.previewBtn} title="预览当前文件" aria-label={'预览 ' + file.path} onClick={() => onFilePreview(file.path)}>预览</button>}
               </div>
             )
           })}

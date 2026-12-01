@@ -8,7 +8,6 @@ import { DraftChat } from './WorkbenchChat.tsx'
 import { Icon, type IconName } from './WorkbenchIcon.tsx'
 import { PluginPageHost } from './PluginPageHost.tsx'
 import { CodeChatDock } from './CodeChatDock.tsx'
-import type { AgentSlotProps } from '../cordis/slot-contract.ts'
 import type { PreviewTheme } from '../filePreview.ts'
 import type { StudioAskAiRequest, StudioViewContext } from '../plugins/protocol.ts'
 import styles from './SkillWorkbench.module.css'
@@ -44,7 +43,7 @@ function Status({ tone, label }: { tone: Tone; label: string }) {
 }
 
 /** Recorded workflows of real sessions, and drafts of them that an Agent conversation edits. */
-export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, onDistillToBlueprint, onFilePreview, pageRequest, renderSlot, theme }: {
+export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, onDistillToBlueprint, onFilePreview, pageRequest, theme }: {
   tasks: readonly Task[]
   projects: readonly Project[]
   defaultWorkspace: string
@@ -53,8 +52,6 @@ export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, 
   onFilePreview?: ((taskId: string, path: string, options?: { line?: number; url?: string }, root?: string) => void) | undefined
   /** A plugin conversation asked for its page; the signal changes on every request. */
   pageRequest?: { owner: string; seq: number } | undefined
-  /** A plugin page gets the same chat dock beside it as the studio pages do. */
-  renderSlot: AgentSlotProps['renderSlot']
   theme?: PreviewTheme | undefined
 }) {
   const [pluginPage, setPluginPage] = useState<string>()
@@ -301,7 +298,7 @@ export function SkillWorkbench({ tasks, projects, defaultWorkspace, onOpenChat, 
                 setPluginChatSignal(value => value + 1)
               }} />
           </div>
-          <CodeChatDock key={`plugin:${pluginPage}`} workspace={defaultWorkspace} renderSlot={renderSlot} onOpenInChat={onOpenChat} onFilePreview={onFilePreview}
+          <CodeChatDock key={`plugin:${pluginPage}`} workspace={defaultWorkspace} onOpenInChat={onOpenChat} onFilePreview={onFilePreview}
             diagnostic={pluginDraft} viewContext={pluginViewContext} sessions={tasks} embeddedLauncher openSignal={pluginChatSignal} />
         </div>
       </div> : !task ? <div className={styles.empty}>

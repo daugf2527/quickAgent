@@ -1,4 +1,3 @@
-import '@deepseek-ai/cordis'
 import type { api, SkillPackage, ModelCatalog } from '../api.ts'
 
 export interface PluginHost {
@@ -7,7 +6,7 @@ export interface PluginHost {
   service<T = unknown>(method: string, args?: Record<string, unknown>): Promise<T>
   callTool<T = unknown>(name: string, args?: Record<string, unknown>): Promise<T>
 }
-/** Shared by the Cordis service and the iframe transport. No general Agent API. */
+/** Shared by the page seat and the iframe transport. No general Agent API. */
 export function createPluginHost(agent: typeof api, owner: SkillPackage): PluginHost {
   const sessionMethods = new Set(['models', 'open', 'create', 'prompt', 'events', 'status', 'cancel', 'upload', 'attachment', 'tool_calls', 'tool_result'])
   const serviceMethods = new Set(['project', 'task', 'events', 'resource'])
@@ -29,4 +28,3 @@ export function createPluginHost(agent: typeof api, owner: SkillPackage): Plugin
     },
   })
 }
-declare module '@deepseek-ai/cordis' { interface Context { pluginHost: PluginHost } }

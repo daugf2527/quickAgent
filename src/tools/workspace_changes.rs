@@ -534,21 +534,7 @@ fn capture(root: &Path, name: &str, args: &Value) -> Result<Snapshot> {
             .git_global(true)
             .parents(true)
             .follow_links(false)
-            .filter_entry(|entry| {
-                !matches!(
-                    entry.file_name().to_str(),
-                    Some(
-                        ".git"
-                            | ".codex-workspace-mcp"
-                            | "node_modules"
-                            | "target"
-                            | "dist"
-                            | "build"
-                            | ".venv"
-                            | "__pycache__"
-                    )
-                )
-            });
+            .filter_entry(|entry| entry.file_name().to_str().is_none_or(|name| !is_change_noise(name)));
         for entry in walker.build() {
             let entry = entry?;
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
@@ -1072,11 +1058,58 @@ fn reconcile_shell(
     Ok((adoptable, changed_incomplete))
 }
 
-pub fn summary(root: &Path, task: &str, turn: usize) -> Result<Value> {
-    summary_from(&connection(root)?, task, turn)
+fn is_change_noise(component: &str) -> bool {
+    matches!(component, ".git" | ".codex-workspace-mcp" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__")
 }
 
-fn summary_from(conn: &Connection, task: &str, turn: usize) -> Result<Value> {
+/// Filter the user-facing projection, not the mutation ledger. Checking the
+/// recorded paths also works for files/directories that have been deleted.
+struct ChangeVisibility<'a> {
+    root: &'a Path,
+    rules: BTreeMap<PathBuf, ignore::gitignore::Gitignore>,
+}
+
+impl<'a> ChangeVisibility<'a> {
+    fn visible(&mut self, relative: &str) -> bool {
+        let components: Vec<_> = relative.split('/').collect();
+        if components.iter().any(|part| is_change_noise(part)) {
+            return false;
+        }
+        let mut path = self.root.to_owned();
+        let mut layers = Vec::new();
+        for (i, part) in components.iter().enumerate() {
+            let is_root = i == 0;
+            self.rules.entry(path.clone()).or_insert_with(|| {
+                let mut builder = ignore::gitignore::GitignoreBuilder::new(&path);
+                if is_root {
+                    let exclude = path.join(".git/info/exclude");
+                    if exclude.is_file() { builder.add(exclude); }
+                }
+                for name in [".gitignore", ".ignore"] {
+                    let file = path.join(name);
+                    if file.is_file() { builder.add(file); }
+                }
+                builder.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty())
+            });
+            layers.push(path.clone());
+            path.push(part);
+            let is_dir = i + 1 < components.len();
+            let rule = layers.iter().rev().map(|dir| self.rules[dir].matched(&path, is_dir))
+                .find(|rule| !rule.is_none());
+            if rule.is_some_and(|rule| rule.is_ignore()) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+pub fn summary(root: &Path, task: &str, turn: usize) -> Result<Value> {
+    let workspace = crate::context::session_browser::task_workspace(root, task)?;
+    summary_from(&connection(root)?, &workspace, task, turn)
+}
+
+fn summary_from(conn: &Connection, workspace: &Path, task: &str, turn: usize) -> Result<Value> {
     ensure!(
         conn.query_row("SELECT 1 FROM agent_tasks WHERE id=?1", [task], |_| Ok(()))
             .optional()?
@@ -1084,9 +1117,11 @@ fn summary_from(conn: &Connection, task: &str, turn: usize) -> Result<Value> {
         "task not found"
     );
     let mut stmt = conn.prepare("SELECT path,added,deleted,binary,coarse,unavailable,conflicted,reverted,before_exists,after_exists FROM agent_file_changes WHERE task_id=?1 AND turn=?2 ORDER BY path")?;
-    let files = stmt.query_map(params![task,turn], |row| Ok(json!({"path":row.get::<_,String>(0)?,"added":row.get::<_,usize>(1)?,"deleted":row.get::<_,usize>(2)?,
+    let mut files = stmt.query_map(params![task,turn], |row| Ok(json!({"path":row.get::<_,String>(0)?,"added":row.get::<_,usize>(1)?,"deleted":row.get::<_,usize>(2)?,
         "binary":row.get::<_,bool>(3)?,"coarse":row.get::<_,bool>(4)?,"unavailable":row.get::<_,bool>(5)?,"conflicted":row.get::<_,bool>(6)?,"reverted":row.get::<_,bool>(7)?,
         "created":!row.get::<_,bool>(8)?,"removed":!row.get::<_,bool>(9)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut visibility = ChangeVisibility { root: workspace, rules: BTreeMap::new() };
+    files.retain(|file| file["path"].as_str().is_some_and(|path| visibility.visible(path)));
     let reverted = !files.is_empty() && files.iter().all(|file| file["reverted"] == true);
     let incomplete = conn
         .query_row(
@@ -1199,7 +1234,7 @@ pub async fn execute_tracked(
             record_tools(&tx, &LedgerScope { workspace: &files, task: &saved_task, turn, interval_id: None }, &before, &after)?;
             // The process can still write after we return its background handle.
             if metadata_changed || background_running { mark_incomplete_tx(&tx, &saved_task, turn)?; }
-            let value = summary_from(&tx, &saved_task, turn)?;
+            let value = summary_from(&tx, &files, &saved_task, turn)?;
             tx.commit()?;
             Ok(value)
         }).await,
@@ -1343,7 +1378,7 @@ pub(crate) fn undo_locked(root: &Path, task: &str, turn: usize, files: &Path) ->
         active == 0,
         "conflict: wait for running tasks to stop before undoing files"
     );
-    let current = summary(root, task, turn)?;
+    let current = summary_from(&conn, files, task, turn)?;
     if current["reverted"] == true {
         return Ok(current);
     }
@@ -1362,9 +1397,14 @@ pub(crate) fn undo_locked(root: &Path, task: &str, turn: usize, files: &Path) ->
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let visible: std::collections::BTreeSet<_> = current["files"].as_array().into_iter().flatten()
+        .filter_map(|file| file["path"].as_str()).collect();
     let mut prepared = Vec::new();
     let mut conflicts = Vec::new();
     for (relative, before, exists, after) in rows {
+        if !visible.contains(relative.as_str()) {
+            continue;
+        }
         let path = safe_path(&files, &relative)?;
         let mut budget = usize::MAX;
         let actual = image(&path, &mut budget)?;

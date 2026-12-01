@@ -37,7 +37,7 @@ export function CodexRightPanel({
 }: CodexRightPanelProps) {
   const [expanded, setExpanded] = useState(true)
   const projectName = workspacePath.split(/[\\/]/).filter(Boolean).at(-1) ?? '工作区'
-  const summaries = useMemo(() => [...changeSummaries(events).values()].filter(summary => summary.total > 0), [events])
+  const summaries = useMemo(() => running ? [] : [...changeSummaries(events).values()].filter(summary => summary.total > 0), [events, running])
   const active = summaries.flatMap(summary => summary.files.filter(file => !file.reverted))
   const added = active.reduce((sum, file) => sum + file.added, 0)
   const deleted = active.reduce((sum, file) => sum + file.deleted, 0)

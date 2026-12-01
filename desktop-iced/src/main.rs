@@ -161,7 +161,9 @@ impl QuickAgentApp {
             queued_prompts: Vec::new(),
             composer_attachments: Vec::new(),
             permission_mode: "ask".into(),
-            reasoning_effort: "high".into(),
+            reasoning_effort: String::new(),
+            fast_mode: false,
+            model_picker: ModelPickerPopoverState::default(),
             workspace_menu_open: false,
             model_menu_open: false,
             perm_menu_open: false,
@@ -384,7 +386,11 @@ impl QuickAgentApp {
                 plugins,
             } => {
                 self.state.server_info = info;
+                if let Some(s) = &settings {
+                    self.state.fast_mode = s.fast_mode;
+                }
                 self.state.settings_summary = settings;
+                self.state.reasoning_effort = self.state.resolved_main_effort();
                 self.state.projects = projects;
                 self.state.tasks = tasks;
                 self.state.slash_commands = slash_commands;
@@ -505,11 +511,11 @@ impl QuickAgentApp {
                         }
                     }
                     Some("model_menu") => {
-                        self.state.model_menu_open = true;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
                         }
+                        tasks_out.push(self.update(Message::OpenModelPicker(ModelPickerTarget::Main)));
                     }
                     Some("risk_confirm") => {
                         self.state.risk_confirm_open = true;
@@ -868,9 +874,34 @@ impl QuickAgentApp {
                     Some("observer") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
+                            self.state.observer.enabled_sessions.insert(id.clone(), true);
                             tasks_out.push(self.update(Message::SelectTask(id)));
                         }
-                        tasks_out.push(self.update(Message::ToggleObserverDrawer));
+                        self.state.right_open = true;
+                        self.state.inspector_tab = InspectorTab::Observer;
+                        self.state.observer.open = true;
+                        tasks_out.push(self.load_observer_state());
+                        tasks_out.push(self.update(Message::OpenModelPicker(ModelPickerTarget::Observer)));
+                    }
+                    Some("observer_edge_tab") => {
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            self.state.observer.enabled_sessions.insert(id.clone(), true);
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        self.state.right_open = false;
+                        self.state.observer.open = false;
+                    }
+                    Some("code_chat_office") => {
+                        tasks_out.push(self.update(Message::SelectDock(ActiveDock::Office)));
+                        self.state.code_chat.open = true;
+                        self.state.right_panel_width = 410.0;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            tasks_out.push(self.update(Message::CodeChatSelectTask(
+                                first.task_id.clone(),
+                            )));
+                        }
+                        tasks_out.push(self.update(Message::OpenModelPicker(ModelPickerTarget::CodeChat)));
                     }
                     Some("blueprint") => {
                         self.state.workbench_mode = WorkbenchMode::Blueprint;
@@ -1517,6 +1548,35 @@ impl QuickAgentApp {
                         ));
                     }
                 }
+                if self.state.observer_enabled_for_active()
+                    && (self.state.observer_is_running()
+                        || (self.state.right_open
+                            && self.state.inspector_tab == InspectorTab::Observer))
+                {
+                    if let Some(obs_tid) = self
+                        .state
+                        .observer
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.link.observer_task_id.clone())
+                    {
+                        let c = client.clone();
+                        batch.push(Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let events = c.get_task_events(&obs_tid).unwrap_or_default();
+                                    (obs_tid, events)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            |(observer_task_id, events)| Message::ObserverEventsLoaded {
+                                observer_task_id,
+                                events,
+                            },
+                        ));
+                    }
+                }
                 if self.state.code_chat.open {
                     if let Some(tid) = self.state.code_chat.task_id.clone() {
                         if self.state.code_chat_is_running() || self.state.code_chat.sending {
@@ -1951,6 +2011,9 @@ impl QuickAgentApp {
             }
             Message::ToggleRightPanel => {
                 self.state.right_open = !self.state.right_open;
+                if !self.state.right_open {
+                    self.state.observer.open = false;
+                }
                 self.persist_prefs();
                 Task::none()
             }
@@ -1960,15 +2023,62 @@ impl QuickAgentApp {
                     InspectorTab::Preview if self.state.workspace_files.is_empty() => {
                         self.update(Message::LoadWorkspaceFiles)
                     }
+                    InspectorTab::Observer => self.load_observer_state(),
                     _ => Task::none(),
                 }
             }
-            Message::ToggleObserverDrawer => {
-                self.state.observer.open = !self.state.observer.open;
-                if self.state.observer.open {
-                    return self.load_observer_state();
+            Message::ObserverOpenTab => {
+                self.state.right_open = true;
+                self.state.inspector_tab = InspectorTab::Observer;
+                self.state.observer.open = true;
+                self.load_observer_state()
+            }
+            Message::ObserverToggleSessionEnabled => {
+                let Some(tid) = self.state.active_task_id.clone() else {
+                    return Task::none();
+                };
+                let next = !self.state.observer_enabled_for_active();
+                self.state
+                    .observer
+                    .enabled_sessions
+                    .insert(tid.clone(), next);
+                if let Some(st) = &mut self.state.observer.state {
+                    st.config.enabled = next;
                 }
-                Task::none()
+                if next {
+                    self.state.right_open = true;
+                    self.state.inspector_tab = InspectorTab::Observer;
+                    self.state.observer.open = true;
+                } else {
+                    self.state.observer.open = false;
+                    self.state.observer.model_menu_open = false;
+                    if self.state.inspector_tab == InspectorTab::Observer {
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        self.state.right_open = false;
+                    }
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .patch_observer_config(json!({ "enabled": next }))
+                                .map(|_| {
+                                    if next {
+                                        "已为当前会话开启观察者".into()
+                                    } else {
+                                        "已关闭当前会话观察者".into()
+                                    }
+                                })
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ObserverActionDone,
+                )
             }
             Message::OpenSettingsTab(tab) => {
                 self.state.model_menu_open = false;
@@ -2263,7 +2373,16 @@ impl QuickAgentApp {
                 self.state.plan_expanded = None;
                 self.state.chat_scrolled_away = false;
                 self.state.observer.state = None;
+                self.state.observer.events.clear();
+                self.state.observer.blocks.clear();
+                self.state.observer.cached_context = None;
                 self.state.observer.loading = false;
+                self.state.observer.sending = false;
+                self.state.observer.open = false;
+                self.state.observer.model_menu_open = false;
+                if self.state.inspector_tab == InspectorTab::Observer {
+                    self.state.inspector_tab = InspectorTab::Preview;
+                }
                 self.state.open_row_menu = None;
                 self.state.workspace_menu_open = false;
                 let restored = self
@@ -2307,7 +2426,19 @@ impl QuickAgentApp {
                 self.state.pending_scroll_anchor = None;
                 self.state.chat_scrolled_away = false;
                 self.state.observer.state = None;
+                self.state.observer.events.clear();
+                self.state.observer.blocks.clear();
+                self.state.observer.cached_context = None;
                 self.state.observer.loading = false;
+                self.state.observer.sending = false;
+                self.state.observer.model_menu_open = false;
+                if !self.state.observer_enabled_for_active() {
+                    self.state.observer.open = false;
+                    if self.state.inspector_tab == InspectorTab::Observer {
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        self.state.right_open = false;
+                    }
+                }
                 self.state.active_diff = None;
                 self.state.selected_diff_path.clear();
 
@@ -2665,11 +2796,18 @@ impl QuickAgentApp {
                 files,
                 fallback_text,
             } => {
+                let to_code_chat =
+                    self.state.supports_code_chat_dock() && self.state.code_chat.open;
                 if !files.is_empty() {
                     let mut added = 0usize;
+                    let target = if to_code_chat {
+                        &mut self.state.code_chat.attachments
+                    } else {
+                        &mut self.state.composer_attachments
+                    };
                     for f in files {
-                        if !self.state.composer_attachments.contains(&f) {
-                            self.state.composer_attachments.push(f);
+                        if !target.contains(&f) {
+                            target.push(f);
                             added += 1;
                         }
                     }
@@ -2687,6 +2825,16 @@ impl QuickAgentApp {
                             .unwrap_or_default()
                     };
                     if !resolved.is_empty() {
+                        if to_code_chat {
+                            self.state
+                                .code_chat
+                                .draft_editor
+                                .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                                    Arc::new(resolved),
+                                )));
+                            self.state.code_chat.draft = self.state.code_chat.draft_editor.text();
+                            return Task::none();
+                        }
                         self.state.draft_editor.perform(text_editor::Action::Edit(
                             text_editor::Edit::Paste(Arc::new(resolved)),
                         ));
@@ -2728,47 +2876,278 @@ impl QuickAgentApp {
                 self.state.file_suggestions.clear();
                 Task::none()
             }
-            Message::ToggleModelMenu => {
-                self.state.model_menu_open = !self.state.model_menu_open;
-                if self.state.model_menu_open {
-                    self.state.perm_menu_open = false;
-                    self.state.workspace_menu_open = false;
+            Message::OpenModelPicker(target) => {
+                if self.state.model_picker.target == Some(target) {
+                    self.state.model_picker.target = None;
+                    self.state.model_menu_open = false;
+                    self.state.code_chat.model_menu_open = false;
+                    self.state.observer.model_menu_open = false;
+                    return Task::none();
                 }
+                self.state.perm_menu_open = false;
+                self.state.workspace_menu_open = false;
+                self.state.code_chat.perm_menu_open = false;
+                self.state.model_menu_open = target == ModelPickerTarget::Main;
+                self.state.code_chat.model_menu_open = target == ModelPickerTarget::CodeChat;
+                self.state.observer.model_menu_open = target == ModelPickerTarget::Observer;
+                let initial_focus = match target {
+                    ModelPickerTarget::Main | ModelPickerTarget::CodeChat => self
+                        .state
+                        .settings_summary
+                        .as_ref()
+                        .and_then(|s| s.active_model())
+                        .map(|m| (m.provider_id.clone(), m.model_id.clone())),
+                    ModelPickerTarget::Observer => {
+                        let (prov, model, _, _) = self.state.resolved_observer_model_and_effort();
+                        if !model.is_empty() {
+                            Some((prov, model))
+                        } else {
+                            None
+                        }
+                    }
+                };
+                self.state.model_picker = ModelPickerPopoverState {
+                    target: Some(target),
+                    focused_model: initial_focus,
+                };
                 Task::none()
+            }
+            Message::CloseModelPicker => {
+                self.state.model_picker.target = None;
+                self.state.model_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
+                self.state.observer.model_menu_open = false;
+                Task::none()
+            }
+            Message::FocusModelInPicker(provider, model) => {
+                self.state.model_picker.focused_model = Some((provider, model));
+                Task::none()
+            }
+            Message::CommitModelSelection {
+                target,
+                provider,
+                model,
+                effort,
+            } => {
+                self.state.model_picker.target = None;
+                self.state.model_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
+                self.state.observer.model_menu_open = false;
+
+                match target {
+                    ModelPickerTarget::Main | ModelPickerTarget::CodeChat => {
+                        let resolved = if let Some(opt) = self
+                            .state
+                            .settings_summary
+                            .as_ref()
+                            .and_then(|s| s.find_model(&provider, &model))
+                        {
+                            resolve_effort(
+                                (!effort.is_empty()).then_some(effort.as_str()),
+                                &opt.reasoning_efforts,
+                                opt.default_effort.as_deref(),
+                            )
+                        } else {
+                            effort.clone()
+                        };
+                        if let Some(s) = &mut self.state.settings_summary {
+                            s.orchestrator_provider = provider.clone();
+                            s.orchestrator_model = model.clone();
+                            s.reasoning_effort = resolved.clone();
+                        }
+                        self.state.reasoning_effort = resolved.clone();
+                        let Some(client) = self.state.client.clone() else {
+                            return Task::none();
+                        };
+                        let tid = if target == ModelPickerTarget::CodeChat {
+                            self.state.code_chat.task_id.clone()
+                        } else {
+                            self.state.active_task_id.clone()
+                        };
+                        let fast = self.state.fast_mode;
+                        let toast_msg = if resolved.is_empty() {
+                            format!("已切换模型：{model}")
+                        } else {
+                            format!("已切换模型：{model} · {}", effort_word_zh(&resolved))
+                        };
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .set_generation_options(
+                                            Some(&provider),
+                                            Some(&model),
+                                            Some(&resolved),
+                                            Some(fast),
+                                        )
+                                        .map_err(|e| format!("{e:#}"))?;
+                                    if let Some(id) = tid {
+                                        let _ = client.update_task(
+                                            &id,
+                                            json!({
+                                                "provider": provider,
+                                                "model": model,
+                                                "reasoning_effort": resolved,
+                                                "fast_mode": fast,
+                                            }),
+                                        );
+                                    }
+                                    Ok(toast_msg)
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::ApprovalDecided,
+                        )
+                    }
+                    ModelPickerTarget::Observer => {
+                        let follow_main = model.is_empty();
+                        let (next_p, next_m, next_eff) = if follow_main {
+                            (None, None, None)
+                        } else {
+                            let resolved = if let Some(opt) = self
+                                .state
+                                .settings_summary
+                                .as_ref()
+                                .and_then(|s| s.find_model(&provider, &model))
+                            {
+                                resolve_effort(
+                                    (!effort.is_empty()).then_some(effort.as_str()),
+                                    &opt.reasoning_efforts,
+                                    opt.default_effort.as_deref(),
+                                )
+                            } else {
+                                effort.clone()
+                            };
+                            (
+                                (!provider.is_empty()).then_some(provider),
+                                Some(model),
+                                (!resolved.is_empty()).then_some(resolved),
+                            )
+                        };
+                        if let Some(st) = &mut self.state.observer.state {
+                            st.config.provider = next_p.clone();
+                            st.config.model = next_m.clone();
+                            st.config.reasoning_effort = next_eff.clone();
+                        }
+                        let Some(client) = self.state.client.clone() else {
+                            return Task::none();
+                        };
+                        let label = match (&next_m, &next_eff) {
+                            (None, _) => "跟随主会话模型".to_string(),
+                            (Some(m), Some(e)) => format!("{m} · {}", effort_word_zh(e)),
+                            (Some(m), None) => m.clone(),
+                        };
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .patch_observer_config(json!({
+                                            "provider": next_p,
+                                            "model": next_m,
+                                            "reasoning_effort": next_eff,
+                                        }))
+                                        .map(|_| format!("已切换观察者模型：{label}"))
+                                        .map_err(|e| format!("{e:#}"))
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::ObserverActionDone,
+                        )
+                    }
+                }
+            }
+            Message::ToggleFastMode(target) => {
+                match target {
+                    ModelPickerTarget::Main | ModelPickerTarget::CodeChat => {
+                        let next = !self.state.fast_mode;
+                        self.state.fast_mode = next;
+                        if let Some(s) = &mut self.state.settings_summary {
+                            s.fast_mode = next;
+                        }
+                        let Some(client) = self.state.client.clone() else {
+                            return Task::none();
+                        };
+                        let tid = if target == ModelPickerTarget::CodeChat {
+                            self.state.code_chat.task_id.clone()
+                        } else {
+                            self.state.active_task_id.clone()
+                        };
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .set_generation_options(None, None, None, Some(next))
+                                        .map_err(|e| format!("{e:#}"))?;
+                                    if let Some(id) = tid {
+                                        let _ = client.update_task(&id, json!({ "fast_mode": next }));
+                                    }
+                                    Ok(if next {
+                                        "已开启请求加速".into()
+                                    } else {
+                                        "已关闭请求加速".into()
+                                    })
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::ApprovalDecided,
+                        )
+                    }
+                    ModelPickerTarget::Observer => {
+                        let next = !self
+                            .state
+                            .observer
+                            .state
+                            .as_ref()
+                            .map(|s| s.config.fast_mode)
+                            .unwrap_or(false);
+                        if let Some(st) = &mut self.state.observer.state {
+                            st.config.fast_mode = next;
+                        }
+                        let Some(client) = self.state.client.clone() else {
+                            return Task::none();
+                        };
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .patch_observer_config(json!({ "fast_mode": next }))
+                                        .map(|_| {
+                                            if next {
+                                                "已开启观察者请求加速".into()
+                                            } else {
+                                                "已关闭观察者请求加速".into()
+                                            }
+                                        })
+                                        .map_err(|e| format!("{e:#}"))
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::ObserverActionDone,
+                        )
+                    }
+                }
             }
             Message::SelectModel(provider, model) => {
-                self.state.model_menu_open = false;
-                if let Some(s) = &mut self.state.settings_summary {
-                    s.orchestrator_provider = provider.clone();
-                    s.orchestrator_model = model.clone();
-                }
-                let Some(client) = self.state.client.clone() else {
-                    return Task::none();
-                };
-                let tid = self.state.active_task_id.clone();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .set_orchestrator_model(&provider, &model)
-                                .map_err(|e| format!("{e:#}"))?;
-                            if let Some(id) = tid {
-                                let _ = client.update_task(
-                                    &id,
-                                    json!({ "provider": provider, "model": model }),
-                                );
-                            }
-                            Ok(format!("已切换模型：{model}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::ApprovalDecided,
-                )
-            }
-            Message::SetReasoningEffort(effort) => {
-                self.state.reasoning_effort = effort;
-                Task::none()
+                let target = self
+                    .state
+                    .model_picker
+                    .target
+                    .unwrap_or(if self.state.supports_code_chat_dock() && self.state.code_chat.open {
+                        ModelPickerTarget::CodeChat
+                    } else {
+                        ModelPickerTarget::Main
+                    });
+                let effort = self.state.reasoning_effort.clone();
+                self.update(Message::CommitModelSelection {
+                    target,
+                    provider,
+                    model,
+                    effort,
+                })
             }
             Message::TogglePermMenu => {
                 self.state.perm_menu_open = !self.state.perm_menu_open;
@@ -2780,6 +3159,7 @@ impl QuickAgentApp {
             }
             Message::SelectPermissionMode(next) => {
                 self.state.perm_menu_open = false;
+                self.state.code_chat.perm_menu_open = false;
                 if next == "full_access" && self.state.permission_mode != "full_access" {
                     self.state.risk_acknowledged = false;
                     self.state.risk_confirm_open = true;
@@ -2815,9 +3195,14 @@ impl QuickAgentApp {
                 Message::AttachmentsPicked,
             ),
             Message::AttachmentsPicked(paths) => {
+                let target = if self.state.supports_code_chat_dock() && self.state.code_chat.open {
+                    &mut self.state.code_chat.attachments
+                } else {
+                    &mut self.state.composer_attachments
+                };
                 for p in paths {
-                    if !self.state.composer_attachments.contains(&p) {
-                        self.state.composer_attachments.push(p);
+                    if !target.contains(&p) {
+                        target.push(p);
                     }
                 }
                 Task::none()
@@ -2885,7 +3270,8 @@ impl QuickAgentApp {
                 let existing_id = self.state.active_task_id.clone();
                 let ws = self.state.active_workspace();
                 let perm = self.state.permission_mode.clone();
-                let effort = self.state.reasoning_effort.clone();
+                let effort = self.state.resolved_main_effort();
+                let fast = self.state.fast_mode;
                 let mode = if self.state.sidebar_mode == SidebarMode::Chat {
                     "chat"
                 } else {
@@ -2905,7 +3291,7 @@ impl QuickAgentApp {
                                 },
                             };
                             let res = client
-                                .send_prompt(&tid, &prompt, &perm, Vec::new(), Some(&effort), false)
+                                .send_prompt(&tid, &prompt, &perm, Vec::new(), Some(&effort), fast)
                                 .map_err(|e| format!("发送失败: {e:#}"));
                             (tid, res)
                         })
@@ -3329,14 +3715,58 @@ impl QuickAgentApp {
                 Task::none()
             }
 
-            // Observer Drawer
+            // Observer Drawer & Live Conversation
             Message::ObserverStateLoaded(Ok(obs)) => {
                 self.state.observer.loading = false;
+                let obs_tid = obs.link.observer_task_id.clone();
+                if let Some(tid) = self.state.active_task_id.clone() {
+                    self.state
+                        .observer
+                        .enabled_sessions
+                        .entry(tid)
+                        .or_insert(obs.config.enabled && obs_tid.is_some());
+                }
                 self.state.observer.state = Some(obs);
+                if let (Some(client), Some(otid)) = (self.state.client.clone(), obs_tid) {
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let events = client.get_task_events(&otid).unwrap_or_default();
+                                (otid, events)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(observer_task_id, events)| Message::ObserverEventsLoaded {
+                            observer_task_id,
+                            events,
+                        },
+                    );
+                }
+                self.state.observer.events.clear();
+                self.state.observer.blocks.clear();
+                self.state.observer.cached_context = None;
                 Task::none()
             }
             Message::ObserverStateLoaded(Err(_)) => {
                 self.state.observer.loading = false;
+                Task::none()
+            }
+            Message::ObserverEventsLoaded {
+                observer_task_id,
+                events,
+            } => {
+                let current_obs_tid = self
+                    .state
+                    .observer
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.link.observer_task_id.as_deref());
+                if current_obs_tid == Some(observer_task_id.as_str()) {
+                    self.state.observer.blocks = build_transcript_blocks(&events);
+                    self.state.observer.cached_context = extract_context_usage(&events);
+                    self.state.observer.events = events;
+                }
                 Task::none()
             }
             Message::ObserverDraftChanged(v) => {
@@ -3349,9 +3779,11 @@ impl QuickAgentApp {
                 else {
                     return Task::none();
                 };
+                self.state.observer.sending = true;
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
+                            let _ = client.patch_observer_config(json!({ "enabled": true }));
                             client
                                 .trigger_observer_inspect(&tid, "manual")
                                 .map(|_| "已触发蓝图观察者巡检".into())
@@ -3370,10 +3802,11 @@ impl QuickAgentApp {
                 else {
                     return Task::none();
                 };
-                if prompt.is_empty() {
+                if prompt.is_empty() || self.state.observer.sending {
                     return Task::none();
                 }
                 self.state.observer.draft.clear();
+                self.state.observer.sending = true;
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -3399,11 +3832,14 @@ impl QuickAgentApp {
                     .as_ref()
                     .map(|s| s.config.auto_inspect)
                     .unwrap_or(false);
+                if let Some(st) = &mut self.state.observer.state {
+                    st.config.auto_inspect = next;
+                }
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
-                                .patch_observer_config(json!({ "autoInspect": next }))
+                                .patch_observer_config(json!({ "auto_inspect": next }))
                                 .map(|_| {
                                     if next {
                                         "已开启观察者自动巡检".into()
@@ -3459,10 +3895,17 @@ impl QuickAgentApp {
                     Message::ObserverActionDone,
                 )
             }
-            Message::ObserverActionDone(res) => match res {
-                Ok(m) => Task::batch([self.notify_toast(m, false), self.load_observer_state()]),
-                Err(e) => self.notify_toast(e, true),
-            },
+            Message::ObserverActionDone(res) => {
+                self.state.observer.sending = false;
+                match res {
+                    Ok(m) => Task::batch([
+                        self.notify_toast(m, false),
+                        self.load_observer_state(),
+                        self.update(Message::RefreshTick),
+                    ]),
+                    Err(e) => self.notify_toast(e, true),
+                }
+            }
 
             // Blueprint Workbench
             Message::SelectBlueprintTab(t) => {
@@ -5878,6 +6321,9 @@ impl QuickAgentApp {
             // Keyboard shortcuts
             Message::KeyShortcut(key) => match key {
                 ShortcutKey::Escape => {
+                    if self.state.model_picker.target.is_some() {
+                        return self.update(Message::CloseModelPicker);
+                    }
                     if self.state.lightbox.is_some() {
                         self.state.lightbox = None;
                     } else if self.state.ssh.server_modal.is_some() {
@@ -5957,7 +6403,12 @@ impl QuickAgentApp {
                 self.state.code_chat.task_id = None;
                 self.state.code_chat.events.clear();
                 self.state.code_chat.blocks.clear();
+                self.state.code_chat.cached_context = None;
+                self.state.code_chat.attachments.clear();
+                self.state.code_chat.perm_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
                 self.state.code_chat.sessions_open = false;
+                self.state.set_code_chat_draft("");
                 Task::none()
             }
             Message::CodeChatSelectTask(task_id) => {
@@ -5981,12 +6432,35 @@ impl QuickAgentApp {
             Message::CodeChatEventsLoaded { task_id, events } => {
                 if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
                     self.state.code_chat.blocks = build_transcript_blocks(&events);
+                    self.state.code_chat.cached_context = extract_context_usage(&events);
                     self.state.code_chat.events = events;
                 }
                 Task::none()
             }
-            Message::CodeChatDraftChanged(v) => {
-                self.state.code_chat.draft = v;
+            Message::CodeChatEditorAction(action) => {
+                self.state.code_chat.draft_editor.perform(action);
+                self.state.code_chat.draft = self.state.code_chat.draft_editor.text();
+                Task::none()
+            }
+            Message::CodeChatTogglePermMenu => {
+                self.state.code_chat.perm_menu_open = !self.state.code_chat.perm_menu_open;
+                if self.state.code_chat.perm_menu_open {
+                    self.state.code_chat.model_menu_open = false;
+                }
+                Task::none()
+            }
+            Message::CodeChatPickAttachment => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                Message::AttachmentsPicked,
+            ),
+            Message::CodeChatRemoveAttachment(idx) => {
+                if idx < self.state.code_chat.attachments.len() {
+                    self.state.code_chat.attachments.remove(idx);
+                }
                 Task::none()
             }
             Message::CodeChatDismissContext(id) => {
@@ -5998,25 +6472,73 @@ impl QuickAgentApp {
                 self.state.hero_mode = false;
                 self.update(Message::SelectTask(tid))
             }
-            Message::CodeChatSend => {
+            Message::CodeChatQueuePrompt => {
+                // Queue / send as follow-up on the companion task
+                self.update(Message::CodeChatSend)
+            }
+            Message::CodeChatInterjectPrompt => {
                 let raw = self.state.code_chat.draft.trim().to_string();
-                if raw.is_empty() || self.state.code_chat.sending {
+                let (Some(client), Some(tid)) = (
+                    self.state.client.clone(),
+                    self.state.code_chat.task_id.clone(),
+                ) else {
+                    return Task::none();
+                };
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                self.state.set_code_chat_draft("");
+                self.state.code_chat.perm_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .interject_task(&tid, &raw)
+                                .map(|_| "已插话至伴随助手".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ApprovalDecided,
+                )
+            }
+            Message::CodeChatSend => {
+                let mut raw = self.state.code_chat.draft.trim().to_string();
+                let attached = std::mem::take(&mut self.state.code_chat.attachments);
+                if (raw.is_empty() && attached.is_empty()) || self.state.code_chat.sending {
                     return Task::none();
                 }
                 let Some(client) = self.state.client.clone() else {
                     return self.notify_toast("本地内核尚未连接", true);
                 };
+                if !attached.is_empty() {
+                    let refs = attached
+                        .iter()
+                        .map(|p| format!("@{}", p.replace('\\', "/")))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if raw.is_empty() {
+                        raw = refs;
+                    } else {
+                        raw = format!("{raw}\n{refs}");
+                    }
+                }
                 let prompt = if let Some(ctx) = self.state.active_studio_context() {
                     format!("[当前视图上下文：{}]\n{}\n\n{}", ctx.badge, ctx.prompt_text, raw)
                 } else {
                     raw
                 };
-                self.state.code_chat.draft.clear();
+                self.state.set_code_chat_draft("");
+                self.state.code_chat.perm_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
                 self.state.code_chat.sending = true;
                 let existing_id = self.state.code_chat.task_id.clone();
                 let ws = self.state.active_workspace();
                 let perm = self.state.permission_mode.clone();
-                let effort = self.state.reasoning_effort.clone();
+                let effort = self.state.resolved_main_effort();
+                let fast = self.state.fast_mode;
                 let mode = if self.state.code_chat.mode == Some(SidebarMode::Chat) {
                     "chat"
                 } else {
@@ -6036,7 +6558,7 @@ impl QuickAgentApp {
                                 },
                             };
                             let res = client
-                                .send_prompt(&tid, &prompt, &perm, Vec::new(), Some(&effort), false)
+                                .send_prompt(&tid, &prompt, &perm, Vec::new(), Some(&effort), fast)
                                 .map_err(|e| format!("发送失败: {e:#}"));
                             (tid, res)
                         })
@@ -6478,21 +7000,10 @@ impl QuickAgentApp {
                 match res {
                     Ok(fs) => {
                         self.state.settings_draft.load_from(&fs);
-                        if let Some(sum) = self.state.settings_summary.as_mut() {
-                            sum.orchestrator_provider = fs.orchestrator_provider.clone();
-                            sum.orchestrator_model = fs.orchestrator_model.clone();
-                            sum.models = fs
-                                .providers
-                                .iter()
-                                .flat_map(|p| {
-                                    p.models.iter().map(move |m| ModelOption {
-                                        provider_id: p.id.clone(),
-                                        provider_name: p.display_name.clone(),
-                                        model_id: m.clone(),
-                                    })
-                                })
-                                .collect();
-                        }
+                        let summary = parse_settings_summary(&fs.raw);
+                        self.state.fast_mode = summary.fast_mode;
+                        self.state.settings_summary = Some(summary);
+                        self.state.reasoning_effort = self.state.resolved_main_effort();
                         self.state.full_settings = Some(fs);
                         self.notify_toast("设置已保存生效", false)
                     }
@@ -6784,10 +7295,7 @@ impl QuickAgentApp {
 
         body_row = body_row.push(main_surface);
 
-        if self.state.active_dock == ActiveDock::Home && !self.state.hero_mode && self.state.observer.open {
-            body_row = body_row.push(make_resizer(ResizeSide::Right));
-            body_row = body_row.push(views::right_panel::view_observer_drawer(&self.state, p));
-        } else if self.state.active_dock == ActiveDock::Home && !self.state.hero_mode && self.state.right_open {
+        if self.state.active_dock == ActiveDock::Home && !self.state.hero_mode && self.state.right_open {
             body_row = body_row.push(make_resizer(ResizeSide::Right));
             body_row = body_row.push(views::right_panel::view_right_inspector(
                 &self.state,
@@ -6814,6 +7322,9 @@ impl QuickAgentApp {
             layers.push(views::right_panel::view_code_chat_launcher(&self.state, p));
         }
 
+        if let Some(mp) = views::chat::view_model_picker_overlay(&self.state, p) {
+            layers.push(mp);
+        }
         if let Some(modal) = views::extra_views::view_modal_overlay(&self.state, p) {
             layers.push(modal);
         }

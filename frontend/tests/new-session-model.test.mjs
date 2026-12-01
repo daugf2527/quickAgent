@@ -141,10 +141,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '/agent/src/dsh/theme/base.css';
 import { App } from '/agent/src/App.tsx';
-import { Composer } from '/agent/src/components/Composer.tsx';
-import { ChatView } from '/agent/src/components/ChatView.tsx';
-import { Sidebar } from '/agent/src/components/Sidebar.tsx';
-import { CordisProvider } from '/agent/src/cordis/react.tsx';
+import { HostRuntimeProvider } from '/agent/src/host/runtime.tsx';
 
 const workspace = '/project';
 const makeTask = (task_id, model, provider_name, permission_mode = 'ask') => ({
@@ -204,8 +201,6 @@ const agentApi = {
     rows.set(id, makeTask(id, input.model, input.provider, input.permission_mode));
   },
 };
-const slots = { 'agent.sidebar': Sidebar, 'agent.composer': Composer, 'agent.chat': ChatView };
-const renderSlot = (name, props) => slots[name] ? React.createElement(slots[name], props) : null;
 createRoot(document.getElementById('root')).render(
-  React.createElement(CordisProvider, { context: { agentApi } }, React.createElement(App, { renderSlot })));
+  React.createElement(HostRuntimeProvider, { runtime: { agentApi } }, React.createElement(App)));
 ` + '</script></body></html>'

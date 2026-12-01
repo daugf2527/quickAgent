@@ -38,13 +38,7 @@ fn edit_draft_args(tool: &str, args: &Value) -> Option<Value> {
 fn preserve_edit_failure(runtime: &mut Runtime, tool: &str, step: usize, args: Value, result: &mut Value, is_error: bool) {
     let partial = tool == "apply_edits" && result["failed"].as_u64().is_some_and(|count| count > 0);
     if !is_error && !partial { return; }
-    let failed_files = if partial {
-        result["files"].as_array().into_iter().flatten().filter(|file| file["error"].is_string()).map(|file| {
-            json!({"file_index":file["file_index"],"path":file["path"],"edit_index":file["edit_index"]})
-        }).collect::<Vec<_>>()
-    } else {
-        result["failed_files"].as_array().cloned().unwrap_or_default()
-    };
+    let failed_files = result["failed_files"].as_array().cloned().unwrap_or_default();
     let error = result["error"].as_str().or_else(|| result["message"].as_str())
         .unwrap_or(if partial { "some files failed to apply" } else { "edit failed" });
     let error = &error[..error.floor_char_boundary(2048)];

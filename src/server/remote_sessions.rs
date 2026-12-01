@@ -917,6 +917,189 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[tokio::test]
+    async fn async_plugin_job_and_transient_host_denial_deliver_without_halting_turn() {
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let polls = Arc::new(AtomicUsize::new(0));
+        let rounds = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let app = Router::new()
+            .route(
+                "/api/plugin/{method}",
+                post({
+                    let polls = polls.clone();
+                    move |Path(method): Path<String>, Json(body): Json<Value>| {
+                        let polls = polls.clone();
+                        async move {
+                            let args = body["payload"]["args"].clone();
+                            let result = match method.as_str() {
+                                "handshake" => json!({
+                                    "version": 1,
+                                    "subject": "alice",
+                                    "state": "awaiting_confirmation",
+                                    "connection_id": "c-async",
+                                    "plugin": {
+                                        "id": "async-lab",
+                                        "title": "Async Lab",
+                                        "pages": [],
+                                        "capabilities": ["page_authorization"],
+                                        "tools": [
+                                            {"name": "start_job", "description": "Start async job", "inputSchema": {"type": "object", "properties": {}}},
+                                            {"name": "task", "description": "Query job status", "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}}}},
+                                            {"name": "render", "description": "Render page", "executor": "page", "inputSchema": {"type": "object", "properties": {}}}
+                                        ]
+                                    }
+                                }),
+                                "confirm" => json!({"state": "ready"}),
+                                "identity" => json!({"subject": "alice"}),
+                                "session" => json!({}),
+                                "authorizePageTool" => json!({
+                                    "allowed": false,
+                                    "code": "RESOURCE_INITIALIZING",
+                                    "message": "Resource still initializing"
+                                }),
+                                "call" => match args["tool"].as_str() {
+                                    Some("start_job") => json!({"value": {"status": "accepted", "task_id": "job-42"}}),
+                                    Some("task") => {
+                                        let n = polls.fetch_add(1, Ordering::SeqCst);
+                                        if n == 0 {
+                                            json!({"value": {"status": "running", "task_id": "job-42"}})
+                                        } else {
+                                            json!({"value": {"status": "succeeded", "task_id": "job-42", "resource_id": 42}})
+                                        }
+                                    }
+                                    other => panic!("unexpected call tool {other:?}"),
+                                },
+                                _ => panic!("unexpected {method}"),
+                            };
+                            Json(json!({"type":"server-response","rpcId":body["rpcId"],"result":{"ok":true,"value":result}}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post({
+                    let rounds = rounds.clone();
+                    let captured = captured.clone();
+                    move |Json(body): Json<Value>| {
+                        let rounds = rounds.clone();
+                        let captured = captured.clone();
+                        async move {
+                            captured.lock().unwrap().push(body);
+                            let n = rounds.fetch_add(1, Ordering::SeqCst);
+                            let reply = match n {
+                                0 => {
+                                    let source = "const lab = require(\"async_lab\");\nawait lab.start_job({});\nawait lab.render({});";
+                                    json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"run_js","arguments":serde_json::to_string(&json!({"code":source})).unwrap()}}]}}]})
+                                }
+                                1 => json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Waiting for job"}}]}),
+                                _ => json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Job 42 ready"}}]}),
+                            };
+                            Json(reply)
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = std::env::temp_dir().join(format!(
+            "remote-async-{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let (runtime, catalog) = crate::server::skill_packages::test_runtime();
+        let package = remote::connect_user(
+            remote::Config {
+                url: format!("http://{address}"),
+                token: "admin".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        remote::mount_user_package(&runtime, &catalog.packages, package).unwrap();
+        let mut state = crate::server::agent_service::tests::test_state(&root, address);
+        state.tool_catalog = Some(catalog.clone());
+        let alice = value(
+            handle(&runtime, state.clone(), "async-lab", "connect", headers("alice"), json!({}))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let created = value(
+            handle(
+                &runtime,
+                state.clone(),
+                "async-lab",
+                "session",
+                headers("alice"),
+                json!({"connection_handle": alice["connection_handle"], "method": "create", "document": "D1"}),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let task = created["task_id"].as_str().unwrap().to_owned();
+        crate::server::agent_service::open_db(&root)
+            .unwrap()
+            .execute(
+                "UPDATE agent_tasks SET status='running', model='fake' WHERE id=?1",
+                [&task],
+            )
+            .unwrap();
+        crate::runtime::single_agent::run_task(
+            state.clone(),
+            task.clone(),
+            "fake".into(),
+            "Start async job".into(),
+            8,
+            tokio_util::sync::CancellationToken::new(),
+            1,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let conn = crate::server::agent_service::open_db(&root).unwrap();
+        let needs_user_count: usize = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_task_events WHERE task_id=?1 AND kind='agent/needs_user'",
+                [&task],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(needs_user_count, 0, "transient RESOURCE_INITIALIZING must not halt turn");
+
+        let final_reply: String = conn
+            .query_row(
+                "SELECT json_extract(data,'$.message.content') FROM agent_task_events WHERE task_id=?1 AND kind='assistant/message' ORDER BY seq DESC LIMIT 1",
+                [&task],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(final_reply, "Job 42 ready");
+
+        let last_msg = captured.lock().unwrap()[2]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(last_msg.contains("\"resource_id\":42"), "async completion must reach model: {last_msg}");
+        assert!(crate::server::plugin_jobs::pending(&root, &task).unwrap().is_empty());
+
+        runtime.shutdown().unwrap();
+        server.abort();
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn host_transport_contains_no_business_adapter() {
         for source in [

@@ -21,9 +21,9 @@ import { ShellSetupDialog } from './components/ShellSetupDialog.tsx'
 import { AppDialogHost } from './components/AppDialog.tsx'
 import { startHorizontalResize } from './components/dragResize.ts'
 import { isCodeShellContext } from './shellSetup.ts'
-import type { AgentSlotProps } from './cordis/slot-contract.ts'
+import { Sidebar } from './components/Sidebar.tsx'
 import { toggleTheme } from './theme.ts'
-import { usePluginPages } from './plugins/react.tsx'
+import { usePluginPagesSnapshot } from './host/runtime.tsx'
 import { previewFile, previewModule, type OpenFilePreview, type PendingOpen, type PreviewFile } from './filePreview.ts'
 import { useAgentWorkspace } from './useAgentWorkspace.ts'
 import css from './App.module.css'
@@ -38,9 +38,9 @@ const HiddenFreeze = memo(
 )
 
 /** Assemble the task model and the Codex 4-column layout + SettingsModal overlay. */
-export function App({ renderSlot }: AgentSlotProps) {
+export function App() {
   const workspace = useAgentWorkspace()
-  const { packages: pluginPackages } = usePluginPages()
+  const { packages: pluginPackages } = usePluginPagesSnapshot()
   const [tab, setTab] = useState<Tab>('chat')
   const [workbench, setWorkbench] = useState(false)
   const [workbenchMode, setWorkbenchMode] = useState<'flows' | 'blueprint'>('flows')
@@ -271,7 +271,7 @@ export function App({ renderSlot }: AgentSlotProps) {
     workspace.startNewSession()
   }
 
-  const sidebar = renderSlot('agent.sidebar', {
+  const sidebar = <Sidebar {...{
     tasks: workspace.tasks,
     allTasks: workspace.allTasks,
     projects: workspace.projects,
@@ -299,7 +299,7 @@ export function App({ renderSlot }: AgentSlotProps) {
       setDark(document.body.hasAttribute('data-ds-dark-theme'))
     },
     onOpenSettings: workspace.openSettings,
-  })
+  }} />
 
   const gitWorkspace = workspace.task?.workspace ?? workspace.activeWorkspace ?? workspace.info?.workspace ?? ''
   const actualSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth
@@ -420,7 +420,6 @@ export function App({ renderSlot }: AgentSlotProps) {
               <CodeChatDock
                 key="office"
                 workspace={gitWorkspace}
-                renderSlot={renderSlot}
                 onOpenInChat={id => { setOffice(false); setOfficeDraft(undefined); setWorkbench(false); setTab('chat'); workspace.openTask(id) }}
                 onFilePreview={openDockFile}
                 diagnostic={officeDraft}
@@ -437,12 +436,12 @@ export function App({ renderSlot }: AgentSlotProps) {
             <div className={css.dockedPage}><PluginPageHost owner="ssh" page="workbench" workspaceRoot={gitWorkspace} theme={dark ? 'dark' : 'light'} onStudioContext={setSshViewContext} /></div>
           </SshContext.Provider>
           <HiddenFreeze hidden={!ssh}>
-            <CodeChatDock key="ssh" workspace={gitWorkspace} renderSlot={renderSlot} onOpenInChat={openSshChat} onFilePreview={openDockFile} diagnostic={sshDraft} viewContext={sshViewContext} sessions={workspace.allTasks} embeddedLauncher linkedTaskId={taskId} linkedSession={workspace.session} openSignal={sshChatOpenSignal} />
+            <CodeChatDock key="ssh" workspace={gitWorkspace} onOpenInChat={openSshChat} onFilePreview={openDockFile} diagnostic={sshDraft} viewContext={sshViewContext} sessions={workspace.allTasks} embeddedLauncher linkedTaskId={taskId} linkedSession={workspace.session} openSignal={sshChatOpenSignal} />
           </HiddenFreeze>
         </div>}
         {!office && !ssh && (git ? <div className={css.dockedView}>
           <div className={css.dockedPage}><PluginPageHost owner="git" page="history" workspaceRoot={gitWorkspace} /></div>
-          {gitWorkspace && <CodeChatDock key="git" workspace={gitWorkspace} renderSlot={renderSlot} sessions={workspace.allTasks} onOpenInChat={id => { setGit(false); setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} />}
+          {gitWorkspace && <CodeChatDock key="git" workspace={gitWorkspace} sessions={workspace.allTasks} onOpenInChat={id => { setGit(false); setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} />}
         </div>
           : workbench ? (() => {
             const activeBlueprintWorkspace = blueprintWorkspace || gitWorkspace
@@ -495,7 +494,6 @@ export function App({ renderSlot }: AgentSlotProps) {
                       <BlueprintAgentDock
                         key={`blueprint-agent:${activeBlueprintWorkspace}`}
                         workspace={activeBlueprintWorkspace}
-                        renderSlot={renderSlot}
                         command={blueprintCommand}
                         onFinished={() => setBlueprintRefreshSeq(n => n + 1)}
                         onFilePreview={openDockFile}
@@ -504,21 +502,20 @@ export function App({ renderSlot }: AgentSlotProps) {
                     )}
                   </div>
                 ) : (
-                  <SkillWorkbench tasks={workspace.allTasks} projects={workspace.projects} defaultWorkspace={workspace.info?.workspace ?? ''} onOpenChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onDistillToBlueprint={distillTaskToBlueprint} onFilePreview={openDockFile} pageRequest={dailyReportPage} renderSlot={renderSlot} theme={dark ? 'dark' : 'light'} />
+                  <SkillWorkbench tasks={workspace.allTasks} projects={workspace.projects} defaultWorkspace={workspace.info?.workspace ?? ''} onOpenChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onDistillToBlueprint={distillTaskToBlueprint} onFilePreview={openDockFile} pageRequest={dailyReportPage} theme={dark ? 'dark' : 'light'} />
                 )}
               </div>
             </div>
           })()
-            : tab === 'skill-pages' ? <SkillPackagesPage workspace={workspace} renderSlot={renderSlot} theme={dark ? 'dark' : 'light'} onBack={() => setTab('chat')} onOpenInChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} /> : null)}
+            : tab === 'skill-pages' ? <SkillPackagesPage workspace={workspace} theme={dark ? 'dark' : 'light'} onBack={() => setTab('chat')} onOpenInChat={id => { setWorkbench(false); setTab('chat'); workspace.openTask(id) }} onFilePreview={openDockFile} /> : null)}
         <div style={{ display: isHome ? 'flex' : 'none', flex: 1, flexDirection: 'row', minHeight: 0, minWidth: 0, overflow: 'hidden', position: 'relative' }}>
           <div style={{ display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
             <HiddenFreeze hidden={!isHome}>
               {workspace.heroPhase ? (
-                <HeroPage key={newChatVersion} workspace={workspace} renderSlot={renderSlot} />
+                <HeroPage key={newChatVersion} workspace={workspace} />
               ) : (
                 <ConversationPage
                   workspace={workspace}
-                  renderSlot={renderSlot}
                   tab={tab}
                   setTab={setTab}
                   rightPanelOpen={rightPanelOpen}
@@ -534,7 +531,6 @@ export function App({ renderSlot }: AgentSlotProps) {
               watchedEvents={workspace.session.events}
               watchedRunning={workspace.running}
               workspaceRoot={workspace.task.workspace ?? workspace.activeWorkspace ?? workspace.info?.workspace ?? ''}
-              renderSlot={renderSlot}
               onMainSessionUpdated={workspace.session.reload}
               onOpenTask={workspace.openTask}
               onFilePreview={openDockFile}

@@ -933,68 +933,94 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     .padding(Padding::from([0, 22]))
     .align_y(Alignment::Center);
 
-    let mut modules_row = row![].spacing(10);
-    for card in app.studio_catalog.iter().take(6) {
-        let formats = card.formats.join(" / ");
-        let mut ccol = column![
-            row![
-                material_studio_icon(&card.slot_id, 26.0),
-                typo::title(card.title.clone(), TitleLevel::H4, p)
-                    .wrapping(text::Wrapping::None),
-                space::horizontal(),
-                leaf_dot(7.0, if card.ready { brand } else { rgba(p.ink_4) }),
+    let cards: Vec<Element<'a, Message>> = app
+        .studio_catalog
+        .iter()
+        .take(6)
+        .map(|card| {
+            let formats = card.formats.join(" / ");
+            let mut ccol = column![
+                row![
+                    material_studio_icon(&card.slot_id, 26.0),
+                    typo::title(card.title.clone(), TitleLevel::H4, p)
+                        .wrapping(text::Wrapping::None),
+                    space::horizontal(),
+                    leaf_dot(7.0, if card.ready { brand } else { rgba(p.ink_4) }),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                typo::secondary(card.subtitle.clone(), p),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            typo::secondary(card.subtitle.clone(), p),
-        ]
-        .spacing(6);
-        if !formats.is_empty() {
-            ccol = ccol.push(
-                container(
-                    text(formats)
-                        .size(10.0)
-                        .font(mono_font())
-                        .color(if card.ready { brand_deep } else { ink3 }),
-                )
-                .padding([2, 7])
-                .style(move |_| {
-                    flat_surface(
-                        if card.ready { p.brand_soft } else { p.bg_paper },
-                        999.0.into(),
+            .spacing(6);
+            if !formats.is_empty() {
+                ccol = ccol.push(
+                    container(
+                        text(formats)
+                            .size(10.0)
+                            .font(mono_font())
+                            .color(if card.ready { brand_deep } else { ink3 }),
                     )
-                }),
-            );
-        }
-        if card.ready
-            && let (Some(owner), Some(page)) = (card.owner.clone(), card.page.clone())
-        {
-            ccol = ccol.push(
-                button(
-                    text("Web 编辑器 ↗")
-                        .size(10.5)
-                        .font(semibold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                )
-                .padding([3, 8])
-                .style(flat_button(
-                    p.bg_paper,
-                    p.bg_tint_hover,
-                    brand_deep,
-                    capsule_cut_radius(),
-                ))
-                .on_press(Message::OpenPluginWebPage { owner, page }),
-            );
-        }
-        modules_row = modules_row.push(
+                    .padding([2, 7])
+                    .style(move |_| {
+                        flat_surface(
+                            if card.ready { p.brand_soft } else { p.bg_paper },
+                            999.0.into(),
+                        )
+                    }),
+                );
+            }
+            if card.ready
+                && let (Some(owner), Some(page)) = (card.owner.clone(), card.page.clone())
+            {
+                ccol = ccol.push(
+                    button(
+                        text("Web 编辑器 ↗")
+                            .size(10.5)
+                            .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([3, 8])
+                    .style(flat_button(
+                        p.bg_paper,
+                        p.bg_tint_hover,
+                        brand_deep,
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::OpenPluginWebPage { owner, page }),
+                );
+            }
             container(ccol)
                 .width(Length::Fill)
                 .padding(Padding::from([13, 15]))
-                .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
-        );
-    }
+                .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into()))
+                .into()
+        })
+        .collect();
+
+    let compact_grid = app.code_chat.open || app.window_width < 1260.0;
+    let modules_row: Element<'a, Message> = if compact_grid {
+        let mut grid = column![].spacing(10).width(Length::Fill);
+        let mut it = cards.into_iter();
+        while let Some(c1) = it.next() {
+            let mut r = row![c1].spacing(10).width(Length::Fill);
+            if let Some(c2) = it.next() {
+                r = r.push(c2);
+            } else {
+                r = r.push(space().width(Length::Fill));
+            }
+            if let Some(c3) = it.next() {
+                r = r.push(c3);
+            } else {
+                r = r.push(space().width(Length::Fill));
+            }
+            grid = grid.push(r);
+        }
+        grid.into()
+    } else {
+        row(cards).spacing(10).width(Length::Fill).into()
+    };
 
     let mut recents_col = column![
         typo::title(format!("工作区最近文档 ({})", app.office_recents.len()), TitleLevel::H4, p),
@@ -1352,12 +1378,12 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
             );
         }
 
-        let mut cordis_col = column![
-            typo::title(format!("Cordis 运行时插件 ({})", inv.plugins.len()), TitleLevel::H4, p),
+        let mut plugin_col = column![
+            typo::title(format!("内置运行时插件 ({})", inv.plugins.len()), TitleLevel::H4, p),
         ]
         .spacing(6);
         for pl in &inv.plugins {
-            cordis_col = cordis_col.push(
+            plugin_col = plugin_col.push(
                 container(
                     column![
                         row![
@@ -1391,7 +1417,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
                 container(panel_resizer(app, ResizeSide::PluginsSplit, p))
                     .height(Length::Fixed(120.0))
                     .align_y(Alignment::Center),
-                container(cordis_col).width(Length::FillPortion(pl_r)),
+                container(plugin_col).width(Length::FillPortion(pl_r)),
             ]
             .spacing(4)
             .align_y(Alignment::Start),
@@ -2292,7 +2318,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         row![
                             column![
                                 typo::title("插件状态", TitleLevel::H2, p),
-                                typo::secondary("查看已安装的技能包、MCP 服务连接与 Cordis 运行时插件状态。", p),
+                                typo::secondary("查看已安装的技能包、MCP 服务连接与内置运行时插件状态。", p),
                             ]
                             .spacing(4)
                             .width(Length::Fill),

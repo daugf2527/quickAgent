@@ -1,6 +1,6 @@
 /**
- * Stand-in for ui-chat's contract types used by copied leaf components.
- * The actual ui-slots and ui-renderer runtimes are copied alongside this file.
+ * The contract types the copied leaf components need from the chat shell.
+ * The leaf components themselves live beside this file in `dsh/`.
  */
 
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'

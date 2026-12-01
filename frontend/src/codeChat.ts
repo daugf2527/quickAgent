@@ -15,5 +15,3 @@ export class CodeChat {
   remove(path: string) { this.publish({ tags: this.snapshot.tags.filter(tag => tag !== path) }) }
   clear() { this.publish({ tags: [] }) }
 }
-
-declare module '@deepseek-ai/cordis' { interface Context { codeChat: CodeChat } }

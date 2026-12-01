@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { OfficeRecentDoc } from '../api.ts'
-import { useAgentApi } from '../cordis/react.tsx'
+import { useAgentApi } from '../host/runtime.tsx'
 import { systemFilePicker } from '../desktopFolder.ts'
 import { writeClipboard } from '../dsh/ui-primitives/clipboard.ts'
 import { resolveFileLinkPaths } from '../fileLinkPaths.ts'
@@ -21,7 +21,7 @@ import {
 } from '../officeRecentFiles.ts'
 import { buildStudioCatalog, type StudioModuleCard, type StudioModuleIcon } from '../officeStudio.ts'
 import type { StudioAskAiRequest, StudioViewContext } from '../plugins/protocol.ts'
-import { usePluginPages } from '../plugins/react.tsx'
+import { usePluginPagesSnapshot } from '../host/runtime.tsx'
 import { PluginPageHost } from './PluginPageHost.tsx'
 import { StudioModuleIconImg } from './RichFileIcon.tsx'
 import css from './OfficeStudioView.module.css'
@@ -102,7 +102,7 @@ export function OfficeStudioView({
   onAskAi,
 }: OfficeStudioViewProps) {
   const api = useAgentApi()
-  const { packages } = usePluginPages()
+  const { packages } = usePluginPagesSnapshot()
   const catalog = useMemo(() => buildStudioCatalog(packages), [packages])
   const readyCards = useMemo(() => catalog.filter(item => item.ready && item.owner && item.page), [catalog])
   const [opened, setOpened] = useState<OpenedModule[]>([])

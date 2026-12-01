@@ -1,5 +1,5 @@
 /**
- * Cordis-free React primitives styled only through `--dsw-*` tokens.
+ * Self-contained React primitives styled only through `--dsw-*` tokens.
  */
 
 export type { CodeToolbarLabels } from './CodeToolbar.tsx'

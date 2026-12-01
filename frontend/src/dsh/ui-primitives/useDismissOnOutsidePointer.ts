@@ -1,5 +1,5 @@
 /**
- * Outside-pointer dismissal for trigger-owned popovers (jobs list, Cordis
+ * Outside-pointer dismissal for trigger-owned popovers (jobs list, plugin
  * panel): while the surface is open, a pointerdown outside the root closes it.
  */
 import { useEffect } from 'react'

@@ -7,8 +7,9 @@ import './dsh/theme/scrollbar.css'
 import './dsh/theme/gradient-shadow-text.css'
 import './dsh/theme/shiki.css'
 import './codex-theme.css'
-import type { Context } from '@deepseek-ai/cordis'
-import { bootBrowserCordis } from './cordis/runtime.ts'
+import { createRoot } from 'react-dom/client'
+import { App } from './App.tsx'
+import { HostRuntimeProvider, createHostRuntime } from './host/runtime.tsx'
 import { applyStoredTheme } from './theme.ts'
 
 applyStoredTheme()
@@ -36,12 +37,13 @@ function requireRoot(): HTMLElement {
 }
 
 const root = requireRoot()
-let context: Context | undefined
-let unmount: (() => void) | undefined
-let disposed = false
+const runtime = createHostRuntime()
+const app = createRoot(root)
 
-function showBootError(error: unknown): void {
-  console.error('Browser Cordis failed to start', error)
+try {
+  app.render(<HostRuntimeProvider runtime={runtime}><App /></HostRuntimeProvider>)
+} catch (error) {
+  console.error('页面插件启动失败', error)
   const message = error instanceof Error ? error.message : String(error)
   const alert = document.createElement('p')
   alert.setAttribute('role', 'alert')
@@ -49,27 +51,9 @@ function showBootError(error: unknown): void {
   root.replaceChildren(alert)
 }
 
-async function start(): Promise<void> {
-  try {
-    const ctx = await bootBrowserCordis()
-    if (disposed) {
-      await ctx.fiber.dispose()
-      return
-    }
-    context = ctx
-    unmount = ctx.uiRenderer.mount(root)
-  } catch (error) {
-    if (context !== undefined) await context.fiber.dispose()
-    if (!disposed) showBootError(error)
-  }
-}
-
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    disposed = true
-    unmount?.()
-    if (context !== undefined) void context.fiber.dispose()
+    app.unmount()
+    void runtime.dispose()
   })
 }
-
-void start()

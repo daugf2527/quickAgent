@@ -11,10 +11,8 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom', '@xyflow/react'],
     alias: {
-      '@deepseek-ai/cordis': dsh('cordis/index.ts'),
       '@deepseek-ai/dsh-client-ui-primitives': dsh('ui-primitives/index.ts'),
       '@deepseek-ai/dsh-client-store': dsh('store/index.ts'),
-      '@deepseek-ai/dsh-client-ui-slots': dsh('ui-slots/index.ts'),
       '@deepseek-ai/dsh-util-workspace-path': dsh('workspace-path/index.ts'),
     },
   },

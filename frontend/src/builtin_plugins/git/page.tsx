@@ -10,7 +10,7 @@ import {
 import { FileTree } from './FileTree.tsx'
 import { Picker, type PickerOption } from './Picker.tsx'
 import { CodeView, type GitFileText } from './CodeView.tsx'
-import { useCordis } from '../../cordis/react.tsx'
+import { useCodeChat } from '../../host/runtime.tsx'
 import css from './style.module.css'
 
 type View = 'graph' | 'changes' | 'branches' | 'stashes'
@@ -70,7 +70,7 @@ export default function GitPage({ workspaceRoot, owner }: PluginPageProps) {
   const [files, setFiles] = useState<{ paths: string[]; truncated: boolean; prefix: string }>()
   /** The file open in the code view: the working copy, or its version at a commit. */
   const [codeFile, setCodeFile] = useState<{ path: string; commit: string | null }>()
-  const codeChat = useCordis().codeChat
+  const codeChat = useCodeChat()
   const generation = useRef(0), detailGeneration = useRef(0), patchGeneration = useRef(0)
 
   async function load(nextBranch = branch) {

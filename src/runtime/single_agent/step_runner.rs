@@ -110,30 +110,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
         let logs = runtime.logs_since(log_start);
 
         match final_state {
-            State::Returned(val) => {
-                if runtime.segment_returned_explicitly() && external_tool_calls == 0 {
-                    let answer = match val {
-                        Value::String(text) => text,
-                        Value::Null => String::new(),
-                        other => serde_json::to_string_pretty(&other).unwrap_or_default(),
-                    };
-                    w.context_doc.record_completed_segment(
-                        source,
-                        &runtime,
-                        &pre_fps,
-                        &logs,
-                        None,
-                        &hints,
-                        assistant_msg,
-                        call_id,
-                    );
-                    w.program = Some(runtime);
-                    if context.deliver_interjections(w, Some(&answer)).await? > 0 {
-                        return Ok(StepFlow::Continue);
-                    }
-                    context.finish_turn_with_reply(w, step, answer).await?;
-                    return Ok(StepFlow::Stop);
-                }
+            State::Returned(_) => {
                 if let Some(reply_md) = pending_reply {
                     if external_tool_calls == 0 {
                         // Pure in-memory JS projection + final reply: record tool output and finish!
@@ -148,7 +125,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                             call_id,
                         );
                         w.program = Some(runtime);
-                        if context.deliver_interjections(w, Some(&reply_md)).await? > 0 {
+                        if context.deliver_before_finish(w, Some(&reply_md)).await? {
                             return Ok(StepFlow::Continue);
                         }
                         context.finish_turn_with_reply(w, step, reply_md).await?;
