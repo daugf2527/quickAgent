@@ -88,14 +88,14 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             Message::SelectDock(tab)
         };
         let btn = button(
-            container(dock_icon(icon, 19.0, icon_color))
+            container(dock_icon(icon, 24.0, icon_color))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
         )
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
+        .width(Length::Fixed(36.0))
+        .height(Length::Fixed(36.0))
         .padding(0)
         .style(flat_button(bg, hover_bg, ink1, leaf_stamp_radius()))
         .on_press(msg);

@@ -136,35 +136,171 @@ fn color_to_hex(c: Color) -> String {
     )
 }
 
-/// Exact React `CodexDock.tsx` + `ParchmentQuillIcon.tsx` vector icons with baked color (100% smooth AA).
+const DOCK_HOME_PNG: &[u8] = include_bytes!("../assets/dock-icons/home.png");
+const DOCK_WORKBENCH_PNG: &[u8] = include_bytes!("../assets/dock-icons/workbench.png");
+const DOCK_GIT_PNG: &[u8] = include_bytes!("../assets/dock-icons/git.png");
+const DOCK_SSH_PNG: &[u8] = include_bytes!("../assets/dock-icons/ssh.png");
+const DOCK_OFFICE_PNG: &[u8] = include_bytes!("../assets/dock-icons/office.png");
+const DOCK_PLUGINS_PNG: &[u8] = include_bytes!("../assets/dock-icons/plugins.png");
+
+/// Decode an embedded HD RGBA PNG, area-downsample in premultiplied space to `dst_px`,
+/// restore straight RGBA, and bleed transparent neighbor RGB so GPU bilinear sampling has zero fringe.
+fn decode_crisp_dock_png(png_bytes: &[u8], dst_px: u32) -> Option<Vec<u8>> {
+    let dst_px = dst_px.clamp(24, 128);
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let src_w = info.width as usize;
+    let src_h = info.height as usize;
+    let raw = &buf[..info.buffer_size()];
+
+    let src_rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(src_w * src_h * 4);
+            for c in raw.chunks_exact(3) {
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    let dst = dst_px as usize;
+    let mut out = vec![0u8; dst * dst * 4];
+    for y in 0..dst {
+        let sy0 = y * src_h / dst;
+        let sy1 = (((y + 1) * src_h + dst - 1) / dst).max(sy0 + 1).min(src_h);
+        for x in 0..dst {
+            let sx0 = x * src_w / dst;
+            let sx1 = (((x + 1) * src_w + dst - 1) / dst).max(sx0 + 1).min(src_w);
+            let mut pr = 0u64;
+            let mut pg = 0u64;
+            let mut pb = 0u64;
+            let mut pa = 0u64;
+            let mut cnt = 0u64;
+            for sy in sy0..sy1 {
+                let row = sy * src_w;
+                for sx in sx0..sx1 {
+                    let i = (row + sx) * 4;
+                    let a = src_rgba[i + 3] as u64;
+                    pr += src_rgba[i] as u64 * a;
+                    pg += src_rgba[i + 1] as u64 * a;
+                    pb += src_rgba[i + 2] as u64 * a;
+                    pa += a;
+                    cnt += 1;
+                }
+            }
+            let di = (y * dst + x) * 4;
+            let avg_a = (pa + cnt / 2) / cnt.max(1);
+            if avg_a == 0 || pa == 0 {
+                out[di..di + 4].copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                out[di] = ((pr + pa / 2) / pa).min(255) as u8;
+                out[di + 1] = ((pg + pa / 2) / pa).min(255) as u8;
+                out[di + 2] = ((pb + pa / 2) / pa).min(255) as u8;
+                out[di + 3] = avg_a.min(255) as u8;
+            }
+        }
+    }
+
+    // 2-pass neighbor RGB bleed into transparent pixels (eliminates bilinear edge halo)
+    let mut has_color: Vec<bool> = (0..dst * dst).map(|i| out[i * 4 + 3] > 0).collect();
+    for _ in 0..2 {
+        let prev = out.clone();
+        let prev_has = has_color.clone();
+        for y in 0..dst {
+            for x in 0..dst {
+                let idx = y * dst + x;
+                if prev_has[idx] {
+                    continue;
+                }
+                let mut sr = 0u32;
+                let mut sg = 0u32;
+                let mut sb = 0u32;
+                let mut cnt = 0u32;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && nx < dst as isize && ny >= 0 && ny < dst as isize {
+                            let ni = ny as usize * dst + nx as usize;
+                            if prev_has[ni] {
+                                sr += prev[ni * 4] as u32;
+                                sg += prev[ni * 4 + 1] as u32;
+                                sb += prev[ni * 4 + 2] as u32;
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    out[idx * 4] = (sr / cnt) as u8;
+                    out[idx * 4 + 1] = (sg / cnt) as u8;
+                    out[idx * 4 + 2] = (sb / cnt) as u8;
+                    has_color[idx] = true;
+                }
+            }
+        }
+    }
+
+    Some(out)
+}
+
+fn cached_dock_png_handle(png_bytes: &'static [u8], size: f32) -> iced::widget::image::Handle {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    let dst_px = ((size.round() as u32).saturating_mul(2)).clamp(28, 96);
+    let key = (png_bytes.as_ptr() as usize, dst_px);
+    static CACHE: OnceLock<Mutex<HashMap<(usize, u32), iced::widget::image::Handle>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(h) = guard.get(&key)
+    {
+        return h.clone();
+    }
+    let handle = match decode_crisp_dock_png(png_bytes, dst_px) {
+        Some(rgba) => iced::widget::image::Handle::from_rgba(dst_px, dst_px, rgba),
+        None => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, handle.clone());
+    }
+    handle
+}
+
+/// Dock navigation icons:
+/// - The 6 primary workspace tabs (`Home`, `Workbench`, `Git`, `Ssh`, `Office`, `Plugins`)
+///   render HD colorful flat-clay transparent PNGs (crisp 2x area-downsampled straight RGBA).
+/// - The 2 bottom utility buttons (`Settings`, `Sun`/`Moon`) stay clean monochrome SVG chrome.
 pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<'a, M> {
+    let png_opt = match kind {
+        DockIcon::Home => Some(DOCK_HOME_PNG),
+        DockIcon::Workbench => Some(DOCK_WORKBENCH_PNG),
+        DockIcon::Git => Some(DOCK_GIT_PNG),
+        DockIcon::Ssh => Some(DOCK_SSH_PNG),
+        DockIcon::Office => Some(DOCK_OFFICE_PNG),
+        DockIcon::Plugins => Some(DOCK_PLUGINS_PNG),
+        DockIcon::Settings | DockIcon::Sun | DockIcon::Moon => None,
+    };
+    if let Some(png_bytes) = png_opt {
+        let handle = cached_dock_png_handle(png_bytes, size);
+        return iced::widget::image(handle)
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .filter_method(iced::widget::image::FilterMethod::Linear)
+            .into();
+    }
+
     let hex = color_to_hex(color);
     let body = match kind {
-        DockIcon::Home => {
-            r##"<path d="M4 10.4a2 2 0 0 1 .7-1.5l6-5.2a2 2 0 0 1 2.6 0l6 5.2a2 2 0 0 1 .7 1.5V18a2.5 2.5 0 0 1-2.5 2.5H6.5A2.5 2.5 0 0 1 4 18z"/><path d="M9.5 20.5v-5a1.5 1.5 0 0 1 1.5-1.5h2a1.5 1.5 0 0 1 1.5 1.5v5"/>"##
-                .to_string()
-        }
-        // Exact `ParchmentQuillIcon` line variant from React
-        DockIcon::Workbench => {
-            r##"<path d="M5 17V5.5A2.5 2.5 0 0 1 7.5 3H16a2 2 0 0 1 2 2v1.5"/><path d="M16 14.5V18a3 3 0 0 1-3 3H5.5A2.5 2.5 0 0 1 3 18.5V17h9.5a2 2 0 0 1 2 2"/><path d="M8.5 7.5H13M8.5 11H11.5"/><path d="M21 5c-4.2.5-7.3 3.2-9 7.6l-.8 2.2 2.2-.8C17.8 12.3 20.5 9.2 21 5Z"/><path d="M11.2 14.8 19 7"/>"##
-                .to_string()
-        }
-        DockIcon::Git => {
-            r##"<circle cx="6.5" cy="5.5" r="2.5"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="17.5" cy="7.5" r="2.5"/><path d="M6.5 8v8M17.5 10c0 4-5 4-9.5 6.5"/>"##
-                .to_string()
-        }
-        DockIcon::Ssh => {
-            r##"<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>"##
-                .to_string()
-        }
-        // Exact React `CodexDock.tsx`: monitor screen with BrandMark primary leaf centered inside
-        DockIcon::Office => format!(
-            r##"<rect x="3" y="4" width="18" height="12.5" rx="2.2"/><path d="M12 16.5V20M8.5 20h7"/><path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" transform="translate(12 10.25) scale(0.32) translate(-43.9 -20.1)" fill="{hex}" stroke="none"/>"##
-        ),
-        DockIcon::Plugins => {
-            r##"<path d="M12 3.5 4.5 7.75v8.5L12 20.5l7.5-4.25v-8.5L12 3.5Z"/><path d="M12 12 4.5 7.75M12 12l7.5-4.25M12 12v8.5"/>"##
-                .to_string()
-        }
         DockIcon::Settings => {
             r##"<path d="M10.3 3.9a1.8 1.8 0 0 1 3.4 0l.3.9a1.8 1.8 0 0 0 2.4 1l.9-.4a1.8 1.8 0 0 1 2.4 2.4l-.4.9a1.8 1.8 0 0 0 1 2.4l.9.3a1.8 1.8 0 0 1 0 3.4l-.9.3a1.8 1.8 0 0 0-1 2.4l.4.9a1.8 1.8 0 0 1-2.4 2.4l-.9-.4a1.8 1.8 0 0 0-2.4 1l-.3.9a1.8 1.8 0 0 1-3.4 0l-.3-.9a1.8 1.8 0 0 0-2.4-1l-.9.4a1.8 1.8 0 0 1-2.4-2.4l.4-.9a1.8 1.8 0 0 0-1-2.4l-.9-.3a1.8 1.8 0 0 1 0-3.4l.9-.3a1.8 1.8 0 0 0 1-2.4l-.4-.9a1.8 1.8 0 0 1 2.4-2.4l.9.4a1.8 1.8 0 0 0 2.4-1z"/><circle cx="12" cy="12" r="3"/>"##
                 .to_string()
@@ -177,6 +313,7 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
             r##"<path d="M19.5 14.6A7.5 7.5 0 0 1 9.4 4.5a.4.4 0 0 0-.5-.5 8.5 8.5 0 1 0 11.1 11.1.4.4 0 0 0-.5-.5z"/>"##
                 .to_string()
         }
+        _ => unreachable!(),
     };
     let svg_str = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{hex}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
@@ -1199,6 +1336,25 @@ mod tests {
             semi_transparent_vivid > 0,
             "expected vivid un-premultiplied yellow edge pixels without dark fringe"
         );
+    }
+
+    #[test]
+    fn hd_dock_png_icons_decode_with_transparent_corners_and_vivid_color() {
+        for bytes in [
+            DOCK_HOME_PNG,
+            DOCK_WORKBENCH_PNG,
+            DOCK_GIT_PNG,
+            DOCK_SSH_PNG,
+            DOCK_OFFICE_PNG,
+            DOCK_PLUGINS_PNG,
+        ] {
+            let rgba = decode_crisp_dock_png(bytes, 48).expect("dock png should decode");
+            assert_eq!(rgba.len(), 48 * 48 * 4);
+            // Top-left corner must be transparent
+            assert_eq!(rgba[3], 0, "top-left corner should have alpha == 0");
+            let opaque = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+            assert!(opaque > 400, "expected substantial opaque icon area, got {opaque}");
+        }
     }
 
     #[test]
