@@ -144,57 +144,33 @@ pub fn rgba(c: [u8; 4]) -> Color {
 }
 
 // =========================================================================
-// NON-RECTANGULAR BRAND-DERIVED FLAT RADII (ZERO BORDER / ZERO SHADOW)
+// CLEAN SYMMETRIC ANT DESIGN / PURE-PAPER RADII (ZERO BORDER / ZERO SHADOW)
 // =========================================================================
 
-/// Double-pointed leaf (`[22, 4, 22, 4]`): primary CTAs echoing BrandMark leaves.
+/// Primary CTA button radius (`10px` symmetric): `+ 新会话`, modal primary actions.
 pub fn leaf_dual_radius() -> Radius {
-    Radius {
-        top_left: 22.0,
-        top_right: 4.0,
-        bottom_right: 22.0,
-        bottom_left: 4.0,
-    }
+    Radius::from(10.0)
 }
 
-/// Single-tip leaf stamp (`[18, 4, 18, 18]`): active Dock icons & inspector toggle.
+/// Square icon-tile & circular action stamp radius (`10px` symmetric):
+/// renders as a crisp rounded tile on 30-36px buttons and a true circle on 20px badges.
 pub fn leaf_stamp_radius() -> Radius {
-    Radius {
-        top_left: 18.0,
-        top_right: 4.0,
-        bottom_right: 18.0,
-        bottom_left: 18.0,
-    }
+    Radius::from(10.0)
 }
 
-/// Asymmetric arch (`[26, 26, 4, 26]`): user message bubble & flat callouts.
+/// Elevated message bubble & banner card radius (`14px` symmetric).
 pub fn arch_radius() -> Radius {
-    Radius {
-        top_left: 26.0,
-        top_right: 26.0,
-        bottom_right: 4.0,
-        bottom_left: 26.0,
-    }
+    Radius::from(14.0)
 }
 
-/// Composer floating leaf-cut base (`[28, 6, 28, 28]`).
+/// Floating composer & major card container radius (`16px` symmetric).
 pub fn composer_radius() -> Radius {
-    Radius {
-        top_left: 28.0,
-        top_right: 6.0,
-        bottom_right: 28.0,
-        bottom_left: 28.0,
-    }
+    Radius::from(16.0)
 }
 
-/// Cut capsule (`[99, 99, 99, 4]`): starter chips & secondary organic badges.
+/// True symmetric capsule pill radius (`999px`): status chips, context meter & toolbar pills.
 pub fn capsule_cut_radius() -> Radius {
-    Radius {
-        top_left: 22.0,
-        top_right: 22.0,
-        bottom_right: 22.0,
-        bottom_left: 4.0,
-    }
+    Radius::from(999.0)
 }
 
 pub fn flat_surface(bg: Color, radius: Radius) -> container::Style {

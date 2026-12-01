@@ -682,12 +682,12 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                         .shaping(text::Shaping::Advanced)
                         .color(rgba(p.brand_deep)),
                 )
-                .padding([3, 10])
+                .padding([4, 10])
                 .style(crate::theme::flat_button(
                     p.brand_soft,
                     p.bg_tint_hover,
                     rgba(p.brand_deep),
-                    crate::theme::capsule_cut_radius(),
+                    8.0.into(),
                 ))
                 .on_press(msg),
             );

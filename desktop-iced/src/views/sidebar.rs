@@ -305,16 +305,20 @@ pub fn view_sidebar<'a>(
     let cta_bg = if dark { brand } else { ink1 };
     let cta_fg = if dark { p.brand_ink } else { Color::WHITE };
     let new_chat_btn = button(
-        row![
-            ui_icon(UiIcon::Plus, 14.0, cta_fg),
-            text(new_label)
-                .size(13.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(cta_fg),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center),
+        container(
+            row![
+                ui_icon(UiIcon::Plus, 14.0, cta_fg),
+                text(new_label)
+                    .size(13.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(cta_fg),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([9, 14])
