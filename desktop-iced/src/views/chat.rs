@@ -619,7 +619,7 @@ fn view_conversation<'a>(
                     );
                 }
                 if !body.trim().is_empty() {
-                    ucol = ucol.push(cache.render_text(
+                    ucol = ucol.push(cache.render_selectable_text(
                         body,
                         14.0,
                         23.0,
@@ -738,7 +738,7 @@ fn view_conversation<'a>(
                     );
                     if open {
                         acol = acol.push(
-                            container(cache.render_text(
+                            container(cache.render_selectable_text(
                                 reasoning,
                                 12.5,
                                 20.5,

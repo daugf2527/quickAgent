@@ -3022,7 +3022,7 @@ impl QuickAgentApp {
 
                 let (is_img, is_svg, default_edit_mode) = match kind {
                     FileOpenKind::Image { is_svg } => (true, is_svg, false),
-                    FileOpenKind::Code { is_markdown } => (false, false, !is_markdown && lines.is_none()),
+                    FileOpenKind::Code { is_markdown } => (false, false, !is_markdown),
                     FileOpenKind::Plugin { .. } => unreachable!(),
                 };
 
@@ -3036,7 +3036,9 @@ impl QuickAgentApp {
                     let tab = &mut self.state.open_preview_tabs[idx];
                     if lines.is_some() {
                         tab.highlight_lines = lines;
-                        tab.edit_mode = false;
+                    }
+                    if default_edit_mode {
+                        tab.edit_mode = true;
                     }
                     if is_img {
                         tab.is_image = true;

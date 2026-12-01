@@ -4,12 +4,13 @@
 //! with zero box borders — pure typographic hierarchy and flat tonal fills.
 
 use crate::font_engine::TextSpan;
+use crate::icons::material_file_icon;
 use crate::text_cache::MacTextCache;
-use crate::theme::{Palette, flat_surface, ghost_button, rgba};
+use crate::theme::{Palette, flat_button, flat_surface, ghost_button, rgba};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
 use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 #[derive(Debug, Clone)]
 pub enum MdBlock {
@@ -402,7 +403,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                     3 => (16.0, 24.0, if block_idx > 0 { 6.0 } else { 0.0 }),
                     _ => (14.5, 22.0, if block_idx > 0 { 4.0 } else { 0.0 }),
                 };
-                let heading_el = cache.render_text(
+                let heading_el = cache.render_selectable_text(
                     &h,
                     sz,
                     lh,
@@ -438,38 +439,94 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 );
             }
             MdBlock::ListItem { marker, checked, text: item } => {
-                let bullet: Element<'a, M> = if let Some(done) = checked {
-                    text(if done { "✓" } else { "○" })
-                        .size(13.0)
-                        .color(if done { brand } else { ink3 })
-                        .into()
-                } else if marker == "•" {
-                    container(leaf_dot(6.0, brand))
-                        .padding(Padding { top: 8.0, ..Padding::ZERO })
-                        .into()
-                } else {
-                    text(marker)
-                        .size(12.5)
-                        .font(crate::views::semibold_font())
-                        .color(brand)
-                        .into()
-                };
-                col = col.push(
-                    row![
-                        bullet,
-                        render_rich_inline(
-                            &item,
-                            14.0,
-                            22.5,
-                            (max_width - 24.0).max(120.0),
-                            p.ink_1,
+                if let Some((label, href, rest)) = extract_leading_file_link(&item) {
+                    let icon_target = icon_path_for_link(&label, &href);
+                    let msg = on_link(href);
+                    let file_btn = button(
+                        row![
+                            material_file_icon(&icon_target, 16.0),
+                            text(label)
+                                .size(13.5)
+                                .font(crate::views::mono_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(rgba(p.brand_deep)),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([3, 8])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.brand_soft,
+                        rgba(p.brand_deep),
+                        7.0.into(),
+                    ))
+                    .on_press(msg);
+
+                    let mut frow = row![].spacing(6).align_y(Alignment::Center);
+                    if let Some(done) = checked {
+                        frow = frow.push(
+                            text(if done { "✓" } else { "○" })
+                                .size(13.0)
+                                .color(if done { brand } else { ink3 }),
+                        );
+                    } else if marker != "•" {
+                        frow = frow.push(
+                            text(marker)
+                                .size(12.5)
+                                .font(crate::views::semibold_font())
+                                .color(brand),
+                        );
+                    }
+                    frow = frow.push(file_btn);
+                    if !rest.is_empty() {
+                        let rest_w = (max_width - 210.0).max(140.0);
+                        frow = frow.push(render_rich_inline(
+                            &rest,
+                            13.5,
+                            22.0,
+                            rest_w,
+                            p.ink_2,
                             p,
                             cache,
-                        ),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Start),
-                );
+                        ));
+                    }
+                    col = col.push(frow);
+                } else {
+                    let bullet: Element<'a, M> = if let Some(done) = checked {
+                        text(if done { "✓" } else { "○" })
+                            .size(13.0)
+                            .color(if done { brand } else { ink3 })
+                            .into()
+                    } else if marker == "•" {
+                        container(leaf_dot(6.0, brand))
+                            .padding(Padding { top: 8.0, ..Padding::ZERO })
+                            .into()
+                    } else {
+                        text(marker)
+                            .size(12.5)
+                            .font(crate::views::semibold_font())
+                            .color(brand)
+                            .into()
+                    };
+                    col = col.push(
+                        row![
+                            bullet,
+                            render_rich_inline(
+                                &item,
+                                14.0,
+                                22.5,
+                                (max_width - 24.0).max(120.0),
+                                p.ink_1,
+                                p,
+                                cache,
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Start),
+                    );
+                }
             }
             MdBlock::Code { lang, code } => {
                 let header_label = if lang.is_empty() {
@@ -478,7 +535,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                     lang.to_uppercase()
                 };
                 let copy_msg = on_copy(code.clone());
-                let code_el = cache.render_text(
+                let code_el = cache.render_selectable_text(
                     &code,
                     12.5,
                     20.0,
@@ -590,21 +647,22 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                         let cell_raw = r.get(ci).cloned().unwrap_or_default();
                         let cell_clean = cell_raw.replace("**", "").replace('`', "");
                         let cw = col_widths[ci];
-                        let cell_color = if ci == 0 { ink1 } else { rgba(p.ink_2) };
-                        let cell_font = if ci == 0 {
-                            crate::views::semibold_font()
+                        let cell_color = if ci == 0 { p.ink_1 } else { p.ink_2 };
+                        let cell_weight = if ci == 0 {
+                            CosmicWeight::SEMIBOLD
                         } else {
-                            crate::views::ui_font()
+                            CosmicWeight::NORMAL
                         };
                         rrow = rrow.push(
-                            container(
-                                text(cell_clean)
-                                    .size(12.5)
-                                    .line_height(1.5)
-                                    .font(cell_font)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(cell_color),
-                            )
+                            container(cache.render_selectable_text(
+                                &cell_clean,
+                                12.5,
+                                19.0,
+                                (cw - 24.0).max(48.0),
+                                cell_color,
+                                cell_weight,
+                                false,
+                            ))
                             .width(Length::Fixed(cw))
                             .padding(Padding::from([8, 12])),
                         );
@@ -661,26 +719,45 @@ pub fn render_markdown<'a, M: Clone + 'a>(
         }
     }
 
-    // Surface clickable file:// / local / http(s):// references as clean flat typographic link pills
+    // Surface clickable file:// / local / http(s):// references as slanted leaf-parallelogram pills
     let links = extract_markdown_links(raw);
     if !links.is_empty() {
         let mut lrow = row![].spacing(8).align_y(Alignment::Center);
-        for (label, href) in links.into_iter().take(6) {
+        for (label, href) in links.into_iter().take(16) {
             let short_label = if label.chars().count() > 28 {
                 let mut s: String = label.chars().take(27).collect();
                 s.push('…');
                 s
             } else {
-                label
+                label.clone()
+            };
+            let is_web = href.starts_with("http://") || href.starts_with("https://");
+            let pill_content: Element<'a, M> = if is_web {
+                text(format!("↗ {short_label}"))
+                    .size(11.5)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.brand_deep))
+                    .into()
+            } else {
+                let icon_target = icon_path_for_link(&label, &href);
+                row![
+                    material_file_icon(&icon_target, 14.0),
+                    text(short_label)
+                        .size(11.5)
+                        .font(crate::views::mono_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.brand_deep)),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center)
+                .into()
             };
             let msg = on_link(href);
             lrow = lrow.push(
                 crate::widgets::leaf_parallelogram_button(
-                    text(format!("↗ {short_label}"))
-                        .size(11.5)
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(rgba(p.brand_deep)),
+                    pill_content,
                     p.brand_soft,
                     p.bg_tint_hover,
                 )
@@ -701,6 +778,163 @@ pub fn render_markdown<'a, M: Clone + 'a>(
     }
 
     col.into()
+}
+
+/// Extract a leading clickable local file link from a Markdown list item:
+/// supports `[label](href) ...`, `**[label](href)** ...`, ``[`label`](href) ...``,
+/// and bare backtick file references like `` `src/main.rs` — desc ``.
+fn extract_leading_file_link(item: &str) -> Option<(String, String, String)> {
+    let s = item.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // 1. Explicit Markdown link at start: `[label](href)` or `**[label](href)**`
+    let (inner, wrapped_bold) = if let Some(rest) = s.strip_prefix("**") {
+        (rest, true)
+    } else {
+        (s, false)
+    };
+    if let Some(after_open) = inner.strip_prefix('[')
+        && let Some(close_br) = after_open.find(']')
+    {
+        let raw_label = &after_open[..close_br];
+        let after_br = &after_open[close_br + 1..];
+        if let Some(after_lp) = after_br.strip_prefix('(')
+            && let Some(close_rp) = after_lp.find(')')
+        {
+            let href = after_lp[..close_rp].trim();
+            let mut tail = &after_lp[close_rp + 1..];
+            if wrapped_bold {
+                tail = tail.strip_prefix("**").unwrap_or(tail);
+            }
+            let lower = href.to_ascii_lowercase();
+            let is_web = lower.starts_with("http://") || lower.starts_with("https://");
+            if !href.is_empty() && !href.starts_with('#') && !is_web {
+                let clean_label = raw_label.trim().trim_matches('`').trim();
+                let display = if clean_label.is_empty() {
+                    href.to_string()
+                } else {
+                    clean_label.to_string()
+                };
+                return Some((display, href.to_string(), tail.trim().to_string()));
+            }
+        }
+    }
+
+    // 2. Bare inline-code file path/name at start: `` `path/file.rs` ... ``
+    if let Some(after_tick) = s.strip_prefix('`')
+        && let Some(close_tick) = after_tick.find('`')
+    {
+        let token = after_tick[..close_tick].trim();
+        let tail = after_tick[close_tick + 1..].trim();
+        if looks_like_file_ref(token) {
+            return Some((token.to_string(), token.to_string(), tail.to_string()));
+        }
+    }
+
+    None
+}
+
+fn looks_like_file_ref(token: &str) -> bool {
+    if token.is_empty()
+        || token.len() > 200
+        || token.chars().any(char::is_whitespace)
+        || token.starts_with('-')
+        || token.starts_with("http://")
+        || token.starts_with("https://")
+    {
+        return false;
+    }
+    let clean = token.split('#').next().unwrap_or(token);
+    let clean = clean.split(':').next().unwrap_or(clean);
+    let base = clean.rsplit(['/', '\\']).next().unwrap_or(clean);
+    if matches!(
+        base,
+        "Cargo.toml" | "Cargo.lock" | "Makefile" | "Dockerfile" | ".gitignore" | "AGENTS.md"
+    ) {
+        return true;
+    }
+    let Some((_, ext)) = base.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "py"
+            | "go"
+            | "java"
+            | "kt"
+            | "c"
+            | "cc"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "cs"
+            | "rb"
+            | "php"
+            | "swift"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "sql"
+            | "md"
+            | "mdx"
+            | "txt"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "html"
+            | "css"
+            | "scss"
+            | "vue"
+            | "svelte"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "svg"
+            | "pdf"
+            | "docx"
+            | "doc"
+            | "xlsx"
+            | "xls"
+            | "csv"
+            | "pptx"
+            | "ppt"
+            | "db"
+            | "sqlite"
+            | "sqlite3"
+    )
+}
+
+fn icon_path_for_link(label: &str, href: &str) -> String {
+    let strip_frag = |s: &str| -> String {
+        let no_scheme = s
+            .strip_prefix("file://")
+            .or_else(|| s.strip_prefix("FILE://"))
+            .unwrap_or(s);
+        let no_hash = no_scheme.split('#').next().unwrap_or(no_scheme);
+        let decoded = urlencoding::decode(no_hash)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| no_hash.to_string());
+        decoded
+    };
+    let h = strip_frag(href);
+    if !h.is_empty() && h.contains('.') {
+        h
+    } else {
+        strip_frag(label)
+    }
 }
 
 fn render_rich_inline<'a, M: 'a>(
@@ -730,7 +964,7 @@ fn render_rich_inline<'a, M: 'a>(
             mono: r.mono,
         })
         .collect();
-    cache.render_spans(&spans, font_size, line_height, max_width)
+    cache.render_selectable_spans(&spans, font_size, line_height, max_width)
 }
 
 #[cfg(test)]
@@ -766,5 +1000,37 @@ mod tests {
             }
             other => panic!("expected table, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn leading_file_link_extracts_markdown_and_backtick_file_refs_cross_platform() {
+        let (label, href, rest) =
+            extract_leading_file_link("[tools_workspace.inc.rs](file:///repo/src/tools_workspace.inc.rs#L12)")
+                .expect("should parse file URI link");
+        assert_eq!(label, "tools_workspace.inc.rs");
+        assert_eq!(href, "file:///repo/src/tools_workspace.inc.rs#L12");
+        assert!(rest.is_empty());
+        assert_eq!(
+            icon_path_for_link(&label, &href),
+            "/repo/src/tools_workspace.inc.rs"
+        );
+
+        let (label2, href2, rest2) =
+            extract_leading_file_link("**[`database.rs`](file:///C:/repo/src/database.rs)** — 新增索引")
+                .expect("should parse bold code link with description");
+        assert_eq!(label2, "database.rs");
+        assert_eq!(href2, "file:///C:/repo/src/database.rs");
+        assert_eq!(rest2, "— 新增索引");
+
+        let (label3, href3, rest3) =
+            extract_leading_file_link("`frontend/tests/chat-process.test.mjs` — Node 单测")
+                .expect("should parse bare backtick code file");
+        assert_eq!(label3, "frontend/tests/chat-process.test.mjs");
+        assert_eq!(href3, "frontend/tests/chat-process.test.mjs");
+        assert_eq!(rest3, "— Node 单测");
+
+        // Regular web URL or non-file text must NOT become a local file icon item
+        assert!(extract_leading_file_link("[AntD](https://ant.design)").is_none());
+        assert!(extract_leading_file_link("`cargo test --bin foo` — 通过").is_none());
     }
 }

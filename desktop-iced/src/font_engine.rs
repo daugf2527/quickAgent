@@ -3,6 +3,7 @@ use cosmic_text::{
     SwashCache, Weight, Wrap,
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Default oversampling factor adopted from `pptx-editor-engine` (`MAC_TEXT_OVERSAMPLE`).
 pub const MAC_TEXT_OVERSAMPLE: f32 = 2.0;
@@ -98,6 +99,184 @@ impl<'a> TextSpan<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SelectableGlyph {
+    pub x0: f32,
+    pub x1: f32,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectableLine {
+    pub y_top: f32,
+    pub y_bottom: f32,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub glyphs: Vec<SelectableGlyph>,
+}
+
+/// Lightweight logical-coordinate glyph map captured from `cosmic_text::Buffer`
+/// for zero-cost mouse drag selection, double-click word select, and `Ctrl+C` copy.
+#[derive(Debug, Clone, Default)]
+pub struct SelectableTextLayout {
+    pub plain_text: String,
+    pub lines: Vec<SelectableLine>,
+}
+
+impl SelectableTextLayout {
+    pub fn clamp_boundary(&self, idx: usize) -> usize {
+        let mut i = idx.min(self.plain_text.len());
+        while i > 0 && !self.plain_text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    }
+
+    /// Map a local logical coordinate `(x, y)` inside this text block to a UTF-8 byte index.
+    pub fn hit_test(&self, x: f32, y: f32) -> usize {
+        if self.lines.is_empty() || self.plain_text.is_empty() {
+            return 0;
+        }
+        if y < self.lines[0].y_top {
+            return 0;
+        }
+        let last = self.lines.last().unwrap();
+        if y >= last.y_bottom {
+            return self.plain_text.len();
+        }
+        let line = self
+            .lines
+            .iter()
+            .find(|l| y >= l.y_top && y < l.y_bottom)
+            .unwrap_or_else(|| {
+                self.lines
+                    .iter()
+                    .min_by(|a, b| {
+                        let da = ((a.y_top + a.y_bottom) * 0.5 - y).abs();
+                        let db = ((b.y_top + b.y_bottom) * 0.5 - y).abs();
+                        da.total_cmp(&db)
+                    })
+                    .unwrap()
+            });
+
+        if line.glyphs.is_empty() {
+            return self.clamp_boundary(line.byte_start);
+        }
+        if x <= line.glyphs[0].x0 {
+            return self.clamp_boundary(line.byte_start);
+        }
+        for g in &line.glyphs {
+            let mid = (g.x0 + g.x1) * 0.5;
+            if x < mid {
+                return self.clamp_boundary(g.byte_start);
+            }
+            if x <= g.x1 {
+                return self.clamp_boundary(g.byte_end);
+            }
+        }
+        self.clamp_boundary(line.byte_end)
+    }
+
+    /// Compute `(x, y, w, h)` highlight rectangles in logical pixels for byte range `a..b`.
+    pub fn selection_rects(&self, a: usize, b: usize) -> Vec<(f32, f32, f32, f32)> {
+        let lo = self.clamp_boundary(a.min(b));
+        let hi = self.clamp_boundary(a.max(b));
+        if lo >= hi || self.lines.is_empty() {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        for line in &self.lines {
+            if line.glyphs.is_empty() {
+                if lo <= line.byte_start && hi > line.byte_start {
+                    rects.push((0.0, line.y_top, 6.0, (line.y_bottom - line.y_top).max(1.0)));
+                }
+                continue;
+            }
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            for g in &line.glyphs {
+                if g.byte_end > lo && g.byte_start < hi {
+                    min_x = min_x.min(g.x0);
+                    max_x = max_x.max(g.x1);
+                }
+            }
+            if min_x.is_finite() && max_x.is_finite() {
+                let x0 = min_x.max(0.0);
+                let w = (max_x - x0).max(2.0);
+                rects.push((x0, line.y_top, w, (line.y_bottom - line.y_top).max(1.0)));
+            }
+        }
+        rects
+    }
+
+    /// Expand a byte offset to a double-click word/token boundary (handles Latin identifiers & CJK).
+    pub fn word_bounds_at(&self, idx: usize) -> (usize, usize) {
+        let s = &self.plain_text;
+        if s.is_empty() {
+            return (0, 0);
+        }
+        let mut pos = self.clamp_boundary(idx);
+        if pos >= s.len() {
+            if let Some((last_i, _)) = s.char_indices().last() {
+                pos = last_i;
+            } else {
+                return (0, 0);
+            }
+        }
+        let ch = match s[pos..].chars().next() {
+            Some(c) => c,
+            None => return (0, s.len()),
+        };
+        #[derive(PartialEq, Eq, Clone, Copy)]
+        enum Kind {
+            Ident,
+            Cjk,
+            Space,
+            Punct,
+        }
+        let classify = |c: char| -> Kind {
+            if c.is_whitespace() {
+                Kind::Space
+            } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/') {
+                Kind::Ident
+            } else if is_east_asian_char(c) {
+                Kind::Cjk
+            } else {
+                Kind::Punct
+            }
+        };
+        let target = classify(ch);
+        let mut start = pos;
+        for (i, c) in s[..pos].char_indices().rev() {
+            if classify(c) == target {
+                start = i;
+            } else {
+                break;
+            }
+        }
+        let mut end = pos + ch.len_utf8();
+        for (off, c) in s[end..].char_indices() {
+            if classify(c) == target {
+                end = pos + ch.len_utf8() + off + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        (start, end)
+    }
+
+    pub fn slice(&self, a: usize, b: usize) -> &str {
+        let lo = self.clamp_boundary(a.min(b));
+        let hi = self.clamp_boundary(a.max(b));
+        if lo >= hi {
+            ""
+        } else {
+            &self.plain_text[lo..hi]
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RasterizedText {
     pub pixels: Vec<u8>,
@@ -105,6 +284,7 @@ pub struct RasterizedText {
     pub pixel_height: u32,
     pub logical_width: f32,
     pub logical_height: f32,
+    pub layout: Arc<SelectableTextLayout>,
 }
 
 pub struct PptFontEngine {
@@ -274,13 +454,53 @@ impl PptFontEngine {
         );
         buffer.shape_until_scroll(&mut self.font_system, false);
 
-        // Compute tight logical bounding box from shaped layout runs.
+        // Compute tight logical bounding box AND capture exact glyph geometry for mouse selection.
+        let mut plain_text = String::new();
+        let mut line_base_offsets = Vec::with_capacity(buffer.lines.len());
+        for (i, line) in buffer.lines.iter().enumerate() {
+            if i > 0 {
+                plain_text.push('\n');
+            }
+            line_base_offsets.push(plain_text.len());
+            plain_text.push_str(line.text());
+        }
+
         let mut measured_w: f32 = 1.0;
         let mut measured_h: f32 = 0.0;
+        let mut sel_lines = Vec::new();
         for run in buffer.layout_runs() {
             measured_w = measured_w.max(run.line_w);
             measured_h = measured_h.max(run.line_top + run.line_height);
+            let base = line_base_offsets.get(run.line_i).copied().unwrap_or(0);
+            let mut glyphs = Vec::with_capacity(run.glyphs.len());
+            for g in run.glyphs {
+                let b0 = (base + g.start).min(plain_text.len());
+                let b1 = (base + g.end).min(plain_text.len());
+                glyphs.push(SelectableGlyph {
+                    x0: g.x,
+                    x1: g.x + g.w,
+                    byte_start: b0,
+                    byte_end: b1,
+                });
+            }
+            let line_start = glyphs.iter().map(|g| g.byte_start).min().unwrap_or(base);
+            let line_end = glyphs
+                .iter()
+                .map(|g| g.byte_end)
+                .max()
+                .unwrap_or(line_start);
+            sel_lines.push(SelectableLine {
+                y_top: run.line_top,
+                y_bottom: run.line_top + run.line_height,
+                byte_start: line_start,
+                byte_end: line_end,
+                glyphs,
+            });
         }
+        let selectable_layout = Arc::new(SelectableTextLayout {
+            plain_text,
+            lines: sel_lines,
+        });
         let logical_width = measured_w.ceil().clamp(1.0, max_width);
         // Add a small vertical breathing pad (2px) so deep descenders never clip.
         let logical_height = (measured_h + 2.0).ceil().max(line_height.ceil());
@@ -335,6 +555,7 @@ impl PptFontEngine {
             pixel_height,
             logical_width: out_w as f32 / device_scale,
             logical_height: out_h as f32 / device_scale,
+            layout: selectable_layout,
         }
     }
 }
@@ -840,5 +1061,20 @@ mod tests {
         assert!(out.pixel_width > 10);
         assert!(out.pixel_height >= 20);
         assert!(out.pixels.chunks_exact(4).any(|px| px[3] > 128));
+        assert_eq!(out.layout.plain_text, "你好 QuickAgent 2026");
+        assert!(!out.layout.lines.is_empty());
+
+        // Hit-testing left-to-right must span start -> middle -> end and yield valid UTF-8 slices
+        let i0 = out.layout.hit_test(0.0, 10.0);
+        let im = out.layout.hit_test(out.logical_width * 0.5, 10.0);
+        let i1 = out.layout.hit_test(out.logical_width + 10.0, 10.0);
+        assert_eq!(i0, 0);
+        assert!(im > i0 && im < i1);
+        assert_eq!(i1, out.layout.plain_text.len());
+        assert_eq!(out.layout.slice(i0, i1), "你好 QuickAgent 2026");
+        assert!(!out.layout.selection_rects(i0, im).is_empty());
+
+        let (ws, we) = out.layout.word_bounds_at("你好 ".len() + 2);
+        assert_eq!(out.layout.slice(ws, we), "QuickAgent");
     }
 }

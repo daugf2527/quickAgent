@@ -1,26 +1,32 @@
-use crate::font_engine::RasterizedText;
+use crate::font_engine::{RasterizedText, SelectableTextLayout};
 use crate::theme::{flat_surface, leaf_dual_radius};
+use iced::advanced::clipboard::Kind as ClipboardKind;
 use iced::advanced::image as adv_image;
 use iced::advanced::layout::{self, Layout, Limits, Node};
 use iced::advanced::overlay;
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
+use iced::keyboard::{self, Key};
 use iced::widget::image::{FilterMethod, Handle as ImageHandle};
 use iced::widget::{container, image, stack, text};
 use iced::{
-    Alignment, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
-    mouse,
+    Alignment, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size,
+    Theme, Vector, mouse,
 };
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
-/// Cached Mac-2x rasterized text bitmap ready for zero-cost frame rendering.
+/// Cached Mac-2x rasterized text bitmap ready for zero-cost frame rendering,
+/// paired with exact shaped glyph coordinates for native drag-to-select & copy.
 #[derive(Debug, Clone)]
 pub struct CachedMacText {
     pub handle: ImageHandle,
     pub logical_width: f32,
     pub logical_height: f32,
+    pub layout: Arc<SelectableTextLayout>,
 }
 
 impl From<RasterizedText> for CachedMacText {
@@ -29,6 +35,7 @@ impl From<RasterizedText> for CachedMacText {
             handle: ImageHandle::from_rgba(r.pixel_width, r.pixel_height, r.pixels),
             logical_width: r.logical_width,
             logical_height: r.logical_height,
+            layout: r.layout,
         }
     }
 }
@@ -41,6 +48,445 @@ impl CachedMacText {
             .content_fit(iced::ContentFit::Contain)
             .filter_method(FilterMethod::Linear)
             .into()
+    }
+
+    /// Render this crisp Mac-2x text block with native mouse drag selection,
+    /// double-click word selection, triple-click paragraph selection, cross-block drag,
+    /// and `Ctrl+C` / `Cmd+C` (plus right-click) clipboard copy.
+    pub fn view_selectable<'a, M: 'a>(&self, selection_color: Color) -> Element<'a, M> {
+        Element::new(SelectableMacText {
+            handle: self.handle.clone(),
+            logical_width: self.logical_width,
+            logical_height: self.logical_height,
+            layout: Arc::clone(&self.layout),
+            selection_color,
+        })
+    }
+}
+
+// =========================================================================
+// NATIVE DRAG-TO-SELECT & COPY FOR MAC-2X TEXT (SINGLE & CROSS-BLOCK)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionMode {
+    None,
+    Drag,
+    ExactOwner {
+        owner_id: u64,
+        start: usize,
+        end: usize,
+    },
+}
+
+struct SelectionCoordinator {
+    mode: SelectionMode,
+    dragging: bool,
+    anchor_pt: Point,
+    focus_pt: Point,
+    anchor_x_min: f32,
+    anchor_x_max: f32,
+    last_press_pos: Option<Point>,
+    slices: HashMap<u64, (f32, f32, String)>,
+}
+
+impl Default for SelectionCoordinator {
+    fn default() -> Self {
+        Self {
+            mode: SelectionMode::None,
+            dragging: false,
+            anchor_pt: Point::ORIGIN,
+            focus_pt: Point::ORIGIN,
+            anchor_x_min: 0.0,
+            anchor_x_max: 0.0,
+            last_press_pos: None,
+            slices: HashMap::new(),
+        }
+    }
+}
+
+impl SelectionCoordinator {
+    fn clear(&mut self) {
+        self.mode = SelectionMode::None;
+        self.dragging = false;
+        self.slices.clear();
+    }
+
+    fn start_drag(&mut self, pos: Point, bounds: Rectangle) {
+        self.mode = SelectionMode::Drag;
+        self.dragging = true;
+        self.anchor_pt = pos;
+        self.focus_pt = pos;
+        self.anchor_x_min = bounds.x;
+        self.anchor_x_max = bounds.x + bounds.width;
+        self.last_press_pos = Some(pos);
+        self.slices.clear();
+    }
+
+    fn set_exact(
+        &mut self,
+        owner_id: u64,
+        pos: Point,
+        bounds: Rectangle,
+        start: usize,
+        end: usize,
+        text: String,
+    ) {
+        self.mode = SelectionMode::ExactOwner {
+            owner_id,
+            start,
+            end,
+        };
+        self.dragging = false;
+        self.anchor_pt = pos;
+        self.focus_pt = pos;
+        self.anchor_x_min = bounds.x;
+        self.anchor_x_max = bounds.x + bounds.width;
+        self.last_press_pos = Some(pos);
+        self.slices.clear();
+        if !text.is_empty() {
+            self.slices.insert(owner_id, (bounds.y, bounds.x, text));
+        }
+    }
+
+    fn compute_local_range(
+        &self,
+        widget_id: u64,
+        bounds: Rectangle,
+        layout: &SelectableTextLayout,
+    ) -> Option<(usize, usize)> {
+        match self.mode {
+            SelectionMode::None => None,
+            SelectionMode::ExactOwner {
+                owner_id,
+                start,
+                end,
+            } => {
+                if owner_id == widget_id && start < end {
+                    Some((start, end))
+                } else {
+                    None
+                }
+            }
+            SelectionMode::Drag => {
+                if layout.plain_text.is_empty() {
+                    return None;
+                }
+                // Keep multi-block drag inside the same horizontal column (chat vs right panel)
+                if bounds.x > self.anchor_x_max + 260.0
+                    || bounds.x + bounds.width < self.anchor_x_min - 260.0
+                {
+                    return None;
+                }
+                let (start_pt, end_pt) = if self.anchor_pt.y < self.focus_pt.y
+                    || ((self.anchor_pt.y - self.focus_pt.y).abs() < 2.0
+                        && self.anchor_pt.x <= self.focus_pt.x)
+                {
+                    (self.anchor_pt, self.focus_pt)
+                } else {
+                    (self.focus_pt, self.anchor_pt)
+                };
+
+                let y0 = bounds.y;
+                let y1 = bounds.y + bounds.height;
+                if y1 <= start_pt.y || y0 >= end_pt.y {
+                    return None;
+                }
+                let starts_here = start_pt.y >= y0 && start_pt.y < y1;
+                let ends_here = end_pt.y >= y0 && end_pt.y < y1;
+                let full_len = layout.plain_text.len();
+
+                match (starts_here, ends_here) {
+                    (true, true) => {
+                        let a = layout.hit_test(start_pt.x - bounds.x, start_pt.y - bounds.y);
+                        let b = layout.hit_test(end_pt.x - bounds.x, end_pt.y - bounds.y);
+                        if a != b {
+                            Some((a.min(b), a.max(b)))
+                        } else {
+                            None
+                        }
+                    }
+                    (true, false) => {
+                        let a = layout.hit_test(start_pt.x - bounds.x, start_pt.y - bounds.y);
+                        if a < full_len {
+                            Some((a, full_len))
+                        } else {
+                            None
+                        }
+                    }
+                    (false, false) => Some((0, full_len)),
+                    (false, true) => {
+                        let b = layout.hit_test(end_pt.x - bounds.x, end_pt.y - bounds.y);
+                        if b > 0 { Some((0, b)) } else { None }
+                    }
+                }
+            }
+        }
+    }
+
+    fn combined_text(&self) -> Option<String> {
+        if self.slices.is_empty() {
+            return None;
+        }
+        let mut ordered: Vec<(f32, f32, &str)> = self
+            .slices
+            .values()
+            .filter(|(_, _, s)| !s.is_empty())
+            .map(|(y, x, s)| (*y, *x, s.as_str()))
+            .collect();
+        if ordered.is_empty() {
+            return None;
+        }
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        let joined: Vec<&str> = ordered.into_iter().map(|(_, _, s)| s).collect();
+        Some(joined.join("\n"))
+    }
+}
+
+fn selection_coordinator() -> &'static Mutex<SelectionCoordinator> {
+    static COORD: OnceLock<Mutex<SelectionCoordinator>> = OnceLock::new();
+    COORD.get_or_init(|| Mutex::new(SelectionCoordinator::default()))
+}
+
+struct SelectableTextState {
+    id: u64,
+    last_click_time: Option<Instant>,
+    last_click_pos: Point,
+    click_count: u8,
+}
+
+impl Default for SelectableTextState {
+    fn default() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            last_click_time: None,
+            last_click_pos: Point::ORIGIN,
+            click_count: 0,
+        }
+    }
+}
+
+struct SelectableMacText {
+    handle: ImageHandle,
+    logical_width: f32,
+    logical_height: f32,
+    layout: Arc<SelectableTextLayout>,
+    selection_color: Color,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SelectableTextState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(SelectableTextState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(
+            Length::Fixed(self.logical_width),
+            Length::Fixed(self.logical_height),
+        )
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
+        Node::new(limits.resolve(
+            Length::Fixed(self.logical_width),
+            Length::Fixed(self.logical_height),
+            Size::new(self.logical_width, self.logical_height),
+        ))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if shell.is_event_captured() {
+            return;
+        }
+        let state = tree.state.downcast_mut::<SelectableTextState>();
+        let bounds = layout.bounds();
+        let over = cursor.is_over(bounds);
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position() {
+                    if over {
+                        let now = Instant::now();
+                        let rapid = state.last_click_time.is_some_and(|t| {
+                            now.duration_since(t).as_millis() <= 380
+                                && (pos.x - state.last_click_pos.x).hypot(pos.y - state.last_click_pos.y)
+                                    <= 6.0
+                        });
+                        state.click_count = if rapid {
+                            (state.click_count % 3) + 1
+                        } else {
+                            1
+                        };
+                        state.last_click_time = Some(now);
+                        state.last_click_pos = pos;
+
+                        if let Ok(mut coord) = selection_coordinator().lock() {
+                            match state.click_count {
+                                2 => {
+                                    let idx = self
+                                        .layout
+                                        .hit_test(pos.x - bounds.x, pos.y - bounds.y);
+                                    let (s, e) = self.layout.word_bounds_at(idx);
+                                    let txt = self.layout.slice(s, e).to_string();
+                                    coord.set_exact(state.id, pos, bounds, s, e, txt);
+                                }
+                                3 => {
+                                    let full = self.layout.plain_text.len();
+                                    let txt = self.layout.plain_text.clone();
+                                    coord.set_exact(state.id, pos, bounds, 0, full, txt);
+                                }
+                                _ => {
+                                    coord.start_drag(pos, bounds);
+                                }
+                            }
+                        }
+                        shell.capture_event();
+                        shell.request_redraw();
+                    } else if let Ok(mut coord) = selection_coordinator().lock() {
+                        // Clicking outside clears an existing selection (unless another SelectableMacText
+                        // just started a new selection at this exact cursor coordinate).
+                        if coord.mode != SelectionMode::None && coord.last_press_pos != Some(pos) {
+                            coord.clear();
+                            shell.request_redraw();
+                        }
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Ok(mut coord) = selection_coordinator().lock()
+                    && coord.dragging
+                {
+                    if (coord.focus_pt.x - position.x).abs() > 0.5
+                        || (coord.focus_pt.y - position.y).abs() > 0.5
+                    {
+                        coord.focus_pt = *position;
+                        coord.slices.clear();
+                        shell.request_redraw();
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Ok(mut coord) = selection_coordinator().lock()
+                    && coord.dragging
+                {
+                    coord.dragging = false;
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                if over
+                    && let Ok(coord) = selection_coordinator().lock()
+                    && let Some(selected) = coord.combined_text()
+                {
+                    clipboard.write(ClipboardKind::Standard, selected);
+                    shell.capture_event();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(c),
+                modifiers,
+                ..
+            }) if modifiers.command() && c.eq_ignore_ascii_case("c") => {
+                if let Ok(coord) = selection_coordinator().lock()
+                    && let Some(selected) = coord.combined_text()
+                {
+                    clipboard.write(ClipboardKind::Standard, selected);
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<SelectableTextState>();
+
+        let local_range = if let Ok(mut coord) = selection_coordinator().lock() {
+            let range = coord.compute_local_range(state.id, bounds, &self.layout);
+            if let Some((a, b)) = range {
+                let slice = self.layout.slice(a, b);
+                if !slice.is_empty() {
+                    coord
+                        .slices
+                        .insert(state.id, (bounds.y, bounds.x, slice.to_string()));
+                } else {
+                    coord.slices.remove(&state.id);
+                }
+            } else {
+                coord.slices.remove(&state.id);
+            }
+            range
+        } else {
+            None
+        };
+
+        if let Some((a, b)) = local_range {
+            for (rx, ry, rw, rh) in self.layout.selection_rects(a, b) {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: bounds.x + rx,
+                            y: bounds.y + ry,
+                            width: rw,
+                            height: rh,
+                        },
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Border::default()
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    self.selection_color,
+                );
+            }
+        }
+
+        adv_image::Renderer::draw_image(
+            renderer,
+            adv_image::Image::new(self.handle.clone()).filter_method(FilterMethod::Linear),
+            bounds,
+            *viewport,
+        );
     }
 }
 

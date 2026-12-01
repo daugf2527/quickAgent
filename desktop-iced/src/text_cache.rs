@@ -57,6 +57,14 @@ impl MacTextCache {
         }
     }
 
+    fn selection_color(tone: PaperTone) -> iced::Color {
+        if tone.is_dark() {
+            iced::Color::from_rgba8(0x29, 0xBE, 0x8F, 0.34)
+        } else {
+            iced::Color::from_rgba8(0x1D, 0x9E, 0x75, 0.24)
+        }
+    }
+
     pub fn render_text<'a, M: 'a>(
         &self,
         text: &str,
@@ -66,6 +74,107 @@ impl MacTextCache {
         color: [u8; 4],
         weight: CosmicWeight,
         mono: bool,
+    ) -> Element<'a, M> {
+        self.render_text_inner(text, font_size, line_height, max_width, color, weight, mono, false)
+    }
+
+    /// Render crisp Mac-2x text with native mouse drag-to-select & `Ctrl+C` / `Cmd+C` copy.
+    /// Automatically splits very long text (>1400 chars) on line boundaries so huge messages
+    /// and code blocks stay 100% mouse-selectable without exceeding GPU texture limits.
+    pub fn render_selectable_text<'a, M: 'a>(
+        &self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        color: [u8; 4],
+        weight: CosmicWeight,
+        mono: bool,
+    ) -> Element<'a, M> {
+        if text.chars().count() > 1400 {
+            let mut col = iced::widget::column![].spacing(0);
+            let mut chunk = String::new();
+            let mut chunk_chars = 0usize;
+            for line in text.split('\n') {
+                let line_chars = line.chars().count();
+                if chunk_chars > 0 && chunk_chars + line_chars + 1 > 900 {
+                    col = col.push(self.render_text_inner(
+                        &chunk,
+                        font_size,
+                        line_height,
+                        max_width,
+                        color,
+                        weight,
+                        mono,
+                        true,
+                    ));
+                    chunk.clear();
+                    chunk_chars = 0;
+                }
+                if chunk_chars > 0 {
+                    chunk.push('\n');
+                    chunk_chars += 1;
+                }
+                // Handle single ultra-long line without newlines
+                if line_chars > 900 {
+                    for part in split_char_chunks(line, 900) {
+                        if !chunk.is_empty() {
+                            col = col.push(self.render_text_inner(
+                                &chunk,
+                                font_size,
+                                line_height,
+                                max_width,
+                                color,
+                                weight,
+                                mono,
+                                true,
+                            ));
+                            chunk.clear();
+                            chunk_chars = 0;
+                        }
+                        col = col.push(self.render_text_inner(
+                            part,
+                            font_size,
+                            line_height,
+                            max_width,
+                            color,
+                            weight,
+                            mono,
+                            true,
+                        ));
+                    }
+                } else {
+                    chunk.push_str(line);
+                    chunk_chars += line_chars;
+                }
+            }
+            if !chunk.is_empty() {
+                col = col.push(self.render_text_inner(
+                    &chunk,
+                    font_size,
+                    line_height,
+                    max_width,
+                    color,
+                    weight,
+                    mono,
+                    true,
+                ));
+            }
+            return col.into();
+        }
+        self.render_text_inner(text, font_size, line_height, max_width, color, weight, mono, true)
+    }
+
+    fn render_text_inner<'a, M: 'a>(
+        &self,
+        text: &str,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        color: [u8; 4],
+        weight: CosmicWeight,
+        mono: bool,
+        selectable: bool,
     ) -> Element<'a, M> {
         // Guard against massive single-block text exceeding safe GPU texture heights.
         if text.chars().count() > 1400 {
@@ -86,6 +195,7 @@ impl MacTextCache {
             return t.into();
         }
         let mut inner = self.inner.borrow_mut();
+        let sel_color = Self::selection_color(inner.tone);
         let key = hash_plain(
             text,
             font_size,
@@ -98,24 +208,72 @@ impl MacTextCache {
             inner.scale_factor,
         );
         if let Some(hit) = inner.entries.get(&key) {
-            return hit.view();
+            return if selectable {
+                hit.view_selectable(sel_color)
+            } else {
+                hit.view()
+            };
         }
         let cfg = Self::config_of(&inner);
         let cached: CachedMacText = inner
             .engine
             .rasterize_text(text, font_size, line_height, max_width, color, weight, mono, cfg)
             .into();
-        let view = cached.view();
+        let view = if selectable {
+            cached.view_selectable(sel_color)
+        } else {
+            cached.view()
+        };
         insert_bounded(&mut inner, key, cached);
         view
     }
 
+    #[allow(dead_code)]
     pub fn render_spans<'a, M: 'a>(
         &self,
         spans: &[TextSpan<'_>],
         font_size: f32,
         line_height: f32,
         max_width: f32,
+    ) -> Element<'a, M> {
+        self.render_spans_inner(spans, font_size, line_height, max_width, false)
+    }
+
+    /// Render crisp rich-styled spans with native mouse drag-to-select & `Ctrl+C` / `Cmd+C` copy.
+    pub fn render_selectable_spans<'a, M: 'a>(
+        &self,
+        spans: &[TextSpan<'_>],
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+    ) -> Element<'a, M> {
+        let total_chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
+        if total_chars > 1400 {
+            let joined: String = spans.iter().map(|s| s.text).collect();
+            let c = spans
+                .first()
+                .map(|s| s.color)
+                .unwrap_or([0x13, 0x19, 0x18, 0xFF]);
+            return self.render_selectable_text(
+                &joined,
+                font_size,
+                line_height,
+                max_width,
+                c,
+                CosmicWeight::NORMAL,
+                false,
+            );
+        }
+        self.render_spans_inner(spans, font_size, line_height, max_width, true)
+    }
+
+    fn render_spans_inner<'a, M: 'a>(
+        &self,
+        spans: &[TextSpan<'_>],
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        selectable: bool,
     ) -> Element<'a, M> {
         let total_chars: usize = spans.iter().map(|s| s.text.chars().count()).sum();
         if total_chars > 1400 {
@@ -133,19 +291,46 @@ impl MacTextCache {
                 .into();
         }
         let mut inner = self.inner.borrow_mut();
+        let sel_color = Self::selection_color(inner.tone);
         let key = hash_spans(spans, font_size, line_height, max_width, inner.tone, inner.scale_factor);
         if let Some(hit) = inner.entries.get(&key) {
-            return hit.view();
+            return if selectable {
+                hit.view_selectable(sel_color)
+            } else {
+                hit.view()
+            };
         }
         let cfg = Self::config_of(&inner);
         let cached: CachedMacText = inner
             .engine
             .rasterize_spans(spans, font_size, line_height, max_width, cfg)
             .into();
-        let view = cached.view();
+        let view = if selectable {
+            cached.view_selectable(sel_color)
+        } else {
+            cached.view()
+        };
         insert_bounded(&mut inner, key, cached);
         view
     }
+}
+
+fn split_char_chunks(s: &str, max_chars: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut count = 0usize;
+    for (i, _) in s.char_indices() {
+        if count >= max_chars {
+            out.push(&s[start..i]);
+            start = i;
+            count = 0;
+        }
+        count += 1;
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
 }
 
 fn insert_bounded(inner: &mut CacheInner, key: u64, value: CachedMacText) {
