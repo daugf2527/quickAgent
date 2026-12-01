@@ -2551,12 +2551,16 @@ fn view_composer<'a>(
                     return Some(text_editor::Binding::Custom(Message::SendPrompt));
                 }
             }
-            if let Key::Character(ref c) = key_press.key
-                && mods.command()
+            let is_cmd_v = mods.command()
                 && !mods.shift()
                 && !mods.alt()
-                && c.eq_ignore_ascii_case("v")
-            {
+                && (key_press.key.to_latin(key_press.physical_key) == Some('v')
+                    || matches!(&key_press.key, Key::Character(c) if c.eq_ignore_ascii_case("v")));
+            let is_shift_insert = mods.shift()
+                && !mods.command()
+                && !mods.alt()
+                && matches!(key_press.key, Key::Named(Named::Insert));
+            if is_cmd_v || is_shift_insert {
                 return Some(text_editor::Binding::Custom(Message::ComposerPaste));
             }
             text_editor::Binding::from_key_press(key_press)

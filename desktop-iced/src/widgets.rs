@@ -297,6 +297,28 @@ fn selection_coordinator() -> &'static Mutex<SelectionCoordinator> {
     COORD.get_or_init(|| Mutex::new(SelectionCoordinator::default()))
 }
 
+fn internal_clipboard_mirror() -> &'static Mutex<Option<(String, Instant)>> {
+    static MIRROR: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
+    MIRROR.get_or_init(|| Mutex::new(None))
+}
+
+/// Record text copied inside QuickAgent so Wayland self-read quirks can never drop an in-app paste.
+pub fn record_internal_clipboard_copy(text: &str) {
+    if !text.is_empty()
+        && let Ok(mut guard) = internal_clipboard_mirror().lock()
+    {
+        *guard = Some((text.to_string(), Instant::now()));
+    }
+}
+
+/// Return the most recent in-app copied text (used strictly as fallback when OS clipboard read is empty).
+pub fn recent_internal_clipboard_copy() -> Option<String> {
+    internal_clipboard_mirror()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|(s, _)| s.clone()))
+}
+
 type NativeParagraph = <Renderer as adv_text::Renderer>::Paragraph;
 
 /// Build exact logical-pixel glyph hit-test layout directly from iced's native `cryoglyph`
@@ -557,7 +579,22 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
                         if coord.focus_pt != pos {
                             coord.focus_pt = pos;
                             coord.anchor_bounds = bounds;
-                            coord.slices.clear();
+                            // Update anchor slice immediately (never wipe slices before next draw)
+                            if let Some((a, b)) =
+                                coord.compute_local_range(state.id, bounds, &state.layout)
+                            {
+                                let slice = state.layout.slice(a, b);
+                                if !slice.is_empty() {
+                                    coord.slices.insert(
+                                        state.id,
+                                        (bounds.y, bounds.x, slice.to_string()),
+                                    );
+                                } else {
+                                    coord.slices.remove(&state.id);
+                                }
+                            } else {
+                                coord.slices.remove(&state.id);
+                            }
                             shell.request_redraw();
                         }
                         shell.capture_event();
@@ -568,11 +605,22 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
                 if let Ok(mut coord) = selection_coordinator().lock()
                     && coord.dragging
                 {
-                    if coord.anchor_owner_id == state.id
-                        && let Some(pos) = cursor.land().position()
-                    {
-                        coord.focus_pt = pos;
-                        coord.anchor_bounds = bounds;
+                    if coord.anchor_owner_id == state.id {
+                        if let Some(pos) = cursor.land().position() {
+                            coord.focus_pt = pos;
+                            coord.anchor_bounds = bounds;
+                        }
+                        if let Some((a, b)) =
+                            coord.compute_local_range(state.id, bounds, &state.layout)
+                        {
+                            let slice = state.layout.slice(a, b);
+                            if !slice.is_empty() {
+                                coord.slices.insert(
+                                    state.id,
+                                    (bounds.y, bounds.x, slice.to_string()),
+                                );
+                            }
+                        }
                     }
                     coord.dragging = false;
                     shell.request_redraw();
@@ -583,18 +631,26 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
                     && let Ok(coord) = selection_coordinator().lock()
                     && let Some(selected) = coord.combined_text()
                 {
+                    record_internal_clipboard_copy(&selected);
                     clipboard.write(ClipboardKind::Standard, selected);
                     shell.capture_event();
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
-                key: Key::Character(c),
+                key,
+                physical_key,
                 modifiers,
                 ..
-            }) if modifiers.command() && c.eq_ignore_ascii_case("c") => {
+            }) if modifiers.command()
+                && !modifiers.shift()
+                && !modifiers.alt()
+                && (key.to_latin(*physical_key) == Some('c')
+                    || matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("c"))) =>
+            {
                 if let Ok(coord) = selection_coordinator().lock()
                     && let Some(selected) = coord.combined_text()
                 {
+                    record_internal_clipboard_copy(&selected);
                     clipboard.write(ClipboardKind::Standard, selected);
                     shell.capture_event();
                 }

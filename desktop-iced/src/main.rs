@@ -2178,6 +2178,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::CopyToClipboard(content, toast_msg) => {
+                widgets::record_internal_clipboard_copy(&content);
                 let copy = clipboard::write::<Message>(content);
                 let toast = self.notify_toast(toast_msg, false);
                 Task::batch([copy, toast])
@@ -2664,9 +2665,16 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 if let Some(txt) = fallback_text {
-                    if !txt.is_empty() {
+                    let resolved = if !txt.is_empty() {
+                        txt
+                    } else {
+                        read_os_clipboard_text_fallback()
+                            .or_else(widgets::recent_internal_clipboard_copy)
+                            .unwrap_or_default()
+                    };
+                    if !resolved.is_empty() {
                         self.state.draft_editor.perform(text_editor::Action::Edit(
-                            text_editor::Edit::Paste(Arc::new(txt)),
+                            text_editor::Edit::Paste(Arc::new(resolved)),
                         ));
                         let next = self.state.draft_editor.text();
                         self.state.draft = next.clone();

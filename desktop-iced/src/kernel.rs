@@ -6479,7 +6479,6 @@ end try"#
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // Try Wayland `wl-paste` first, then X11 `xclip`
         let try_uri = |cmd: &str, args: &[&str]| -> Vec<String> {
             Command::new(cmd)
                 .args(args)
@@ -6494,19 +6493,58 @@ end try"#
                 })
                 .unwrap_or_default()
         };
-        let mut files = try_uri("wl-paste", &["-n", "-t", "text/uri-list"]);
-        if !files.is_empty() {
-            return files;
+
+        // On Wayland, inspect active MIME types first so plain text copy NEVER falls through
+        // to a stale X11/XWayland screenshot PNG in `xclip`!
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output()
+            && types_out.status.success()
+        {
+            let types = String::from_utf8_lossy(&types_out.stdout);
+            let has_type = |mime: &str| types.lines().any(|l| l.trim() == mime);
+            if has_type("text/uri-list") {
+                let files = try_uri("wl-paste", &["-n", "-t", "text/uri-list"]);
+                if !files.is_empty() {
+                    return files;
+                }
+            }
+            let has_text = has_type("text/plain")
+                || has_type("text/plain;charset=utf-8")
+                || has_type("UTF8_STRING");
+            if has_type("image/png")
+                && !has_text
+                && let Ok(out) = Command::new("wl-paste").args(["-t", "image/png"]).output()
+                && out.status.success()
+                && out.stdout.len() > 32
+                && std::fs::write(&temp_png, &out.stdout).is_ok()
+            {
+                return vec![temp_png.to_string_lossy().replace('\\', "/")];
+            }
+            return Vec::new();
         }
-        files = try_uri("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]);
-        if !files.is_empty() {
-            return files;
-        }
-        for (cmd, args) in [
-            ("wl-paste", &["-t", "image/png"][..]),
-            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"][..]),
-        ] {
-            if let Ok(out) = Command::new(cmd).args(args).output()
+
+        // X11 fallback: inspect TARGETS first to avoid grabbing stale images over plain text
+        if let Ok(targets_out) = Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
+            .output()
+            && targets_out.status.success()
+        {
+            let types = String::from_utf8_lossy(&targets_out.stdout);
+            let has_type = |mime: &str| types.lines().any(|l| l.trim() == mime);
+            if has_type("text/uri-list") {
+                let files = try_uri("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]);
+                if !files.is_empty() {
+                    return files;
+                }
+            }
+            let has_text = has_type("UTF8_STRING")
+                || has_type("text/plain;charset=utf-8")
+                || has_type("text/plain");
+            if has_type("image/png")
+                && !has_text
+                && let Ok(out) = Command::new("xclip")
+                    .args(["-selection", "clipboard", "-t", "image/png", "-o"])
+                    .output()
                 && out.status.success()
                 && out.stdout.len() > 32
                 && std::fs::write(&temp_png, &out.stdout).is_ok()
@@ -6515,6 +6553,61 @@ end try"#
             }
         }
         Vec::new()
+    }
+}
+
+/// Cross-platform OS plain-text clipboard reader used as fallback when `iced::clipboard::read()`
+/// returns empty (e.g. Linux Wayland self-owned clipboard reads).
+pub fn read_os_clipboard_text_fallback() -> Option<String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && let Ok(out) = Command::new("wl-paste").arg("-n").output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        if let Ok(out) = Command::new("xclip")
+            .args(["-selection", "clipboard", "-o"])
+            .output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("pbpaste")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-STA",
+                "-Command",
+                "Get-Clipboard -Raw",
+            ])
+            .creation_flags(0x08000000)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .filter(|s| !s.is_empty())
     }
 }
 
