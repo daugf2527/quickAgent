@@ -2,6 +2,7 @@ pub mod chat;
 pub mod extra_views;
 pub mod right_panel;
 pub mod sidebar;
+pub mod typography;
 pub mod workbenches;
 
 use crate::theme::{Palette, flat_button, leaf_dual_radius, rgba};

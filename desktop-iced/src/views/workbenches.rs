@@ -11,6 +11,7 @@ use crate::kernel::{
 use crate::markdown_view::{MdBlock, parse_markdown_blocks};
 use crate::state::*;
 use crate::theme::*;
+use crate::views::typography::{self as typo, TextTone, TitleLevel};
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use iced::mouse;
@@ -574,19 +575,15 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     if !app.projects.is_empty() {
         let mut pcol = column![
             row![
-                text("已打开项目")
-                    .size(11.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::eyebrow("已打开项目", p),
                 space::horizontal(),
                 container(
                     text(app.projects.len().to_string())
-                        .size(10.0)
+                        .size(11.0)
                         .font(mono_font())
                         .color(ink3),
                 )
-                .padding([1, 6])
+                .padding([1, 7])
                 .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
             ]
             .align_y(Alignment::Center),
@@ -636,19 +633,15 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             && app.blueprint.active_namespace.is_empty();
         let mut kg_col = column![
             row![
-                text("知识图谱")
-                    .size(11.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::eyebrow("知识图谱", p),
                 space::horizontal(),
                 container(
                     text(kg_nodes_count.to_string())
-                        .size(10.0)
+                        .size(11.0)
                         .font(mono_font())
                         .color(if kg_all_active { brand_deep } else { ink3 }),
                 )
-                .padding([1, 6])
+                .padding([1, 7])
                 .style(move |_| {
                     flat_surface(
                         if kg_all_active { p.brand_soft } else { p.bg_paper },
@@ -661,7 +654,8 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 row![
                     leaf_dot(6.5, if kg_all_active { brand } else { rgba(p.ink_4) }),
                     text("全部类与实体")
-                        .size(12.0)
+                        .size(13.0)
+                        .line_height(1.45)
                         .font(if kg_all_active { semibold_font() } else { ui_font() })
                         .shaping(text::Shaping::Advanced)
                         .color(if kg_all_active { ink1 } else { ink2 }),
@@ -733,21 +727,17 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     {
         let mut mcol = column![
             row![
-                text("可执行 JS 模块")
-                    .size(11.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::eyebrow("可执行 JS 模块", p),
                 space::horizontal(),
                 container(
                     text(modules_count.to_string())
-                        .size(10.0)
+                        .size(11.0)
                         .font(mono_font())
                         .color(ink3),
                 )
-                .padding([1, 6])
+                .padding([1, 7])
                 .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
-                button(ui_icon(UiIcon::Plus, 12.5, brand_deep))
+                button(ui_icon(UiIcon::Plus, 13.0, brand_deep))
                     .padding([2, 4])
                     .style(ghost_button(brand_deep, ink1))
                     .on_press(Message::BlueprintOpenModule(None)),
@@ -814,19 +804,15 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     // Legacy custom Graphs section
     let mut gcol = column![
         row![
-            text("自定义画布")
-                .size(11.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
+            typo::eyebrow("自定义画布", p),
             space::horizontal(),
             container(
                 text(graphs_count.to_string())
-                    .size(10.0)
+                    .size(11.0)
                     .font(mono_font())
                     .color(ink3),
             )
-            .padding([1, 6])
+            .padding([1, 7])
             .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
         ]
         .align_y(Alignment::Center),
@@ -1352,17 +1338,13 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
 
             let mut header_bar = row![
                 column![
-                    text("可执行 JS 类蓝图模块")
-                        .size(13.5)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("可执行 JS 类蓝图模块", TitleLevel::H3, p),
                     text(rel_preview)
-                        .size(11.0)
+                        .size(12.0)
                         .font(mono_font())
                         .color(ink3),
                 ]
-                .spacing(2),
+                .spacing(3),
                 space::horizontal(),
                 button(
                     text("新建模块")
@@ -1408,23 +1390,19 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             ));
 
             let mut meta_row = row![
-                text("命名空间")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
+                typo::field_label("命名空间", p),
                 container(
                     text_input("例如 plugin.blueprint 或 core.auth", &app.blueprint.module_ns)
                         .on_input(|v| Message::BlueprintFieldChanged(BlueprintField::ModuleNamespace, v))
-                        .size(12.0)
+                        .size(13.0)
                         .font(mono_font())
-                        .padding([5, 9])
+                        .padding([6, 10])
                         .style(borderless_input(p)),
                 )
-                .width(Length::Fixed(240.0))
+                .width(Length::Fixed(248.0))
                 .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center);
 
             if let Some(m) = active_mod {
@@ -1752,17 +1730,13 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             let mut col = column![
                 row![
                     column![
-                        text("观察者战地呈报收件箱")
-                            .size(13.5)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        text("自动应用条目保留快照，可随时一键撤销；待处理条目可交由蓝图 AI 整理或直接合入。")
-                            .size(11.2)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::title("观察者战地呈报收件箱", TitleLevel::H3, p),
+                        typo::caption(
+                            "自动应用条目保留快照，可随时一键撤销；待处理条目可交由蓝图 AI 整理或直接合入。",
+                            p,
+                        ),
                     ]
-                    .spacing(2),
+                    .spacing(3),
                     space::horizontal(),
                     leaf_primary_btn("全部合入蓝图", p, Message::BlueprintApplyAllInbox),
                 ]
@@ -1816,55 +1790,27 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 }
 
                 for item in filtered {
-                    let (status_text, status_bg, status_fg) = match item.status.as_str() {
-                        "applied" => ("已自动应用", p.brand_soft, brand_deep),
-                        "merged" => ("已合入蓝图", p.brand_mist, brand_deep),
-                        "dismissed" => ("已忽略", p.bg_paper, ink3),
-                        _ => ("待处理", p.ochre_soft, rgba(p.ochre)),
+                    let (status_text, status_tone) = match item.status.as_str() {
+                        "applied" => ("已自动应用", TextTone::Success),
+                        "merged" => ("已合入蓝图", TextTone::Success),
+                        "dismissed" => ("已忽略", TextTone::Tertiary),
+                        _ => ("待处理", TextTone::Warning),
                     };
 
                     let mut header_row = row![
-                        container(
-                            text(status_text)
-                                .size(10.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(status_fg),
-                        )
-                        .padding([2, 8])
-                        .style(move |_| flat_surface(status_bg, 999.0.into())),
-                        container(
-                            text(item.kind.clone())
-                                .size(10.0)
-                                .font(mono_font())
-                                .color(ink2),
-                        )
-                        .padding([2, 7])
-                        .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
-                        text(item.title.clone())
-                            .size(13.2)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1)
-                            .width(Length::Fill),
+                        typo::status_pill(status_text, status_tone, p),
+                        typo::inline_code(item.kind.clone(), p),
+                        typo::title(item.title.clone(), TitleLevel::H4, p).width(Length::Fill),
                     ]
-                    .spacing(7)
+                    .spacing(8)
                     .align_y(Alignment::Center);
 
                     if item.modules_count > 0 || item.relations_count > 0 {
-                        header_row = header_row.push(
-                            container(
-                                text(format!(
-                                    "{} 模块 · {} 关系",
-                                    item.modules_count, item.relations_count
-                                ))
-                                .size(10.0)
-                                .font(mono_font())
-                                .color(brand_deep),
-                            )
-                            .padding([2, 7])
-                            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-                        );
+                        header_row = header_row.push(typo::status_pill(
+                            format!("{} 模块 · {} 关系", item.modules_count, item.relations_count),
+                            TextTone::Success,
+                            p,
+                        ));
                     }
                     if !item.created_at.is_empty() {
                         let ts_short = item
@@ -1875,30 +1821,26 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                             .replace('T', " ");
                         header_row = header_row.push(
                             text(ts_short)
-                                .size(10.5)
+                                .size(11.5)
                                 .font(mono_font())
                                 .color(ink3),
                         );
                     }
 
-                    let mut card_col = column![header_row].spacing(7);
+                    let mut card_col = column![header_row].spacing(8);
 
                     if !item.trigger.trim().is_empty() {
                         card_col = card_col.push(
-                            text(format!("适用场景：{}", item.trigger))
-                                .size(11.6)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                            row![
+                                typo::field_label("适用场景：", p),
+                                typo::secondary(item.trigger.clone(), p),
+                            ]
+                            .spacing(2)
+                            .align_y(Alignment::Center),
                         );
                     }
                     if !item.summary.trim().is_empty() {
-                        card_col = card_col.push(
-                            text(item.summary.clone())
-                                .size(12.2)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                        );
+                        card_col = card_col.push(typo::body(item.summary.clone(), p));
                     }
 
                     // Origin strip (source session jump + merged playbook badge)
@@ -2173,24 +2115,19 @@ fn bp_input<'a>(
     field: BlueprintField,
     p: Palette,
 ) -> Element<'a, Message> {
-    let ink2 = rgba(p.ink_2);
     column![
-        text(label)
-            .size(10.5)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink2),
+        typo::field_label(label, p),
         container(
             text_input(placeholder, val)
                 .on_input(move |v| Message::BlueprintFieldChanged(field, v))
-                .size(11.5)
-                .padding([5, 8])
+                .size(12.5)
+                .padding([6, 9])
                 .style(borderless_input(p)),
         )
         .width(Length::Fill)
         .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
     ]
-    .spacing(3)
+    .spacing(4)
     .into()
 }
 
@@ -3286,20 +3223,16 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             container(
                 row![
                     ui_icon(UiIcon::Folder, 14.5, brand),
-                    text(repo_name.clone())
-                        .size(13.0)
-                        .font(bold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title(repo_name.clone(), TitleLevel::H5, p)
+                        .wrapping(text::Wrapping::None),
                     space::horizontal(),
                     container(
                         text(app.git.repo_files.len().to_string())
-                            .size(10.0)
+                            .size(11.0)
                             .font(mono_font())
                             .color(ink3),
                     )
-                    .padding([1, 6])
+                    .padding([1, 7])
                     .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
                 ]
                 .spacing(7)
@@ -3338,10 +3271,10 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         let active = tab == target;
         button(
             text(label)
-                .size(11.5)
+                .size(12.0)
                 .font(if active { semibold_font() } else { ui_font() })
                 .shaping(text::Shaping::Advanced)
-                .color(if active { ink1 } else { ink3 }),
+                .color(if active { ink1 } else { ink2 }),
         )
         .padding([4, 11])
         .style(flat_button(
@@ -3468,34 +3401,25 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 // Working tree changes + single-line Commit bar
                 let mut status_col = column![
                     row![
-                        text(format!("工作区变更 ({})", snap.status.len()))
-                            .size(12.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
+                        typo::title(format!("工作区变更 ({})", snap.status.len()), TitleLevel::H5, p),
                         space::horizontal(),
                         button(
                             text("全部暂存")
-                                .size(11.0)
+                                .size(11.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(brand_deep),
                         )
-                        .padding([3, 8])
+                        .padding([3, 9])
                         .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 7.0.into()))
                         .on_press(Message::GitStageAll),
                     ]
                     .align_y(Alignment::Center),
                 ]
-                .spacing(4);
+                .spacing(6);
 
                 if snap.status.is_empty() {
-                    status_col = status_col.push(
-                        text("工作区干净，暂无未提交变更。")
-                            .size(11.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    );
+                    status_col = status_col.push(typo::caption("工作区干净，暂无未提交变更。", p));
                 } else {
                     let mut st_rows = column![].spacing(3);
                     for st in snap.status.iter().take(40) {
@@ -3595,18 +3519,14 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
                 let mut gcol = column![
                     row![
-                        text(format!("提交图谱 ({})", filtered_commits.len()))
-                            .size(12.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
+                        typo::title(format!("提交图谱 ({})", filtered_commits.len()), TitleLevel::H5, p),
                         space::horizontal(),
                         container(
                             row![
                                 ui_icon(UiIcon::Search, 12.5, ink3),
                                 text_input("筛选作者或提交…", &app.git.filter)
                                     .on_input(Message::GitFilterChanged)
-                                    .size(11.5)
+                                    .size(12.0)
                                     .width(Length::Fixed(145.0))
                                     .style(borderless_input(p)),
                             ]
@@ -3618,7 +3538,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     ]
                     .align_y(Alignment::Center),
                 ]
-                .spacing(3);
+                .spacing(4);
 
                 let sel_hash = app
                     .git
@@ -3710,16 +3630,16 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             // Right Diff / Commit Detail pane with colored unified diff lines
             let mut right_col = column![
                 row![
-                    ui_icon(UiIcon::Doc, 14.0, brand_deep),
-                    text(if app.git.active_diff_title.is_empty() {
-                        "选择左侧文件或提交查看 Diff"
-                    } else {
-                        app.git.active_diff_title.as_str()
-                    })
-                    .size(12.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                    ui_icon(UiIcon::Doc, 14.5, brand_deep),
+                    typo::title(
+                        if app.git.active_diff_title.is_empty() {
+                            "选择左侧文件或提交查看 Diff"
+                        } else {
+                            app.git.active_diff_title.as_str()
+                        },
+                        TitleLevel::H4,
+                        p,
+                    ),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -3764,10 +3684,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 container(
                     column![
                         ui_icon(UiIcon::Doc, 22.0, ink3),
-                        text("点击左侧工作区变更文件或提交节点查看彩色 Diff")
-                            .size(12.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::secondary("点击左侧工作区变更文件或提交节点查看彩色 Diff", p),
                     ]
                     .spacing(8)
                     .align_x(Alignment::Center),
@@ -3833,15 +3750,16 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         GitTab::Files => {
             let active_path = app.git.active_file_path.as_str();
             let header_bar = row![
-                ui_icon(UiIcon::Doc, 14.0, brand_deep),
-                text(if active_path.is_empty() {
-                    "点击左侧仓库文件树打开代码"
-                } else {
-                    active_path
-                })
-                .size(12.5)
-                .font(semibold_font())
-                .color(ink1),
+                ui_icon(UiIcon::Doc, 14.5, brand_deep),
+                typo::title(
+                    if active_path.is_empty() {
+                        "点击左侧仓库文件树打开代码"
+                    } else {
+                        active_path
+                    },
+                    TitleLevel::H4,
+                    p,
+                ),
                 space::horizontal(),
                 if !active_path.is_empty() {
                     Element::from(
@@ -3893,21 +3811,10 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .into()
         }
         GitTab::BranchesAndStash => {
-            let mut bcol = column![
-                text("本地分支")
-                    .size(13.0)
-                    .font(bold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-            ]
-            .spacing(6);
+            let mut bcol = column![typo::title("本地分支", TitleLevel::H4, p)].spacing(8);
             let mut scol = column![
                 row![
-                    text("储藏 Stash")
-                        .size(13.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("储藏 Stash", TitleLevel::H4, p),
                     space::horizontal(),
                     leaf_primary_btn("暂存当前改动", p, Message::GitStashPush),
                 ]
@@ -3923,26 +3830,17 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             row![
                                 leaf_dot(6.5, if is_cur { brand } else { rgba(p.ink_4) }),
                                 text(b.clone())
-                                    .size(12.0)
+                                    .size(12.5)
                                     .font(if is_cur { semibold_font() } else { mono_font() })
                                     .color(if is_cur { ink1 } else { ink2 }),
                                 space::horizontal(),
                                 if is_cur {
-                                    Element::from(
-                                        container(
-                                            text("当前")
-                                                .size(10.5)
-                                                .font(semibold_font())
-                                                .color(brand_deep),
-                                        )
-                                        .padding([2, 8])
-                                        .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-                                    )
+                                    typo::status_pill("当前", TextTone::Success, p)
                                 } else {
                                     Element::from(
                                         button(
                                             text("切换")
-                                                .size(11.0)
+                                                .size(11.5)
                                                 .font(semibold_font())
                                                 .shaping(text::Shaping::Advanced)
                                                 .color(brand_deep),
@@ -3973,12 +3871,10 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
                 if snap.stashes.is_empty() {
                     scol = scol.push(
-                        container(
-                            text("暂无储藏记录，点击右上角「暂存当前改动」可随时收起未提交修改。")
-                                .size(12.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        )
+                        container(typo::secondary(
+                            "暂无储藏记录，点击右上角「暂存当前改动」可随时收起未提交修改。",
+                            p,
+                        ))
                         .padding(16)
                         .width(Length::Fill)
                         .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
@@ -4140,26 +4036,16 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             )
             .push(
                 column![
-                    text(nick)
-                        .size(13.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title(nick, TitleLevel::H5, p),
                     text(host_label)
-                        .size(10.5)
+                        .size(11.0)
                         .font(mono_font())
                         .color(ink3),
                 ]
                 .spacing(1),
             );
     } else {
-        left_head = left_head.push(
-            text("工作日报")
-                .size(14.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-        );
+        left_head = left_head.push(typo::title("工作日报", TitleLevel::H4, p));
     }
 
     let center_tabs: Element<'a, Message> = if logged_in {
@@ -4167,9 +4053,9 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             button(
                 text(label)
                     .size(12.5)
-                    .font(if active { bold_font() } else { semibold_font() })
+                    .font(if active { semibold_font() } else { ui_font() })
                     .shaping(text::Shaping::Advanced)
-                    .color(if active { ink1 } else { ink3 }),
+                    .color(if active { ink1 } else { ink2 }),
             )
             .padding([5, 14])
             .style(flat_button(
@@ -4256,17 +4142,10 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 row![
                     brand_mark(28.0, app.tone.is_dark()),
                     column![
-                        text("登录日报系统")
-                            .size(16.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        text("使用公司日报服务的账号密码或个人 Token 登录")
-                            .size(12.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::title("登录日报系统", TitleLevel::H3, p),
+                        typo::secondary("使用公司日报服务的账号密码或个人 Token 登录", p),
                     ]
-                    .spacing(2),
+                    .spacing(3),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -4322,11 +4201,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             let overview_card = container(
                 row![
                     column![
-                        text("填报日期")
-                            .size(10.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::eyebrow("填报日期", p),
                         container(
                             text_input("YYYY-MM-DD", &app.daily.draft_date)
                                 .on_input(|v| Message::DailyReportFieldChanged(DailyField::Date, v))
@@ -4350,24 +4225,15 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                     )
                     .padding([8, 12])
                     .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
-                    container(
-                        text(if is_update {
+                    typo::status_pill(
+                        if is_update {
                             "当日已有日报 · 提交将更新"
                         } else {
                             "当日尚未提交"
-                        })
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(if is_update { brand_deep } else { ink2 }),
-                    )
-                    .padding([6, 11])
-                    .style(move |_| {
-                        flat_surface(
-                            if is_update { p.brand_soft } else { p.bg_paper },
-                            999.0.into(),
-                        )
-                    }),
+                        },
+                        if is_update { TextTone::Success } else { TextTone::Secondary },
+                        p,
+                    ),
                     space::horizontal(),
                     button(
                         text("续写昨日未完成")
@@ -4462,20 +4328,16 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             let mut project_card_col = column![
                 row![
                     leaf_dot(7.0, brand),
-                    text("所属项目与工作内容")
-                        .size(13.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("所属项目与工作内容", TitleLevel::H4, p),
                     space::horizontal(),
-                    text(if catalog.is_empty() {
-                        "可自由输入项目名".into()
-                    } else {
-                        format!("共 {} 个可选项目", catalog.len())
-                    })
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                    typo::caption(
+                        if catalog.is_empty() {
+                            "可自由输入项目名".into()
+                        } else {
+                            format!("共 {} 个可选项目", catalog.len())
+                        },
+                        p,
+                    ),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -4588,13 +4450,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
 
             // Multi-line Work Content Editor
             project_card_col = project_card_col
-                .push(
-                    text("今日工作内容（任务 / 完成情况 / 进度%）")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
-                )
+                .push(typo::field_label("今日工作内容（任务 / 完成情况 / 进度%）", p))
                 .push(
                     text_editor(&app.daily.work_editor)
                         .placeholder("1. 具体任务或功能：...\n2. 今日完成工作：...\n3. 进度：100%")
@@ -4612,15 +4468,9 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into()));
 
             // 3c. Common Fields Card (Problems + Overtime/Leave Pills + Reimbursement + Remark)
-            let mut ot_row = row![
-                text("加班")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center);
+            let mut ot_row = row![typo::field_label("加班", p)]
+                .spacing(6)
+                .align_y(Alignment::Center);
             for h in [0u32, 1, 2, 3, 4, 6, 8] {
                 let active = app.daily.draft_overtime == h;
                 let label = if h == 0 { "无".into() } else { format!("{h}h") };
@@ -4651,15 +4501,9 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 );
             }
 
-            let mut lv_row = row![
-                text("请假")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center);
+            let mut lv_row = row![typo::field_label("请假", p)]
+                .spacing(6)
+                .align_y(Alignment::Center);
             for (h, lbl) in [(0u32, "无"), (2, "2h"), (4, "半天"), (8, "1天(8h)")] {
                 let active = app.daily.draft_leave == h;
                 lv_row = lv_row.push(
@@ -4691,11 +4535,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
 
             let reimb_val = app.daily.draft_reimbursement.trim().parse::<f64>().unwrap_or(0.0);
             let mut common_col = column![
-                text("遇到的问题")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::field_label("遇到的问题", p),
                 text_editor(&app.daily.problems_editor)
                     .placeholder("没有就留空；写清楚卡在哪、需要谁配合。")
                     .on_action(Message::DailyReportProblemsAction)
@@ -4731,11 +4571,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 ]
                 .spacing(12)
                 .align_y(Alignment::End),
-                text("备注 / 明日计划")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::field_label("备注 / 明日计划", p),
                 text_editor(&app.daily.remark_editor)
                     .placeholder("选填")
                     .on_action(Message::DailyReportRemarkAction)
@@ -4858,17 +4694,13 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
 
             let mut cal_rows = column![
                 row![
-                    text(month_title)
-                        .size(13.5)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title(month_title, TitleLevel::H4, p),
                     space::horizontal(),
-                    button(text("‹").size(14.0).font(bold_font()).color(ink2))
+                    button(text("‹").size(14.0).font(semibold_font()).color(ink2))
                         .padding([2, 8])
                         .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
                         .on_press(Message::DailyReportShiftMonth(-1)),
-                    button(text("›").size(14.0).font(bold_font()).color(ink2))
+                    button(text("›").size(14.0).font(semibold_font()).color(ink2))
                         .padding([2, 8])
                         .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
                         .on_press(Message::DailyReportShiftMonth(1)),
@@ -4876,19 +4708,15 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 .spacing(6)
                 .align_y(Alignment::Center),
                 row![
-                    text(format!("已填 {filled_days} 天"))
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
+                    typo::semantic_text(format!("已填 {filled_days} 天"), 12.0, TextTone::Success, true, p),
                     if missed_days > 0 {
-                        Element::from(
-                            text(format!("· 漏填 {missed_days}"))
-                                .size(11.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(coral),
-                        )
+                        Element::from(typo::semantic_text(
+                            format!("· 漏填 {missed_days}"),
+                            12.0,
+                            TextTone::Danger,
+                            true,
+                            p,
+                        ))
                     } else {
                         Element::from(space().width(0))
                     },
@@ -4988,15 +4816,11 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             let reports_count = snap.map(|s| s.reports.len()).unwrap_or(0);
             let mut hist_col = column![
                 row![
-                    text("本月我的日报")
-                        .size(13.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("本月我的日报", TitleLevel::H4, p),
                     space::horizontal(),
                     container(
                         text(format!("{reports_count} 条"))
-                            .size(10.5)
+                            .size(11.0)
                             .font(semibold_font())
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
@@ -5010,12 +4834,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
 
             if let Some(s) = snap {
                 if s.reports.is_empty() {
-                    hist_col = hist_col.push(
-                        text("本月还没有已提交的日报。")
-                            .size(12.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    );
+                    hist_col = hist_col.push(typo::secondary("本月还没有已提交的日报。", p));
                 } else {
                     for r in s.reports.iter().take(18) {
                         let is_active_row = r.report_date == app.daily.draft_date;
@@ -5102,17 +4921,10 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
             let guide_head = container(
                 row![
                     column![
-                        text("写作规范（guide.md）")
-                            .size(14.5)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        text("AI 生成日报前会自动读取这份规范，保持团队统一口径。")
-                            .size(12.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::title("写作规范（guide.md）", TitleLevel::H3, p),
+                        typo::secondary("AI 生成日报前会自动读取这份规范，保持团队统一口径。", p),
                     ]
-                    .spacing(2),
+                    .spacing(3),
                     space::horizontal(),
                     leaf_primary_btn(
                         if app.daily.guide_dirty { "保存规范" } else { "已保存" },
@@ -5153,49 +4965,35 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 for blk in preview_blocks {
                     match blk {
                         MdBlock::Heading { level, text: h } => {
-                            let sz = match level {
-                                1 => 18.0,
-                                2 => 15.5,
-                                _ => 13.5,
+                            let lvl = match level {
+                                1 => TitleLevel::H2,
+                                2 => TitleLevel::H3,
+                                _ => TitleLevel::H4,
                             };
                             preview_col = preview_col.push(
-                                text(h)
-                                    .size(sz)
-                                    .font(bold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
+                                container(typo::title(h, lvl, p))
+                                    .padding(Padding { top: if level <= 2 { 6.0 } else { 3.0 }, ..Padding::ZERO }),
                             );
                         }
                         MdBlock::Paragraph(txt) => {
-                            preview_col = preview_col.push(
-                                text(txt)
-                                    .size(13.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            );
+                            preview_col = preview_col.push(typo::body(txt, p));
                         }
                         MdBlock::ListItem { marker, text: txt, .. } => {
                             let lead: Element<'a, Message> = if marker == "-" || marker == "*" || marker == "•" {
                                 container(leaf_dot(5.0, brand))
-                                    .padding(Padding { top: 6.0, ..Padding::ZERO })
+                                    .padding(Padding { top: 7.0, ..Padding::ZERO })
                                     .into()
                             } else {
                                 text(marker)
-                                    .size(12.5)
+                                    .size(13.0)
                                     .font(mono_font())
                                     .color(brand_deep)
                                     .into()
                             };
                             preview_col = preview_col.push(
-                                row![
-                                    lead,
-                                    text(txt)
-                                        .size(13.0)
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink2),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Start),
+                                row![lead, typo::body(txt, p)]
+                                    .spacing(8)
+                                    .align_y(Alignment::Start),
                             );
                         }
                         MdBlock::Table { headers, rows } => {
@@ -5310,16 +5108,10 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
 
 fn stat_chip<'a>(count: usize, label: &'static str, p: Palette) -> Element<'a, Message> {
     row![
-        text(count.to_string())
-            .size(13.0)
-            .font(bold_font())
-            .color(rgba(p.ink_1)),
-        text(label)
-            .size(11.5)
-            .shaping(text::Shaping::Advanced)
-            .color(rgba(p.ink_3)),
+        typo::title(count.to_string(), TitleLevel::H4, p),
+        typo::caption(label, p),
     ]
-    .spacing(3)
+    .spacing(4)
     .align_y(Alignment::Center)
     .into()
 }
@@ -5340,11 +5132,7 @@ fn daily_input_field<'a>(
         input = input.secure(true);
     }
     column![
-        text(label)
-            .size(11.0)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(rgba(p.ink_3)),
+        typo::field_label(label, p),
         container(input)
             .width(Length::Fill)
             .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
@@ -5612,13 +5400,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
 
     // Workbench-hosted plugin page shortcut (`工作日报`) matching React `WORKBENCH_PAGES`
     rail_list = rail_list.push(space().height(Length::Fixed(10.0)));
-    rail_list = rail_list.push(
-        text("插件页")
-            .size(11.0)
-            .font(bold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-    );
+    rail_list = rail_list.push(typo::eyebrow("插件页", p));
     rail_list = rail_list.push(
         button(
             row![
@@ -5643,11 +5425,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     let left_rail = container(
         column![
             row![
-                text("历史会话")
-                    .size(13.0)
-                    .font(bold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                typo::title("历史会话", TitleLevel::H5, p),
                 space::horizontal(),
                 text(format!("{}", visible_tasks.len()))
                     .size(11.0)
@@ -5713,15 +5491,8 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             row![
                 ui_icon(UiIcon::Doc, 16.0, brand_deep),
                 column![
-                    text(short_title)
-                        .size(14.5)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    text(ws_badge)
-                        .size(11.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                    typo::title(short_title, TitleLevel::H4, p),
+                    typo::caption(ws_badge, p),
                 ]
                 .spacing(2),
                 space::horizontal(),
@@ -6138,15 +5909,11 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
-                text("选择一个历史会话")
-                    .size(16.0)
-                    .font(bold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-                text("查看它运行过的编排流程代码与改动差异，或一键创建技能草稿、提炼为架构蓝图最短路径。")
-                    .size(12.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
+                typo::title("选择一个历史会话", TitleLevel::H3, p),
+                typo::secondary(
+                    "查看它运行过的编排流程代码与改动差异，或一键创建技能草稿、提炼为架构蓝图最短路径。",
+                    p,
+                ),
             ]
             .spacing(10)
             .align_x(Alignment::Center),

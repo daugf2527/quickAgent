@@ -358,6 +358,16 @@ impl QuickAgentApp {
             }
             Message::KernelConnected(Err(err)) => {
                 self.state.connect_error = Some(err.clone());
+                if std::env::var("QUICKAGENT_SHOT_OUT").is_ok() {
+                    return self.update(Message::BootstrapLoaded {
+                        info: None,
+                        settings: None,
+                        projects: Vec::new(),
+                        tasks: Vec::new(),
+                        slash_commands: Vec::new(),
+                        plugins: None,
+                    });
+                }
                 self.notify_toast(format!("内核连接失败：{err}"), true)
             }
             Message::BootstrapLoaded {

@@ -6,6 +6,7 @@ use crate::icons::{DockIcon, UiIcon, dock_icon, ui_icon};
 use crate::kernel::{build_calendar_month_cells, join_remote_posix, parent_remote_posix};
 use crate::state::*;
 use crate::theme::*;
+use crate::views::typography::{self as typo, TextTone, TitleLevel};
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, image as iced_image, row, space, text, text_input};
@@ -30,15 +31,8 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         slist = slist.push(
             container(
                 column![
-                    text("尚未配置 SSH 主机")
-                        .size(12.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
-                    text("点击右上角「+ 添加」新建服务器连接配置。")
-                        .size(11.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                    typo::title("尚未配置 SSH 主机", TitleLevel::H5, p),
+                    typo::caption("点击右上角「+ 添加」新建服务器连接配置。", p),
                 ]
                 .spacing(4),
             )
@@ -49,19 +43,12 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     }
     for srv in &app.ssh.servers {
         let sel = app.ssh.selected_id.as_deref() == Some(srv.id.as_str());
-        let tier_bg = if srv.env_tier == "prod" {
-            p.coral_soft
+        let tier_tone = if srv.env_tier == "prod" {
+            TextTone::Danger
         } else if sel {
-            p.brand_soft
+            TextTone::Success
         } else {
-            p.bg_tint_solid
-        };
-        let tier_fg = if srv.env_tier == "prod" {
-            coral
-        } else if sel {
-            brand_deep
-        } else {
-            ink3
+            TextTone::Secondary
         };
         slist = slist.push(
             container(
@@ -70,23 +57,14 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         row![
                             leaf_dot(7.0, if sel { brand } else { rgba(p.ink_4) }),
                             text(srv.name.clone())
-                                .size(12.5)
-                                .font(if sel { bold_font() } else { semibold_font() })
+                                .size(13.0)
+                                .font(if sel { semibold_font() } else { ui_font() })
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
                                 .color(if sel { ink1 } else { ink2 }),
                             space::horizontal(),
                             if !srv.env_tier.is_empty() {
-                                Element::from(
-                                    container(
-                                        text(srv.env_tier.clone())
-                                            .size(9.5)
-                                            .font(mono_font())
-                                            .color(tier_fg),
-                                    )
-                                    .padding([1, 6])
-                                    .style(move |_| flat_surface(tier_bg, 999.0.into())),
-                                )
+                                typo::status_pill(srv.env_tier.clone(), tier_tone, p)
                             } else {
                                 space().into()
                             },
@@ -100,7 +78,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .style(ghost_button(ink2, ink1))
                     .on_press(Message::SelectSshServer(srv.id.clone())),
                     text(format!("{}@{}:{}", srv.username, srv.host, srv.port))
-                        .size(11.0)
+                        .size(11.5)
                         .font(mono_font())
                         .color(ink3),
                     row![
@@ -161,11 +139,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             container(
                 row![
                     dock_icon(DockIcon::Ssh, 16.0, brand),
-                    text("SSH 主机")
-                        .size(14.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("SSH 主机", TitleLevel::H4, p),
                     space::horizontal(),
                     button(
                         row![
@@ -214,11 +188,11 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         let active = tab == target;
         button(
             text(label)
-                .size(11.5)
+                .size(12.0)
                 .font(if active { semibold_font() } else { ui_font() })
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
-                .color(if active { ink1 } else { ink3 }),
+                .color(if active { ink1 } else { ink2 }),
         )
         .padding([4, 11])
         .style(flat_button(
@@ -283,17 +257,16 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
             let term_toolbar = row![
                 leaf_dot(7.0, if active_srv.is_some() { brand } else { rgba(p.ink_4) }),
-                text(if app.ssh.term_running {
-                    "正在执行远端命令…"
-                } else if active_srv.is_some() {
-                    "交互式 SSH 命令终端"
-                } else {
-                    "请先在左侧选择一台服务器"
-                })
-                .size(11.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+                typo::field_label(
+                    if app.ssh.term_running {
+                        "正在执行远端命令…"
+                    } else if active_srv.is_some() {
+                        "交互式 SSH 命令终端"
+                    } else {
+                        "请先在左侧选择一台服务器"
+                    },
+                    p,
+                ),
                 space::horizontal(),
                 button(
                     text("↑ 历史")
@@ -418,10 +391,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     container(
                         column![
                             ui_icon(UiIcon::Doc, 24.0, ink3),
-                            text("选择左侧 SSH 主机查看命令审计轨迹")
-                                .size(12.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
+                            typo::secondary("选择左侧 SSH 主机查看命令审计轨迹", p),
                         ]
                         .spacing(8)
                         .align_x(Alignment::Center),
@@ -438,19 +408,16 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             column![
                                 row![
                                     text(item.action.clone())
-                                        .size(12.0)
+                                        .size(12.5)
                                         .font(mono_font())
                                         .color(ink1)
                                         .width(Length::Fill),
                                     text(item.remote_path.clone().unwrap_or_default())
-                                        .size(11.0)
+                                        .size(11.5)
                                         .font(mono_font())
                                         .color(brand_deep),
                                 ],
-                                text(item.summary.clone())
-                                    .size(11.5)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
+                                typo::caption(item.summary.clone(), p),
                             ]
                             .spacing(4),
                         )
@@ -468,10 +435,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     container(
                         column![
                             dock_icon(DockIcon::Ssh, 24.0, ink3),
-                            text("当前没有正在运行远程 SSH 命令的 AI 会话")
-                                .size(12.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
+                            typo::secondary("当前没有正在运行远程 SSH 命令的 AI 会话", p),
                         ]
                         .spacing(8)
                         .align_x(Alignment::Center),
@@ -488,16 +452,17 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             row![
                                 leaf_dot(7.5, brand),
                                 column![
-                                    text(format!("任务 {} · 主机 {}", st.task_id, st.server_id))
-                                        .size(12.5)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink1),
+                                    typo::title(
+                                        format!("任务 {} · 主机 {}", st.task_id, st.server_id),
+                                        TitleLevel::H5,
+                                        p,
+                                    ),
                                     text(format!("缓冲 {} bytes", st.buffered_bytes))
-                                        .size(11.0)
+                                        .size(11.5)
                                         .font(mono_font())
                                         .color(ink3),
-                                ],
+                                ]
+                                .spacing(2),
                                 space::horizontal(),
                                 leaf_primary_btn(
                                     "跳转到会话 →",
@@ -721,7 +686,6 @@ pub fn view_ssh_server_modal_overlay<'a>(
     let modal = app.ssh.server_modal.as_ref()?;
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
     let brand_deep = rgba(p.brand_deep);
     let is_edit = modal.editing_id.is_some();
 
@@ -739,11 +703,7 @@ pub fn view_ssh_server_modal_overlay<'a>(
             ti = ti.secure(true);
         }
         column![
-            text(label)
-                .size(11.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+            typo::field_label(label, p),
             container(ti)
                 .width(Length::Fill)
                 .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
@@ -793,11 +753,11 @@ pub fn view_ssh_server_modal_overlay<'a>(
     let mut form = column![
         row![
             dock_icon(DockIcon::Ssh, 18.0, rgba(p.brand)),
-            text(if is_edit { "编辑 SSH 服务器" } else { "添加 SSH 服务器" })
-                .size(15.5)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
+            typo::title(
+                if is_edit { "编辑 SSH 服务器" } else { "添加 SSH 服务器" },
+                TitleLevel::H3,
+                p,
+            ),
             space::horizontal(),
             button(ui_icon(UiIcon::Close, 15.0, ink2))
                 .padding(5)
@@ -817,11 +777,7 @@ pub fn view_ssh_server_modal_overlay<'a>(
         ]
         .spacing(10),
         column![
-            text("认证方式")
-                .size(11.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+            typo::field_label("认证方式", p),
             row![
                 auth_pill("agent", "SSH Agent"),
                 auth_pill("key_file", "私钥文件"),
@@ -862,11 +818,7 @@ pub fn view_ssh_server_modal_overlay<'a>(
 
     form = form.push(
         column![
-            text("环境级别")
-                .size(11.0)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+            typo::field_label("环境级别", p),
             row![
                 tier_pill("dev", "Dev"),
                 tier_pill("staging", "Staging"),
@@ -887,14 +839,14 @@ pub fn view_ssh_server_modal_overlay<'a>(
 
     form = form.push(
         row![
-            text(if is_edit {
-                "提示：密码与私钥口令仅通过安全凭据接口更新。"
-            } else {
-                "提示：首次连接将自动校验并记录主机指纹。"
-            })
-            .size(11.0)
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
+            typo::caption(
+                if is_edit {
+                    "提示：密码与私钥口令仅通过安全凭据接口更新。"
+                } else {
+                    "提示：首次连接将自动校验并记录主机指纹。"
+                },
+                p,
+            ),
             space::horizontal(),
             button(
                 text("取消")
@@ -945,15 +897,8 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     let top_header = container(
         row![
             dock_icon(DockIcon::Office, 18.0, brand),
-            text("Office 创作台")
-                .size(14.5)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            text("原生优先 · 系统应用打开 / 内置 Web 编辑器 / 定位目录")
-                .size(11.8)
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
+            typo::title("Office 创作台", TitleLevel::H3, p),
+            typo::caption("原生优先 · 系统应用打开 / 内置 Web 编辑器 / 定位目录", p),
             space::horizontal(),
             button(
                 text("+ 打开本地文档")
@@ -982,19 +927,12 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         let mut ccol = column![
             row![
                 leaf_dot(7.5, if card.ready { brand } else { rgba(p.ink_4) }),
-                text(card.title.clone())
-                    .size(13.5)
-                    .font(bold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                typo::title(card.title.clone(), TitleLevel::H4, p)
+                    .wrapping(text::Wrapping::None),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
-            text(card.subtitle.clone())
-                .size(11.2)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+            typo::secondary(card.subtitle.clone(), p),
         ]
         .spacing(6);
         if !formats.is_empty() {
@@ -1045,11 +983,7 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     }
 
     let mut recents_col = column![
-        text(format!("工作区最近文档 ({})", app.office_recents.len()))
-            .size(13.0)
-            .font(bold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink1),
+        typo::title(format!("工作区最近文档 ({})", app.office_recents.len()), TitleLevel::H4, p),
     ]
     .spacing(8);
 
@@ -1058,10 +992,7 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             container(
                 column![
                     ui_icon(UiIcon::Doc, 24.0, ink3),
-                    text("当前工作区暂未扫描到 Office / Markdown / SQLite 文档")
-                        .size(12.5)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                    typo::secondary("当前工作区暂未扫描到 Office / Markdown / SQLite 文档", p),
                 ]
                 .spacing(8)
                 .align_x(Alignment::Center),
@@ -1083,17 +1014,13 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                             .align_y(Alignment::Center)
                             .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
                         column![
-                            text(doc.name.clone())
-                                .size(12.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
+                            typo::title(doc.name.clone(), TitleLevel::H5, p),
                             text(doc.path.clone())
-                                .size(10.5)
+                                .size(11.0)
                                 .font(mono_font())
                                 .color(ink3),
                         ]
-                        .spacing(1)
+                        .spacing(2)
                         .width(Length::Fill),
                         button(
                             text("Web 编辑器 ↗")
@@ -1172,11 +1099,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
     let top_header = container(
         row![
             dock_icon(DockIcon::Plugins, 18.0, brand),
-            text("技能与插件")
-                .size(14.5)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
+            typo::title("技能与插件", TitleLevel::H3, p),
             space::horizontal(),
             container(
                 row![
@@ -1214,11 +1137,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
 
     // Built-in & External HTML Plugin Pages Strip (G12 Scheme A: native Daily Report + browser launch for HTML plugins)
     let mut pages_section = column![
-        text("扩展页面")
-            .size(13.0)
-            .font(bold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink1),
+        typo::title("扩展页面", TitleLevel::H4, p),
         container(
             row![
                 container(ui_icon(UiIcon::Doc, 15.0, brand_deep))
@@ -1228,15 +1147,8 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
                 column![
-                    text("工作日报 (Daily Report)")
-                        .size(13.0)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                    text("原生纯纸实现 · 日历回顾、昨日内容继承、三段式表单编辑与远端提交")
-                        .size(11.5)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                    typo::title("工作日报 (Daily Report)", TitleLevel::H4, p),
+                    typo::secondary("原生纯纸实现 · 日历回顾、昨日内容继承、三段式表单编辑与远端提交", p),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -1318,11 +1230,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
 
     if let Some(inv) = &app.plugins_inventory {
         let mut pcol = column![
-            text(format!("已安装技能包 ({})", inv.packages.len()))
-                .size(13.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
+            typo::title(format!("已安装技能包 ({})", inv.packages.len()), TitleLevel::H4, p),
         ]
         .spacing(8);
 
@@ -1332,27 +1240,20 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
                     row![
                         leaf_dot(7.5, if pkg.enabled { brand } else { rgba(p.ink_4) }),
                         column![
-                            text(format!("{} ({})", pkg.title, pkg.name))
-                                .size(12.5)
-                                .font(bold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            text(pkg.description.clone())
-                                .size(11.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
-                            text(format!(
-                                "工具 {} · 页面 {} · 来源 {}",
-                                pkg.tools.len(),
-                                pkg.pages.len(),
-                                pkg.origin
-                            ))
-                            .size(10.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                            typo::title(format!("{} ({})", pkg.title, pkg.name), TitleLevel::H5, p),
+                            typo::secondary(pkg.description.clone(), p),
+                            typo::caption(
+                                format!(
+                                    "工具 {} · 页面 {} · 来源 {}",
+                                    pkg.tools.len(),
+                                    pkg.pages.len(),
+                                    pkg.origin
+                                ),
+                                p,
+                            ),
                         ]
                         .width(Length::Fill)
-                        .spacing(2),
+                        .spacing(3),
                         button(
                             text(if pkg.enabled { "停用" } else { "启用" })
                                 .size(11.0)
@@ -1397,11 +1298,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
         content = content.push(pcol);
 
         let mut mcp_col = column![
-            text(format!("MCP 服务 ({})", inv.mcp_servers.len()))
-                .size(13.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
+            typo::title(format!("MCP 服务 ({})", inv.mcp_servers.len()), TitleLevel::H4, p),
         ]
         .spacing(6);
         for m in &inv.mcp_servers {
@@ -1410,11 +1307,11 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
                     row![
                         leaf_dot(7.0, status_color(&m.status, p)),
                         text(format!("{} · {} ({} tools)", m.name, m.transport, m.tool_count))
-                            .size(11.5)
+                            .size(12.5)
                             .shaping(text::Shaping::Advanced)
                             .color(ink1)
                             .width(Length::Fill),
-                        text(m.status.clone()).size(10.5).color(ink3),
+                        typo::caption(m.status.clone(), p),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -1425,11 +1322,7 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
         }
 
         let mut cordis_col = column![
-            text(format!("Cordis 运行时插件 ({})", inv.plugins.len()))
-                .size(13.0)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
+            typo::title(format!("Cordis 运行时插件 ({})", inv.plugins.len()), TitleLevel::H4, p),
         ]
         .spacing(6);
         for pl in &inv.plugins {
@@ -1438,22 +1331,20 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
                     column![
                         row![
                             leaf_dot(6.5, status_color(&pl.status, p)),
-                            text(pl.name.clone())
-                                .size(11.5)
-                                .font(semibold_font())
-                                .color(ink1),
+                            typo::title(pl.name.clone(), TitleLevel::H5, p),
                             space::horizontal(),
-                            text(pl.status.clone()).size(10.5).color(brand_deep),
+                            typo::status_pill(pl.status.clone(), TextTone::Success, p),
                         ]
-                        .spacing(6),
-                        text(format!(
-                            "依赖: [{}]  插槽: [{}]",
-                            pl.dependencies.join(", "),
-                            pl.slots.join(", ")
-                        ))
-                        .size(10.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        typo::caption(
+                            format!(
+                                "依赖: [{}]  插槽: [{}]",
+                                pl.dependencies.join(", "),
+                                pl.slots.join(", ")
+                            ),
+                            p,
+                        ),
                     ]
                     .spacing(3),
                 )
@@ -1535,11 +1426,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
 
             let nav_rail = container(
                 column![
-                    text("设置")
-                        .size(15.5)
-                        .font(bold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
+                    typo::title("设置", TitleLevel::H3, p),
                     column![
                         nav_item(
                             SettingsTab::General,
@@ -1692,24 +1579,13 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                     };
                     let general_col = column![
                         column![
-                            text("通用设置")
-                                .size(17.5)
-                                .font(bold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            text("自定义纸面主题、纸面水印、命令运行环境，并查看当前工作区。")
-                                .size(12.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
+                            typo::title("通用设置", TitleLevel::H2, p),
+                            typo::secondary("自定义纸面主题、纸面水印、命令运行环境，并查看当前工作区。", p),
                         ]
                         .spacing(4),
                         // Appearance Block: 3-way Paper Tone Swatch Cards (PureWhite / WarmCotton / FlatInk)
                         column![
-                            text("纸面主题")
-                                .size(12.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                            typo::field_label("纸面主题", p),
                             row![
                                 paper_swatch_card(
                                     "纯白纸",
@@ -1747,15 +1623,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                             column![
                                 row![
                                     column![
-                                        text("四叶纸面水印")
-                                            .size(12.5)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink1),
-                                        text("调节对角出血水印排布、印染浓度与叶脉绘制方式")
-                                            .size(11.0)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
+                                        typo::title("四叶纸面水印", TitleLevel::H5, p),
+                                        typo::caption("调节对角出血水印排布、印染浓度与叶脉绘制方式", p),
                                     ]
                                     .spacing(2),
                                 ],
@@ -1803,11 +1672,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         // Shell Environment Block (exact React SettingsModal -> General placement + editable paths)
                         column![
                             row![
-                                text("命令运行环境")
-                                    .size(12.0)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
+                                typo::field_label("命令运行环境", p),
                                 space::horizontal(),
                                 button(
                                     text("打开 Shell 引导")
@@ -1831,10 +1696,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                     shell_section,
                                     row![
                                         column![
-                                            text("Bash 路径（Linux / macOS / Git Bash）")
-                                                .size(10.5)
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink3),
+                                            typo::field_label("Bash 路径（Linux / macOS / Git Bash）", p),
                                             container(
                                                 text_input("留空自动检测（如 /bin/bash）", &app.settings_draft.bash_path)
                                                     .on_input(|v| Message::SettingsShellPathChanged(false, v))
@@ -1849,10 +1711,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                         .spacing(4)
                                         .width(Length::Fill),
                                         column![
-                                            text("PowerShell 7 路径（Windows pwsh.exe）")
-                                                .size(10.5)
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink3),
+                                            typo::field_label("PowerShell 7 路径（Windows pwsh.exe）", p),
                                             container(
                                                 text_input("留空自动检测（如 pwsh.exe）", &app.settings_draft.pwsh_path)
                                                     .on_input(|v| Message::SettingsShellPathChanged(true, v))
@@ -1878,11 +1737,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         .spacing(8),
                         // Workspace Block
                         column![
-                            text("当前工作区")
-                                .size(12.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                            typo::field_label("当前工作区", p),
                             container(
                                 row![
                                     ui_icon(UiIcon::Folder, 15.0, brand_deep),
@@ -1909,15 +1764,11 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                     let mut mcol = column![
                         row![
                             column![
-                                text("模型与提供商")
-                                    .size(17.5)
-                                    .font(bold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                                text("点击模型标签切换默认编排模型，或展开卡片编辑提供商 URL、协议、API Key 与模型清单。")
-                                    .size(12.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
+                                typo::title("模型与提供商", TitleLevel::H2, p),
+                                typo::secondary(
+                                    "点击模型标签切换默认编排模型，或展开卡片编辑提供商 URL、协议、API Key 与模型清单。",
+                                    p,
+                                ),
                             ]
                             .spacing(4)
                             .width(Length::Fill),
@@ -1949,26 +1800,20 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 row![
                                     leaf_dot(7.5, brand),
                                     column![
-                                        text("当前默认编排模型")
-                                            .size(11.0)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
-                                        text(format!("{} · {}", fs.orchestrator_provider, fs.orchestrator_model))
-                                            .size(13.0)
-                                            .font(bold_font())
-                                            .color(ink1),
+                                        typo::eyebrow("当前默认编排模型", p),
+                                        typo::title(
+                                            format!("{} · {}", fs.orchestrator_provider, fs.orchestrator_model),
+                                            TitleLevel::H4,
+                                            p,
+                                        ),
                                     ]
-                                    .spacing(1),
+                                    .spacing(2),
                                     space::horizontal(),
-                                    container(
-                                        text(format!("思考 {}", fs.reasoning_effort))
-                                            .size(11.0)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(brand_deep),
-                                    )
-                                    .padding([3, 10])
-                                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                                    typo::status_pill(
+                                        format!("思考 {}", fs.reasoning_effort),
+                                        TextTone::Success,
+                                        p,
+                                    ),
                                 ]
                                 .spacing(10)
                                 .align_y(Alignment::Center),
@@ -2013,52 +1858,25 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 );
                             }
 
+                            let has_key = pr.has_api_key || !pr.api_key_input.is_empty();
                             let mut card_col = column![
                                 row![
-                                    text(if pr.display_name.is_empty() {
-                                        pr.id.clone()
-                                    } else {
-                                        pr.display_name.clone()
-                                    })
-                                    .size(13.0)
-                                    .font(bold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                                    container(
-                                        text(proto)
-                                            .size(10.0)
-                                            .font(mono_font())
-                                            .color(ink2),
-                                    )
-                                    .padding([2, 7])
-                                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                                    typo::title(
+                                        if pr.display_name.is_empty() {
+                                            pr.id.clone()
+                                        } else {
+                                            pr.display_name.clone()
+                                        },
+                                        TitleLevel::H4,
+                                        p,
+                                    ),
+                                    typo::inline_code(proto, p),
                                     space::horizontal(),
-                                    container(
-                                        text(if pr.has_api_key || !pr.api_key_input.is_empty() {
-                                            "Key 已配置"
-                                        } else {
-                                            "未配置 Key"
-                                        })
-                                        .size(10.5)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(if pr.has_api_key || !pr.api_key_input.is_empty() {
-                                            brand_deep
-                                        } else {
-                                            ink3
-                                        }),
-                                    )
-                                    .padding([2, 8])
-                                    .style(move |_| {
-                                        flat_surface(
-                                            if pr.has_api_key || !pr.api_key_input.is_empty() {
-                                                p.brand_soft
-                                            } else {
-                                                p.bg_paper
-                                            },
-                                            999.0.into(),
-                                        )
-                                    }),
+                                    typo::status_pill(
+                                        if has_key { "Key 已配置" } else { "未配置 Key" },
+                                        if has_key { TextTone::Success } else { TextTone::Secondary },
+                                        p,
+                                    ),
                                     button(
                                         text(if is_editing { "收起" } else { "编辑" })
                                             .size(11.0)
@@ -2118,7 +1936,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                         column![
                                             row![
                                                 column![
-                                                    text("显示名称").size(10.5).shaping(text::Shaping::Advanced).color(ink3),
+                                                    typo::field_label("显示名称", p),
                                                     container(
                                                         text_input("例如：OpenAI / DeepSeek", &pr.display_name)
                                                             .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::DisplayName, v))
@@ -2129,10 +1947,10 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                                     .width(Length::Fill)
                                                     .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                                 ]
-                                                .spacing(3)
+                                                .spacing(4)
                                                 .width(Length::Fill),
                                                 column![
-                                                    text("提供商 ID").size(10.5).shaping(text::Shaping::Advanced).color(ink3),
+                                                    typo::field_label("提供商 ID", p),
                                                     container(
                                                         text_input("provider_id", &pr.id)
                                                             .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::Id, v))
@@ -2144,12 +1962,12 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                                     .width(Length::Fill)
                                                     .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                                 ]
-                                                .spacing(3)
+                                                .spacing(4)
                                                 .width(Length::Fill),
                                             ]
                                             .spacing(8),
                                             row![
-                                                text("接口协议").size(11.0).font(semibold_font()).shaping(text::Shaping::Advanced).color(ink3),
+                                                typo::field_label("接口协议", p),
                                                 proto_pill("OpenAI Chat", "openai_compatible"),
                                                 proto_pill("OpenAI Responses", "openai-responses"),
                                                 proto_pill("Anthropic Messages", "anthropic-messages"),
@@ -2157,7 +1975,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                             .spacing(6)
                                             .align_y(Alignment::Center),
                                             column![
-                                                text("Base URL").size(10.5).shaping(text::Shaping::Advanced).color(ink3),
+                                                typo::field_label("Base URL", p),
                                                 container(
                                                     text_input("https://api.openai.com/v1", &pr.url)
                                                         .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::Url, v))
@@ -2169,16 +1987,16 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                                 .width(Length::Fill)
                                                 .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                             ]
-                                            .spacing(3),
+                                            .spacing(4),
                                             column![
-                                                text(if pr.has_api_key {
-                                                    "API Key（已配置，留空保持原 Key 不变）"
-                                                } else {
-                                                    "API Key"
-                                                })
-                                                .size(10.5)
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink3),
+                                                typo::field_label(
+                                                    if pr.has_api_key {
+                                                        "API Key（已配置，留空保持原 Key 不变）"
+                                                    } else {
+                                                        "API Key"
+                                                    },
+                                                    p,
+                                                ),
                                                 container(
                                                     text_input("sk-...", &pr.api_key_input)
                                                         .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::ApiKey, v))
@@ -2191,9 +2009,9 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                                 .width(Length::Fill)
                                                 .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                             ]
-                                            .spacing(3),
+                                            .spacing(4),
                                             column![
-                                                text("模型列表（逗号分隔）").size(10.5).shaping(text::Shaping::Advanced).color(ink3),
+                                                typo::field_label("模型列表（逗号分隔）", p),
                                                 container(
                                                     text_input("gpt-4o, claude-3-7-sonnet, deepseek-chat", &pr.models_csv)
                                                         .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::ModelsCsv, v))
@@ -2249,15 +2067,11 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                 SettingsTab::SpecialModels => {
                     let mut scol = column![
                         column![
-                            text("专用模型")
-                                .size(17.5)
-                                .font(bold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            text("为视觉理解、子代理委派与联网搜索选择专用模型或服务，修改后点击底部保存生效。")
-                                .size(12.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
+                            typo::title("专用模型", TitleLevel::H2, p),
+                            typo::secondary(
+                                "为视觉理解、子代理委派与联网搜索选择专用模型或服务，修改后点击底部保存生效。",
+                                p,
+                            ),
                         ]
                         .spacing(4),
                     ]
@@ -2336,15 +2150,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 column![
                                     row![
                                         column![
-                                            text(title)
-                                                .size(13.0)
-                                                .font(semibold_font())
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink1),
-                                            text(desc)
-                                                .size(11.5)
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink3),
+                                            typo::title(title, TitleLevel::H4, p),
+                                            typo::secondary(desc, p),
                                         ]
                                         .spacing(2)
                                         .width(Length::Fill),
@@ -2354,7 +2161,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                             } else {
                                                 format!("{cur_prov} · {cur_model}")
                                             })
-                                            .size(11.0)
+                                            .size(11.5)
                                             .font(mono_font())
                                             .color(if is_follow { ink3 } else { brand_deep }),
                                         )
@@ -2423,15 +2230,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                             .push(
                                 container(
                                     column![
-                                        text("联网搜索服务")
-                                            .size(13.0)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink1),
-                                        text("用于实时网页检索与外部文档查询")
-                                            .size(11.5)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
+                                        typo::title("联网搜索服务", TitleLevel::H4, p),
+                                        typo::secondary("用于实时网页检索与外部文档查询", p),
                                         search_chips,
                                     ]
                                     .spacing(7),
@@ -2455,15 +2255,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                     let mut pcol = column![
                         row![
                             column![
-                                text("插件状态")
-                                    .size(17.5)
-                                    .font(bold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                                text("查看已安装的技能包、MCP 服务连接与 Cordis 运行时插件状态。")
-                                    .size(12.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
+                                typo::title("插件状态", TitleLevel::H2, p),
+                                typo::secondary("查看已安装的技能包、MCP 服务连接与 Cordis 运行时插件状态。", p),
                             ]
                             .spacing(4)
                             .width(Length::Fill),
@@ -2489,13 +2282,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         );
 
                         if !inv.mcp_servers.is_empty() {
-                            pcol = pcol.push(
-                                text("MCP 服务")
-                                    .size(12.0)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            );
+                            pcol = pcol.push(typo::field_label("MCP 服务", p));
                             for m in &inv.mcp_servers {
                                 pcol = pcol.push(
                                     container(
@@ -2840,27 +2627,20 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
 
                     let mut cal_col = column![
                         row![
-                            text(month_label)
-                                .size(13.5)
-                                .font(bold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
+                            typo::title(month_label, TitleLevel::H4, p),
                             space::horizontal(),
-                            button(text("‹").size(14.0).font(bold_font()).color(ink2))
+                            button(text("‹").size(14.0).font(semibold_font()).color(ink2))
                                 .padding([2, 8])
                                 .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
                                 .on_press(Message::HistoryShiftMonth(-1)),
-                            button(text("›").size(14.0).font(bold_font()).color(ink2))
+                            button(text("›").size(14.0).font(semibold_font()).color(ink2))
                                 .padding([2, 8])
                                 .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
                                 .on_press(Message::HistoryShiftMonth(1)),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
-                        text(format!("本月 {active_days} 天有对话记录 · 点击日期筛选"))
-                            .size(11.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::caption(format!("本月 {active_days} 天有对话记录 · 点击日期筛选"), p),
                         wk_hdr,
                     ]
                     .spacing(7);
@@ -3277,11 +3057,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
             container(
                 column![
                     row![
-                        text("查找聊天内容")
-                            .size(16.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
+                        typo::title("查找聊天内容", TitleLevel::H3, p),
                         space::horizontal(),
                         button(
                             container(ui_icon(UiIcon::Close, 15.0, ink2))
@@ -3369,11 +3145,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
             let source_box = container(
                 column![
                     row![
-                        text("源文件夹")
-                            .size(11.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
+                        typo::field_label("源文件夹", p),
                         space::horizontal(),
                         button(
                             row![
@@ -3432,11 +3204,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
             container(
                 column![
                     row![
-                        text("创建项目")
-                            .size(16.0)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
+                        typo::title("创建项目", TitleLevel::H3, p),
                         space::horizontal(),
                         button(
                             container(ui_icon(UiIcon::Close, 15.0, ink2))
@@ -3508,15 +3276,15 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
             let mut scol = column![
                 row![
                     leaf_dot(8.0, if avail { brand } else { rgba(p.ochre) }),
-                    text(if avail {
-                        format!("Shell 运行环境已就绪 · {shell_name}")
-                    } else {
-                        "代码任务需要配置 Shell 运行环境".into()
-                    })
-                    .size(16.0)
-                    .font(bold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                    typo::title(
+                        if avail {
+                            format!("Shell 运行环境已就绪 · {shell_name}")
+                        } else {
+                            "代码任务需要配置 Shell 运行环境".into()
+                        },
+                        TitleLevel::H3,
+                        p,
+                    ),
                     space::horizontal(),
                     button(
                         container(ui_icon(UiIcon::Close, 15.0, ink2))
@@ -3533,20 +3301,17 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-                text(if avail {
-                    format!("当前检测到可执行路径：{shell_path}。你仍可在此重新检测或手动切换路径。")
-                } else {
-                    "安装或配置 Shell 后即可执行命令、启动服务和验证代码。未安装前仍可使用文件读取与编辑工具。".into()
-                })
-                .size(12.5)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+                typo::secondary(
+                    if avail {
+                        format!("当前检测到可执行路径：{shell_path}。你仍可在此重新检测或手动切换路径。")
+                    } else {
+                        "安装或配置 Shell 后即可执行命令、启动服务和验证代码。未安装前仍可使用文件读取与编辑工具。".into()
+                    },
+                    p,
+                ),
                 container(
                     column![
-                        text("Windows PowerShell 7 推荐安装命令（Linux / macOS 默认使用系统 Bash）")
-                            .size(11.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
+                        typo::caption("Windows PowerShell 7 推荐安装命令（Linux / macOS 默认使用系统 Bash）", p),
                         text(install_cmd)
                             .size(12.0)
                             .font(mono_font())
@@ -3803,14 +3568,8 @@ fn paper_swatch_card<'a>(
 fn stat_pill<'a>(label: &'static str, count: usize, p: Palette) -> Element<'a, Message> {
     container(
         column![
-            text(count.to_string())
-                .size(18.0)
-                .font(bold_font())
-                .color(rgba(p.ink_1)),
-            text(label)
-                .size(11.0)
-                .shaping(text::Shaping::Advanced)
-                .color(rgba(p.ink_3)),
+            typo::title(count.to_string(), TitleLevel::H2, p),
+            typo::caption(label, p),
         ]
         .spacing(2),
     )
@@ -3830,11 +3589,7 @@ pub fn view_confirm_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Eleme
     let card = container(
         column![
             row![
-                text(dlg.title.clone())
-                    .size(16.0)
-                    .font(bold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                typo::title(dlg.title.clone(), TitleLevel::H3, p),
                 space::horizontal(),
                 button(ui_icon(UiIcon::Close, 15.0, ink3))
                     .padding(4)
@@ -3842,10 +3597,7 @@ pub fn view_confirm_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Eleme
                     .on_press(Message::CancelConfirm),
             ]
             .align_y(Alignment::Center),
-            text(dlg.body.clone())
-                .size(13.0)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
+            typo::body(dlg.body.clone(), p),
             row![
                 space::horizontal(),
                 button(
@@ -3953,21 +3705,17 @@ pub fn view_image_lightbox_overlay<'a>(
 
     let mut top_bar = row![
         column![
-            text(item.title.clone())
-                .size(13.5)
-                .font(bold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            text(if item.subtitle.is_empty() {
-                format!("第 {} / {} 张", lb.index + 1, total)
-            } else {
-                format!("第 {} / {} 张 · {}", lb.index + 1, total, item.subtitle)
-            })
-            .size(11.0)
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
+            typo::title(item.title.clone(), TitleLevel::H4, p),
+            typo::caption(
+                if item.subtitle.is_empty() {
+                    format!("第 {} / {} 张", lb.index + 1, total)
+                } else {
+                    format!("第 {} / {} 张 · {}", lb.index + 1, total, item.subtitle)
+                },
+                p,
+            ),
         ]
-        .spacing(1),
+        .spacing(2),
         space::horizontal(),
         button(text("−").size(14.0).font(bold_font()).color(ink2))
             .padding([4, 10])

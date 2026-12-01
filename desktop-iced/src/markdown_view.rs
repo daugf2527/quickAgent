@@ -392,27 +392,36 @@ pub fn render_markdown<'a, M: Clone + 'a>(
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
-    for block in blocks {
+    for (block_idx, block) in blocks.into_iter().enumerate() {
         match block {
             MdBlock::Heading { level, text: h } => {
-                let (sz, lh) = match level {
-                    1 => (21.0, 29.0),
-                    2 => (17.5, 25.0),
-                    3 => (15.5, 22.5),
-                    _ => (14.5, 21.0),
+                // Ant Design natural heading scale + Gestalt proximity top margin
+                let (sz, lh, top_pad) = match level {
+                    1 => (22.0, 30.0, if block_idx > 0 { 10.0 } else { 0.0 }),
+                    2 => (18.0, 26.0, if block_idx > 0 { 8.0 } else { 0.0 }),
+                    3 => (16.0, 24.0, if block_idx > 0 { 6.0 } else { 0.0 }),
+                    _ => (14.5, 22.0, if block_idx > 0 { 4.0 } else { 0.0 }),
                 };
-                col = col.push(cache.render_text(
+                let heading_el = cache.render_text(
                     &h,
                     sz,
                     lh,
                     max_width,
                     p.ink_1,
-                    CosmicWeight::BOLD,
+                    CosmicWeight::SEMIBOLD,
                     false,
-                ));
+                );
+                if top_pad > 0.0 {
+                    col = col.push(container(heading_el).padding(Padding {
+                        top: top_pad,
+                        ..Padding::ZERO
+                    }));
+                } else {
+                    col = col.push(heading_el);
+                }
             }
             MdBlock::Paragraph(body) => {
-                col = col.push(render_rich_inline(&body, 14.5, 24.5, max_width, p.ink_1, p, cache));
+                col = col.push(render_rich_inline(&body, 14.0, 22.5, max_width, p.ink_1, p, cache));
             }
             MdBlock::Quote(q) => {
                 let bar = container(space())
@@ -422,7 +431,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 col = col.push(
                     row![
                         bar,
-                        render_rich_inline(&q, 13.8, 23.0, (max_width - 18.0).max(120.0), p.ink_2, p, cache),
+                        render_rich_inline(&q, 13.5, 22.0, (max_width - 18.0).max(120.0), p.ink_2, p, cache),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Start),
@@ -435,19 +444,23 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                         .color(if done { brand } else { ink3 })
                         .into()
                 } else if marker == "•" {
-                    container(leaf_dot(6.5, brand))
-                        .padding(Padding { top: 8.5, ..Padding::ZERO })
+                    container(leaf_dot(6.0, brand))
+                        .padding(Padding { top: 8.0, ..Padding::ZERO })
                         .into()
                 } else {
-                    text(marker).size(12.5).color(brand).into()
+                    text(marker)
+                        .size(12.5)
+                        .font(crate::views::semibold_font())
+                        .color(brand)
+                        .into()
                 };
                 col = col.push(
                     row![
                         bullet,
                         render_rich_inline(
                             &item,
-                            14.2,
-                            23.5,
+                            14.0,
+                            22.5,
                             (max_width - 24.0).max(120.0),
                             p.ink_1,
                             p,
@@ -578,15 +591,22 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                         let cell_clean = cell_raw.replace("**", "").replace('`', "");
                         let cw = col_widths[ci];
                         let cell_color = if ci == 0 { ink1 } else { rgba(p.ink_2) };
+                        let cell_font = if ci == 0 {
+                            crate::views::semibold_font()
+                        } else {
+                            crate::views::ui_font()
+                        };
                         rrow = rrow.push(
                             container(
                                 text(cell_clean)
-                                    .size(12.2)
+                                    .size(12.5)
+                                    .line_height(1.5)
+                                    .font(cell_font)
                                     .shaping(text::Shaping::Advanced)
                                     .color(cell_color),
                             )
                             .width(Length::Fixed(cw))
-                            .padding(Padding::from([7, 12])),
+                            .padding(Padding::from([8, 12])),
                         );
                     }
                     let row_bg = if is_odd { p.bg_tint_panel } else { p.bg_paper };

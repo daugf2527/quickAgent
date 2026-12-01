@@ -473,11 +473,7 @@ pub fn view_sidebar<'a>(
 
     let section_header = container(
         row![
-            text(section_title)
-                .size(11.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
+            crate::views::typography::eyebrow(section_title, p),
             space::horizontal(),
             section_actions,
         ]
