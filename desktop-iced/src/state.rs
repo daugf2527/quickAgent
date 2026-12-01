@@ -136,6 +136,7 @@ pub enum SkillCodeTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlueprintTab {
     Canvas,
+    Modules,
     Playbooks,
     Inbox,
 }
@@ -223,6 +224,7 @@ pub enum ConfirmAction {
     DeleteBlueprintGraph(String),
     DeleteBlueprintPlaybook(String),
     DeleteBlueprintEntity(String),
+    DeleteBlueprintModule(String),
     RemoveSkillPackage(String),
     UndoTurnChanges(String, usize),
 }
@@ -904,10 +906,11 @@ pub enum Message {
     ObserverInterjectSuggestion(String),
     ObserverActionDone(Result<String, String>),
 
-    // Blueprint Workbench (G10 interactive canvas + 9-mode InspectorDrawer + BlueprintAgentDock)
+    // Blueprint Workbench (G10 interactive canvas + KG JS modules + 9-mode InspectorDrawer + BlueprintAgentDock)
     SelectBlueprintTab(BlueprintTab),
     LoadBlueprint,
     BlueprintLoaded(Result<(BlueprintStateSummary, BlueprintKgResponse), String>),
+    BlueprintSelectKg(String),
     SelectBlueprintGraph(String),
     BlueprintGraphLoaded(Result<KgGraph, String>),
     SelectBlueprintNode(Option<String>),
@@ -927,10 +930,14 @@ pub enum Message {
     BlueprintSaveEntity,
     BlueprintAddEdge,
     BlueprintRemoveEdge(String, String),
+    BlueprintDeleteRelation(String),
     BlueprintLoadImpact(String),
     BlueprintImpactLoaded(Result<String, String>),
     BlueprintSavePlaybook,
+    BlueprintOpenModule(Option<String>),
+    BlueprintModuleEditorAction(text_editor::Action),
     BlueprintSaveModule,
+    BlueprintModuleSaved(Result<BlueprintModule, String>),
     BlueprintToggleAgentDock,
     BlueprintAgentDraftChanged(String),
     BlueprintAgentSend(Option<String>),
@@ -948,7 +955,12 @@ pub enum Message {
     BlueprintNewGraphTitleChanged(String),
     BlueprintCreateGraph,
     BlueprintVerify,
+    BlueprintSetInboxFilter(String),
     BlueprintApplyAllInbox,
+    BlueprintUndoInbox(String),
+    BlueprintSetInboxStatus(String, String),
+    BlueprintSaveInboxAsPlaybook(String),
+    BlueprintOpenInboxSession(String),
     BlueprintDeleteInbox(String),
     BlueprintActionDone(Result<String, String>),
 
@@ -1202,7 +1214,6 @@ pub enum BlueprintField {
     PlaybookSummary,
     PlaybookCode,
     ModuleNamespace,
-    ModuleCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1239,6 +1250,8 @@ pub struct BlueprintUiState {
     pub tab: Option<BlueprintTab>,
     pub summary: Option<BlueprintStateSummary>,
     pub kg: Option<BlueprintKgResponse>,
+    pub view_kg_mode: bool,
+    pub active_namespace: String,
     pub active_graph_id: String,
     pub selected_node_id: Option<String>,
     pub node_source: String,
@@ -1263,8 +1276,13 @@ pub struct BlueprintUiState {
     pub pb_trigger: String,
     pub pb_summary: String,
     pub pb_code: String,
+    pub selected_module_ns: Option<String>,
     pub module_ns: String,
     pub module_code: String,
+    pub module_editor: text_editor::Content,
+    pub module_error: String,
+    pub module_saving: bool,
+    pub inbox_filter: String,
     pub agent: BlueprintAgentState,
     pub new_graph_title: String,
     pub loading: bool,

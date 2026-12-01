@@ -183,6 +183,7 @@ impl QuickAgentApp {
             code_chat: CodeChatDockState::default(),
             blueprint: BlueprintUiState {
                 zoom: 1.0,
+                view_kg_mode: true,
                 ..BlueprintUiState::default()
             },
             git: GitUiState::default(),
@@ -836,17 +837,34 @@ impl QuickAgentApp {
                         self.state.workbench_mode = WorkbenchMode::Blueprint;
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Workbench)));
                     }
-                    Some("blueprint_inspector") | Some("blueprint_agent") => {
-                        let show_agent = shot_state.as_deref() == Some("blueprint_agent");
+                    Some("blueprint_inspector")
+                    | Some("blueprint_agent")
+                    | Some("blueprint_modules")
+                    | Some("blueprint_inbox") => {
+                        let mode_tag = shot_state.as_deref().unwrap_or("blueprint_inspector");
+                        let show_agent = mode_tag == "blueprint_agent";
                         self.state.active_dock = ActiveDock::Workbench;
                         self.state.workbench_mode = WorkbenchMode::Blueprint;
-                        self.state.blueprint.tab = Some(BlueprintTab::Canvas);
-                        self.state.blueprint.active_graph_id = "core-arch".into();
+                        self.state.blueprint.view_kg_mode = true;
+                        self.state.blueprint.active_namespace.clear();
+                        self.state.blueprint.tab = Some(match mode_tag {
+                            "blueprint_modules" => BlueprintTab::Modules,
+                            "blueprint_inbox" => BlueprintTab::Inbox,
+                            _ => BlueprintTab::Canvas,
+                        });
+                        self.state.blueprint.active_graph_id.clear();
                         self.state.blueprint.zoom = 1.0;
                         self.state.blueprint.selected_node_id = Some("blueprint-store".into());
-                        self.state.blueprint.inspector_mode = BlueprintInspectorMode::Impact;
+                        self.state.blueprint.inspector_mode = BlueprintInspectorMode::Entities;
                         self.state.blueprint.impact_report = "目标实体：blueprint-store\n\n上游调用方 (2)：\n  • agent-service:routes (1 跳 · calls)\n  • observer-daemon:apply (1 跳 · composes)\n\n下游依赖 (1)：\n  • knowledge-graph:index (1 跳 · guards)\n\n红线不变量 (1)：\n  ! 写入前必须通过 SWC 语法校验并保留 Undo 快照".into();
-                        self.state.blueprint.node_source = "pub struct BlueprintStore {\n    pub workspace_root: PathBuf,\n}\n\nimpl BlueprintStore {\n    pub fn apply_observer_note(&self, note: &ObserverNote) -> Result<()> {\n        self.validate_swc_modules(&note.modules)?;\n        self.persist_with_undo(note)\n    }\n}".into();
+                        self.state.blueprint.node_source = "export class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = ['落盘前必须 SWC 校验并保留撤销快照'];\n  graph = new KnowledgeGraph();\n\n  async applyObserverNote(note) {\n    this.validateSwcModules(note.modules);\n    return this.graph.rebuild();\n  }\n}".into();
+                        let sample_module_code = "import { WorkspaceStore } from './core/store.js';\nimport { KnowledgeGraph } from './plugin/kg.js';\n\n/**\n * 蓝图持久化与原子撤销仓库\n */\nexport class BlueprintStore extends WorkspaceStore {\n  static anchors = [\n    'src/server/builtin_plugins/blueprint/store.rs:18',\n    'src/server/builtin_plugins/blueprint/routes.rs:95',\n  ];\n  static rules = [\n    '落盘前必须通过 SWC 语法校验',\n    '自动应用观察者提案必须写入撤销快照',\n  ];\n\n  graph = new KnowledgeGraph();\n  schemaVersion = 2;\n\n  async applyObserverNote(note) {\n    // 验证模块语法后原子写入\n    return this.graph.indexModules(note.modules);\n  }\n\n  undoSubmission(id) {\n    return this.restoreSnapshot(id);\n  }\n}\n";
+                        self.state.blueprint.selected_module_ns = Some("plugin.blueprint".into());
+                        self.state.blueprint.module_ns = "plugin.blueprint".into();
+                        self.state.blueprint.module_code = sample_module_code.into();
+                        self.state.blueprint.module_editor =
+                            iced::widget::text_editor::Content::with_text(sample_module_code);
+                        self.state.blueprint.module_error.clear();
                         self.state.blueprint.summary = Some(BlueprintStateSummary {
                             graphs: vec![
                                 ("core-arch".into(), "核心运行时与蓝图闭环".into()),
@@ -855,49 +873,178 @@ impl QuickAgentApp {
                             playbooks: vec![BlueprintPlaybookSummary {
                                 id: "pb-iced-verify".into(),
                                 title: "Iced 桌面端实机 GPU 截图验收路径".into(),
-                                summary: "cargo test --offline → cargo build → QUICKAGENT_SHOT_STATE 逐像素审图".into(),
+                                trigger: "修改 desktop-iced UI 或蓝图视图后".into(),
+                                summary: "cargo test → cargo build → QUICKAGENT_SHOT_STATE 逐像素审图".into(),
                                 steps_count: 4,
                                 anchor_count: 3,
                                 ..Default::default()
                             }],
-                            inbox: Vec::new(),
+                            inbox: vec![
+                                BlueprintInboxItem {
+                                    id: "obs-sub-001".into(),
+                                    title: "蓝图路由强制同源 Sec-Fetch-Site 校验".into(),
+                                    kind: "blueprint".into(),
+                                    trigger: "在原生客户端新增 /api/blueprint/* 写接口调用时".into(),
+                                    status: "applied".into(),
+                                    summary: "所有 /api/blueprint/* 路由都挂了 local_browser 中间件，POST/PUT/DELETE 必须携带 Sec-Fetch-Site: same-origin，否则稳定返回 403。".into(),
+                                    anchor_files: vec![
+                                        "src/server/builtin_plugins/blueprint/routes.rs".into(),
+                                        "desktop-iced/src/kernel.rs".into(),
+                                    ],
+                                    source_task_id: Some("task-bp-audit".into()),
+                                    source_task_title: "核查蓝图与观察者客户端实现".into(),
+                                    created_at: "2026-12-01T08:23:05+08:00".into(),
+                                    merged_playbook_id: Some("pb-iced-verify".into()),
+                                    environment: vec!["所有蓝图 HTTP 写请求必须开启 same_origin = true".into()],
+                                    pitfalls: vec![
+                                        "POST /api/blueprint/observer/chat 请求体字段名为 message 而非 prompt".into(),
+                                        "ObserverLink 已忽略字段名为 dismissed_ids 而非 dismissed_suggestion_ids".into(),
+                                    ],
+                                    verify_commands: vec!["cd desktop-iced && cargo test".into()],
+                                    modules_count: 1,
+                                    relations_count: 2,
+                                },
+                                BlueprintInboxItem {
+                                    id: "obs-sub-002".into(),
+                                    title: "JS 类蓝图模块 SWC 语法校验与 VM 预加载约定".into(),
+                                    kind: "module".into(),
+                                    trigger: "新增或重构 .quickagent/blueprint/modules/*.js 类蓝图时".into(),
+                                    status: "pending".into(),
+                                    summary: "可执行 JS 模块按命名空间映射文件路径，支持 extends 与属性实例化组合（new ClassName()），并自动在 run_js VM 中挂载为 BP.<ns>.<Class>。".into(),
+                                    anchor_files: vec![
+                                        "src/server/builtin_plugins/blueprint/js_modules.rs".into(),
+                                        "src/server/builtin_plugins/blueprint/knowledge_graph.rs".into(),
+                                    ],
+                                    source_task_id: Some("task-js-bp".into()),
+                                    source_task_title: "可执行 JS 类蓝图与知识图谱升级".into(),
+                                    created_at: "2026-12-01T08:15:00+08:00".into(),
+                                    merged_playbook_id: None,
+                                    environment: vec!["单模块大小上限 512 KB，仅允许纯 JS（ES2022）".into()],
+                                    pitfalls: vec!["暂仅支持具名 import { A } from './...'，避免 default/namespace 导入".into()],
+                                    verify_commands: vec!["cargo test blueprint".into()],
+                                    modules_count: 2,
+                                    relations_count: 1,
+                                },
+                            ],
                             drifted_playbooks: 0,
                             drifted_ports: 0,
                         });
                         self.state.blueprint.kg = Some(BlueprintKgResponse {
                             primary_graph_id: Some("core-arch".into()),
                             kg: KgGraph {
+                                namespaces: vec![
+                                    "server.routes".into(),
+                                    "plugin.blueprint".into(),
+                                    "plugin.observer".into(),
+                                    "plugin.kg".into(),
+                                ],
                                 nodes: vec![
                                     KgNode {
                                         id: "agent-service".into(),
                                         name: "AgentService".into(),
                                         namespace: "server.routes".into(),
+                                        kind: "service".into(),
+                                        source_kind: "js".into(),
+                                        module_file: Some("server/routes.js".into()),
                                         extends: None,
+                                        summary: "统一 HTTP/SSE 会话与工作区路由入口".into(),
                                         anchors: vec!["src/server/agent_service/routes.rs:42".into()],
                                         rules: Vec::new(),
+                                        properties: vec![KgProperty {
+                                            name: "store".into(),
+                                            kind: "class_ref".into(),
+                                            value: "new BlueprintStore()".into(),
+                                            class_ref: Some("BlueprintStore".into()),
+                                        }],
+                                        ports: vec![KgPort {
+                                            id: "dispatch".into(),
+                                            name: "dispatch".into(),
+                                            direction: "in".into(),
+                                            signature: "dispatch(req)".into(),
+                                            summary: "分发请求至内核服务".into(),
+                                            line_start: 12,
+                                            line_end: 28,
+                                        }],
                                         x: Some(36.0),
-                                        y: Some(46.0),
+                                        y: Some(36.0),
                                     },
                                     KgNode {
                                         id: "blueprint-store".into(),
                                         name: "BlueprintStore".into(),
                                         namespace: "plugin.blueprint".into(),
+                                        kind: "store".into(),
+                                        source_kind: "js".into(),
+                                        module_file: Some("plugin/blueprint.js".into()),
                                         extends: Some("WorkspaceStore".into()),
+                                        summary: "蓝图持久化、JS 模块校验与撤销快照仓库".into(),
                                         anchors: vec![
                                             "src/server/builtin_plugins/blueprint/store.rs:18".into(),
                                             "src/server/builtin_plugins/blueprint/routes.rs:95".into(),
                                         ],
                                         rules: vec!["落盘前必须 SWC 校验并保留撤销快照".into()],
-                                        x: Some(306.0),
-                                        y: Some(122.0),
+                                        properties: vec![
+                                            KgProperty {
+                                                name: "graph".into(),
+                                                kind: "class_ref".into(),
+                                                value: "new KnowledgeGraph()".into(),
+                                                class_ref: Some("KnowledgeGraph".into()),
+                                            },
+                                            KgProperty {
+                                                name: "schemaVersion".into(),
+                                                kind: "value".into(),
+                                                value: "2".into(),
+                                                class_ref: None,
+                                            },
+                                        ],
+                                        ports: vec![
+                                            KgPort {
+                                                id: "applyObserverNote".into(),
+                                                name: "applyObserverNote".into(),
+                                                direction: "both".into(),
+                                                signature: "async applyObserverNote(note)".into(),
+                                                summary: "校验并原子写入观察者提案".into(),
+                                                line_start: 18,
+                                                line_end: 24,
+                                            },
+                                            KgPort {
+                                                id: "undoSubmission".into(),
+                                                name: "undoSubmission".into(),
+                                                direction: "both".into(),
+                                                signature: "undoSubmission(id)".into(),
+                                                summary: "按快照撤销自动应用".into(),
+                                                line_start: 26,
+                                                line_end: 30,
+                                            },
+                                        ],
+                                        x: Some(346.0),
+                                        y: Some(92.0),
                                     },
                                     KgNode {
                                         id: "observer-daemon".into(),
                                         name: "ObserverDaemon".into(),
                                         namespace: "plugin.observer".into(),
+                                        kind: "service".into(),
+                                        source_kind: "js".into(),
+                                        module_file: Some("plugin/observer.js".into()),
                                         extends: None,
+                                        summary: "内核常驻只读观察者守护进程".into(),
                                         anchors: vec!["src/server/builtin_plugins/blueprint/observer_daemon.rs:12".into()],
                                         rules: vec!["只读观察者严禁触发写工具".into()],
+                                        properties: vec![KgProperty {
+                                            name: "store".into(),
+                                            kind: "class_ref".into(),
+                                            value: "new BlueprintStore()".into(),
+                                            class_ref: Some("BlueprintStore".into()),
+                                        }],
+                                        ports: vec![KgPort {
+                                            id: "triggerInspect".into(),
+                                            name: "triggerInspect".into(),
+                                            direction: "in".into(),
+                                            signature: "async triggerInspect(taskId)".into(),
+                                            summary: "轮次结束后自动旁观巡检".into(),
+                                            line_start: 10,
+                                            line_end: 22,
+                                        }],
                                         x: Some(36.0),
                                         y: Some(218.0),
                                     },
@@ -905,41 +1052,95 @@ impl QuickAgentApp {
                                         id: "knowledge-graph".into(),
                                         name: "KnowledgeGraph".into(),
                                         namespace: "plugin.kg".into(),
+                                        kind: "module".into(),
+                                        source_kind: "js".into(),
+                                        module_file: Some("plugin/kg.js".into()),
                                         extends: None,
+                                        summary: "SWC AST 类图、语义边与相似类检索索引".into(),
                                         anchors: vec!["src/server/builtin_plugins/blueprint/knowledge_graph.rs:1".into()],
                                         rules: Vec::new(),
-                                        x: Some(306.0),
-                                        y: Some(292.0),
+                                        properties: Vec::new(),
+                                        ports: vec![KgPort {
+                                            id: "indexModules".into(),
+                                            name: "indexModules".into(),
+                                            direction: "in".into(),
+                                            signature: "indexModules(modules)".into(),
+                                            summary: "聚合 AST 与语义关系边".into(),
+                                            line_start: 8,
+                                            line_end: 19,
+                                        }],
+                                        x: Some(346.0),
+                                        y: Some(274.0),
                                     },
                                 ],
                                 edges: vec![
                                     KgEdge {
+                                        id: "e-calls-1".into(),
                                         source_entity: "agent-service".into(),
-                                        source_port: "out".into(),
+                                        source_port: "dispatch".into(),
                                         target_entity: "blueprint-store".into(),
-                                        target_port: "in".into(),
+                                        target_port: "applyObserverNote".into(),
                                         relation: "calls".into(),
                                         label: "calls".into(),
+                                        invariant: None,
+                                        severity: "info".into(),
+                                        origin: "semantic".into(),
                                     },
                                     KgEdge {
+                                        id: "e-comp-1".into(),
                                         source_entity: "observer-daemon".into(),
-                                        source_port: "out".into(),
+                                        source_port: "store".into(),
                                         target_entity: "blueprint-store".into(),
-                                        target_port: "in".into(),
+                                        target_port: "".into(),
                                         relation: "composes".into(),
                                         label: "composes".into(),
+                                        invariant: None,
+                                        severity: "info".into(),
+                                        origin: "ast".into(),
                                     },
                                     KgEdge {
+                                        id: "e-guard-1".into(),
                                         source_entity: "blueprint-store".into(),
-                                        source_port: "out".into(),
+                                        source_port: "graph".into(),
                                         target_entity: "knowledge-graph".into(),
-                                        target_port: "in".into(),
+                                        target_port: "indexModules".into(),
                                         relation: "guards".into(),
                                         label: "guards".into(),
+                                        invariant: Some("SWC 校验后才重建索引".into()),
+                                        severity: "warn".into(),
+                                        origin: "ast".into(),
                                     },
                                 ],
+                                similar_pairs: vec![SimilarClassHint {
+                                    a: "plugin.blueprint.BlueprintStore".into(),
+                                    b: "plugin.observer.ObserverDaemon".into(),
+                                    reason: "共享蓝图路由锚点文件，建议复查职责边界".into(),
+                                    shared_anchors: vec!["src/server/builtin_plugins/blueprint/routes.rs".into()],
+                                }],
+                                module_count: 3,
+                                playbook_count: 1,
                             },
-                            modules: Vec::new(),
+                            modules: vec![
+                                BlueprintModule {
+                                    namespace: "plugin.blueprint".into(),
+                                    rel_file: "plugin/blueprint.js".into(),
+                                    code: sample_module_code.into(),
+                                    class_names: vec!["BlueprintStore".into()],
+                                },
+                                BlueprintModule {
+                                    namespace: "plugin.observer".into(),
+                                    rel_file: "plugin/observer.js".into(),
+                                    code: "import { BlueprintStore } from './blueprint.js';\n\nexport class ObserverDaemon {\n  static anchors = ['src/server/builtin_plugins/blueprint/observer_daemon.rs:12'];\n  static rules = ['只读观察者严禁触发写工具'];\n  store = new BlueprintStore();\n\n  async triggerInspect(taskId) {\n    return this.store.applyObserverNote({ taskId });\n  }\n}\n".into(),
+                                    class_names: vec!["ObserverDaemon".into()],
+                                },
+                                BlueprintModule {
+                                    namespace: "plugin.kg".into(),
+                                    rel_file: "plugin/kg.js".into(),
+                                    code: "export class KnowledgeGraph {\n  static anchors = ['src/server/builtin_plugins/blueprint/knowledge_graph.rs:1'];\n  indexModules(modules) {\n    return modules.length;\n  }\n}\n".into(),
+                                    class_names: vec!["KnowledgeGraph".into()],
+                                },
+                            ],
+                            module_errors: Vec::new(),
                         });
                         if show_agent {
                             self.state.blueprint.agent.open = true;
@@ -973,7 +1174,7 @@ impl QuickAgentApp {
                                 TranscriptBlock::Assistant {
                                     seq: 3,
                                     turn: 1,
-                                    text: "已核对 4 个核心实体与 3 条语义边：\n1. BlueprintStore 受 AgentService 与 ObserverDaemon 共同依赖；\n2. 下游 KnowledgeGraph 具备 guards 守卫边；\n3. 所有锚点文件均存在且无漂移，画布已同步更新。".into(),
+                                    text: "已核对 4 个可执行 JS 类实体与 3 条关系边：\n1. BlueprintStore 受 AgentService 与 ObserverDaemon 共同依赖；\n2. 下游 KnowledgeGraph 具备 guards 守卫边；\n3. 所有锚点文件均存在且无漂移，画布已同步更新。".into(),
                                     reasoning: String::new(),
                                     streaming: false,
                                 },
@@ -1803,6 +2004,28 @@ impl QuickAgentApp {
                         },
                         Message::BlueprintActionDone,
                     ),
+                    ConfirmAction::DeleteBlueprintModule(ns) => {
+                        if self.state.blueprint.selected_module_ns.as_deref() == Some(ns.as_str()) {
+                            self.state.blueprint.selected_module_ns = None;
+                            self.state.blueprint.module_ns.clear();
+                            self.state.blueprint.module_code.clear();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::new();
+                        }
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .delete_blueprint_module(&ws, &ns)
+                                        .map(|_| format!("已删除 JS 蓝图模块 {ns}"))
+                                        .map_err(|e| format!("{e:#}"))
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::BlueprintActionDone,
+                        )
+                    }
                     ConfirmAction::RemoveSkillPackage(id) => Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
@@ -2977,6 +3200,26 @@ impl QuickAgentApp {
             // Blueprint Workbench
             Message::SelectBlueprintTab(t) => {
                 self.state.blueprint.tab = Some(t);
+                if t == BlueprintTab::Modules
+                    && self.state.blueprint.selected_module_ns.is_none()
+                    && self.state.blueprint.module_ns.is_empty()
+                {
+                    if let Some(first_mod) = self
+                        .state
+                        .blueprint
+                        .kg
+                        .as_ref()
+                        .and_then(|k| k.modules.first())
+                        .cloned()
+                    {
+                        self.state.blueprint.selected_module_ns = Some(first_mod.namespace.clone());
+                        self.state.blueprint.module_ns = first_mod.namespace;
+                        self.state.blueprint.module_code = first_mod.code.clone();
+                        self.state.blueprint.module_editor =
+                            iced::widget::text_editor::Content::with_text(&first_mod.code);
+                        self.state.blueprint.module_error.clear();
+                    }
+                }
                 Task::none()
             }
             Message::LoadBlueprint => {
@@ -3001,7 +3244,8 @@ impl QuickAgentApp {
             }
             Message::BlueprintLoaded(Ok((summary, kg))) => {
                 self.state.blueprint.loading = false;
-                if self.state.blueprint.active_graph_id.is_empty() {
+                if !self.state.blueprint.view_kg_mode && self.state.blueprint.active_graph_id.is_empty()
+                {
                     if let Some((gid, _)) = summary.graphs.first() {
                         self.state.blueprint.active_graph_id = gid.clone();
                     }
@@ -3014,7 +3258,23 @@ impl QuickAgentApp {
                 self.state.blueprint.loading = false;
                 self.notify_toast(format!("加载蓝图失败: {e}"), true)
             }
+            Message::BlueprintSelectKg(ns) => {
+                let need_reload = !self.state.blueprint.view_kg_mode;
+                self.state.blueprint.tab = Some(BlueprintTab::Canvas);
+                self.state.blueprint.view_kg_mode = true;
+                self.state.blueprint.active_namespace = ns.clone();
+                self.state.blueprint.scope_namespace = ns;
+                self.state.blueprint.active_graph_id.clear();
+                if need_reload {
+                    self.update(Message::LoadBlueprint)
+                } else {
+                    Task::none()
+                }
+            }
             Message::SelectBlueprintGraph(gid) => {
+                self.state.blueprint.tab = Some(BlueprintTab::Canvas);
+                self.state.blueprint.view_kg_mode = false;
+                self.state.blueprint.active_namespace.clear();
                 self.state.blueprint.active_graph_id = gid.clone();
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
@@ -3196,7 +3456,6 @@ impl QuickAgentApp {
                     BlueprintField::PlaybookSummary => bp.pb_summary = val,
                     BlueprintField::PlaybookCode => bp.pb_code = val,
                     BlueprintField::ModuleNamespace => bp.module_ns = val,
-                    BlueprintField::ModuleCode => bp.module_code = val,
                 }
                 Task::none()
             }
@@ -3251,19 +3510,24 @@ impl QuickAgentApp {
                     let r = self.state.blueprint.edge_relation.trim();
                     if r.is_empty() { "calls".to_string() } else { r.to_string() }
                 };
-                let gid = if self.state.blueprint.active_graph_id.is_empty() {
-                    "default".to_string()
-                } else {
-                    self.state.blueprint.active_graph_id.clone()
-                };
+                let use_semantic = self.state.blueprint.view_kg_mode
+                    || self.state.blueprint.active_graph_id.is_empty();
+                let gid = self.state.blueprint.active_graph_id.clone();
                 let ws = self.state.active_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            client
-                                .add_blueprint_edge(&ws, &gid, &src, &dst, &rel)
-                                .map(|_| format!("已添加关系边 {src} → {dst} ({rel})"))
-                                .map_err(|e| format!("{e:#}"))
+                            if use_semantic {
+                                client
+                                    .upsert_blueprint_relation(&ws, &src, &dst, &rel, &rel)
+                                    .map(|_| format!("已添加语义关系 {src} → {dst} ({rel})"))
+                                    .map_err(|e| format!("{e:#}"))
+                            } else {
+                                client
+                                    .add_blueprint_edge(&ws, &gid, &src, &dst, &rel)
+                                    .map(|_| format!("已添加画布连线 {src} → {dst} ({rel})"))
+                                    .map_err(|e| format!("{e:#}"))
+                            }
                         })
                         .await
                         .unwrap_or_else(|e| Err(format!("{e}")))
@@ -3287,6 +3551,25 @@ impl QuickAgentApp {
                             client
                                 .remove_blueprint_edge(&ws, &gid, &src, &dst)
                                 .map(|_| format!("已删除关系边 {src} → {dst}"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintDeleteRelation(rel_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .delete_blueprint_relation(&ws, &rel_id)
+                                .map(|_| format!("已删除语义关系 {rel_id}"))
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
@@ -3362,29 +3645,103 @@ impl QuickAgentApp {
                     Message::BlueprintActionDone,
                 )
             }
+            Message::BlueprintOpenModule(opt_ns) => {
+                self.state.blueprint.tab = Some(BlueprintTab::Modules);
+                self.state.blueprint.module_error.clear();
+                match opt_ns {
+                    Some(ns) => {
+                        let existing = self
+                            .state
+                            .blueprint
+                            .kg
+                            .as_ref()
+                            .and_then(|k| k.modules.iter().find(|m| m.namespace == ns))
+                            .cloned();
+                        if let Some(m) = existing {
+                            self.state.blueprint.selected_module_ns = Some(m.namespace.clone());
+                            self.state.blueprint.module_ns = m.namespace;
+                            self.state.blueprint.module_code = m.code.clone();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::with_text(&m.code);
+                        } else {
+                            let starter = format!(
+                                "/**\n * 命名空间：{ns}\n */\nexport class NewService {{\n  static anchors = ['src/main.rs:1'];\n  static rules = [];\n\n  run() {{\n    return true;\n  }}\n}}\n"
+                            );
+                            self.state.blueprint.selected_module_ns = Some(ns.clone());
+                            self.state.blueprint.module_ns = ns;
+                            self.state.blueprint.module_code = starter.clone();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::with_text(&starter);
+                        }
+                    }
+                    None => {
+                        let starter = "/**\n * 可执行 JS 类蓝图（自动挂载为 BP.<namespace>.<Class>）\n */\nexport class ExampleService {\n  static anchors = ['src/main.rs:1'];\n  static rules = ['在此声明业务红线'];\n\n  execute() {\n    return { ok: true };\n  }\n}\n";
+                        self.state.blueprint.selected_module_ns = None;
+                        self.state.blueprint.module_ns = "core.example".into();
+                        self.state.blueprint.module_code = starter.into();
+                        self.state.blueprint.module_editor =
+                            iced::widget::text_editor::Content::with_text(starter);
+                    }
+                }
+                Task::none()
+            }
+            Message::BlueprintModuleEditorAction(action) => {
+                self.state.blueprint.module_editor.perform(action);
+                self.state.blueprint.module_code = self.state.blueprint.module_editor.text();
+                Task::none()
+            }
             Message::BlueprintSaveModule => {
                 let Some(client) = self.state.client.clone() else {
                     return self.notify_toast("本地内核尚未连接", true);
                 };
                 let ns = self.state.blueprint.module_ns.trim().to_string();
-                let code = self.state.blueprint.module_code.clone();
+                let editor_text = self.state.blueprint.module_editor.text();
+                let code = if !editor_text.trim().is_empty() {
+                    editor_text
+                } else {
+                    self.state.blueprint.module_code.clone()
+                };
                 if ns.is_empty() || code.trim().is_empty() {
                     return self.notify_toast("请填写命名空间与模块代码", true);
                 }
+                self.state.blueprint.module_saving = true;
+                self.state.blueprint.module_error.clear();
                 let ws = self.state.active_workspace();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
                                 .save_blueprint_module(&ws, &ns, &code)
-                                .map(|_| format!("已保存蓝图模块 {ns}"))
                                 .map_err(|e| format!("{e:#}"))
                         })
                         .await
                         .unwrap_or_else(|e| Err(format!("{e}")))
                     },
-                    Message::BlueprintActionDone,
+                    Message::BlueprintModuleSaved,
                 )
+            }
+            Message::BlueprintModuleSaved(res) => {
+                self.state.blueprint.module_saving = false;
+                match res {
+                    Ok(saved) => {
+                        self.state.blueprint.module_error.clear();
+                        self.state.blueprint.selected_module_ns = Some(saved.namespace.clone());
+                        let msg = format!(
+                            "已通过 SWC 校验并保存模块 {}（解析出 {} 个类）",
+                            saved.namespace,
+                            saved.class_names.len()
+                        );
+                        self.state.blueprint.status_banner = msg.clone();
+                        Task::batch([
+                            self.notify_toast(msg, false),
+                            self.update(Message::LoadBlueprint),
+                        ])
+                    }
+                    Err(e) => {
+                        self.state.blueprint.module_error = e.clone();
+                        self.notify_toast(format!("保存模块失败：{e}"), true)
+                    }
+                }
             }
             Message::BlueprintToggleAgentDock => {
                 self.state.blueprint.agent.open = !self.state.blueprint.agent.open;
@@ -3554,6 +3911,10 @@ impl QuickAgentApp {
                     Message::BlueprintActionDone,
                 )
             }
+            Message::BlueprintSetInboxFilter(f) => {
+                self.state.blueprint.inbox_filter = f;
+                Task::none()
+            }
             Message::BlueprintApplyAllInbox => {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
@@ -3572,6 +3933,82 @@ impl QuickAgentApp {
                     },
                     Message::BlueprintActionDone,
                 )
+            }
+            Message::BlueprintUndoInbox(id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .undo_blueprint_inbox(&ws, &id)
+                                .map(|_| "已撤销该条自动应用并恢复蓝图快照".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintSetInboxStatus(id, status) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let label = match status.as_str() {
+                    "dismissed" => "已忽略该条呈报",
+                    "pending" => "已恢复为待处理",
+                    _ => "已更新呈报状态",
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .update_blueprint_inbox_status(&ws, &id, &status)
+                                .map(|_| label.to_owned())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintSaveInboxAsPlaybook(id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let Some(item) = self
+                    .state
+                    .blueprint
+                    .summary
+                    .as_ref()
+                    .and_then(|s| s.inbox.iter().find(|it| it.id == id))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .save_inbox_as_playbook(&ws, &item)
+                                .map(|pb_id| format!("已直接存为最短路径「{pb_id}」"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::BlueprintActionDone,
+                )
+            }
+            Message::BlueprintOpenInboxSession(task_id) => {
+                self.state.active_dock = ActiveDock::Home;
+                self.update(Message::SelectTask(task_id))
             }
             Message::BlueprintDeleteInbox(id) => {
                 let Some(client) = self.state.client.clone() else {

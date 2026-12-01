@@ -1231,157 +1231,46 @@ impl KernelClient {
 
     pub fn get_blueprint_kg(&self, workspace_root: &str) -> Result<BlueprintKgResponse> {
         let ws = urlencoding::encode(workspace_root);
-        let state: Value =
-            self.get_json(&format!("/api/blueprint/state?workspace_root={ws}"), true)?;
-        let mut nodes = Vec::new();
-        if let Some(entities) = state["entities"].as_array() {
-            for e in entities {
-                let id = e["id"].as_str().unwrap_or("").to_owned();
-                if id.is_empty() {
-                    continue;
-                }
-                let name = e["name"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&id)
-                    .to_owned();
-                let namespace = e["kind"]
-                    .as_str()
-                    .or_else(|| e["layer"].as_str())
-                    .unwrap_or("entity")
-                    .to_owned();
-                let entity_file = e["file_path"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned);
-                let mut anchors = Vec::new();
-                if let Some(ports) = e["ports"].as_array() {
-                    for pt in ports {
-                        if let Some(file) = pt["anchor"]["file"].as_str() {
-                            if let Some(line) = pt["anchor"]["line"].as_u64() {
-                                anchors.push(format!("{file}:{line}"));
-                            } else {
-                                anchors.push(file.to_owned());
-                            }
-                        } else if let Some(ref file) = entity_file
-                            && let Some(ls) = pt["line_start"].as_u64()
-                        {
-                            if let Some(le) = pt["line_end"].as_u64().filter(|&v| v > ls) {
-                                anchors.push(format!("{file}:{ls}-{le}"));
-                            } else {
-                                anchors.push(format!("{file}:{ls}"));
-                            }
-                        }
-                    }
-                }
-                if anchors.is_empty()
-                    && let Some(file) = entity_file
-                {
-                    anchors.push(file);
-                }
-                let rules = e["summary"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| vec![s.to_owned()])
-                    .unwrap_or_default();
-                nodes.push(KgNode {
-                    id,
-                    name,
-                    namespace,
-                    extends: None,
-                    anchors,
-                    rules,
-                    x: None,
-                    y: None,
-                });
-            }
-        }
-        let mut edges = Vec::new();
+        let kg_raw: Value = self.get_json(&format!("/api/blueprint/kg?workspace_root={ws}"), true)?;
+
+        // Best-effort read of legacy graph coordinates so manually positioned legacy entities keep their layout.
         let mut primary_graph_id: Option<String> = None;
         let mut node_coords: std::collections::HashMap<String, (f32, f32)> =
             std::collections::HashMap::new();
-        if let Some(graphs) = state["graphs"].as_array() {
-            for g in graphs.iter().take(8) {
-                let Some(gid) = g["id"].as_str().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                if primary_graph_id.is_none() {
-                    primary_graph_id = Some(gid.to_owned());
-                }
-                let egid = urlencoding::encode(gid);
-                if let Ok(detail) = self.get_json::<Value>(
-                    &format!("/api/blueprint/graph/{egid}?workspace_root={ws}"),
-                    true,
-                ) {
-                    if let Some(g_nodes) = detail["graph"]["nodes"]
-                        .as_array()
-                        .or_else(|| detail["nodes"].as_array())
-                    {
-                        for gn in g_nodes {
-                            if let (Some(eid), Some(x), Some(y)) = (
-                                gn["entity_id"].as_str(),
-                                gn["x"].as_f64(),
-                                gn["y"].as_f64(),
-                            ) {
-                                node_coords.entry(eid.to_owned()).or_insert((x as f32, y as f32));
-                            }
-                        }
+        if let Ok(state) = self.get_json::<Value>(&format!("/api/blueprint/state?workspace_root={ws}"), true) {
+            if let Some(graphs) = state["graphs"].as_array() {
+                for g in graphs.iter().take(6) {
+                    let Some(gid) = g["id"].as_str().filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if primary_graph_id.is_none() {
+                        primary_graph_id = Some(gid.to_owned());
                     }
-                    if let Some(g_edges) = detail["graph"]["edges"]
-                        .as_array()
-                        .or_else(|| detail["edges"].as_array())
-                    {
-                        for ed in g_edges {
-                            let src = ed["source_entity"]
-                                .as_str()
-                                .or_else(|| ed["source"].as_str())
-                                .or_else(|| ed["from"]["entity_id"].as_str())
-                                .unwrap_or("")
-                                .to_owned();
-                            let dst = ed["target_entity"]
-                                .as_str()
-                                .or_else(|| ed["target"].as_str())
-                                .or_else(|| ed["to"]["entity_id"].as_str())
-                                .unwrap_or("")
-                                .to_owned();
-                            if !src.is_empty() && !dst.is_empty() {
-                                edges.push(KgEdge {
-                                    source_entity: src,
-                                    source_port: ed["source_port"]
-                                        .as_str()
-                                        .or_else(|| ed["from"]["port"].as_str())
-                                        .unwrap_or("")
-                                        .to_owned(),
-                                    target_entity: dst,
-                                    target_port: ed["target_port"]
-                                        .as_str()
-                                        .or_else(|| ed["to"]["port"].as_str())
-                                        .unwrap_or("")
-                                        .to_owned(),
-                                    relation: ed["relation"]
-                                        .as_str()
-                                        .or_else(|| ed["kind"].as_str())
-                                        .unwrap_or("calls")
-                                        .to_owned(),
-                                    label: ed["label"].as_str().unwrap_or("").to_owned(),
-                                });
+                    let egid = urlencoding::encode(gid);
+                    if let Ok(detail) = self.get_json::<Value>(
+                        &format!("/api/blueprint/graph/{egid}?workspace_root={ws}"),
+                        true,
+                    ) {
+                        if let Some(g_nodes) = detail["graph"]["nodes"]
+                            .as_array()
+                            .or_else(|| detail["nodes"].as_array())
+                        {
+                            for gn in g_nodes {
+                                if let (Some(eid), Some(x), Some(y)) = (
+                                    gn["entity_id"].as_str(),
+                                    gn["x"].as_f64(),
+                                    gn["y"].as_f64(),
+                                ) {
+                                    node_coords.entry(eid.to_owned()).or_insert((x as f32, y as f32));
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        for n in &mut nodes {
-            if let Some(&(x, y)) = node_coords.get(&n.id) {
-                n.x = Some(x);
-                n.y = Some(y);
-            }
-        }
-        Ok(BlueprintKgResponse {
-            kg: KgGraph { nodes, edges },
-            modules: Vec::new(),
-            primary_graph_id,
-        })
+
+        Ok(parse_blueprint_kg_response(&kg_raw, &node_coords, primary_graph_id))
     }
 
     pub fn get_blueprint_source(
@@ -1483,12 +1372,80 @@ impl KernelClient {
         Ok(())
     }
 
-    pub fn save_blueprint_module(&self, workspace_root: &str, namespace: &str, code: &str) -> Result<()> {
+    pub fn save_blueprint_module(
+        &self,
+        workspace_root: &str,
+        namespace: &str,
+        code: &str,
+    ) -> Result<BlueprintModule> {
         let ws = urlencoding::encode(workspace_root);
-        let _: Value = self.send_json(
+        let raw: Value = self.send_json(
             reqwest::Method::PUT,
             &format!("/api/blueprint/modules?workspace_root={ws}"),
             &json!({ "namespace": namespace, "code": code }),
+            true,
+        )?;
+        Ok(parse_blueprint_module(&raw))
+    }
+
+    pub fn delete_blueprint_module(&self, workspace_root: &str, namespace: &str) -> Result<()> {
+        let ws = urlencoding::encode(workspace_root);
+        let ns = urlencoding::encode(namespace);
+        let _: Value = self.send_json(
+            reqwest::Method::DELETE,
+            &format!("/api/blueprint/modules?workspace_root={ws}&namespace={ns}"),
+            &json!({}),
+            true,
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_blueprint_relation(
+        &self,
+        workspace_root: &str,
+        source_entity: &str,
+        target_entity: &str,
+        relation: &str,
+        label: &str,
+    ) -> Result<()> {
+        let ws = urlencoding::encode(workspace_root);
+        let rel = if relation.trim().is_empty() {
+            "calls"
+        } else {
+            relation.trim()
+        };
+        let id = format!(
+            "rel-{}-{}-{}",
+            source_entity.replace('.', "_"),
+            rel,
+            target_entity.replace('.', "_")
+        );
+        let _: Value = self.send_json(
+            reqwest::Method::PUT,
+            &format!("/api/blueprint/relations?workspace_root={ws}"),
+            &json!({
+                "relations": [{
+                    "id": id,
+                    "source_entity": source_entity,
+                    "target_entity": target_entity,
+                    "relation": rel,
+                    "label": if label.trim().is_empty() { rel } else { label.trim() },
+                    "severity": "info"
+                }],
+                "replace_all": false
+            }),
+            true,
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_blueprint_relation(&self, workspace_root: &str, id: &str) -> Result<()> {
+        let ws = urlencoding::encode(workspace_root);
+        let rid = urlencoding::encode(id);
+        let _: Value = self.send_json(
+            reqwest::Method::DELETE,
+            &format!("/api/blueprint/relations?workspace_root={ws}&id={rid}"),
+            &json!({}),
             true,
         )?;
         Ok(())
@@ -1523,7 +1480,7 @@ impl KernelClient {
         let res: Value = self.send_json(
             reqwest::Method::POST,
             "/api/blueprint/observer/chat",
-            &json!({ "watched_task_id": watched_task_id, "prompt": prompt }),
+            &json!({ "watched_task_id": watched_task_id, "message": prompt }),
             true,
         )?;
         Ok(res["observer_task_id"].as_str().unwrap_or("").to_owned())
@@ -2176,6 +2133,15 @@ impl KernelClient {
                     .collect()
             })
             .unwrap_or_default();
+        let str_list = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         let inbox = raw["inbox"]
             .as_array()
             .or_else(|| raw["observer_inbox"].as_array())
@@ -2218,6 +2184,20 @@ impl KernelClient {
                             .or_else(|| it["observer_task_id"].as_str())
                             .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned),
+                        source_task_title: it["source_task_title"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned(),
+                        created_at: it["created_at"].as_str().unwrap_or("").to_owned(),
+                        merged_playbook_id: it["merged_playbook_id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        environment: str_list(&it["environment"]),
+                        pitfalls: str_list(&it["pitfalls"]),
+                        verify_commands: str_list(&it["verify_commands"]),
+                        modules_count: it["modules"].as_array().map(|a| a.len()).unwrap_or(0),
+                        relations_count: it["relations"].as_array().map(|a| a.len()).unwrap_or(0),
                     })
                     .collect()
             })
@@ -2365,18 +2345,28 @@ impl KernelClient {
                             .and_then(|e| e["file_path"].as_str())
                             .map(|fp| vec![fp.to_owned()])
                             .unwrap_or_default();
-                        let summary = ent
+                        let summary_text = ent
                             .and_then(|e| e["summary"].as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| vec![s.to_owned()])
-                            .unwrap_or_default();
+                            .unwrap_or("")
+                            .to_owned();
+                        let rules = if summary_text.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![summary_text.clone()]
+                        };
                         Some(KgNode {
                             id: eid,
                             name,
-                            namespace,
+                            namespace: namespace.clone(),
+                            kind: namespace,
+                            source_kind: "entity".to_owned(),
+                            module_file: None,
                             extends: None,
+                            summary: summary_text,
                             anchors,
-                            rules: summary,
+                            rules,
+                            properties: Vec::new(),
+                            ports: Vec::new(),
                             x: n["x"].as_f64().map(|v| v as f32),
                             y: n["y"].as_f64().map(|v| v as f32),
                         })
@@ -2390,18 +2380,29 @@ impl KernelClient {
                 arr.iter()
                     .filter_map(|e| {
                         Some(KgEdge {
+                            id: e["id"].as_str().unwrap_or("").to_owned(),
                             source_entity: e["source_entity"].as_str()?.to_owned(),
                             source_port: e["source_port"].as_str().unwrap_or("out").to_owned(),
                             target_entity: e["target_entity"].as_str()?.to_owned(),
                             target_port: e["target_port"].as_str().unwrap_or("in").to_owned(),
                             relation: e["relation"].as_str().unwrap_or("calls").to_owned(),
                             label: e["label"].as_str().unwrap_or("").to_owned(),
+                            invariant: e["invariant"].as_str().map(ToOwned::to_owned),
+                            severity: e["severity"].as_str().unwrap_or("info").to_owned(),
+                            origin: "graph".to_owned(),
                         })
                     })
                     .collect()
             })
             .unwrap_or_default();
-        Ok(KgGraph { nodes, edges })
+        Ok(KgGraph {
+            namespaces: Vec::new(),
+            nodes,
+            edges,
+            similar_pairs: Vec::new(),
+            module_count: 0,
+            playbook_count: 0,
+        })
     }
 
     pub fn remove_blueprint_edge(
@@ -2499,7 +2500,7 @@ impl KernelClient {
             reqwest::Method::POST,
             &format!("/api/blueprint/inbox/apply-all?workspace_root={ws}"),
             &json!({}),
-            false,
+            true,
         )?;
         Ok(res["applied"].as_u64().unwrap_or(0) as usize)
     }
@@ -2511,9 +2512,65 @@ impl KernelClient {
             reqwest::Method::POST,
             &format!("/api/blueprint/inbox/{eid}/undo?workspace_root={ws}"),
             &json!({}),
-            false,
+            true,
         )?;
         Ok(())
+    }
+
+    pub fn update_blueprint_inbox_status(
+        &self,
+        workspace_root: &str,
+        id: &str,
+        status: &str,
+    ) -> Result<()> {
+        let ws = urlencoding::encode(workspace_root);
+        let eid = urlencoding::encode(id);
+        let _: Value = self.send_json(
+            reqwest::Method::PUT,
+            &format!("/api/blueprint/inbox/{eid}?workspace_root={ws}"),
+            &json!({ "status": status }),
+            true,
+        )?;
+        Ok(())
+    }
+
+    pub fn save_inbox_as_playbook(
+        &self,
+        workspace_root: &str,
+        item: &BlueprintInboxItem,
+    ) -> Result<String> {
+        let ws = urlencoding::encode(workspace_root);
+        let pb_id = format!(
+            "pb-{}",
+            item.id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(28)
+                .collect::<String>()
+        );
+        let _: Value = self.send_json(
+            reqwest::Method::POST,
+            &format!("/api/blueprint/playbook?workspace_root={ws}"),
+            &json!({
+                "id": pb_id,
+                "title": item.title,
+                "trigger": item.trigger,
+                "summary": item.summary,
+                "anchor_files": item.anchor_files,
+                "environment": item.environment,
+                "pitfalls": item.pitfalls,
+                "verify_commands": item.verify_commands,
+            }),
+            true,
+        )?;
+        let eid = urlencoding::encode(&item.id);
+        let _ = self.send_json::<Value>(
+            reqwest::Method::PUT,
+            &format!("/api/blueprint/inbox/{eid}?workspace_root={ws}"),
+            &json!({ "status": "merged", "merged_playbook_id": pb_id }),
+            true,
+        );
+        Ok(pb_id)
     }
 
     pub fn delete_blueprint_inbox(&self, workspace_root: &str, id: &str) -> Result<()> {
@@ -4134,38 +4191,107 @@ pub struct BlueprintKgResponse {
     #[serde(default)]
     pub modules: Vec<BlueprintModule>,
     #[serde(default)]
+    pub module_errors: Vec<String>,
+    #[serde(default)]
     pub primary_graph_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SimilarClassHint {
+    #[serde(default)]
+    pub a: String,
+    #[serde(default)]
+    pub b: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub shared_anchors: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct KgGraph {
     #[serde(default)]
+    pub namespaces: Vec<String>,
+    #[serde(default)]
     pub nodes: Vec<KgNode>,
     #[serde(default)]
     pub edges: Vec<KgEdge>,
+    #[serde(default)]
+    pub similar_pairs: Vec<SimilarClassHint>,
+    #[serde(default)]
+    pub module_count: usize,
+    #[serde(default)]
+    pub playbook_count: usize,
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct KgProperty {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub class_ref: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct KgPort {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub line_start: usize,
+    #[serde(default)]
+    pub line_end: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct KgNode {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub namespace: String,
     #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub source_kind: String,
+    #[serde(default)]
+    pub module_file: Option<String>,
+    #[serde(default)]
     pub extends: Option<String>,
+    #[serde(default)]
+    pub summary: String,
     #[serde(default)]
     pub anchors: Vec<String>,
     #[serde(default)]
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub properties: Vec<KgProperty>,
+    #[serde(default)]
+    pub ports: Vec<KgPort>,
     #[serde(default)]
     pub x: Option<f32>,
     #[serde(default)]
     pub y: Option<f32>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct KgEdge {
+    #[serde(default)]
+    pub id: String,
     pub source_entity: String,
     #[serde(default)]
     pub source_port: String,
@@ -4176,13 +4302,212 @@ pub struct KgEdge {
     pub relation: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub invariant: Option<String>,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub origin: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct BlueprintModule {
+    #[serde(default)]
     pub namespace: String,
+    #[serde(default)]
     pub rel_file: String,
+    #[serde(default)]
     pub code: String,
+    #[serde(default)]
+    pub class_names: Vec<String>,
+}
+
+pub fn parse_blueprint_module(raw: &Value) -> BlueprintModule {
+    let namespace = raw["namespace"].as_str().unwrap_or("").to_owned();
+    let rel_file = raw["rel_file"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("{}.js", namespace.replace('.', "/")));
+    let code = raw["code"].as_str().unwrap_or("").to_owned();
+    let class_names = raw["classes"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| c["name"].as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    BlueprintModule {
+        namespace,
+        rel_file,
+        code,
+        class_names,
+    }
+}
+
+pub fn parse_blueprint_kg_response(
+    raw: &Value,
+    persisted_coords: &std::collections::HashMap<String, (f32, f32)>,
+    primary_graph_id: Option<String>,
+) -> BlueprintKgResponse {
+    let kg_val = &raw["kg"];
+    let str_vec = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default()
+    };
+
+    let namespaces = str_vec(&kg_val["namespaces"]);
+    let mut nodes: Vec<KgNode> = kg_val["nodes"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|n| {
+                    let id = n["id"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                    let name = n["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id)
+                        .to_owned();
+                    let properties = n["properties"]
+                        .as_array()
+                        .map(|pa| {
+                            pa.iter()
+                                .map(|p| KgProperty {
+                                    name: p["name"].as_str().unwrap_or("").to_owned(),
+                                    kind: p["kind"].as_str().unwrap_or("value").to_owned(),
+                                    value: p["value"].as_str().unwrap_or("").to_owned(),
+                                    class_ref: p["class_ref"]
+                                        .as_str()
+                                        .filter(|s| !s.is_empty())
+                                        .map(ToOwned::to_owned),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let ports = n["ports"]
+                        .as_array()
+                        .map(|pa| {
+                            pa.iter()
+                                .map(|pt| KgPort {
+                                    id: pt["id"].as_str().unwrap_or("").to_owned(),
+                                    name: pt["name"].as_str().unwrap_or("").to_owned(),
+                                    direction: pt["direction"].as_str().unwrap_or("both").to_owned(),
+                                    signature: pt["signature"].as_str().unwrap_or("").to_owned(),
+                                    summary: pt["summary"].as_str().unwrap_or("").to_owned(),
+                                    line_start: pt["line_start"].as_u64().unwrap_or(0) as usize,
+                                    line_end: pt["line_end"].as_u64().unwrap_or(0) as usize,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let coord = persisted_coords.get(&id).copied();
+                    Some(KgNode {
+                        id,
+                        name,
+                        namespace: n["namespace"].as_str().unwrap_or("").to_owned(),
+                        kind: n["kind"].as_str().unwrap_or("service").to_owned(),
+                        source_kind: n["source_kind"].as_str().unwrap_or("entity").to_owned(),
+                        module_file: n["module_file"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        extends: n["extends"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        summary: n["summary"].as_str().unwrap_or("").to_owned(),
+                        anchors: str_vec(&n["anchors"]),
+                        rules: str_vec(&n["rules"]),
+                        properties,
+                        ports,
+                        x: coord.map(|(x, _)| x),
+                        y: coord.map(|(_, y)| y),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let edges: Vec<KgEdge> = kg_val["edges"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let src = e["source_entity"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                    let dst = e["target_entity"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                    Some(KgEdge {
+                        id: e["id"].as_str().unwrap_or("").to_owned(),
+                        source_entity: src,
+                        source_port: e["source_port"].as_str().unwrap_or("").to_owned(),
+                        target_entity: dst,
+                        target_port: e["target_port"].as_str().unwrap_or("").to_owned(),
+                        relation: e["relation"].as_str().unwrap_or("calls").to_owned(),
+                        label: e["label"].as_str().unwrap_or("").to_owned(),
+                        invariant: e["invariant"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        severity: e["severity"].as_str().unwrap_or("info").to_owned(),
+                        origin: e["origin"].as_str().unwrap_or("graph").to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Auto-layout any nodes missing persisted coordinates (including all JS class nodes).
+    if nodes.iter().any(|n| n.x.is_none() || n.y.is_none()) {
+        let layout = auto_layout_blueprint_nodes(&nodes, &edges);
+        for n in &mut nodes {
+            if n.x.is_none() || n.y.is_none() {
+                if let Some(&(x, y)) = layout.get(&n.id) {
+                    n.x = Some(x);
+                    n.y = Some(y);
+                }
+            }
+        }
+    }
+
+    let similar_pairs: Vec<SimilarClassHint> = kg_val["similar_pairs"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|sp| SimilarClassHint {
+                    a: sp["a"].as_str().unwrap_or("").to_owned(),
+                    b: sp["b"].as_str().unwrap_or("").to_owned(),
+                    reason: sp["reason"].as_str().unwrap_or("").to_owned(),
+                    shared_anchors: str_vec(&sp["shared_anchors"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let modules: Vec<BlueprintModule> = raw["modules"]
+        .as_array()
+        .map(|arr| arr.iter().map(parse_blueprint_module).collect())
+        .unwrap_or_default();
+    let module_errors = str_vec(&raw["module_errors"]);
+
+    let module_count = kg_val["module_count"]
+        .as_u64()
+        .map(|v| v as usize)
+        .unwrap_or(modules.len());
+    let playbook_count = kg_val["playbook_count"].as_u64().unwrap_or(0) as usize;
+
+    BlueprintKgResponse {
+        kg: KgGraph {
+            namespaces,
+            nodes,
+            edges,
+            similar_pairs,
+            module_count,
+            playbook_count,
+        },
+        modules,
+        module_errors,
+        primary_graph_id,
+    }
 }
 
 #[allow(dead_code)]
@@ -4215,13 +4540,16 @@ pub struct ObserverSuggestion {
     pub interject: String,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ObserverLink {
     pub observer_task_id: Option<String>,
     pub last_apply_notice: Option<String>,
     pub latest_suggestion: Option<ObserverSuggestion>,
-    #[serde(default)]
+    #[serde(default, rename = "dismissed_ids", alias = "dismissed_suggestion_ids")]
     pub dismissed_suggestion_ids: Vec<String>,
+    #[serde(default)]
+    pub dismissed_titles: Vec<String>,
 }
 
 #[allow(dead_code)]
@@ -5414,6 +5742,7 @@ pub struct BlueprintPlaybookSummary {
     pub steps: Vec<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct BlueprintInboxItem {
     pub id: String,
@@ -5424,6 +5753,14 @@ pub struct BlueprintInboxItem {
     pub summary: String,
     pub anchor_files: Vec<String>,
     pub source_task_id: Option<String>,
+    pub source_task_title: String,
+    pub created_at: String,
+    pub merged_playbook_id: Option<String>,
+    pub environment: Vec<String>,
+    pub pitfalls: Vec<String>,
+    pub verify_commands: Vec<String>,
+    pub modules_count: usize,
+    pub relations_count: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -7492,11 +7829,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             namespace: "core".into(),
-            extends: None,
-            anchors: Vec::new(),
-            rules: Vec::new(),
-            x: None,
-            y: None,
+            ..Default::default()
         };
         let nodes = vec![mk_node("A"), mk_node("B"), mk_node("C")];
         let edges = vec![
@@ -7507,6 +7840,7 @@ mod tests {
                 target_port: "in".into(),
                 relation: "calls".into(),
                 label: "calls".into(),
+                ..Default::default()
             },
             KgEdge {
                 source_entity: "B".into(),
@@ -7515,6 +7849,7 @@ mod tests {
                 target_port: "in".into(),
                 relation: "calls".into(),
                 label: "calls".into(),
+                ..Default::default()
             },
         ];
         let pos = auto_layout_blueprint_nodes(&nodes, &edges);
@@ -7632,5 +7967,99 @@ mod tests {
         assert_eq!(join_remote_posix("/", "etc"), "/etc");
         assert_eq!(parent_remote_posix("/var/log/nginx/"), "/var/log");
         assert_eq!(parent_remote_posix("/etc"), "/");
+    }
+
+    #[test]
+    fn parse_blueprint_kg_extracts_js_classes_modules_and_auto_layout() {
+        let raw = json!({
+            "kg": {
+                "namespaces": ["core.auth", "plugin.bp"],
+                "nodes": [
+                    {
+                        "id": "core.auth.AuthService",
+                        "namespace": "core.auth",
+                        "name": "AuthService",
+                        "kind": "service",
+                        "source_kind": "js",
+                        "module_file": "core/auth.js",
+                        "extends": "BaseService",
+                        "summary": "JWT token verification",
+                        "anchors": ["src/auth.rs:10"],
+                        "rules": ["Never log raw tokens"],
+                        "properties": [
+                            { "name": "store", "kind": "class_ref", "value": "new Store()", "class_ref": "Store" }
+                        ],
+                        "ports": [
+                            { "id": "verify", "name": "verify", "direction": "in", "signature": "verify(tok)", "summary": "Verify JWT", "line_start": 5, "line_end": 12 }
+                        ]
+                    },
+                    {
+                        "id": "plugin.bp.Store",
+                        "namespace": "plugin.bp",
+                        "name": "Store",
+                        "kind": "store",
+                        "source_kind": "js",
+                        "anchors": ["src/store.rs:1"],
+                        "rules": []
+                    }
+                ],
+                "edges": [
+                    {
+                        "id": "e1",
+                        "source_entity": "core.auth.AuthService",
+                        "target_entity": "plugin.bp.Store",
+                        "relation": "composes",
+                        "label": "store",
+                        "origin": "ast"
+                    }
+                ],
+                "similar_pairs": [
+                    { "a": "A", "b": "B", "reason": "shared anchor", "shared_anchors": ["src/a.rs"] }
+                ],
+                "module_count": 1,
+                "playbook_count": 2
+            },
+            "modules": [
+                {
+                    "namespace": "core.auth",
+                    "rel_file": "core/auth.js",
+                    "code": "export class AuthService {}",
+                    "classes": [{ "name": "AuthService" }]
+                }
+            ],
+            "module_errors": ["broken.js: syntax error"]
+        });
+
+        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new(), None);
+        assert_eq!(parsed.kg.namespaces, vec!["core.auth", "plugin.bp"]);
+        assert_eq!(parsed.kg.nodes.len(), 2);
+        let auth = &parsed.kg.nodes[0];
+        assert_eq!(auth.source_kind, "js");
+        assert_eq!(auth.extends.as_deref(), Some("BaseService"));
+        assert_eq!(auth.properties.len(), 1);
+        assert_eq!(auth.properties[0].class_ref.as_deref(), Some("Store"));
+        assert_eq!(auth.ports.len(), 1);
+        assert!(auth.x.is_some() && auth.y.is_some());
+        assert_eq!(parsed.kg.edges.len(), 1);
+        assert_eq!(parsed.kg.edges[0].origin, "ast");
+        assert_eq!(parsed.kg.similar_pairs.len(), 1);
+        assert_eq!(parsed.modules.len(), 1);
+        assert_eq!(parsed.modules[0].class_names, vec!["AuthService"]);
+        assert_eq!(parsed.module_errors, vec!["broken.js: syntax error"]);
+    }
+
+    #[test]
+    fn observer_link_deserializes_backend_dismissed_ids_field() {
+        let raw = json!({
+            "observer_task_id": "obs-1",
+            "last_apply_notice": "已应用",
+            "latest_suggestion": null,
+            "dismissed_ids": ["sug-1", "sug-2"],
+            "dismissed_titles": ["Old warning"]
+        });
+        let link: ObserverLink = serde_json::from_value(raw).expect("deserialize ObserverLink");
+        assert_eq!(link.observer_task_id.as_deref(), Some("obs-1"));
+        assert_eq!(link.dismissed_suggestion_ids, vec!["sug-1", "sug-2"]);
+        assert_eq!(link.dismissed_titles, vec!["Old warning"]);
     }
 }
