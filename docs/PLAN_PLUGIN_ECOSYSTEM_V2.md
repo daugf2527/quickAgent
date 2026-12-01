@@ -14,6 +14,10 @@ QuickAgent 走出的是第三条路线 —— **App-first 双向闭环外挂**�
 - **任意独立业务项目均可外挂**：无论是 AI PPT、Excel、Word、PDF、SQLite 数据库，还是 RAG 知识库 + 知识图谱（`rag-kg`），都可以保留自己的专业前端界面、独立存储与重型本地引擎（Rust / Go / Python / Node 均可）。
 - **反向驱动共享 Agent 内核**：插件前端/后端通过统一会话与任务协议调用宿主 Agent 内核完成推理、规划、编排与执行；所有插件自动复用宿主的多模型路由、上下文压缩与缓存、审批权限、工作区隔离、文件回滚与跨平台桌面端外壳。
 - **能力与上下文可按插件精准裁剪**：通过 `prompt_profile`（`full` / `slim`）与 `host_libraries` 白名单，编程插件拿全量开发能力，知识库/检索类插件走极简协议（只带 `host`/`session` + 插件自身库 + `SKILL.md`），避免提示词臃肿与工具误触发。
+- **JS 编排程序即“通用 → 专用”编译器（Program-as-Specialization）**：这是整套体系最稀缺的架构突破。以 `ai-ppt-server`（`resource/ai_skills/ppt-master/programs/produce-page.js`、`visual-check.js`）为标杆：
+  - **确定性逻辑写死在 JS 编排层**：动态并发队列（`runPageQueue` 3 路并发 + 单页错误隔离）、HTML 精确源码补丁校验（`editHtmlSource`）、模板槽位绑定（`textRoles`）、失败定向重试与 `stored_revision` 回读验收全部由宿主 JS 虚拟机确定性执行，零幻觉、零 Token 浪费；
+  - **创意与判断边界收敛到 `/** @virtual */` 虚函数**：如 `generateSVGContent`、`generatePageContent`、视觉质检只接收结构化 `request`，在隔离的短生命周期上下文里完成创作/审查后立即 GC 释放，不污染主会话窗口；
+  - **无缝打通通用与专用壁垒**：面对标准复杂流水线时，通用 Agent 直接挂载插件自带的 `programs/*.js` 瞬间化身为工业级稳定专项 Agent；面对计划外的开放式需求或异常排障时，依然保有通用 Agent 的临场推理与工具编排能力。
 
 ---
 
@@ -61,10 +65,10 @@ QuickAgent 走出的是第三条路线 —— **App-first 双向闭环外挂**�
 
 ## 5. 后续插件生态演进路线（日后需要做）
 
-### 阶段 A · 插件接入 SDK 与极简脚手架（把接入成本压到 30 分钟以内）
-- **目标**：让任意一个外部业务项目（无论 Python / Go / Rust / Node）都能照模板半小时挂入 QuickAgent。
+### 阶段 A · 插件接入 SDK、JS 编排模板与极简脚手架（把接入成本压到 30 分钟以内）
+- **目标**：让任意一个外部业务项目（无论 Python / Go / Rust / Node）都能照模板半小时挂入 QuickAgent，并把 `ai-ppt-server` 验证成熟的「JS 确定性编排 + `@virtual` 虚函数」固化为标准范式。
 - **交付物**：
-  - `docs/examples/plugin-starter/` 标准脚手架模板：包含最小 `plugin.json`、`SKILL.md`、`/health` 健康检查、`local_service` 跨平台启动约定，以及 30 行调用宿主会话/流式事件的示例代码。
+  - `docs/examples/plugin-starter/` 标准脚手架模板：包含最小 `plugin.json`、`SKILL.md`、`programs/` 编排程序样例（含 `runQueue` 并发队列 + `@virtual` 契约 + 验收回读模板）、`/health` 健康检查、`local_service` 跨平台启动约定，以及 30 行调用宿主会话/流式事件的示例代码。
   - 轻量前端/HTTP 桥接 SDK（纯零依赖 TypeScript/JS 单文件），封装：发起插件会话、订阅 SSE 流、读取当前工作区/附件、回调宿主打开文件预览或灯箱。
   - `quickagent plugin validate <dir>`（或 CLI/UI 校验入口）：一键校验 `plugin.json` schema、路径越界、端口/命令可用性与 `SKILL.md` 格式。
 
