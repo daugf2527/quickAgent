@@ -143,6 +143,13 @@ const DOCK_SSH_PNG: &[u8] = include_bytes!("../assets/dock-icons/ssh.png");
 const DOCK_OFFICE_PNG: &[u8] = include_bytes!("../assets/dock-icons/office.png");
 const DOCK_PLUGINS_PNG: &[u8] = include_bytes!("../assets/dock-icons/plugins.png");
 
+static STUDIO_PPT_PNG: &[u8] = include_bytes!("../assets/studio-icons/ppt.png");
+static STUDIO_WORD_PNG: &[u8] = include_bytes!("../assets/studio-icons/word.png");
+static STUDIO_MARKDOWN_PNG: &[u8] = include_bytes!("../assets/studio-icons/markdown.png");
+static STUDIO_EXCEL_PNG: &[u8] = include_bytes!("../assets/studio-icons/excel.png");
+static STUDIO_PDF_PNG: &[u8] = include_bytes!("../assets/studio-icons/pdf.png");
+static STUDIO_DATABASE_PNG: &[u8] = include_bytes!("../assets/studio-icons/database.png");
+
 /// Decode an embedded HD RGBA PNG, area-downsample in premultiplied space to `dst_px`,
 /// restore straight RGBA, and bleed transparent neighbor RGB so GPU bilinear sampling has zero fringe.
 fn decode_crisp_dock_png(png_bytes: &[u8], dst_px: u32) -> Option<Vec<u8>> {
@@ -1287,18 +1294,42 @@ pub fn material_file_icon<'a, M: 'a>(path_or_name: &str, size: f32) -> Element<'
     material_icon_widget(material_file_icon_bytes(path_or_name), size)
 }
 
-/// Renders the classic Material Icon Theme icon for an Office Studio slot (`ppt`, `word`, `excel`, `pdf`, `markdown`, `database`).
+fn studio_png_bytes(slot_id: &str) -> Option<&'static [u8]> {
+    let lower = slot_id.trim().to_ascii_lowercase();
+    if lower == "ppt" || lower.starts_with("ppt-") || lower == "pptx" {
+        Some(STUDIO_PPT_PNG)
+    } else if lower == "word" || lower.starts_with("word-") || lower.starts_with("docx") {
+        Some(STUDIO_WORD_PNG)
+    } else if lower == "markdown" || lower == "md" || lower.starts_with("markdown-") || lower.starts_with("md-") {
+        Some(STUDIO_MARKDOWN_PNG)
+    } else if lower == "excel" || lower.starts_with("excel-") || lower == "xlsx" || lower == "sheet" || lower == "sheets" {
+        Some(STUDIO_EXCEL_PNG)
+    } else if lower == "pdf" || lower.starts_with("pdf-") {
+        Some(STUDIO_PDF_PNG)
+    } else if lower == "database"
+        || lower == "db"
+        || lower.starts_with("db-")
+        || lower.contains("database")
+        || lower.contains("sql")
+    {
+        Some(STUDIO_DATABASE_PNG)
+    } else {
+        None
+    }
+}
+
+/// Renders the HD flat-clay transparent PNG icon for an Office Studio slot
+/// (`ppt`, `word`, `markdown`, `excel`, `pdf`, `db`/`database`), with Material SVG fallback for custom slots.
 pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, M> {
-    let bytes = match slot_id {
-        "ppt" => MAT_POWERPOINT,
-        "word" => MAT_WORD,
-        "excel" => MAT_TABLE,
-        "pdf" => MAT_PDF,
-        "markdown" => MAT_MARKDOWN,
-        "database" => MAT_DATABASE,
-        _ => MAT_DOCUMENT,
-    };
-    material_icon_widget(bytes, size)
+    if let Some(png_bytes) = studio_png_bytes(slot_id) {
+        let handle = cached_dock_png_handle(png_bytes, size);
+        return iced::widget::image(handle)
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .filter_method(iced::widget::image::FilterMethod::Linear)
+            .into();
+    }
+    material_icon_widget(MAT_DOCUMENT, size)
 }
 
 /// Renders the classic Material Icon Theme folder icon (closed or open).
@@ -1336,6 +1367,28 @@ mod tests {
             semi_transparent_vivid > 0,
             "expected vivid un-premultiplied yellow edge pixels without dark fringe"
         );
+    }
+
+    #[test]
+    fn hd_studio_png_icons_decode_with_transparent_corners_and_db_alias() {
+        for (slot, expected) in [
+            ("ppt", STUDIO_PPT_PNG),
+            ("word", STUDIO_WORD_PNG),
+            ("markdown", STUDIO_MARKDOWN_PNG),
+            ("excel", STUDIO_EXCEL_PNG),
+            ("pdf", STUDIO_PDF_PNG),
+            ("database", STUDIO_DATABASE_PNG),
+            ("db", STUDIO_DATABASE_PNG),
+            ("sqlite-explorer", STUDIO_DATABASE_PNG),
+        ] {
+            let resolved = studio_png_bytes(slot).expect("studio slot should resolve to HD PNG");
+            assert_eq!(resolved, expected, "slot {slot} mismatch");
+            let rgba = decode_crisp_dock_png(resolved, 52).expect("studio png should decode");
+            assert_eq!(rgba.len(), 52 * 52 * 4);
+            assert_eq!(rgba[3], 0, "top-left corner should have alpha == 0 for {slot}");
+            let opaque = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+            assert!(opaque > 500, "expected substantial opaque icon area for {slot}, got {opaque}");
+        }
     }
 
     #[test]

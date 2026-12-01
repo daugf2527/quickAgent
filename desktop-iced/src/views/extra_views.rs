@@ -938,7 +938,7 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         let formats = card.formats.join(" / ");
         let mut ccol = column![
             row![
-                material_studio_icon(&card.slot_id, 20.0),
+                material_studio_icon(&card.slot_id, 26.0),
                 typo::title(card.title.clone(), TitleLevel::H4, p)
                     .wrapping(text::Wrapping::None),
                 space::horizontal(),
@@ -1023,9 +1023,13 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                     row![
                         button(
                             row![
-                                container(material_file_icon(&doc.name, 20.0))
-                                    .width(Length::Fixed(32.0))
-                                    .height(Length::Fixed(32.0))
+                                container(if !doc.slot_id.is_empty() {
+                                    material_studio_icon(&doc.slot_id, 22.0)
+                                } else {
+                                    material_file_icon(&doc.name, 20.0)
+                                })
+                                    .width(Length::Fixed(34.0))
+                                    .height(Length::Fixed(34.0))
                                     .align_x(Alignment::Center)
                                     .align_y(Alignment::Center)
                                     .style(move |_| flat_surface(p.bg_paper, leaf_stamp_radius())),
