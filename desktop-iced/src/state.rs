@@ -1588,6 +1588,7 @@ pub struct CodeChatDockState {
 pub struct OpenPreviewTab {
     pub path: String,
     pub doc: Option<WorkspaceDoc>,
+    pub(crate) syntax: std::cell::RefCell<crate::preview_syntax::PreviewSyntax>,
     pub highlight_lines: Option<(usize, usize)>,
     pub is_image: bool,
     pub is_svg: bool,

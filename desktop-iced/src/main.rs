@@ -2,6 +2,7 @@ mod font_engine;
 mod icons;
 mod kernel;
 mod markdown_view;
+mod preview_syntax;
 mod state;
 mod text_cache;
 mod theme;
@@ -703,6 +704,7 @@ impl QuickAgentApp {
                         self.state.open_preview_tabs = vec![
                             OpenPreviewTab {
                                 path: "desktop-iced/src/views/right_panel.rs".into(),
+                                syntax: Default::default(),
                                 doc: Some(WorkspaceDoc {
                                     path: "desktop-iced/src/views/right_panel.rs".into(),
                                     version: "v1".into(),
@@ -727,6 +729,7 @@ impl QuickAgentApp {
                             },
                             OpenPreviewTab {
                                 path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                syntax: Default::default(),
                                 doc: Some(WorkspaceDoc {
                                     path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                                     version: "v1".into(),
@@ -751,6 +754,7 @@ impl QuickAgentApp {
                             },
                             OpenPreviewTab {
                                 path: "desktop/icons/icon.png".into(),
+                                syntax: Default::default(),
                                 doc: None,
                                 highlight_lines: None,
                                 is_image: true,
@@ -3465,6 +3469,7 @@ impl QuickAgentApp {
                     };
                     self.state.open_preview_tabs.push(OpenPreviewTab {
                         path: norm_path.clone(),
+                        syntax: Default::default(),
                         doc: None,
                         highlight_lines: lines,
                         is_image: is_img,
@@ -3554,6 +3559,7 @@ impl QuickAgentApp {
                     if doc.binary {
                         tab.edit_mode = false;
                     }
+                    tab.syntax.get_mut().clear();
                     tab.doc = Some(doc);
                     if idx == self.state.active_preview_idx && !tab.edit_mode {
                         scroll_target = tab.highlight_lines.map(|(s, _)| s);
@@ -3666,6 +3672,7 @@ impl QuickAgentApp {
                                 doc.bytes = resp.bytes;
                                 doc.line_ending = resp.line_ending;
                                 doc.text = saved_text;
+                                tab.syntax.get_mut().clear();
                             }
                             notice = Some((format!("已保存 {}", workspace_basename(&path)), false));
                         }

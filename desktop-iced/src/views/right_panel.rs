@@ -8,6 +8,7 @@ use crate::kernel::{
     compute_diff_render_lines, workspace_basename,
 };
 use crate::markdown_view::render_markdown;
+use crate::preview_syntax::{self, MAX_RENDER_LINES};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
@@ -16,10 +17,11 @@ use crate::views::{
 };
 use crate::widgets::leaf_dot;
 use iced::widget::{
-    Id, button, column, container, image, row, scrollable, space, svg, text, text_editor,
-    text_input, tooltip,
+    Id, button, column, container, image, rich_text, row, scrollable, space, span, svg, text,
+    text_editor, text_input, tooltip,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Theme};
+use iced_highlighter::Highlighter;
 
 fn preview_code_editor_style(
     p: Palette,
@@ -933,7 +935,11 @@ pub fn view_right_inspector<'a>(
                             .size(12.0)
                             .padding(10)
                             .height(Length::Fill)
-                            .style(preview_code_editor_style(p));
+                            .style(preview_code_editor_style(p))
+                            .highlight_with::<Highlighter>(
+                                preview_syntax::settings(&tab.path, app.tone.is_dark()),
+                                preview_syntax::editor_format,
+                            );
                         col = col.push(
                             container(editor)
                                 .padding(4)
@@ -943,23 +949,20 @@ pub fn view_right_inspector<'a>(
                         );
                     } else {
                         // Line-numbered monospace code view with `#L` / `#Lstart-Lend` highlight
-                        const MAX_RENDER_LINES: usize = 2000;
-                        let all_lines: Vec<&str> = doc.text.lines().collect();
-                        let total_lines = all_lines.len();
+                        let mut syntax = tab.syntax.borrow_mut();
+                        let colors = syntax.lines(
+                            preview_syntax::settings(&tab.path, app.tone.is_dark()),
+                            &doc.text,
+                        );
+                        let total_lines = doc.text.lines().count();
                         let gutter_w = if total_lines >= 1000 { 42.0 } else { 34.0 };
                         let mut code_col = column![].spacing(0);
 
-                        for (idx, raw_line) in all_lines.iter().take(MAX_RENDER_LINES).enumerate() {
+                        for (idx, (raw_line, colors)) in doc.text.lines().zip(colors).enumerate() {
                             let line_no = idx + 1;
                             let highlighted = tab
                                 .highlight_lines
                                 .is_some_and(|(s, e)| line_no >= s && line_no <= e);
-                            let line_text = if raw_line.is_empty() {
-                                " ".to_string()
-                            } else {
-                                raw_line.replace('\t', "    ")
-                            };
-
                             let accent: Element<'a, Message> = if highlighted {
                                 container(space())
                                     .width(Length::Fixed(3.0))
@@ -984,12 +987,39 @@ pub fn view_right_inspector<'a>(
                                 ..Padding::ZERO
                             });
 
-                            let code_span = text(line_text)
-                                .size(11.2)
-                                .font(mono_font())
-                                .wrapping(text::Wrapping::None)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1);
+                            let code_span: Element<'a, Message> = if colors.is_empty() {
+                                let line = if raw_line.is_empty() { " " } else { raw_line };
+                                text(line.replace('\t', "    "))
+                                    .size(11.2)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1)
+                                    .into()
+                            } else {
+                                let mut spans = Vec::<text::Span<'_, (), _>>::new();
+                                let mut end = 0;
+                                for (range, color) in colors {
+                                    if range.start > end {
+                                        spans.push(span(
+                                            raw_line[end..range.start].replace('\t', "    "),
+                                        ));
+                                    }
+                                    spans.push(
+                                        span(raw_line[range.clone()].replace('\t', "    ")).color(*color),
+                                    );
+                                    end = range.end;
+                                }
+                                if end < raw_line.len() {
+                                    spans.push(span(raw_line[end..].replace('\t', "    ")));
+                                }
+                                rich_text(spans)
+                                    .size(11.2)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(ink1)
+                                    .into()
+                            };
 
                             let line_row = row![accent, gutter, code_span]
                                 .spacing(4)
