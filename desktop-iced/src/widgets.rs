@@ -82,10 +82,16 @@ enum SelectionMode {
 struct SelectionCoordinator {
     mode: SelectionMode,
     dragging: bool,
+    /// Stable widget ID that initiated the drag — ONLY this widget updates `focus_pt`
+    /// from its own `Scrollable`-translated `cursor.land().position()` so scroll offsets
+    /// always match 1:1 with `layout.bounds()`.
+    anchor_owner_id: u64,
+    anchor_bounds: Rectangle,
     anchor_pt: Point,
     focus_pt: Point,
-    anchor_x_min: f32,
-    anchor_x_max: f32,
+    /// Exact `content_pos - window_pos` offset captured while cursor is inside the Scrollable,
+    /// so dragging past the viewport edge keeps tracking smoothly without stopping or jumping.
+    scroll_offset: Option<Vector>,
     last_press_pos: Option<Point>,
     slices: HashMap<u64, (f32, f32, String)>,
 }
@@ -95,10 +101,11 @@ impl Default for SelectionCoordinator {
         Self {
             mode: SelectionMode::None,
             dragging: false,
+            anchor_owner_id: 0,
+            anchor_bounds: Rectangle::default(),
             anchor_pt: Point::ORIGIN,
             focus_pt: Point::ORIGIN,
-            anchor_x_min: 0.0,
-            anchor_x_max: 0.0,
+            scroll_offset: None,
             last_press_pos: None,
             slices: HashMap::new(),
         }
@@ -109,16 +116,19 @@ impl SelectionCoordinator {
     fn clear(&mut self) {
         self.mode = SelectionMode::None;
         self.dragging = false;
+        self.anchor_owner_id = 0;
+        self.scroll_offset = None;
         self.slices.clear();
     }
 
-    fn start_drag(&mut self, pos: Point, bounds: Rectangle) {
+    fn start_drag(&mut self, owner_id: u64, pos: Point, bounds: Rectangle) {
         self.mode = SelectionMode::Drag;
         self.dragging = true;
+        self.anchor_owner_id = owner_id;
+        self.anchor_bounds = bounds;
         self.anchor_pt = pos;
         self.focus_pt = pos;
-        self.anchor_x_min = bounds.x;
-        self.anchor_x_max = bounds.x + bounds.width;
+        self.scroll_offset = None;
         self.last_press_pos = Some(pos);
         self.slices.clear();
     }
@@ -138,10 +148,10 @@ impl SelectionCoordinator {
             end,
         };
         self.dragging = false;
+        self.anchor_owner_id = owner_id;
+        self.anchor_bounds = bounds;
         self.anchor_pt = pos;
         self.focus_pt = pos;
-        self.anchor_x_min = bounds.x;
-        self.anchor_x_max = bounds.x + bounds.width;
         self.last_press_pos = Some(pos);
         self.slices.clear();
         if !text.is_empty() {
@@ -172,52 +182,93 @@ impl SelectionCoordinator {
                 if layout.plain_text.is_empty() {
                     return None;
                 }
-                // Keep multi-block drag inside the same horizontal column (chat vs right panel)
-                if bounds.x > self.anchor_x_max + 260.0
-                    || bounds.x + bounds.width < self.anchor_x_min - 260.0
+                let anchor_y0 = self.anchor_bounds.y;
+                let anchor_y1 = self.anchor_bounds.y + self.anchor_bounds.height;
+                let full_len = layout.plain_text.len();
+
+                // Case 1: Focus is still within the anchor block's vertical band ->
+                // pure single-block drag with zero horizontal-wobble flipping!
+                if self.focus_pt.y >= anchor_y0 && self.focus_pt.y < anchor_y1 {
+                    if widget_id != self.anchor_owner_id {
+                        return None;
+                    }
+                    let a = layout.hit_test(
+                        self.anchor_pt.x - bounds.x,
+                        self.anchor_pt.y - bounds.y,
+                    );
+                    let b = layout.hit_test(
+                        self.focus_pt.x - bounds.x,
+                        self.focus_pt.y - bounds.y,
+                    );
+                    return if a != b {
+                        Some((a.min(b), a.max(b)))
+                    } else {
+                        None
+                    };
+                }
+
+                // Multi-block drag: keep selection inside the same horizontal column
+                // (prevents chat drag from spilling into an adjacent Right Panel preview).
+                if bounds.x > self.anchor_bounds.x + self.anchor_bounds.width + 260.0
+                    || bounds.x + bounds.width < self.anchor_bounds.x - 260.0
                 {
                     return None;
                 }
-                let (start_pt, end_pt) = if self.anchor_pt.y < self.focus_pt.y
-                    || ((self.anchor_pt.y - self.focus_pt.y).abs() < 2.0
-                        && self.anchor_pt.x <= self.focus_pt.x)
-                {
-                    (self.anchor_pt, self.focus_pt)
-                } else {
-                    (self.focus_pt, self.anchor_pt)
-                };
 
                 let y0 = bounds.y;
                 let y1 = bounds.y + bounds.height;
-                if y1 <= start_pt.y || y0 >= end_pt.y {
-                    return None;
-                }
-                let starts_here = start_pt.y >= y0 && start_pt.y < y1;
-                let ends_here = end_pt.y >= y0 && end_pt.y < y1;
-                let full_len = layout.plain_text.len();
 
-                match (starts_here, ends_here) {
-                    (true, true) => {
-                        let a = layout.hit_test(start_pt.x - bounds.x, start_pt.y - bounds.y);
-                        let b = layout.hit_test(end_pt.x - bounds.x, end_pt.y - bounds.y);
-                        if a != b {
-                            Some((a.min(b), a.max(b)))
-                        } else {
-                            None
-                        }
-                    }
-                    (true, false) => {
-                        let a = layout.hit_test(start_pt.x - bounds.x, start_pt.y - bounds.y);
-                        if a < full_len {
+                if self.focus_pt.y >= anchor_y1 {
+                    // Case 2: Downward multi-block drag (anchor block -> focus block below)
+                    if widget_id == self.anchor_owner_id {
+                        let a = layout.hit_test(
+                            self.anchor_pt.x - bounds.x,
+                            self.anchor_pt.y - bounds.y,
+                        );
+                        return if a < full_len {
                             Some((a, full_len))
                         } else {
                             None
-                        }
+                        };
                     }
-                    (false, false) => Some((0, full_len)),
-                    (false, true) => {
-                        let b = layout.hit_test(end_pt.x - bounds.x, end_pt.y - bounds.y);
+                    if y1 <= anchor_y1 || y0 > self.focus_pt.y {
+                        return None;
+                    }
+                    if self.focus_pt.y >= y0 && self.focus_pt.y < y1 {
+                        let b = layout.hit_test(
+                            self.focus_pt.x - bounds.x,
+                            self.focus_pt.y - bounds.y,
+                        );
                         if b > 0 { Some((0, b)) } else { None }
+                    } else {
+                        // Strictly between anchor block and focus block
+                        Some((0, full_len))
+                    }
+                } else {
+                    // Case 3: Upward multi-block drag (focus block above -> anchor block)
+                    if widget_id == self.anchor_owner_id {
+                        let a = layout.hit_test(
+                            self.anchor_pt.x - bounds.x,
+                            self.anchor_pt.y - bounds.y,
+                        );
+                        return if a > 0 { Some((0, a)) } else { None };
+                    }
+                    if y0 >= anchor_y0 || y1 <= self.focus_pt.y {
+                        return None;
+                    }
+                    if self.focus_pt.y >= y0 && self.focus_pt.y < y1 {
+                        let b = layout.hit_test(
+                            self.focus_pt.x - bounds.x,
+                            self.focus_pt.y - bounds.y,
+                        );
+                        if b < full_len {
+                            Some((b, full_len))
+                        } else {
+                            None
+                        }
+                    } else {
+                        // Strictly between focus block and anchor block
+                        Some((0, full_len))
                     }
                 }
             }
@@ -351,7 +402,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
                                     coord.set_exact(state.id, pos, bounds, 0, full, txt);
                                 }
                                 _ => {
-                                    coord.start_drag(pos, bounds);
+                                    coord.start_drag(state.id, pos, bounds);
                                 }
                             }
                         }
@@ -368,15 +419,32 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                // CRITICAL: Always prefer `cursor.land().position()` (translated by Scrollable into
+                // content space matching `layout.bounds()`), falling back to `position + scroll_offset`
+                // only if the pointer temporarily leaves the Scrollable viewport mid-drag.
                 if let Ok(mut coord) = selection_coordinator().lock()
                     && coord.dragging
+                    && coord.anchor_owner_id == state.id
                 {
-                    if (coord.focus_pt.x - position.x).abs() > 0.5
-                        || (coord.focus_pt.y - position.y).abs() > 0.5
-                    {
-                        coord.focus_pt = *position;
-                        coord.slices.clear();
-                        shell.request_redraw();
+                    let resolved_pos = if let Some(content_pos) = cursor.land().position() {
+                        coord.scroll_offset = Some(Vector::new(
+                            content_pos.x - position.x,
+                            content_pos.y - position.y,
+                        ));
+                        Some(content_pos)
+                    } else {
+                        coord.scroll_offset.map(|off| {
+                            Point::new(position.x + off.x, position.y + off.y)
+                        })
+                    };
+                    if let Some(pos) = resolved_pos {
+                        if coord.focus_pt != pos {
+                            coord.focus_pt = pos;
+                            coord.anchor_bounds = bounds;
+                            coord.slices.clear();
+                            shell.request_redraw();
+                        }
+                        shell.capture_event();
                     }
                 }
             }
@@ -384,6 +452,12 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
                 if let Ok(mut coord) = selection_coordinator().lock()
                     && coord.dragging
                 {
+                    if coord.anchor_owner_id == state.id
+                        && let Some(pos) = cursor.land().position()
+                    {
+                        coord.focus_pt = pos;
+                        coord.anchor_bounds = bounds;
+                    }
                     coord.dragging = false;
                     shell.request_redraw();
                 }
@@ -421,7 +495,10 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableMacText {
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
+        let dragging = selection_coordinator()
+            .lock()
+            .is_ok_and(|c| c.dragging);
+        if dragging || cursor.is_over(layout.bounds()) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::None
@@ -1324,6 +1401,72 @@ mod tests {
             top_left_first_x > right_margin + 12,
             "top-left rounded shoulder inset ({top_left_first_x}) should be much larger than top-right acute tip inset ({right_margin})"
         );
+    }
+
+    #[test]
+    fn selection_coordinator_tracks_scrolled_single_and_multi_block_drag_accurately() {
+        use crate::font_engine::{PptFontEngine, TextRenderConfig};
+        use cosmic_text::Weight;
+
+        let mut engine = PptFontEngine::new();
+        let cfg = TextRenderConfig::default();
+        let b1 = engine.rasterize_text(
+            "第一段 Hello World",
+            14.0,
+            22.0,
+            400.0,
+            [20, 20, 20, 255],
+            Weight::NORMAL,
+            false,
+            cfg,
+        );
+        let b2 = engine.rasterize_text(
+            "第二段 QuickAgent",
+            14.0,
+            22.0,
+            400.0,
+            [20, 20, 20, 255],
+            Weight::NORMAL,
+            false,
+            cfg,
+        );
+
+        // Simulate scrolled chat content coordinates (`y = 2400..2460`)
+        let r1 = Rectangle::new(Point::new(320.0, 2400.0), Size::new(b1.logical_width, b1.logical_height));
+        let r2 = Rectangle::new(Point::new(320.0, 2436.0), Size::new(b2.logical_width, b2.logical_height));
+
+        let mut coord = SelectionCoordinator::default();
+        // Single-block horizontal drag with slight upward hand wobble (-6px) stays locked to block 1
+        coord.start_drag(1, Point::new(322.0, 2414.0), r1);
+        coord.focus_pt = Point::new(320.0 + b1.logical_width, 2408.0);
+        let range1 = coord
+            .compute_local_range(1, r1, &b1.layout)
+            .expect("single-block drag should select");
+        assert_eq!(b1.layout.slice(range1.0, range1.1), "第一段 Hello World");
+        assert!(coord.compute_local_range(2, r2, &b2.layout).is_none());
+
+        // Downward multi-block drag from block 1 into block 2
+        coord.focus_pt = Point::new(320.0 + b2.logical_width, 2444.0);
+        let m1 = coord
+            .compute_local_range(1, r1, &b1.layout)
+            .expect("top block selected");
+        let m2 = coord
+            .compute_local_range(2, r2, &b2.layout)
+            .expect("bottom block selected");
+        assert_eq!(b1.layout.slice(m1.0, m1.1), "第一段 Hello World");
+        assert_eq!(b2.layout.slice(m2.0, m2.1), "第二段 QuickAgent");
+
+        // Upward multi-block drag from block 2 up into block 1
+        coord.start_drag(2, Point::new(320.0 + b2.logical_width, 2444.0), r2);
+        coord.focus_pt = Point::new(320.0, 2408.0);
+        let u1 = coord
+            .compute_local_range(1, r1, &b1.layout)
+            .expect("upper block selected on upward drag");
+        let u2 = coord
+            .compute_local_range(2, r2, &b2.layout)
+            .expect("lower anchor block selected on upward drag");
+        assert_eq!(b1.layout.slice(u1.0, u1.1), "第一段 Hello World");
+        assert_eq!(b2.layout.slice(u2.0, u2.1), "第二段 QuickAgent");
     }
 
     #[test]
