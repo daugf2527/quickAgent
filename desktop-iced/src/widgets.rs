@@ -1,8 +1,17 @@
 use crate::font_engine::RasterizedText;
 use crate::theme::{flat_surface, leaf_dual_radius};
+use iced::advanced::image as adv_image;
+use iced::advanced::layout::{self, Layout, Limits, Node};
+use iced::advanced::overlay;
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::image::{FilterMethod, Handle as ImageHandle};
 use iced::widget::{container, image, stack, text};
-use iced::{Alignment, Color, Element, Length};
+use iced::{
+    Alignment, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
+    mouse,
+};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -371,9 +380,505 @@ pub fn plan_progress_ring<'a, M: 'a>(
     stack![ring, center].into()
 }
 
+// =========================================================================
+// TRUE SLANTED ROUNDED-PARALLELOGRAM LEAF BUTTON (4x SUPERSAMPLED TINY-SKIA)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct LeafParaKey {
+    width_px: u16,
+    height_px: u16,
+    fill_rgba: [u8; 4],
+}
+
+/// Build an exact tangent-continuous slanted rounded-parallelogram leaf silhouette:
+/// - Forward slant (~14°): top edge shifted right by `skew` relative to bottom edge
+/// - Obtuse diagonal corners (Top-Left, Bottom-Right): generous, flowing leaf shoulder curve
+/// - Acute diagonal corners (Top-Right, Bottom-Left): crisp, delicate pointed leaf tip
+fn build_leaf_parallelogram_path(w: f32, h: f32, scale: f32) -> Option<tiny_skia::Path> {
+    if w < 4.0 || h < 4.0 {
+        return None;
+    }
+    let m = 0.65 * scale;
+    let wi = (w - 2.0 * m).max(2.0);
+    let hi = (h - 2.0 * m).max(2.0);
+    // Forward slant ~14.5° (`tan(14.5°) ≈ 0.26`), bounded so narrow badges stay balanced
+    let skew = (hi * 0.26).clamp(3.0 * scale, (wi * 0.30).max(3.0 * scale));
+    let edge_h = (wi - skew).max(1.0);
+    let edge_s = skew.hypot(hi).max(1.0);
+
+    // Corner vertices in clockwise screen coordinates (+x right, +y down):
+    // P0: Top-Left (obtuse -> rounded), P1: Top-Right (acute -> pointed tip),
+    // P2: Bottom-Right (obtuse -> rounded), P3: Bottom-Left (acute -> pointed tip).
+    let pts = [
+        (m + skew, m),
+        (w - m, m),
+        (w - m - skew, h - m),
+        (m, h - m),
+    ];
+
+    // Tangent trim distances along adjacent edges from each sharp parallelogram corner
+    let d_round = (edge_s * 0.60).min(edge_h * 0.44);
+    let d_tip = (edge_s * 0.13)
+        .clamp(2.0 * scale, 4.2 * scale)
+        .min(edge_h * 0.18)
+        .min((edge_s - d_round) * 0.85)
+        .max(0.5 * scale);
+    let trims = [d_round, d_tip, d_round, d_tip];
+
+    let mut pb = tiny_skia::PathBuilder::new();
+    for i in 0..4 {
+        let prev = pts[(i + 3) % 4];
+        let curr = pts[i];
+        let next = pts[(i + 1) % 4];
+        let d = trims[i];
+
+        let (vpx, vpy) = (prev.0 - curr.0, prev.1 - curr.1);
+        let lp = vpx.hypot(vpy).max(1e-4);
+        let (upx, upy) = (vpx / lp, vpy / lp);
+
+        let (vnx, vny) = (next.0 - curr.0, next.1 - curr.1);
+        let ln = vnx.hypot(vny).max(1e-4);
+        let (unx, uny) = (vnx / ln, vny / ln);
+
+        let cos_2a = (upx * unx + upy * uny).clamp(-0.999, 0.999);
+        let alpha = 0.5 * cos_2a.acos(); // half interior angle
+        let beta = std::f32::consts::PI - 2.0 * alpha; // turning angle
+        let radius = d * alpha.tan();
+        let handle = (4.0 / 3.0) * (beta * 0.25).tan() * radius;
+
+        let t_in = (curr.0 + upx * d, curr.1 + upy * d);
+        let t_out = (curr.0 + unx * d, curr.1 + uny * d);
+        let c1 = (t_in.0 - upx * handle, t_in.1 - upy * handle);
+        let c2 = (t_out.0 - unx * handle, t_out.1 - uny * handle);
+
+        if i == 0 {
+            pb.move_to(t_in.0, t_in.1);
+        } else {
+            pb.line_to(t_in.0, t_in.1);
+        }
+        pb.cubic_to(c1.0, c1.1, c2.0, c2.1, t_out.0, t_out.1);
+    }
+    pb.close();
+    pb.finish()
+}
+
+/// Rasterize a crisp anti-aliased slanted leaf parallelogram at 4x supersampling (2x output px)
+/// in straight RGBA8 with 2-pass transparent RGB bleed so diagonal edges have zero jaggies or fringe.
+fn rasterize_leaf_parallelogram_straight_rgba(
+    width_px: u32,
+    height_px: u32,
+    fill_rgba: [u8; 4],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let w_log = width_px.clamp(12, 640);
+    let h_log = height_px.clamp(12, 160);
+    // 2x logical target pixels, supersampled 2x (4x logical) when compact enough
+    let dst_w = (w_log * 2).min(720);
+    let dst_h = (h_log * 2).min(240);
+    let ss: u32 = if dst_w <= 640 && dst_h <= 160 { 2 } else { 1 };
+    let hi_w = dst_w * ss;
+    let hi_h = dst_h * ss;
+    let scale = hi_h as f32 / h_log as f32;
+
+    let mut pixmap = tiny_skia::Pixmap::new(hi_w, hi_h)?;
+    let path = build_leaf_parallelogram_path(hi_w as f32, hi_h as f32, scale)?;
+
+    let mut paint = tiny_skia::Paint::default();
+    paint.anti_alias = true;
+    paint.set_color(tiny_skia::Color::from_rgba8(
+        fill_rgba[0],
+        fill_rgba[1],
+        fill_rgba[2],
+        fill_rgba[3],
+    ));
+    pixmap.fill_path(
+        &path,
+        &paint,
+        tiny_skia::FillRule::Winding,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+
+    let src = pixmap.data();
+    let samples = ss * ss;
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            let mut pr = 0u32;
+            let mut pg = 0u32;
+            let mut pb = 0u32;
+            let mut pa = 0u32;
+            for oy in 0..ss {
+                let sy = y * ss + oy;
+                for ox in 0..ss {
+                    let sx = x * ss + ox;
+                    let i = ((sy * hi_w + sx) * 4) as usize;
+                    pr += src[i] as u32;
+                    pg += src[i + 1] as u32;
+                    pb += src[i + 2] as u32;
+                    pa += src[i + 3] as u32;
+                }
+            }
+            let a = (pa + samples / 2) / samples;
+            let di = ((y * dst_w + x) * 4) as usize;
+            if a == 0 {
+                // Pre-fill transparent pixels with fill RGB so bilinear sampling never pulls black!
+                out[di] = fill_rgba[0];
+                out[di + 1] = fill_rgba[1];
+                out[di + 2] = fill_rgba[2];
+                out[di + 3] = 0;
+            } else {
+                out[di] = ((pr * 255 + pa / 2) / pa).min(255) as u8;
+                out[di + 1] = ((pg * 255 + pa / 2) / pa).min(255) as u8;
+                out[di + 2] = ((pb * 255 + pa / 2) / pa).min(255) as u8;
+                out[di + 3] = a.min(255) as u8;
+            }
+        }
+    }
+
+    Some((dst_w, dst_h, out))
+}
+
+fn cached_leaf_parallelogram_handle(width_px: u16, height_px: u16, fill: Color) -> ImageHandle {
+    let key = LeafParaKey {
+        width_px: width_px.clamp(12, 640),
+        height_px: height_px.clamp(12, 160),
+        fill_rgba: color_to_rgba8(fill),
+    };
+
+    static CACHE: OnceLock<Mutex<HashMap<LeafParaKey, ImageHandle>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(h) = guard.get(&key)
+    {
+        return h.clone();
+    }
+
+    let handle = match rasterize_leaf_parallelogram_straight_rgba(
+        key.width_px as u32,
+        key.height_px as u32,
+        key.fill_rgba,
+    ) {
+        Some((w, h, rgba)) => ImageHandle::from_rgba(w, h, rgba),
+        None => ImageHandle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(key, handle.clone());
+    }
+    handle
+}
+
+#[derive(Debug, Default)]
+struct LeafButtonState {
+    is_pressed: bool,
+    is_hovered: bool,
+}
+
+/// Interactive button with a true slanted rounded-parallelogram leaf silhouette
+/// (forward tilt, opposite pointed acute tips & opposite sweeping rounded leaf shoulders).
+pub struct LeafParallelogramButton<'a, Message> {
+    content: Element<'a, Message>,
+    width: Length,
+    height: Length,
+    padding: Padding,
+    bg: Color,
+    hover_bg: Color,
+    on_press: Option<Message>,
+}
+
+impl<'a, Message> LeafParallelogramButton<'a, Message> {
+    pub fn new(
+        content: impl Into<Element<'a, Message>>,
+        bg: Color,
+        hover_bg: Color,
+    ) -> Self {
+        Self {
+            content: content.into(),
+            width: Length::Shrink,
+            height: Length::Shrink,
+            padding: Padding::from([6.0, 14.0]),
+            bg,
+            hover_bg,
+            on_press: None,
+        }
+    }
+
+    pub fn width(mut self, width: impl Into<Length>) -> Self {
+        self.width = width.into();
+        self
+    }
+
+    pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    pub fn on_press(mut self, msg: Message) -> Self {
+        self.on_press = Some(msg);
+        self
+    }
+}
+
+impl<'a, Message: Clone + 'a> Widget<Message, Theme, Renderer>
+    for LeafParallelogramButton<'a, Message>
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LeafButtonState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(LeafButtonState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(self.width, self.height)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        layout::padded(limits, self.width, self.height, self.padding, |limits| {
+            self.content
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, limits)
+        })
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(child_layout) = layout.children().next() {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                child_layout,
+                renderer,
+                operation,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Some(child_layout) = layout.children().next() {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        if shell.is_event_captured() {
+            return;
+        }
+
+        let state = tree.state.downcast_mut::<LeafButtonState>();
+        let bounds = layout.bounds();
+        let over = cursor.is_over(bounds);
+
+        if state.is_hovered != over {
+            state.is_hovered = over;
+            shell.request_redraw();
+        }
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if self.on_press.is_some() && over {
+                    state.is_pressed = true;
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.is_pressed {
+                    state.is_pressed = false;
+                    shell.request_redraw();
+                    if over
+                        && let Some(msg) = &self.on_press
+                    {
+                        shell.publish(msg.clone());
+                    }
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if self.on_press.is_some() && cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<LeafButtonState>();
+        let hovered = cursor.is_over(bounds);
+        let fill = if self.on_press.is_some() && (hovered || state.is_pressed) {
+            self.hover_bg
+        } else {
+            self.bg
+        };
+
+        let w_px = bounds.width.round().clamp(12.0, 640.0) as u16;
+        let h_px = bounds.height.round().clamp(12.0, 160.0) as u16;
+        let handle = cached_leaf_parallelogram_handle(w_px, h_px, fill);
+        adv_image::Renderer::draw_image(
+            renderer,
+            adv_image::Image::new(handle).filter_method(FilterMethod::Linear),
+            bounds,
+            *viewport,
+        );
+
+        if let Some(child_layout) = layout.children().next() {
+            // Paint children in a dedicated layer above the rasterized leaf silhouette so
+            // SVG/image icons inside the button (like `+` in `+ 新会话`) are never occluded by batch order.
+            renderer.with_layer(bounds, |renderer| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        layout.children().next().and_then(|child_layout| {
+            self.content.as_widget_mut().overlay(
+                &mut tree.children[0],
+                child_layout,
+                renderer,
+                viewport,
+                translation,
+            )
+        })
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<LeafParallelogramButton<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(btn: LeafParallelogramButton<'a, Message>) -> Self {
+        Element::new(btn)
+    }
+}
+
+/// Convenience constructor for a slanted rounded-parallelogram leaf button.
+pub fn leaf_parallelogram_button<'a, Message: Clone + 'a>(
+    content: impl Into<Element<'a, Message>>,
+    bg: Color,
+    hover_bg: Color,
+) -> LeafParallelogramButton<'a, Message> {
+    LeafParallelogramButton::new(content, bg, hover_bg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaf_parallelogram_rasterizer_slants_forward_with_acute_tips_and_rounded_shoulders() {
+        let fill = [0x1D, 0x9E, 0x75, 0xFF];
+        let (w, h, rgba) = rasterize_leaf_parallelogram_straight_rgba(160, 32, fill)
+            .expect("leaf parallelogram should rasterize");
+        assert_eq!((w, h), (320, 64));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+
+        let alpha = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];
+        // Center must be solid opaque emerald
+        let ci = (((h / 2) * w + (w / 2)) * 4) as usize;
+        assert_eq!(rgba[ci + 3], 255);
+        assert_eq!(rgba[ci], fill[0]);
+        assert_eq!(rgba[ci + 1], fill[1]);
+        assert_eq!(rgba[ci + 2], fill[2]);
+
+        // Obtuse corners (top-left & bottom-right) are slanted inward + generously rounded -> corners transparent
+        assert_eq!(alpha(2, 2), 0, "top-left corner must be slanted/rounded away");
+        assert_eq!(
+            alpha(w - 3, h - 3),
+            0,
+            "bottom-right corner must be slanted/rounded away"
+        );
+
+        // Acute tips (top-right & bottom-left) reach far closer to the bounding-box corners
+        // than the obtuse shoulders do at the same inset!
+        let mut top_left_first_x = w;
+        for x in 0..w {
+            if alpha(x, 6) > 128 {
+                top_left_first_x = x;
+                break;
+            }
+        }
+        let mut top_right_last_x = 0;
+        for x in (0..w).rev() {
+            if alpha(x, 6) > 128 {
+                top_right_last_x = x;
+                break;
+            }
+        }
+        let right_margin = w - 1 - top_right_last_x;
+        assert!(
+            top_left_first_x > right_margin + 12,
+            "top-left rounded shoulder inset ({top_left_first_x}) should be much larger than top-right acute tip inset ({right_margin})"
+        );
+    }
 
     #[test]
     fn progress_ring_rasterizer_produces_crisp_straight_rgba_across_ratios() {

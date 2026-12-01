@@ -6,9 +6,9 @@ pub mod typography;
 pub mod workbenches;
 
 use crate::state::{AppRuntime, Message, ResizeSide};
-use crate::theme::{Palette, flat_button, flat_surface, leaf_dual_radius, rgba};
+use crate::theme::{Palette, flat_surface, rgba};
 use iced::mouse;
-use iced::widget::{button, container, mouse_area, space, text};
+use iced::widget::{container, mouse_area, space, text};
 use iced::{Alignment, Color, Element, Font, Length};
 use std::sync::OnceLock;
 
@@ -39,27 +39,23 @@ pub fn mono_font() -> Font {
     Font::with_name(resolved_ui_families().1)
 }
 
-/// Primary non-rectangular double-pointed leaf button (0px border, flat fill).
+/// Primary slanted rounded-parallelogram leaf CTA button (0px border, flat fill).
 pub fn leaf_primary_btn<'a, M: Clone + 'a>(
     label: impl Into<String>,
     p: Palette,
     msg: M,
 ) -> Element<'a, M> {
-    button(
+    crate::widgets::leaf_parallelogram_button(
         text(label.into())
             .size(12.5)
             .font(bold_font())
             .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
             .color(p.brand_ink),
-    )
-    .padding([8, 18])
-    .style(flat_button(
         rgba(p.brand),
         rgba(p.brand_deep),
-        p.brand_ink,
-        leaf_dual_radius(),
-    ))
+    )
+    .padding([8, 20])
     .on_press(msg)
     .into()
 }

@@ -675,20 +675,16 @@ pub fn render_markdown<'a, M: Clone + 'a>(
             };
             let msg = on_link(href);
             lrow = lrow.push(
-                button(
+                crate::widgets::leaf_parallelogram_button(
                     text(format!("↗ {short_label}"))
                         .size(11.5)
                         .wrapping(text::Wrapping::None)
                         .shaping(text::Shaping::Advanced)
                         .color(rgba(p.brand_deep)),
-                )
-                .padding([4, 10])
-                .style(crate::theme::flat_button(
                     p.brand_soft,
                     p.bg_tint_hover,
-                    rgba(p.brand_deep),
-                    8.0.into(),
-                ))
+                )
+                .padding([4, 13])
                 .on_press(msg),
             );
         }

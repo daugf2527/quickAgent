@@ -304,7 +304,7 @@ pub fn view_sidebar<'a>(
     };
     let cta_bg = if dark { brand } else { ink1 };
     let cta_fg = if dark { p.brand_ink } else { Color::WHITE };
-    let new_chat_btn = button(
+    let new_chat_btn = crate::widgets::leaf_parallelogram_button(
         container(
             row![
                 ui_icon(UiIcon::Plus, 14.0, cta_fg),
@@ -319,15 +319,11 @@ pub fn view_sidebar<'a>(
         )
         .width(Length::Fill)
         .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([9, 14])
-    .style(flat_button(
         cta_bg,
         if dark { brand_deep } else { brand },
-        cta_fg,
-        leaf_dual_radius(),
-    ))
+    )
+    .width(Length::Fill)
+    .padding([9, 18])
     .on_press(Message::StartNewChat);
 
     let mode_tab = |target: SidebarMode, icon: UiIcon, label: &'static str| {
