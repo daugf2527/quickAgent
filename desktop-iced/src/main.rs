@@ -2256,6 +2256,14 @@ impl QuickAgentApp {
                 self.state.chat_sub_view = ChatSubView::Transcript;
                 self.state.hero_mode = true;
                 self.state.active_task_id = None;
+                self.state.loading_task = false;
+                self.state.events.clear();
+                self.state.events_fingerprint = (0, -1);
+                self.state.recompute_event_caches();
+                self.state.plan_expanded = None;
+                self.state.chat_scrolled_away = false;
+                self.state.observer.state = None;
+                self.state.observer.loading = false;
                 self.state.open_row_menu = None;
                 self.state.workspace_menu_open = false;
                 let restored = self

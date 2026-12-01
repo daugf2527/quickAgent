@@ -3233,6 +3233,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
             .width(Length::Fill)
             .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()));
 
+            let modal_w = (app.window_width * 0.56).clamp(640.0, 820.0);
+            let list_h = (app.window_height * 0.42).clamp(280.0, 440.0);
             container(
                 column![
                     row![
@@ -3245,8 +3247,8 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 .align_x(Alignment::Center)
                                 .align_y(Alignment::Center),
                         )
-                        .width(Length::Fixed(28.0))
-                        .height(Length::Fixed(28.0))
+                        .width(Length::Fixed(30.0))
+                        .height(Length::Fixed(30.0))
                         .padding(0)
                         .style(flat_button(Color::TRANSPARENT, p.bg_tint_solid, ink1, 8.0.into()))
                         .on_press(Message::CloseModal),
@@ -3258,12 +3260,12 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         space::horizontal(),
                         button(
                             text("取消")
-                                .size(12.5)
+                                .size(13.0)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink2),
                         )
-                        .padding([8, 16])
+                        .padding([9, 18])
                         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
                         .on_press(Message::CloseModal),
                         leaf_primary_btn("创建项目", p, Message::AddProjectSubmit),
@@ -3274,22 +3276,22 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                         Element::from(
                             column![
                                 text(format!("已注册工作区 ({})", app.projects.len()))
-                                    .size(11.5)
+                                    .size(12.0)
                                     .font(semibold_font())
                                     .shaping(text::Shaping::Advanced)
                                     .color(ink3),
-                                paper_scroll(list, p).height(Length::Fixed(156.0)),
+                                paper_scroll(list, p).height(Length::Fixed(list_h)),
                             ]
-                            .spacing(7),
+                            .spacing(8),
                         )
                     } else {
                         space().into()
                     },
                 ]
-                .spacing(13),
+                .spacing(16),
             )
-            .width(Length::Fixed(540.0))
-            .padding(Padding::from([20, 24]))
+            .width(Length::Fixed(modal_w))
+            .padding(Padding::from([26, 30]))
             .style(move |_| flat_surface(p.bg_paper, 22.0.into()))
             .into()
         }

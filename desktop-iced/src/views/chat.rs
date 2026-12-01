@@ -2971,7 +2971,10 @@ fn view_composer<'a>(
     // Right controls: ContextRing (only when usage exists!) + ModelSelect pill + Send/Stop/Queue+Interject
     let mut right_controls = row![].spacing(8).align_y(Alignment::Center);
 
-    if let Some(ctx) = &app.cached_context {
+    if !app.hero_mode
+        && app.active_task_id.is_some()
+        && let Some(ctx) = &app.cached_context
+    {
         let ratio = if ctx.budget > 0 {
             ctx.used as f32 / ctx.budget as f32
         } else {
