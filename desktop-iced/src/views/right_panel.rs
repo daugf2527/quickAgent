@@ -11,7 +11,9 @@ use crate::markdown_view::render_markdown;
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
-use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
+use crate::views::{
+    bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, ui_font,
+};
 use crate::widgets::leaf_dot;
 use iced::widget::{
     Id, button, column, container, image, row, scrollable, space, svg, text, text_editor,
@@ -2454,16 +2456,20 @@ pub fn view_flow_canvas<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         }
 
         let drawer = container(dcol)
-            .width(Length::Fixed(310.0))
+            .width(Length::Fixed(app.splits.flow_right_width))
             .height(Length::Fill)
             .padding(14)
             .style(move |_| flat_surface(p.bg_paper, 18.0.into()));
 
-        row![stage, drawer]
-            .spacing(12)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        row![
+            stage,
+            panel_resizer(app, ResizeSide::FlowRight, p),
+            drawer,
+        ]
+        .spacing(2)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     } else {
         stage.into()
     };

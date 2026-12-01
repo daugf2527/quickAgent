@@ -1557,8 +1557,73 @@ pub struct OpenPreviewTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeSide {
+    /// Home left session sidebar
     Left,
+    /// Right inspector / observer / companion CodeChatDock
     Right,
+    /// Home FlowView right frame inspector
+    FlowRight,
+    /// Blueprint Canvas left KG rail
+    BlueprintLeft,
+    /// Blueprint Canvas right Inspector / Agent dock
+    BlueprintRight,
+    /// Blueprint Modules tab right SWC outline
+    BlueprintModulesOutline,
+    /// SkillWorkbench left session rail
+    SkillLeft,
+    /// Git left repository file tree
+    GitLeft,
+    /// Git Changes & Commits middle vs right diff split
+    GitInnerSplit,
+    /// Git Branches vs Stash split
+    GitBranchesSplit,
+    /// SSH left servers rail
+    SshLeft,
+    /// SSH SFTP remote files vs preview split
+    SshSftpSplit,
+    /// Daily Report Compose left form vs right calendar/history rail
+    DailyRight,
+    /// Daily Report Guide markdown editor vs live preview split
+    DailyGuideSplit,
+    /// Plugins MCP servers vs Cordis runtime plugins split
+    PluginsSplit,
+}
+
+#[derive(Debug, Clone)]
+pub struct PanelSplits {
+    pub flow_right_width: f32,
+    pub blueprint_left_width: f32,
+    pub blueprint_right_width: f32,
+    pub blueprint_modules_outline_width: f32,
+    pub skill_left_width: f32,
+    pub git_left_width: f32,
+    pub git_inner_ratio: f32,
+    pub git_branches_ratio: f32,
+    pub ssh_left_width: f32,
+    pub ssh_sftp_ratio: f32,
+    pub daily_right_width: f32,
+    pub daily_guide_ratio: f32,
+    pub plugins_split_ratio: f32,
+}
+
+impl Default for PanelSplits {
+    fn default() -> Self {
+        Self {
+            flow_right_width: 310.0,
+            blueprint_left_width: 242.0,
+            blueprint_right_width: 340.0,
+            blueprint_modules_outline_width: 296.0,
+            skill_left_width: 248.0,
+            git_left_width: 248.0,
+            git_inner_ratio: 0.50,
+            git_branches_ratio: 0.40,
+            ssh_left_width: 272.0,
+            ssh_sftp_ratio: 0.50,
+            daily_right_width: 318.0,
+            daily_guide_ratio: 0.50,
+            plugins_split_ratio: 0.50,
+        }
+    }
 }
 
 pub struct AppRuntime {
@@ -1580,6 +1645,7 @@ pub struct AppRuntime {
     pub window_height: f32,
     pub sidebar_width: f32,
     pub right_panel_width: f32,
+    pub splits: PanelSplits,
     pub resizing_side: Option<ResizeSide>,
     pub hovered_resizer: Option<ResizeSide>,
     pub tone: PaperTone,

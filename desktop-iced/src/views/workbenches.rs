@@ -12,7 +12,9 @@ use crate::markdown_view::{MdBlock, parse_markdown_blocks};
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TextTone, TitleLevel};
-use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
+use crate::views::{
+    bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, split_portions, ui_font,
+};
 use crate::widgets::leaf_dot;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
@@ -972,7 +974,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         .spacing(4)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(242.0))
+    .width(Length::Fixed(app.splits.blueprint_left_width))
     .height(Length::Fill)
     .padding(Padding {
         top: 0.0,
@@ -1245,9 +1247,10 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                        panel_resizer(app, ResizeSide::BlueprintRight, p),
                         right_drawer,
                     ]
-                    .spacing(12)
+                    .spacing(2)
                     .height(Length::Fill),
                 );
                 canvas_col.into()
@@ -1574,16 +1577,20 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             }
 
             let outline_pane = container(paper_scroll(outline_col, p).height(Length::Fill))
-                .width(Length::Fixed(296.0))
+                .width(Length::Fixed(app.splits.blueprint_modules_outline_width))
                 .height(Length::Fill)
                 .padding(12)
                 .style(move |_| flat_surface(p.bg_tint_panel, 14.0.into()));
 
             mod_col = mod_col.push(
-                row![editor_pane, outline_pane]
-                    .spacing(12)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
+                row![
+                    editor_pane,
+                    panel_resizer(app, ResizeSide::BlueprintModulesOutline, p),
+                    outline_pane,
+                ]
+                .spacing(2)
+                .width(Length::Fill)
+                .height(Length::Fill),
             );
 
             mod_col = mod_col.push(
@@ -2103,11 +2110,15 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             }),
     );
 
-    row![left_rail, right_col]
-        .spacing(0)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    row![
+        left_rail,
+        panel_resizer(app, ResizeSide::BlueprintLeft, p),
+        right_col,
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn bp_input<'a>(
@@ -2833,7 +2844,7 @@ fn view_blueprint_inspector_drawer<'a>(
         .spacing(8)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(326.0))
+    .width(Length::Fixed(app.splits.blueprint_right_width))
     .height(Length::Fill)
     .padding(12)
     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
@@ -3032,7 +3043,7 @@ fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a,
         .spacing(10)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(356.0))
+    .width(Length::Fixed(app.splits.blueprint_right_width))
     .height(Length::Fill)
     .padding(12)
     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
@@ -3247,7 +3258,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .spacing(4)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(248.0))
+    .width(Length::Fixed(app.splits.git_left_width))
     .height(Length::Fill)
     .padding(Padding {
         top: 0.0,
@@ -3737,15 +3748,17 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
             right_col = right_col.push(diff_body);
 
+            let (left_p, right_p) = split_portions(app.splits.git_inner_ratio);
             row![
-                container(left_col).width(Length::FillPortion(5)).height(Length::Fill),
+                container(left_col).width(Length::FillPortion(left_p)).height(Length::Fill),
+                panel_resizer(app, ResizeSide::GitInnerSplit, p),
                 container(right_col)
-                    .width(Length::FillPortion(5))
+                    .width(Length::FillPortion(right_p))
                     .height(Length::Fill)
                     .padding(12)
                     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
             ]
-            .spacing(12)
+            .spacing(2)
             .height(Length::Fill)
             .into()
         }
@@ -3997,19 +4010,21 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 }
             }
 
+            let (branch_p, stash_p) = split_portions(app.splits.git_branches_ratio);
             row![
                 container(paper_scroll(bcol, p))
-                    .width(Length::FillPortion(4))
+                    .width(Length::FillPortion(branch_p))
                     .height(Length::Fill)
                     .padding(14)
                     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                panel_resizer(app, ResizeSide::GitBranchesSplit, p),
                 container(paper_scroll(scol, p))
-                    .width(Length::FillPortion(6))
+                    .width(Length::FillPortion(stash_p))
                     .height(Length::Fill)
                     .padding(14)
                     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
             ]
-            .spacing(12)
+            .spacing(2)
             .height(Length::Fill)
             .into()
         }
@@ -4031,11 +4046,15 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    row![left_tree, right_col]
-        .spacing(0)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    row![
+        left_tree,
+        panel_resizer(app, ResizeSide::GitLeft, p),
+        right_col,
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 // =========================================================================
@@ -4992,14 +5011,18 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                     }),
                 p,
             )
-            .width(Length::Fixed(318.0))
+            .width(Length::Fixed(app.splits.daily_right_width))
             .height(Length::Fill);
 
-            row![left_form, right_rail]
-                .spacing(14)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
+            row![
+                left_form,
+                panel_resizer(app, ResizeSide::DailyRight, p),
+                right_rail,
+            ]
+            .spacing(4)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
         }
         DailyReportTab::Guide => {
             let guide_path = snap.map(|s| s.guide_path.as_str()).unwrap_or("");
@@ -5149,12 +5172,21 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 .padding(16)
                 .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into()));
 
+            let (ed_p, pv_p) = split_portions(app.splits.daily_guide_ratio);
             let mut guide_col = column![
                 guide_head,
-                row![editor_pane, preview_pane]
-                    .spacing(14)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
+                row![
+                    container(editor_pane)
+                        .width(Length::FillPortion(ed_p))
+                        .height(Length::Fill),
+                    panel_resizer(app, ResizeSide::DailyGuideSplit, p),
+                    container(preview_pane)
+                        .width(Length::FillPortion(pv_p))
+                        .height(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill)
+                .height(Length::Fill),
             ]
             .spacing(12)
             .width(Length::Fill)
@@ -5540,7 +5572,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         .spacing(10)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(248.0))
+    .width(Length::Fixed(app.splits.skill_left_width))
     .height(Length::Fill)
     .padding(14)
     .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
@@ -6015,9 +6047,13 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             .into()
     };
 
-    row![left_rail, main_pane]
-        .spacing(0)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    row![
+        left_rail,
+        panel_resizer(app, ResizeSide::SkillLeft, p),
+        main_pane,
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }

@@ -10,7 +10,10 @@ use crate::kernel::{build_calendar_month_cells, join_remote_posix, parent_remote
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TextTone, TitleLevel};
-use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
+use crate::views::{
+    bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, split_portions,
+    status_color, ui_font,
+};
 use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, image as iced_image, row, space, text, text_input};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
@@ -176,7 +179,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .spacing(8)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(272.0))
+    .width(Length::Fixed(app.splits.ssh_left_width))
     .height(Length::Fill)
     .padding(Padding {
         top: 0.0,
@@ -629,12 +632,14 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 entries_col = entries_col.push(item_row);
             }
 
+            let (sftp_l, sftp_r) = split_portions(app.splits.ssh_sftp_ratio);
             row![
                 container(paper_scroll(entries_col, p))
-                    .width(Length::FillPortion(5))
+                    .width(Length::FillPortion(sftp_l))
                     .height(Length::Fill)
                     .padding(14)
                     .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                panel_resizer(app, ResizeSide::SshSftpSplit, p),
                 container(paper_scroll(
                     text(if app.ssh.sftp_preview.is_empty() {
                         "点击左侧远端文件预览文本内容，或使用上方按钮上传 / 下载 / 新建目录"
@@ -647,12 +652,12 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .color(ink1),
                     p,
                 ))
-                .width(Length::FillPortion(5))
+                .width(Length::FillPortion(sftp_r))
                 .height(Length::Fill)
                 .padding(14)
                 .style(move |_| flat_surface(p.bg_paper, 16.0.into())),
             ]
-            .spacing(12)
+            .spacing(2)
             .height(Length::Fill)
             .into()
         }
@@ -674,11 +679,15 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    row![left_rail, right_col]
-        .spacing(0)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    row![
+        left_rail,
+        panel_resizer(app, ResizeSide::SshLeft, p),
+        right_col,
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 /// G11 · Pure-Paper `ServerModal` overlay (create & edit SSH server, masked password/key).
@@ -1371,12 +1380,17 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
             );
         }
 
+        let (pl_l, pl_r) = split_portions(app.splits.plugins_split_ratio);
         content = content.push(
             row![
-                container(mcp_col).width(Length::FillPortion(5)),
-                container(cordis_col).width(Length::FillPortion(5)),
+                container(mcp_col).width(Length::FillPortion(pl_l)),
+                container(panel_resizer(app, ResizeSide::PluginsSplit, p))
+                    .height(Length::Fixed(120.0))
+                    .align_y(Alignment::Center),
+                container(cordis_col).width(Length::FillPortion(pl_r)),
             ]
-            .spacing(12),
+            .spacing(4)
+            .align_y(Alignment::Start),
         );
     }
 

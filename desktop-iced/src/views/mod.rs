@@ -5,9 +5,11 @@ pub mod sidebar;
 pub mod typography;
 pub mod workbenches;
 
-use crate::theme::{Palette, flat_button, leaf_dual_radius, rgba};
-use iced::widget::{button, text};
-use iced::{Color, Element, Font};
+use crate::state::{AppRuntime, Message, ResizeSide};
+use crate::theme::{Palette, flat_button, flat_surface, leaf_dual_radius, rgba};
+use iced::mouse;
+use iced::widget::{button, container, mouse_area, space, text};
+use iced::{Alignment, Color, Element, Font, Length};
 use std::sync::OnceLock;
 
 fn resolved_ui_families() -> &'static (&'static str, &'static str) {
@@ -69,5 +71,74 @@ pub fn status_color(status: &str, p: Palette) -> Color {
         "error" | "failed" | "interrupted" => rgba(p.coral),
         "awaiting_approval" | "warning" => rgba(p.ochre),
         _ => rgba(p.ink_4),
+    }
+}
+
+/// Convert a normalized `[0.20, 0.80]` split ratio into a balanced `(left, right)` `FillPortion` pair.
+pub fn split_portions(ratio: f32) -> (u16, u16) {
+    let left = (ratio.clamp(0.20, 0.80) * 1000.0).round() as u16;
+    let right = 1000u16.saturating_sub(left).max(1);
+    (left.max(1), right)
+}
+
+/// Pure-Paper horizontal drag splitter shared across all multi-column views.
+/// Drag to resize width; double-click to reset to default width/ratio.
+pub fn panel_resizer<'a>(
+    app: &'a AppRuntime,
+    side: ResizeSide,
+    p: Palette,
+) -> Element<'a, Message> {
+    let active = app.resizing_side == Some(side);
+    let hovered = app.hovered_resizer == Some(side);
+    let pill_color = if active {
+        Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.85)
+    } else if hovered {
+        Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.48)
+    } else {
+        Color::from_rgba8(p.ink_4[0], p.ink_4[1], p.ink_4[2], 0.30)
+    };
+    let handle_pill = container(space())
+        .width(Length::Fixed(if active {
+            3.5
+        } else if hovered {
+            3.0
+        } else {
+            2.0
+        }))
+        .height(Length::Fixed(if active {
+            96.0
+        } else if hovered {
+            64.0
+        } else {
+            36.0
+        }))
+        .style(move |_| flat_surface(pill_color, 999.0.into()));
+    mouse_area(
+        container(handle_pill)
+            .width(Length::Fixed(10.0))
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .interaction(mouse::Interaction::ResizingHorizontally)
+    .on_press(Message::StartResize(side))
+    .on_double_click(Message::ResetPanelWidth(side))
+    .on_enter(Message::HoverResizer(Some(side)))
+    .on_exit(Message::HoverResizer(None))
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_portions_clamps_extremes_and_sums_to_1000() {
+        assert_eq!(split_portions(0.5), (500, 500));
+        assert_eq!(split_portions(0.4), (400, 600));
+        assert_eq!(split_portions(0.01), (200, 800));
+        assert_eq!(split_portions(0.99), (800, 200));
+        let (a, b) = split_portions(0.37);
+        assert_eq!(a + b, 1000);
     }
 }

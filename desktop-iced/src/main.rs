@@ -13,10 +13,10 @@ use icons::{BrandWatermarkCrop, brand_watermark};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse;
 use iced::widget::{
-    container, mouse_area, operation, row, scrollable, space, stack, text_editor,
+    container, operation, row, scrollable, space, stack, text_editor,
 };
 use iced::{
-    Alignment, Color, Element, Event, Length, Padding, Size, Subscription, Task, Theme, clipboard,
+    Alignment, Element, Event, Length, Padding, Size, Subscription, Task, Theme, clipboard,
     event, time, window,
 };
 use kernel::*;
@@ -90,6 +90,7 @@ impl QuickAgentApp {
             window_height: 880.0,
             sidebar_width: prefs.sidebar_width.clamp(190.0, 440.0),
             right_panel_width: prefs.right_panel_width.clamp(240.0, 620.0),
+            splits: PanelSplits::default(),
             resizing_side: None,
             hovered_resizer: None,
             last_light_tone: if tone.is_dark() {
@@ -1636,33 +1637,105 @@ impl QuickAgentApp {
             }
             Message::ResizeDragMove(cursor_x) => {
                 if let Some(side) = self.state.resizing_side {
-                    let right_active = self.state.observer.open
-                        || self.state.right_open
-                        || (self.state.supports_code_chat_dock() && self.state.code_chat.open);
+                    let win_w = self.state.window_width.max(760.0);
+                    let dock_w = 48.0;
+                    let code_chat_w = if self.state.supports_code_chat_dock() && self.state.code_chat.open {
+                        self.state.right_panel_width + 10.0
+                    } else {
+                        0.0
+                    };
+                    let home_right_w = if self.state.active_dock == ActiveDock::Home
+                        && !self.state.hero_mode
+                        && (self.state.observer.open || self.state.right_open)
+                    {
+                        self.state.right_panel_width + 10.0
+                    } else {
+                        0.0
+                    };
+                    let home_left_w = if self.state.active_dock != ActiveDock::Home {
+                        0.0
+                    } else if self.state.sidebar_collapsed {
+                        40.0
+                    } else {
+                        self.state.sidebar_width + 10.0
+                    };
+                    let ratio_between = |x_start: f32, x_end: f32| -> f32 {
+                        let span = (x_end - x_start).max(200.0);
+                        ((cursor_x - x_start) / span).clamp(0.22, 0.78)
+                    };
+
                     match side {
                         ResizeSide::Left => {
-                            let right_w = if right_active {
-                                self.state.right_panel_width + 10.0
-                            } else {
-                                0.0
-                            };
-                            let max_left = (self.state.window_width - 48.0 - right_w - 360.0)
-                                .clamp(200.0, 420.0);
-                            self.state.sidebar_width = (cursor_x - 48.0).clamp(200.0, max_left);
+                            let max_left = (win_w - dock_w - home_right_w - 320.0).clamp(180.0, 460.0);
+                            self.state.sidebar_width = (cursor_x - dock_w).clamp(180.0, max_left);
                         }
                         ResizeSide::Right => {
-                            let left_w = if self.state.active_dock != ActiveDock::Home {
-                                0.0
-                            } else if self.state.sidebar_collapsed {
-                                40.0
-                            } else {
-                                self.state.sidebar_width + 10.0
-                            };
-                            let max_right =
-                                (self.state.window_width - 48.0 - left_w - 360.0)
-                                    .clamp(300.0, 680.0);
-                            self.state.right_panel_width =
-                                (self.state.window_width - cursor_x).clamp(300.0, max_right);
+                            let max_right = (win_w - dock_w - home_left_w - 320.0).clamp(260.0, 720.0);
+                            self.state.right_panel_width = (win_w - cursor_x).clamp(260.0, max_right);
+                        }
+                        ResizeSide::FlowRight => {
+                            let x_right = win_w - home_right_w;
+                            let max_w = (x_right - dock_w - home_left_w - 280.0).clamp(220.0, 560.0);
+                            self.state.splits.flow_right_width = (x_right - cursor_x).clamp(220.0, max_w);
+                        }
+                        ResizeSide::BlueprintLeft => {
+                            let right_used = self.state.splits.blueprint_right_width + 10.0;
+                            let max_w = (win_w - dock_w - right_used - 280.0).clamp(180.0, 440.0);
+                            self.state.splits.blueprint_left_width = (cursor_x - dock_w).clamp(180.0, max_w);
+                        }
+                        ResizeSide::BlueprintRight => {
+                            let left_used = self.state.splits.blueprint_left_width + 10.0;
+                            let max_w = (win_w - dock_w - left_used - 280.0).clamp(240.0, 620.0);
+                            self.state.splits.blueprint_right_width = (win_w - cursor_x).clamp(240.0, max_w);
+                        }
+                        ResizeSide::BlueprintModulesOutline => {
+                            let left_used = self.state.splits.blueprint_left_width + 10.0;
+                            let x_right = win_w - 18.0;
+                            let max_w = (x_right - dock_w - left_used - 280.0).clamp(200.0, 560.0);
+                            self.state.splits.blueprint_modules_outline_width =
+                                (x_right - cursor_x).clamp(200.0, max_w);
+                        }
+                        ResizeSide::SkillLeft => {
+                            let max_w = (win_w - dock_w - 360.0).clamp(180.0, 480.0);
+                            self.state.splits.skill_left_width = (cursor_x - dock_w).clamp(180.0, max_w);
+                        }
+                        ResizeSide::GitLeft => {
+                            let max_w = (win_w - dock_w - code_chat_w - 400.0).clamp(170.0, 460.0);
+                            self.state.splits.git_left_width = (cursor_x - dock_w).clamp(170.0, max_w);
+                        }
+                        ResizeSide::GitInnerSplit => {
+                            let x_start = dock_w + self.state.splits.git_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.git_inner_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::GitBranchesSplit => {
+                            let x_start = dock_w + self.state.splits.git_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.git_branches_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::SshLeft => {
+                            let max_w = (win_w - dock_w - code_chat_w - 380.0).clamp(190.0, 460.0);
+                            self.state.splits.ssh_left_width = (cursor_x - dock_w).clamp(190.0, max_w);
+                        }
+                        ResizeSide::SshSftpSplit => {
+                            let x_start = dock_w + self.state.splits.ssh_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.ssh_sftp_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::DailyRight => {
+                            let x_right = win_w - code_chat_w - 22.0;
+                            let max_w = (x_right - dock_w - 380.0).clamp(240.0, 520.0);
+                            self.state.splits.daily_right_width = (x_right - cursor_x).clamp(240.0, max_w);
+                        }
+                        ResizeSide::DailyGuideSplit => {
+                            let x_start = dock_w + 22.0;
+                            let x_end = win_w - code_chat_w - 22.0;
+                            self.state.splits.daily_guide_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::PluginsSplit => {
+                            let x_start = dock_w + 22.0;
+                            let x_end = win_w - code_chat_w - 22.0;
+                            self.state.splits.plugins_split_ratio = ratio_between(x_start, x_end);
                         }
                     }
                 }
@@ -1675,9 +1748,23 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ResetPanelWidth(side) => {
+                let d = PanelSplits::default();
                 match side {
                     ResizeSide::Left => self.state.sidebar_width = DEFAULT_SIDEBAR_WIDTH,
                     ResizeSide::Right => self.state.right_panel_width = DEFAULT_RIGHT_PANEL_WIDTH,
+                    ResizeSide::FlowRight => self.state.splits.flow_right_width = d.flow_right_width,
+                    ResizeSide::BlueprintLeft => self.state.splits.blueprint_left_width = d.blueprint_left_width,
+                    ResizeSide::BlueprintRight => self.state.splits.blueprint_right_width = d.blueprint_right_width,
+                    ResizeSide::BlueprintModulesOutline => self.state.splits.blueprint_modules_outline_width = d.blueprint_modules_outline_width,
+                    ResizeSide::SkillLeft => self.state.splits.skill_left_width = d.skill_left_width,
+                    ResizeSide::GitLeft => self.state.splits.git_left_width = d.git_left_width,
+                    ResizeSide::GitInnerSplit => self.state.splits.git_inner_ratio = d.git_inner_ratio,
+                    ResizeSide::GitBranchesSplit => self.state.splits.git_branches_ratio = d.git_branches_ratio,
+                    ResizeSide::SshLeft => self.state.splits.ssh_left_width = d.ssh_left_width,
+                    ResizeSide::SshSftpSplit => self.state.splits.ssh_sftp_ratio = d.ssh_sftp_ratio,
+                    ResizeSide::DailyRight => self.state.splits.daily_right_width = d.daily_right_width,
+                    ResizeSide::DailyGuideSplit => self.state.splits.daily_guide_ratio = d.daily_guide_ratio,
+                    ResizeSide::PluginsSplit => self.state.splits.plugins_split_ratio = d.plugins_split_ratio,
                 }
                 self.persist_prefs();
                 Task::none()
@@ -6654,34 +6741,7 @@ impl QuickAgentApp {
             ActiveDock::Plugins => views::extra_views::view_skills(&self.state, p),
         };
 
-        let make_resizer = |side: ResizeSide| -> Element<'_, Message> {
-            let active = self.state.resizing_side == Some(side);
-            let hovered = self.state.hovered_resizer == Some(side);
-            let pill_color = if active {
-                Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.78)
-            } else if hovered {
-                Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.42)
-            } else {
-                Color::TRANSPARENT
-            };
-            let handle_pill = container(space())
-                .width(Length::Fixed(if active { 3.5 } else { 2.5 }))
-                .height(Length::Fixed(if active { 96.0 } else { 64.0 }))
-                .style(move |_| flat_surface(pill_color, 999.0.into()));
-            mouse_area(
-                container(handle_pill)
-                    .width(Length::Fixed(10.0))
-                    .height(Length::Fill)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
-            )
-            .interaction(mouse::Interaction::ResizingHorizontally)
-            .on_press(Message::StartResize(side))
-            .on_double_click(Message::ResetPanelWidth(side))
-            .on_enter(Message::HoverResizer(Some(side)))
-            .on_exit(Message::HoverResizer(None))
-            .into()
-        };
+        let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);
 
         let mut body_row = row![views::sidebar::view_dock(&self.state, p)]
             .spacing(0)
