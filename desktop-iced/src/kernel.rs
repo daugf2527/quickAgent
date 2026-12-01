@@ -210,6 +210,27 @@ impl std::fmt::Debug for KernelClient {
 }
 
 impl KernelClient {
+    /// Connect strictly to an explicit QuickAgent kernel URL (e.g. an `--isolated` instance)
+    /// without touching the live desktop port file or spawning a new process.
+    pub fn connect_url(url: &str) -> Result<Self> {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .no_proxy()
+            .build()?;
+        let trimmed = url.trim().trim_end_matches('/').to_owned();
+        if trimmed.is_empty() {
+            bail!("kernel URL is empty");
+        }
+        if !Self::probe_ready(&http, &trimmed) {
+            bail!("kernel at {trimmed} is not ready");
+        }
+        Ok(Self {
+            base_url: trimmed,
+            http,
+            _process: None,
+        })
+    }
+
     /// Attach to an already-running local QuickAgent kernel or spawn one cleanly.
     pub fn connect_or_spawn() -> Result<Self> {
         let http = Client::builder()

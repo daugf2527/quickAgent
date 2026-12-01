@@ -3374,6 +3374,7 @@ dependencies = [
  "cosmic-text 0.19.0",
  "iced",
  "iced_highlighter",
+ "iced_runtime",
  "png 0.17.16",
  "reqwest",
  "resvg",

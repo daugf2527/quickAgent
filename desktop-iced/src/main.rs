@@ -1,4 +1,5 @@
 mod font_engine;
+mod headless;
 mod icons;
 mod kernel;
 mod markdown_view;
@@ -32,6 +33,15 @@ use theme::{DEFAULT_RIGHT_PANEL_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaperTone, flat_su
 use views::ui_font;
 
 fn main() -> iced::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if headless::should_intercept(&args) {
+        if let Err(err) = headless::run_cli(&args) {
+            eprintln!("quickagent-iced headless error: {err:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     #[cfg(target_os = "linux")]
     icons::ensure_linux_desktop_icon();
 
@@ -57,21 +67,56 @@ fn main() -> iced::Result {
         .run()
 }
 
-struct QuickAgentApp {
-    state: AppRuntime,
-    text_cache: MacTextCache,
+pub(crate) struct QuickAgentApp {
+    pub(crate) state: AppRuntime,
+    pub(crate) text_cache: MacTextCache,
+    headless_preset: Option<String>,
 }
 
 impl QuickAgentApp {
+    pub(crate) fn boot_headless(size: Size, scale_factor: f32) -> Self {
+        let mut app = Self::boot_inner(false, size, scale_factor);
+        app.state.hero_mode = true;
+        app
+    }
+
     fn boot() -> (Self, Task<Message>) {
-        let prefs = load_ui_prefs();
+        let app = Self::boot_inner(true, Size::new(1420.0, 880.0), 1.0);
+
+        let sync_dpi = window::oldest()
+            .and_then(window::scale_factor)
+            .map(Message::WindowRescaled);
+
+        let sync_size = window::oldest()
+            .and_then(window::size)
+            .map(|s| Message::WindowResized(s.width, s.height));
+
+        let connect = Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| KernelClient::connect_or_spawn().map(Arc::new))
+                    .await
+                    .map_err(|e| format!("spawn_blocking: {e}"))
+                    .and_then(|r| r.map_err(|e| format!("{e:#}")))
+            },
+            Message::KernelConnected,
+        );
+
+        (app, Task::batch([sync_dpi, sync_size, connect]))
+    }
+
+    fn boot_inner(load_prefs: bool, size: Size, scale_factor: f32) -> Self {
+        let prefs = if load_prefs {
+            load_ui_prefs()
+        } else {
+            UiPrefs::default()
+        };
         let tone = match prefs.theme_choice.as_str() {
             "paper" => PaperTone::WarmCotton,
             "dark" => PaperTone::FlatInk,
             _ if prefs.dark => PaperTone::FlatInk,
             _ => PaperTone::PureWhite,
         };
-        let scale_factor = 1.0;
+        let scale_factor = scale_factor.clamp(1.0, 3.0);
 
         let state = AppRuntime {
             client: None,
@@ -87,8 +132,8 @@ impl QuickAgentApp {
             office_recents: Vec::new(),
 
             scale_factor,
-            window_width: 1420.0,
-            window_height: 880.0,
+            window_width: size.width.max(640.0),
+            window_height: size.height.max(480.0),
             sidebar_width: prefs.sidebar_width.clamp(190.0, 440.0),
             right_panel_width: prefs.right_panel_width.clamp(240.0, 620.0),
             splits: PanelSplits::default(),
@@ -210,32 +255,57 @@ impl QuickAgentApp {
         };
 
         let text_cache = MacTextCache::new(tone, scale_factor);
-
-        let sync_dpi = window::oldest()
-            .and_then(window::scale_factor)
-            .map(Message::WindowRescaled);
-
-        let sync_size = window::oldest()
-            .and_then(window::size)
-            .map(|s| Message::WindowResized(s.width, s.height));
-
-        let connect = Task::perform(
-            async {
-                tokio::task::spawn_blocking(|| KernelClient::connect_or_spawn().map(Arc::new))
-                    .await
-                    .map_err(|e| format!("spawn_blocking: {e}"))
-                    .and_then(|r| r.map_err(|e| format!("{e:#}")))
-            },
-            Message::KernelConnected,
-        );
-
-        (
-            Self { state, text_cache },
-            Task::batch([sync_dpi, sync_size, connect]),
-        )
+        Self {
+            state,
+            text_cache,
+            headless_preset: None,
+        }
     }
 
-    fn theme(&self) -> Theme {
+    pub(crate) fn apply_preset(&mut self, preset: &str) -> Task<Message> {
+        // Reset transient UI drawers/modals/menus so switching presets inside one
+        // headless session produces clean, deterministic renders.
+        self.state.active_dock = ActiveDock::Home;
+        self.state.chat_sub_view = ChatSubView::Transcript;
+        self.state.sidebar_mode = SidebarMode::Code;
+        self.state.sidebar_collapsed = false;
+        self.state.sidebar_search_open = false;
+        self.state.sidebar_search.clear();
+        self.state.open_row_menu = None;
+        self.state.active_modal = None;
+        self.state.confirm_dialog = None;
+        self.state.rename_dialog = None;
+        self.state.right_open = false;
+        self.state.observer.open = false;
+        self.state.code_chat.open = false;
+        self.state.lightbox = None;
+        self.state.workspace_menu_open = false;
+        self.state.model_menu_open = false;
+        self.state.perm_menu_open = false;
+        self.state.risk_confirm_open = false;
+        self.state.plan_expanded = None;
+        self.state.tone = PaperTone::PureWhite;
+        self.text_cache
+            .sync_display(self.state.tone, self.state.scale_factor);
+
+        self.headless_preset = Some(preset.to_owned());
+        let info = self.state.server_info.clone();
+        let settings = self.state.settings_summary.clone();
+        let projects = self.state.projects.clone();
+        let tasks = self.state.tasks.clone();
+        let slash_commands = self.state.slash_commands.clone();
+        let plugins = self.state.plugins_inventory.clone();
+        self.update(Message::BootstrapLoaded {
+            info,
+            settings,
+            projects,
+            tasks,
+            slash_commands,
+            plugins,
+        })
+    }
+
+    pub(crate) fn theme(&self) -> Theme {
         self.state.tone.iced_theme()
     }
 
@@ -319,7 +389,7 @@ impl QuickAgentApp {
         )
     }
 
-    fn update(&mut self, msg: Message) -> Task<Message> {
+    pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::KernelConnected(Ok(client)) => {
                 self.state.client = Some(client.clone());
@@ -401,7 +471,10 @@ impl QuickAgentApp {
                 }
 
                 let mut tasks_out: Vec<Task<Message>> = Vec::new();
-                let shot_state = std::env::var("QUICKAGENT_SHOT_STATE").ok();
+                let shot_state = self
+                    .headless_preset
+                    .take()
+                    .or_else(|| std::env::var("QUICKAGENT_SHOT_STATE").ok());
                 let want_shot = std::env::var("QUICKAGENT_SHOT_OUT").is_ok();
 
                 match shot_state.as_deref() {
@@ -7258,7 +7331,7 @@ impl QuickAgentApp {
         })
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    pub(crate) fn view(&self) -> Element<'_, Message> {
         let p = self.state.tone.palette();
         self.text_cache
             .sync_display(self.state.tone, self.state.scale_factor);

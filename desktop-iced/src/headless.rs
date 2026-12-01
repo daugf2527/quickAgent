@@ -1,0 +1,1344 @@
+//! Headless offscreen renderer & Playwright-like interactive runner for `quickagent-iced`.
+//!
+//! Uses `iced::advanced::renderer::Headless` (`iced_wgpu` GPU offscreen with automatic
+//! `iced_tiny_skia` CPU fallback) + `iced_runtime::user_interface::UserInterface` to render
+//! and interact with `QuickAgentApp` without creating any OS window or stealing desktop focus.
+//!
+//! Supported CLI modes:
+//! - `quickagent-iced --headless [options]` — one-shot screenshot / tree dump / JSON action script
+//! - `quickagent-iced --headless-repl [options]` — persistent stdin/stdout JSONL interactive session
+
+use crate::QuickAgentApp;
+use crate::kernel::KernelClient;
+use crate::state::{ActiveDock, Message, ModalKind, ShortcutKey};
+use crate::theme::PaperTone;
+use crate::views::ui_font;
+use anyhow::{Context, Result, anyhow, bail};
+use iced::advanced::renderer::Headless as _;
+use iced::advanced::widget::operation::{Focusable, Operation, Scrollable, TextInput};
+use iced::keyboard::{self, Key, Location, Modifiers, key::Named};
+use iced::mouse;
+use iced::{Event, Pixels, Point, Rectangle, Size, Task, Vector};
+use iced_runtime::Action;
+use iced_runtime::futures::futures::StreamExt as _;
+use iced_runtime::user_interface::{self, UserInterface};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const BUILTIN_PRESETS: &[&str] = &[
+    "hero",
+    "composer_multiline",
+    "search",
+    "chat_mode",
+    "row_menu",
+    "dark",
+    "plan_open",
+    "plan_chat",
+    "flow",
+    "perm_menu",
+    "model_menu",
+    "risk_confirm",
+    "scroll_away",
+    "right_changes",
+    "right_preview",
+    "tool_json_and_table",
+    "right_preview_tabs",
+    "right_preview_image",
+    "right_preview_editor",
+    "settings_general",
+    "settings_models",
+    "settings_edit_provider",
+    "shell_setup",
+    "settings_special",
+    "history_modal",
+    "history_dates",
+    "image_lightbox",
+    "workspace_modal",
+    "observer",
+    "observer_edge_tab",
+    "code_chat_office",
+    "blueprint",
+    "blueprint_inspector",
+    "blueprint_agent",
+    "skill_workbench",
+    "skill_workbench_diff",
+    "git",
+    "git_code_chat",
+    "git_code_chat_sessions",
+    "git_branches",
+    "ssh",
+    "ssh_terminal",
+    "ssh_server_modal",
+    "office",
+    "office_g12",
+    "warm_cotton",
+    "plugins",
+    "daily_report",
+    "daily_report_picker",
+    "daily_report_guide",
+    "collapsed",
+];
+
+pub fn should_intercept(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--headless" | "--headless-repl" | "--headless-help" | "--list-presets"
+        )
+    })
+}
+
+#[derive(Debug, Default)]
+struct CliConfig {
+    repl: bool,
+    help: bool,
+    list_presets: bool,
+    size: Option<Size>,
+    scale: f32,
+    backend: Option<String>,
+    kernel_url: Option<String>,
+    state: Option<String>,
+    dock: Option<String>,
+    theme: Option<String>,
+    out: Option<String>,
+    crop: Option<[f32; 4]>,
+    zoom: u32,
+    dump_tree: bool,
+    tree_filter: Option<String>,
+    script_path: Option<String>,
+    settle_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum HeadlessAction {
+    State {
+        name: String,
+    },
+    Dock {
+        name: String,
+    },
+    Theme {
+        name: String,
+    },
+    Modal {
+        name: Option<String>,
+    },
+    Resize {
+        width: f32,
+        height: f32,
+    },
+    Scale {
+        factor: f32,
+    },
+    Move {
+        x: f32,
+        y: f32,
+    },
+    Click {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        button: Option<String>,
+    },
+    ClickText {
+        text: String,
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        exact: bool,
+    },
+    Scroll {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        dx: f32,
+        dy: f32,
+    },
+    Type {
+        text: String,
+    },
+    Key {
+        key: String,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        logo: bool,
+    },
+    Wait {
+        ms: u64,
+    },
+    DumpTree {
+        #[serde(default)]
+        filter: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+    FindText {
+        text: String,
+        #[serde(default)]
+        exact: bool,
+    },
+    Screenshot {
+        out: String,
+        #[serde(default)]
+        crop: Option<[f32; 4]>,
+        #[serde(default)]
+        zoom: Option<u32>,
+    },
+    Info {},
+    Quit {},
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TreeNode {
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub cx: f32,
+    pub cy: f32,
+}
+
+struct TreeCollector {
+    nodes: Vec<TreeNode>,
+}
+
+impl TreeCollector {
+    fn new() -> Self {
+        Self { nodes: Vec::new() }
+    }
+
+    fn push_node(
+        &mut self,
+        kind: &'static str,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        text: Option<String>,
+    ) {
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return;
+        }
+        let round1 = |v: f32| (v * 10.0).round() / 10.0;
+        self.nodes.push(TreeNode {
+            kind,
+            id: id.map(|v| format!("{v:?}")),
+            text,
+            x: round1(bounds.x),
+            y: round1(bounds.y),
+            width: round1(bounds.width),
+            height: round1(bounds.height),
+            cx: round1(bounds.x + bounds.width * 0.5),
+            cy: round1(bounds.y + bounds.height * 0.5),
+        });
+    }
+}
+
+impl Operation<()> for TreeCollector {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if id.is_some() {
+            self.push_node("container", id, bounds, None);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.push_node("scrollable", id, bounds, None);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _state: &mut dyn Focusable,
+    ) {
+        self.push_node("focusable", id, bounds, None);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: Rectangle,
+        _state: &mut dyn TextInput,
+    ) {
+        self.push_node("text_input", id, bounds, None);
+    }
+
+    fn text(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle, text: &str) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            self.push_node("text", id, bounds, Some(trimmed.to_owned()));
+        }
+    }
+}
+
+pub fn run_cli(args: &[String]) -> Result<()> {
+    let cfg = parse_cli_args(args)?;
+    if cfg.help {
+        print_help();
+        return Ok(());
+    }
+    if cfg.list_presets {
+        println!("{}", serde_json::to_string_pretty(&BUILTIN_PRESETS)?);
+        return Ok(());
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("create tokio runtime for headless iced")?;
+
+    rt.block_on(async move {
+        let size = cfg.size.unwrap_or(Size::new(1420.0, 880.0));
+        let scale = cfg.scale.clamp(1.0, 3.0);
+        let mut session = HeadlessSession::new(
+            size,
+            scale,
+            cfg.backend.as_deref(),
+            cfg.kernel_url.as_deref(),
+            cfg.settle_ms,
+        )
+        .await?;
+
+        if let Some(ref state_name) = cfg.state {
+            session
+                .exec_action(HeadlessAction::State {
+                    name: state_name.clone(),
+                })
+                .await?;
+        }
+        if let Some(ref dock_name) = cfg.dock {
+            session
+                .exec_action(HeadlessAction::Dock {
+                    name: dock_name.clone(),
+                })
+                .await?;
+        }
+        if let Some(ref theme_name) = cfg.theme {
+            session
+                .exec_action(HeadlessAction::Theme {
+                    name: theme_name.clone(),
+                })
+                .await?;
+        }
+
+        if let Some(ref script_path) = cfg.script_path {
+            let raw = std::fs::read_to_string(script_path)
+                .with_context(|| format!("read headless action script: {script_path}"))?;
+            let actions = parse_action_script(&raw)?;
+            let mut results = Vec::with_capacity(actions.len());
+            for action in actions {
+                if matches!(action, HeadlessAction::Quit {}) {
+                    break;
+                }
+                let res = session.exec_action(action).await?;
+                results.push(res);
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "backend": session.backend_name(),
+                    "size": [session.size.width, session.size.height],
+                    "scale": session.scale,
+                    "results": results,
+                }))?
+            );
+            return Ok(());
+        }
+
+        if cfg.repl {
+            run_repl(&mut session).await?;
+            return Ok(());
+        }
+
+        let mut summary = json!({
+            "ok": true,
+            "backend": session.backend_name(),
+            "size": [session.size.width, session.size.height],
+            "scale": session.scale,
+        });
+
+        if let Some(ref out) = cfg.out {
+            let shot_res = session
+                .exec_action(HeadlessAction::Screenshot {
+                    out: out.clone(),
+                    crop: cfg.crop,
+                    zoom: (cfg.zoom > 1).then_some(cfg.zoom),
+                })
+                .await?;
+            summary["screenshot"] = shot_res;
+        }
+        if cfg.dump_tree {
+            let tree_res = session
+                .exec_action(HeadlessAction::DumpTree {
+                    filter: cfg.tree_filter.clone(),
+                    kind: None,
+                })
+                .await?;
+            summary["tree"] = tree_res;
+        }
+        if cfg.out.is_none() && !cfg.dump_tree {
+            summary["info"] = session.exec_action(HeadlessAction::Info {}).await?;
+        }
+
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+        Ok(())
+    })
+}
+
+async fn run_repl(session: &mut HeadlessSession) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(
+        stdout,
+        "{}",
+        json!({
+            "ready": true,
+            "backend": session.backend_name(),
+            "size": [session.size.width, session.size.height],
+            "scale": session.scale,
+        })
+    )?;
+    stdout.flush()?;
+    drop(stdout);
+
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<HeadlessAction>(trimmed) {
+            Ok(HeadlessAction::Quit {}) => {
+                println!("{}", json!({ "ok": true, "op": "quit" }));
+                break;
+            }
+            Ok(action) => match session.exec_action(action).await {
+                Ok(val) => json!({ "ok": true, "result": val }),
+                Err(err) => json!({ "ok": false, "error": format!("{err:#}") }),
+            },
+            Err(err) => json!({ "ok": false, "error": format!("invalid action JSON: {err}") }),
+        };
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{response}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+struct HeadlessSession {
+    app: QuickAgentApp,
+    renderer: iced::Renderer,
+    ui_cache: Option<user_interface::Cache>,
+    size: Size,
+    scale: f32,
+    cursor: mouse::Cursor,
+    settle_ms: u64,
+    backend: String,
+}
+
+impl HeadlessSession {
+    async fn new(
+        size: Size,
+        scale: f32,
+        backend: Option<&str>,
+        kernel_url: Option<&str>,
+        settle_ms: u64,
+    ) -> Result<Self> {
+        let renderer = iced::Renderer::new(ui_font(), Pixels(16.0), backend)
+            .await
+            .ok_or_else(|| {
+                anyhow!("failed to initialize headless iced renderer (backend={backend:?})")
+            })?;
+        let backend_name = renderer.name();
+
+        let app = QuickAgentApp::boot_headless(size, scale);
+        let mut session = Self {
+            app,
+            renderer,
+            ui_cache: Some(user_interface::Cache::new()),
+            size,
+            scale,
+            cursor: mouse::Cursor::Unavailable,
+            settle_ms,
+            backend: backend_name,
+        };
+
+        if let Some(url) = kernel_url {
+            let url_owned = url.to_owned();
+            let client = tokio::task::spawn_blocking(move || KernelClient::connect_url(&url_owned))
+                .await
+                .map_err(|e| anyhow!("join kernel connect: {e}"))??;
+            let task = session.app.update(Message::KernelConnected(Ok(Arc::new(client))));
+            session.pump_task(task, Duration::from_millis(settle_ms.max(1500))).await;
+        }
+
+        // Perform an initial layout pass so widgets/scrollables are primed.
+        session.sync_ui_events(&[], Duration::from_millis(80)).await;
+        Ok(session)
+    }
+
+    fn backend_name(&self) -> &str {
+        &self.backend
+    }
+
+    async fn exec_action(&mut self, action: HeadlessAction) -> Result<Value> {
+        match action {
+            HeadlessAction::State { name } => {
+                let task = self.app.apply_preset(&name);
+                // Rebuild widget tree cleanly after preset swap.
+                self.ui_cache = Some(user_interface::Cache::new());
+                self.pump_task(task, Duration::from_millis(self.settle_ms)).await;
+                self.sync_ui_events(&[], Duration::from_millis(40)).await;
+                Ok(json!({ "op": "state", "name": name }))
+            }
+            HeadlessAction::Dock { name } => {
+                let dock = parse_dock(&name)?;
+                let task = self.app.update(Message::SelectDock(dock));
+                self.pump_task(task, Duration::from_millis(self.settle_ms)).await;
+                self.sync_ui_events(&[], Duration::from_millis(40)).await;
+                Ok(json!({ "op": "dock", "name": name }))
+            }
+            HeadlessAction::Theme { name } => {
+                let tone = parse_tone(&name)?;
+                let task = self.app.update(Message::SetTone(tone));
+                self.pump_task(task, Duration::from_millis(self.settle_ms)).await;
+                Ok(json!({ "op": "theme", "name": name }))
+            }
+            HeadlessAction::Modal { name } => {
+                let task = match name.as_deref().map(str::trim) {
+                    None | Some("") | Some("none") | Some("close") => {
+                        self.app.update(Message::CloseModal)
+                    }
+                    Some(m) => {
+                        let kind = parse_modal(m)?;
+                        self.app.update(Message::OpenModal(kind))
+                    }
+                };
+                self.pump_task(task, Duration::from_millis(self.settle_ms)).await;
+                self.sync_ui_events(&[], Duration::from_millis(40)).await;
+                Ok(json!({ "op": "modal", "name": name }))
+            }
+            HeadlessAction::Resize { width, height } => {
+                self.size = Size::new(width.max(320.0), height.max(240.0));
+                let task = self
+                    .app
+                    .update(Message::WindowResized(self.size.width, self.size.height));
+                self.pump_task(task, Duration::from_millis(80)).await;
+                self.sync_ui_events(&[], Duration::from_millis(40)).await;
+                Ok(json!({ "op": "resize", "width": self.size.width, "height": self.size.height }))
+            }
+            HeadlessAction::Scale { factor } => {
+                self.scale = factor.clamp(1.0, 3.0);
+                let task = self.app.update(Message::WindowRescaled(self.scale));
+                self.pump_task(task, Duration::from_millis(80)).await;
+                Ok(json!({ "op": "scale", "factor": self.scale }))
+            }
+            HeadlessAction::Move { x, y } => {
+                let pos = Point::new(x, y);
+                self.cursor = mouse::Cursor::Available(pos);
+                let ev = Event::Mouse(mouse::Event::CursorMoved { position: pos });
+                self.sync_ui_events(&[ev], Duration::from_millis(self.settle_ms))
+                    .await;
+                Ok(json!({ "op": "move", "x": x, "y": y }))
+            }
+            HeadlessAction::Click { x, y, button } => {
+                let btn = match button.as_deref().unwrap_or("left").to_ascii_lowercase().as_str() {
+                    "right" => mouse::Button::Right,
+                    "middle" => mouse::Button::Middle,
+                    _ => mouse::Button::Left,
+                };
+                self.perform_click(Point::new(x, y), btn).await;
+                Ok(json!({ "op": "click", "x": x, "y": y }))
+            }
+            HeadlessAction::ClickText { text, index, exact } => {
+                let matches = self.find_text_nodes(&text, exact);
+                let target = matches.get(index).ok_or_else(|| {
+                    anyhow!(
+                        "click_text({text:?}, index={index}) found {} matching node(s)",
+                        matches.len()
+                    )
+                })?;
+                let pt = Point::new(target.cx, target.cy);
+                let clicked = target.clone();
+                self.perform_click(pt, mouse::Button::Left).await;
+                Ok(json!({
+                    "op": "click_text",
+                    "matched": clicked,
+                    "total_matches": matches.len(),
+                }))
+            }
+            HeadlessAction::Scroll { x, y, dx, dy } => {
+                let pos = Point::new(x, y);
+                self.cursor = mouse::Cursor::Available(pos);
+                let events = [
+                    Event::Mouse(mouse::Event::CursorMoved { position: pos }),
+                    Event::Mouse(mouse::Event::WheelScrolled {
+                        delta: mouse::ScrollDelta::Pixels { x: dx, y: dy },
+                    }),
+                ];
+                self.sync_ui_events(&events, Duration::from_millis(self.settle_ms))
+                    .await;
+                Ok(json!({ "op": "scroll", "x": x, "y": y, "dx": dx, "dy": dy }))
+            }
+            HeadlessAction::Type { text } => {
+                let mut events = Vec::with_capacity(text.chars().count() * 2);
+                for ch in text.chars() {
+                    let s: iced::advanced::graphics::core::SmolStr = ch.to_string().into();
+                    events.push(Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: Key::Character(s.clone()),
+                        modified_key: Key::Character(s.clone()),
+                        physical_key: keyboard::key::Physical::Unidentified(
+                            keyboard::key::NativeCode::Unidentified,
+                        ),
+                        location: Location::Standard,
+                        modifiers: Modifiers::empty(),
+                        text: Some(s.clone()),
+                        repeat: false,
+                    }));
+                    events.push(Event::Keyboard(keyboard::Event::KeyReleased {
+                        key: Key::Character(s.clone()),
+                        modified_key: Key::Character(s),
+                        physical_key: keyboard::key::Physical::Unidentified(
+                            keyboard::key::NativeCode::Unidentified,
+                        ),
+                        location: Location::Standard,
+                        modifiers: Modifiers::empty(),
+                    }));
+                }
+                self.sync_ui_events(&events, Duration::from_millis(self.settle_ms))
+                    .await;
+                Ok(json!({ "op": "type", "chars": text.chars().count() }))
+            }
+            HeadlessAction::Key {
+                key,
+                ctrl,
+                shift,
+                alt,
+                logo,
+            } => {
+                let mut mods = Modifiers::empty();
+                if ctrl {
+                    mods |= Modifiers::CTRL;
+                }
+                if shift {
+                    mods |= Modifiers::SHIFT;
+                }
+                if alt {
+                    mods |= Modifiers::ALT;
+                }
+                if logo {
+                    mods |= Modifiers::LOGO;
+                }
+                let parsed_key = parse_key(&key);
+                // Mirror app-level subscription shortcuts when modifiers are set.
+                if let Some(shortcut) = match_app_shortcut(&parsed_key, mods) {
+                    let task = self.app.update(Message::KeyShortcut(shortcut));
+                    self.pump_task(task, Duration::from_millis(self.settle_ms)).await;
+                }
+                let text = match &parsed_key {
+                    Key::Character(c) if !ctrl && !alt && !logo => Some(c.clone()),
+                    Key::Named(Named::Space) if !ctrl && !alt && !logo => Some(" ".into()),
+                    _ => None,
+                };
+                let events = [
+                    Event::Keyboard(keyboard::Event::ModifiersChanged(mods)),
+                    Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: parsed_key.clone(),
+                        modified_key: parsed_key.clone(),
+                        physical_key: keyboard::key::Physical::Unidentified(
+                            keyboard::key::NativeCode::Unidentified,
+                        ),
+                        location: Location::Standard,
+                        modifiers: mods,
+                        text,
+                        repeat: false,
+                    }),
+                    Event::Keyboard(keyboard::Event::KeyReleased {
+                        key: parsed_key.clone(),
+                        modified_key: parsed_key,
+                        physical_key: keyboard::key::Physical::Unidentified(
+                            keyboard::key::NativeCode::Unidentified,
+                        ),
+                        location: Location::Standard,
+                        modifiers: mods,
+                    }),
+                ];
+                self.sync_ui_events(&events, Duration::from_millis(self.settle_ms))
+                    .await;
+                Ok(json!({ "op": "key", "key": key }))
+            }
+            HeadlessAction::Wait { ms } => {
+                tokio::time::sleep(Duration::from_millis(ms.min(10_000))).await;
+                self.sync_ui_events(&[], Duration::from_millis(40)).await;
+                Ok(json!({ "op": "wait", "ms": ms }))
+            }
+            HeadlessAction::DumpTree { filter, kind } => {
+                let mut nodes = self.collect_tree();
+                if let Some(ref k) = kind {
+                    let kl = k.to_ascii_lowercase();
+                    nodes.retain(|n| n.kind == kl);
+                }
+                if let Some(ref f) = filter {
+                    let fl = f.to_ascii_lowercase();
+                    nodes.retain(|n| {
+                        n.text
+                            .as_deref()
+                            .is_some_and(|t| t.to_ascii_lowercase().contains(&fl))
+                            || n.id
+                                .as_deref()
+                                .is_some_and(|id| id.to_ascii_lowercase().contains(&fl))
+                    });
+                }
+                Ok(json!({
+                    "count": nodes.len(),
+                    "nodes": nodes,
+                }))
+            }
+            HeadlessAction::FindText { text, exact } => {
+                let nodes = self.find_text_nodes(&text, exact);
+                Ok(json!({
+                    "query": text,
+                    "count": nodes.len(),
+                    "matches": nodes,
+                }))
+            }
+            HeadlessAction::Screenshot { out, crop, zoom } => {
+                let (w, h, bytes) = self.capture_png(&out, crop, zoom.unwrap_or(1))?;
+                Ok(json!({
+                    "op": "screenshot",
+                    "out": out,
+                    "pixel_width": w,
+                    "pixel_height": h,
+                    "bytes": bytes,
+                    "scale": self.scale,
+                    "backend": self.backend,
+                }))
+            }
+            HeadlessAction::Info {} => Ok(json!({
+                "backend": self.backend,
+                "size": [self.size.width, self.size.height],
+                "scale": self.scale,
+                "tone": format!("{:?}", self.app.state.tone),
+                "active_dock": format!("{:?}", self.app.state.active_dock),
+                "right_open": self.app.state.right_open,
+                "active_modal": self.app.state.active_modal.map(|m| format!("{m:?}")),
+                "kernel_connected": self.app.state.client.is_some(),
+            })),
+            HeadlessAction::Quit {} => Ok(json!({ "op": "quit" })),
+        }
+    }
+
+    async fn perform_click(&mut self, pos: Point, button: mouse::Button) {
+        self.cursor = mouse::Cursor::Available(pos);
+        // Move first so hover/overlay state settles, then press & release.
+        let move_ev = [Event::Mouse(mouse::Event::CursorMoved { position: pos })];
+        self.sync_ui_events(&move_ev, Duration::from_millis(20)).await;
+        let click_evs = [
+            Event::Mouse(mouse::Event::ButtonPressed(button)),
+            Event::Mouse(mouse::Event::ButtonReleased(button)),
+        ];
+        self.sync_ui_events(&click_evs, Duration::from_millis(self.settle_ms))
+            .await;
+    }
+
+    async fn sync_ui_events(&mut self, events: &[Event], task_budget: Duration) {
+        let mut clipboard = iced_runtime::core::clipboard::Null;
+        let cache = self
+            .ui_cache
+            .take()
+            .unwrap_or_else(user_interface::Cache::new);
+        let mut ui = UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            events,
+            self.cursor,
+            &mut self.renderer,
+            &mut clipboard,
+            &mut messages,
+        );
+        self.ui_cache = Some(ui.into_cache());
+
+        let mut tasks = Vec::new();
+        for msg in messages {
+            tasks.push(self.app.update(msg));
+        }
+        if !tasks.is_empty() {
+            self.pump_task(Task::batch(tasks), task_budget).await;
+        }
+    }
+
+    async fn pump_task(&mut self, initial: Task<Message>, budget: Duration) {
+        let mut queue: VecDeque<Task<Message>> = VecDeque::new();
+        queue.push_back(initial);
+        let deadline = Instant::now() + budget;
+        let mut steps = 0usize;
+
+        while let Some(task) = queue.pop_front() {
+            if steps >= 64 || Instant::now() >= deadline {
+                break;
+            }
+            let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+                continue;
+            };
+            while steps < 64 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let next_item = tokio::time::timeout(remaining, stream.next()).await;
+                let Ok(Some(action)) = next_item else {
+                    break;
+                };
+                steps += 1;
+                match action {
+                    Action::Output(msg) => {
+                        let follow = self.app.update(msg);
+                        queue.push_back(follow);
+                    }
+                    Action::Widget(mut op) => {
+                        let cache = self
+                            .ui_cache
+                            .take()
+                            .unwrap_or_else(user_interface::Cache::new);
+                        let mut ui = UserInterface::build(
+                            self.app.view(),
+                            self.size,
+                            cache,
+                            &mut self.renderer,
+                        );
+                        ui.operate(&self.renderer, op.as_mut());
+                        self.ui_cache = Some(ui.into_cache());
+                    }
+                    Action::Reload => {
+                        self.ui_cache = Some(user_interface::Cache::new());
+                    }
+                    Action::Exit => return,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn collect_tree(&mut self) -> Vec<TreeNode> {
+        let mut clipboard = iced_runtime::core::clipboard::Null;
+        let cache = self
+            .ui_cache
+            .take()
+            .unwrap_or_else(user_interface::Cache::new);
+        let mut ui = UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+        let mut ignored = Vec::new();
+        let _ = ui.update(
+            &[],
+            self.cursor,
+            &mut self.renderer,
+            &mut clipboard,
+            &mut ignored,
+        );
+        let mut collector = TreeCollector::new();
+        ui.operate(&self.renderer, &mut collector);
+        self.ui_cache = Some(ui.into_cache());
+        collector.nodes
+    }
+
+    fn find_text_nodes(&mut self, query: &str, exact: bool) -> Vec<TreeNode> {
+        let all = self.collect_tree();
+        let q = query.trim();
+        let ql = q.to_ascii_lowercase();
+        let mut exact_hits = Vec::new();
+        let mut partial_hits = Vec::new();
+        for node in all {
+            if node.kind != "text" {
+                continue;
+            }
+            let Some(ref t) = node.text else {
+                continue;
+            };
+            if t == q {
+                exact_hits.push(node);
+            } else if !exact && t.to_ascii_lowercase().contains(&ql) {
+                partial_hits.push(node);
+            }
+        }
+        if !exact_hits.is_empty() {
+            exact_hits
+        } else {
+            partial_hits
+        }
+    }
+
+    fn capture_png(
+        &mut self,
+        out_path: &str,
+        crop_logical: Option<[f32; 4]>,
+        zoom: u32,
+    ) -> Result<(u32, u32, usize)> {
+        let mut clipboard = iced_runtime::core::clipboard::Null;
+        let palette = self.app.state.tone.palette();
+        let theme = self.app.theme();
+
+        let phys_w = (self.size.width * self.scale).round().max(1.0) as u32;
+        let phys_h = (self.size.height * self.scale).round().max(1.0) as u32;
+
+        // Two-pass offscreen draw ensures lazy disk-backed image handles (`Handle::from_path`)
+        // finish decoding & uploading into the WGPU image atlas before the final readback.
+        for pass in 0..2 {
+            let cache = self
+                .ui_cache
+                .take()
+                .unwrap_or_else(user_interface::Cache::new);
+            let mut ui =
+                UserInterface::build(self.app.view(), self.size, cache, &mut self.renderer);
+            let mut ignored = Vec::new();
+            let _ = ui.update(
+                &[],
+                self.cursor,
+                &mut self.renderer,
+                &mut clipboard,
+                &mut ignored,
+            );
+            ui.draw(
+                &mut self.renderer,
+                &theme,
+                &iced::advanced::renderer::Style {
+                    text_color: crate::theme::rgba(palette.ink_1),
+                },
+                self.cursor,
+            );
+            self.ui_cache = Some(ui.into_cache());
+            if pass == 0 {
+                let _ = self.renderer.screenshot(
+                    Size::new(phys_w.min(64), phys_h.min(64)),
+                    self.scale,
+                    palette.bg_paper,
+                );
+            }
+        }
+
+        let raw_rgba = self
+            .renderer
+            .screenshot(Size::new(phys_w, phys_h), self.scale, palette.bg_paper);
+
+        let (mut w, mut h, mut rgba) = (phys_w, phys_h, raw_rgba);
+        if let Some([cx, cy, cw, ch]) = crop_logical {
+            let px = (cx * self.scale).round().max(0.0) as u32;
+            let py = (cy * self.scale).round().max(0.0) as u32;
+            let pw = (cw * self.scale).round().max(1.0) as u32;
+            let ph = (ch * self.scale).round().max(1.0) as u32;
+            (w, h, rgba) = crop_rgba(&rgba, w, h, px, py, pw, ph);
+        }
+        let zoom_clamped = zoom.clamp(1, 8);
+        if zoom_clamped > 1 {
+            (w, h, rgba) = zoom_rgba_nearest(&rgba, w, h, zoom_clamped);
+        }
+
+        let path = Path::new(out_path);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create parent dirs for {}", path.display()))?;
+        }
+        let mut encoded = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut encoded, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().context("write PNG header")?;
+            writer.write_image_data(&rgba).context("write PNG data")?;
+        }
+        std::fs::write(path, &encoded)
+            .with_context(|| format!("write screenshot PNG to {}", path.display()))?;
+        Ok((w, h, encoded.len()))
+    }
+}
+
+fn crop_rgba(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> (u32, u32, Vec<u8>) {
+    if src_w == 0 || src_h == 0 || src.len() < (src_w as usize * src_h as usize * 4) {
+        return (1, 1, vec![0, 0, 0, 0]);
+    }
+    let x0 = x.min(src_w.saturating_sub(1));
+    let y0 = y.min(src_h.saturating_sub(1));
+    let cw = w.min(src_w - x0).max(1);
+    let ch = h.min(src_h - y0).max(1);
+    let mut dst = vec![0u8; cw as usize * ch as usize * 4];
+    for row in 0..ch as usize {
+        let src_start = ((y0 as usize + row) * src_w as usize + x0 as usize) * 4;
+        let dst_start = row * cw as usize * 4;
+        dst[dst_start..dst_start + cw as usize * 4]
+            .copy_from_slice(&src[src_start..src_start + cw as usize * 4]);
+    }
+    (cw, ch, dst)
+}
+
+fn zoom_rgba_nearest(src: &[u8], src_w: u32, src_h: u32, factor: u32) -> (u32, u32, Vec<u8>) {
+    let f = factor.max(1) as usize;
+    let dst_w = src_w as usize * f;
+    let dst_h = src_h as usize * f;
+    let mut dst = vec![0u8; dst_w * dst_h * 4];
+    for sy in 0..src_h as usize {
+        for sx in 0..src_w as usize {
+            let s_idx = (sy * src_w as usize + sx) * 4;
+            let px = &src[s_idx..s_idx + 4];
+            for dy in 0..f {
+                let row_off = (sy * f + dy) * dst_w;
+                for dx in 0..f {
+                    let d_idx = (row_off + sx * f + dx) * 4;
+                    dst[d_idx..d_idx + 4].copy_from_slice(px);
+                }
+            }
+        }
+    }
+    (dst_w as u32, dst_h as u32, dst)
+}
+
+fn parse_size(raw: &str) -> Result<Size> {
+    let clean = raw.trim().to_ascii_lowercase();
+    let (w, h) = clean
+        .split_once('x')
+        .or_else(|| clean.split_once(','))
+        .ok_or_else(|| anyhow!("invalid --size `{raw}`, expected WxH e.g. 1420x880"))?;
+    let width: f32 = w.trim().parse().context("parse width")?;
+    let height: f32 = h.trim().parse().context("parse height")?;
+    Ok(Size::new(width.max(320.0), height.max(240.0)))
+}
+
+fn parse_crop(raw: &str) -> Result<[f32; 4]> {
+    let parts: Vec<f32> = raw
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("invalid --crop `{raw}`, expected x,y,w,h"))?;
+    if parts.len() != 4 {
+        bail!("invalid --crop `{raw}`, expected 4 numbers: x,y,w,h");
+    }
+    Ok([parts[0], parts[1], parts[2], parts[3]])
+}
+
+fn parse_dock(raw: &str) -> Result<ActiveDock> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "home" | "chat" => Ok(ActiveDock::Home),
+        "workbench" | "blueprint" | "flow" => Ok(ActiveDock::Workbench),
+        "git" => Ok(ActiveDock::Git),
+        "ssh" | "terminal" => Ok(ActiveDock::Ssh),
+        "office" | "studio" => Ok(ActiveDock::Office),
+        "plugins" | "skills" => Ok(ActiveDock::Plugins),
+        other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins)"),
+    }
+}
+
+fn parse_tone(raw: &str) -> Result<PaperTone> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" | "white" | "pure_white" => Ok(PaperTone::PureWhite),
+        "paper" | "warm" | "warm_cotton" => Ok(PaperTone::WarmCotton),
+        "dark" | "flat_ink" => Ok(PaperTone::FlatInk),
+        other => bail!("unknown theme `{other}` (expected light|paper|dark)"),
+    }
+}
+
+fn parse_modal(raw: &str) -> Result<ModalKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "settings" => Ok(ModalKind::Settings),
+        "history" => Ok(ModalKind::History),
+        "add_project" | "workspace" => Ok(ModalKind::Workspace),
+        "shell_setup" | "shell" => Ok(ModalKind::ShellSetup),
+        other => bail!("unknown modal `{other}` (expected settings|history|workspace|shell_setup)"),
+    }
+}
+
+fn parse_key(raw: &str) -> Key {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "enter" | "return" => Key::Named(Named::Enter),
+        "escape" | "esc" => Key::Named(Named::Escape),
+        "tab" => Key::Named(Named::Tab),
+        "backspace" => Key::Named(Named::Backspace),
+        "delete" | "del" => Key::Named(Named::Delete),
+        "space" => Key::Named(Named::Space),
+        "up" | "arrowup" => Key::Named(Named::ArrowUp),
+        "down" | "arrowdown" => Key::Named(Named::ArrowDown),
+        "left" | "arrowleft" => Key::Named(Named::ArrowLeft),
+        "right" | "arrowright" => Key::Named(Named::ArrowRight),
+        "home" => Key::Named(Named::Home),
+        "end" => Key::Named(Named::End),
+        "pageup" => Key::Named(Named::PageUp),
+        "pagedown" => Key::Named(Named::PageDown),
+        _ => Key::Character(raw.into()),
+    }
+}
+
+fn match_app_shortcut(key: &Key, mods: Modifiers) -> Option<ShortcutKey> {
+    match key {
+        Key::Named(Named::Escape) => Some(ShortcutKey::Escape),
+        Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("k") => {
+            Some(ShortcutKey::FocusSearch)
+        }
+        Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("f") => {
+            Some(ShortcutKey::OpenHistory)
+        }
+        _ => None,
+    }
+}
+
+fn parse_action_script(raw: &str) -> Result<Vec<HeadlessAction>> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<HeadlessAction>>(trimmed).context("parse JSON array script")
+    } else if trimmed.starts_with('{') {
+        if let Ok(obj) = serde_json::from_str::<Value>(trimmed)
+            && let Some(arr) = obj.get("actions")
+        {
+            return serde_json::from_value::<Vec<HeadlessAction>>(arr.clone())
+                .context("parse `actions` array from script object");
+        }
+        // Fallback: JSONL (one action object per line)
+        let mut out = Vec::new();
+        for (idx, line) in trimmed.lines().enumerate() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with("//") {
+                continue;
+            }
+            let act: HeadlessAction = serde_json::from_str(l)
+                .with_context(|| format!("parse JSONL action on line {}", idx + 1))?;
+            out.push(act);
+        }
+        Ok(out)
+    } else {
+        bail!("headless script must be a JSON array, `{{\"actions\": [...]}}`, or JSONL")
+    }
+}
+
+fn parse_cli_args(args: &[String]) -> Result<CliConfig> {
+    let mut cfg = CliConfig {
+        scale: 1.25,
+        zoom: 1,
+        settle_ms: 220,
+        ..CliConfig::default()
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        let next_val = |idx: &mut usize, name: &str| -> Result<String> {
+            *idx += 1;
+            args.get(*idx)
+                .cloned()
+                .ok_or_else(|| anyhow!("missing value for {name}"))
+        };
+        match flag {
+            "--headless" => {}
+            "--headless-repl" => cfg.repl = true,
+            "--headless-help" | "-h" | "--help" => cfg.help = true,
+            "--list-presets" => cfg.list_presets = true,
+            "--size" => cfg.size = Some(parse_size(&next_val(&mut i, "--size")?)?),
+            "--scale" => {
+                let s = next_val(&mut i, "--scale")?;
+                cfg.scale = s.parse::<f32>().with_context(|| format!("parse --scale `{s}`"))?;
+            }
+            "--backend" => cfg.backend = Some(next_val(&mut i, "--backend")?),
+            "--kernel-url" => cfg.kernel_url = Some(next_val(&mut i, "--kernel-url")?),
+            "--state" => cfg.state = Some(next_val(&mut i, "--state")?),
+            "--dock" => cfg.dock = Some(next_val(&mut i, "--dock")?),
+            "--theme" => cfg.theme = Some(next_val(&mut i, "--theme")?),
+            "--out" => cfg.out = Some(next_val(&mut i, "--out")?),
+            "--crop" => cfg.crop = Some(parse_crop(&next_val(&mut i, "--crop")?)?),
+            "--zoom" => {
+                let z = next_val(&mut i, "--zoom")?;
+                cfg.zoom = z.parse::<u32>().with_context(|| format!("parse --zoom `{z}`"))?;
+            }
+            "--dump-tree" => cfg.dump_tree = true,
+            "--tree-filter" => cfg.tree_filter = Some(next_val(&mut i, "--tree-filter")?),
+            "--script" => cfg.script_path = Some(next_val(&mut i, "--script")?),
+            "--settle-ms" => {
+                let ms = next_val(&mut i, "--settle-ms")?;
+                cfg.settle_ms = ms
+                    .parse::<u64>()
+                    .with_context(|| format!("parse --settle-ms `{ms}`"))?;
+            }
+            other => bail!("unknown headless flag `{other}` (run with --headless-help)"),
+        }
+        i += 1;
+    }
+    Ok(cfg)
+}
+
+fn print_help() {
+    println!(
+        r#"QuickAgent Iced Headless Renderer (zero-window offscreen UI inspector)
+
+USAGE:
+  quickagent-iced --headless [OPTIONS]
+  quickagent-iced --headless-repl [OPTIONS]
+
+OPTIONS:
+  --state <preset>       Load a built-in UI state preset (see --list-presets)
+  --dock <name>          Switch dock: home | workbench | git | ssh | office | plugins
+  --theme <name>         Switch theme: light | paper | dark
+  --size <WxH>           Logical viewport size (default: 1420x880)
+  --scale <f32>          Device scale factor / DPI (default: 1.25)
+  --backend <name>       Renderer backend: wgpu | tiny-skia (default: auto)
+  --kernel-url <url>     Connect to an isolated QuickAgent kernel URL (optional)
+  --out <path.png>       Save offscreen screenshot PNG
+  --crop <x,y,w,h>       Optional logical crop rectangle for --out
+  --zoom <N>             Optional nearest-neighbor zoom factor 1..8 (default: 1)
+  --dump-tree            Output visible widget/text bounding boxes as JSON
+  --tree-filter <text>   Filter --dump-tree output by text/id substring
+  --script <file.json>   Execute a JSON array / JSONL script of UI actions
+  --settle-ms <ms>       Async task settle budget per action (default: 220)
+  --list-presets         List all built-in --state presets as JSON
+  --headless-repl        Start persistent stdin/stdout JSONL interactive mode
+  --headless-help        Show this help text
+
+REPL / SCRIPT ACTIONS (JSON):
+  {{"op":"state","name":"tool_json_and_table"}}
+  {{"op":"dock","name":"workbench"}}
+  {{"op":"theme","name":"dark"}}
+  {{"op":"modal","name":"settings"}}
+  {{"op":"resize","width":1280,"height":800}}
+  {{"op":"scale","factor":1.5}}
+  {{"op":"move","x":120,"y":60}}
+  {{"op":"click","x":120,"y":60}}
+  {{"op":"click_text","text":"模型设置"}}
+  {{"op":"scroll","x":700,"y":400,"dy":-240}}
+  {{"op":"type","text":"hello"}}
+  {{"op":"key","key":"Escape"}}
+  {{"op":"dump_tree","filter":"模型"}}
+  {{"op":"find_text","text":"新会话"}}
+  {{"op":"screenshot","out":"shot.png","crop":[0,0,400,300],"zoom":2}}
+  {{"op":"quit"}}"#
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_flags_and_action_scripts() {
+        let args: Vec<String> = vec![
+            "--headless",
+            "--state",
+            "tool_json_and_table",
+            "--theme",
+            "dark",
+            "--size",
+            "1280x720",
+            "--scale",
+            "1.5",
+            "--crop",
+            "10,20,300,200",
+            "--zoom",
+            "2",
+            "--out",
+            "out.png",
+            "--dump-tree",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(should_intercept(&args));
+        let cfg = parse_cli_args(&args).unwrap();
+        assert_eq!(cfg.state.as_deref(), Some("tool_json_and_table"));
+        assert_eq!(cfg.theme.as_deref(), Some("dark"));
+        assert_eq!(cfg.size, Some(Size::new(1280.0, 720.0)));
+        assert!((cfg.scale - 1.5).abs() < 0.001);
+        assert_eq!(cfg.crop, Some([10.0, 20.0, 300.0, 200.0]));
+        assert_eq!(cfg.zoom, 2);
+        assert!(cfg.dump_tree);
+
+        let json_arr = r#"[
+            {"op":"state","name":"hero"},
+            {"op":"click_text","text":"新会话"},
+            {"op":"screenshot","out":"hero.png","zoom":2}
+        ]"#;
+        let parsed = parse_action_script(json_arr).unwrap();
+        assert_eq!(parsed.len(), 3);
+
+        let jsonl = "{\"op\":\"dock\",\"name\":\"git\"}\n{\"op\":\"dump_tree\"}\n";
+        let parsed_jsonl = parse_action_script(jsonl).unwrap();
+        assert_eq!(parsed_jsonl.len(), 2);
+    }
+
+    #[test]
+    fn crop_and_zoom_rgba_preserve_exact_pixels() {
+        // 2x2 image: TL=red, TR=green, BL=blue, BR=white
+        let src = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // row 0
+            0, 0, 255, 255, 255, 255, 255, 255, // row 1
+        ];
+        let (cw, ch, cropped) = crop_rgba(&src, 2, 2, 1, 0, 1, 2);
+        assert_eq!((cw, ch), (1, 2));
+        assert_eq!(&cropped[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&cropped[4..8], &[255, 255, 255, 255]);
+
+        let (zw, zh, zoomed) = zoom_rgba_nearest(&cropped, cw, ch, 2);
+        assert_eq!((zw, zh), (2, 4));
+        // Top-left 2x2 block is green
+        assert_eq!(&zoomed[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&zoomed[4..8], &[0, 255, 0, 255]);
+        // Bottom-right pixel is white
+        let last = zoomed.len() - 4;
+        assert_eq!(&zoomed[last..], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn headless_offscreen_render_produces_valid_png_and_widget_tree() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Use tiny-skia in unit tests so it runs deterministically even on headless CI without GPU.
+            let mut session = HeadlessSession::new(
+                Size::new(960.0, 640.0),
+                1.0,
+                Some("tiny-skia"),
+                None,
+                80,
+            )
+            .await
+            .expect("headless tiny-skia session");
+
+            let nodes = session.find_text_nodes("新会话", false);
+            assert!(!nodes.is_empty(), "expected sidebar button text `新会话` in widget tree");
+
+            let out = std::env::temp_dir().join("quickagent_iced_headless_smoke.png");
+            let out_str = out.to_string_lossy().into_owned();
+            let (w, h, bytes) = session.capture_png(&out_str, None, 1).unwrap();
+            assert_eq!((w, h), (960, 640));
+            assert!(bytes > 1024);
+            let _ = std::fs::remove_file(&out);
+        });
+    }
+}
