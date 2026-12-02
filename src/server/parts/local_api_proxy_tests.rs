@@ -53,6 +53,8 @@ async fn host(upstream_port: u16, read_timeout: Duration) -> Server {
         client: browser(),
         local_api_client: local_api_proxy::client(read_timeout).unwrap(),
         runtime,
+        listen_addr: None,
+        studio_contexts: Default::default(),
     };
     Server::spawn(
         Router::new()

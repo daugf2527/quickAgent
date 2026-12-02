@@ -981,7 +981,9 @@ impl Workspace {
         let changed =
             crate::tools::file_edit::commit(&path, original.as_deref(), request.content.as_bytes())?;
         drop(_guard);
-        let index_refresh = refresh_written_index(&workspace.root, &path, changed);
+        let index_refresh = refresh_written_index_with_text(
+            &workspace.root, &path, changed, original.as_deref(), Some(&request.content),
+        );
         Ok(WriteFileResponse {
             path: workspace.relative_display(&path)?,
             bytes_written: if changed { request.content.len() } else { 0 },
@@ -1158,7 +1160,9 @@ impl Workspace {
         check_write_size(updated.len())?;
         let changed = crate::tools::file_edit::commit(&path, Some(&original), updated.as_bytes())?;
         drop(_guard);
-        let index_refresh = refresh_written_index(&workspace.root, &path, changed);
+        let index_refresh = refresh_written_index_with_text(
+            &workspace.root, &path, changed, Some(&original), Some(&updated),
+        );
         Ok(ReplaceRangeResponse {
             path: workspace.relative_display(&path)?,
             start_line: request.start_line,
@@ -1209,7 +1213,9 @@ impl Workspace {
         check_write_size(updated.len())?;
         let changed = crate::tools::file_edit::commit(&path, Some(&original), updated.as_bytes())?;
         drop(_guard);
-        let index_refresh = refresh_written_index(&workspace.root, &path, changed);
+        let index_refresh = refresh_written_index_with_text(
+            &workspace.root, &path, changed, Some(&original), Some(&updated),
+        );
         Ok(WriteFileResponse {
             path: workspace.relative_display(&path)?,
             bytes_written: if changed { updated.len() } else { 0 },

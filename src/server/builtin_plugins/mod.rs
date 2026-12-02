@@ -5,6 +5,7 @@ pub mod code_index;
 pub(crate) mod daily_report;
 pub(crate) mod desktop;
 pub mod git;
+pub(crate) mod headless_ui;
 pub(crate) mod ssh;
 pub mod web;
 mod services;
@@ -40,7 +41,7 @@ pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, actio
 
 #[allow(unused_mut)]
 pub fn packages() -> anyhow::Result<Vec<crate::server::skill_packages::Package>> {
-    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, ssh::package()?];
+    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?];
     #[cfg(feature = "internal-daily-report")]
     roster.push(daily_report::package()?);
     Ok(roster)

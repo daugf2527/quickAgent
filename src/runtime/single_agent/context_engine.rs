@@ -137,7 +137,8 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
 
         // The admitted attachment parts own the frontend message bubble, so the
         // timeline shows the image/file the user actually sent instead of dropping it.
-        let admitted = crate::media::attachments::admitted(state.workspace.root(), task, turn)?;
+        let (admitted, request_id) =
+            crate::media::attachments::admitted_message(state.workspace.root(), task, turn)?;
         let user_content = if admitted.is_empty() {
             json!([{"type": "text", "text": prompt}])
         } else {
@@ -149,6 +150,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             json!({
                 "task_id": task,
                 "turn": turn,
+                "requestId": request_id,
                 "message": {
                     "id": agent_service::uuid_like(),
                     "role": "user",
@@ -307,6 +309,150 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             *w = updated;
         }
         Ok(delivered_count)
+    }
+
+    fn scoped_pending_plugin_jobs(
+        &self,
+        w: &Window,
+    ) -> Result<Vec<crate::server::plugin_jobs::Job>> {
+        let s = self.session;
+        let owner = s.task_node_id.as_deref().or(w.task_node_id.as_deref());
+        let jobs = crate::server::plugin_jobs::pending(s.state.workspace.root(), s.task)?
+            .into_iter()
+            .filter(|job| job.owner_node_id.as_deref() == owner)
+            .collect();
+        Ok(jobs)
+    }
+
+    /// Poll pending background plugin tasks (`<prefix>__task`) once and deliver
+    /// any finished results append-only into `w.context_doc`.
+    pub(super) async fn deliver_plugin_jobs(
+        &self,
+        w: &mut Window,
+        preceding_assistant_reply: Option<&str>,
+    ) -> Result<usize> {
+        let s = self.session;
+        let pending = self.scoped_pending_plugin_jobs(w)?;
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let root = s.state.workspace.root();
+        let workspace = s.state.workspace.clone();
+        let mut delivered = 0usize;
+        let mut preceding = preceding_assistant_reply.map(str::to_owned);
+        for job in pending {
+            let crate::server::plugin_jobs::Job {
+                id: job_id,
+                tool,
+                call_id,
+                owner_node_id,
+            } = job;
+            let Some(query) = crate::server::plugin_jobs::poll_tool(&tool) else {
+                continue;
+            };
+            let answer = crate::server::plugin_io::execute(
+                s.state,
+                s.task,
+                workspace.clone(),
+                &query,
+                json!({"task_id": job_id}),
+            )
+            .await;
+            let (status, result) = match answer {
+                Ok(result) => (result["status"].as_str().unwrap_or("").to_owned(), result),
+                Err(error) => (
+                    "error".to_owned(),
+                    json!({"status": "error", "error": format!("{error:#}")}),
+                ),
+            };
+            if !crate::server::plugin_jobs::finished(&status) {
+                continue;
+            }
+            let output = json!({
+                "tool": tool,
+                "task_id": job_id,
+                "original_call_id": call_id,
+                "result": result,
+            });
+            let seq = super::append_event(
+                s,
+                "tool/async_result",
+                json!({
+                    "task_node_id": owner_node_id,
+                    "actor": "tool",
+                    "turn": s.turn,
+                    "tool": tool,
+                    "original_call_id": call_id,
+                    "meta": {"result": output},
+                }),
+                false,
+            )
+            .await?;
+            w.context_doc.record_interjection(
+                format!("[Async plugin completion (seq={seq})]: {output}"),
+                preceding.take(),
+            );
+            crate::server::plugin_jobs::complete(root, s.task, &job_id, "delivered")?;
+            delivered += 1;
+        }
+        if delivered > 0 {
+            self.save_window(w).await?;
+        }
+        Ok(delivered)
+    }
+
+    /// Wait until at least one pending background plugin job finishes (or none remain)
+    /// before allowing a turn to seal and finish.
+    pub(super) async fn deliver_before_finish(
+        &self,
+        w: &mut Window,
+        preceding_assistant_reply: Option<&str>,
+    ) -> Result<bool> {
+        if self
+            .deliver_interjections(w, preceding_assistant_reply)
+            .await?
+            > 0
+        {
+            return Ok(true);
+        }
+        if self
+            .deliver_plugin_jobs(w, preceding_assistant_reply)
+            .await?
+            > 0
+        {
+            return Ok(true);
+        }
+        if self.scoped_pending_plugin_jobs(w)?.is_empty() {
+            return Ok(false);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+        loop {
+            if self
+                .deliver_interjections(w, preceding_assistant_reply)
+                .await?
+                > 0
+            {
+                return Ok(true);
+            }
+            if self
+                .deliver_plugin_jobs(w, preceding_assistant_reply)
+                .await?
+                > 0
+            {
+                return Ok(true);
+            }
+            if self.scoped_pending_plugin_jobs(w)?.is_empty() {
+                return Ok(false);
+            }
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "PLUGIN_TASK_TIMEOUT: a background plugin task did not finish"
+            );
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+                _ = self.session.cancel.cancelled() => anyhow::bail!("cancelled"),
+            }
+        }
     }
 
     pub(super) async fn maybe_fold_before_request(
@@ -578,6 +724,16 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         step: usize,
         markdown: String,
     ) -> Result<()> {
+        self.finish_turn_with_question(w, step, markdown, None).await
+    }
+
+    pub(super) async fn finish_turn_with_question(
+        &self,
+        w: &mut Window,
+        step: usize,
+        markdown: String,
+        user_question: Option<Value>,
+    ) -> Result<()> {
         let s = self.session;
         let manifest = self.snapshot_turn_state(w).unwrap_or_else(|_| {
             "// Frozen turn snapshots unavailable; no live VM state was re-read.\n".to_owned()
@@ -604,21 +760,16 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             turn_doc.snapshot_code_asset_id = code_asset_id;
         }
         w.program = None;
-        append_event(
-            s,
-            "assistant/message",
-            json!({
-                "actor": "agent",
-                "turn": s.turn,
-                "step": step,
-                "message": {
-                    "role": "assistant",
-                    "content": markdown,
-                }
-            }),
-            true,
-        )
-        .await?;
+        let mut event = json!({
+            "actor": "agent",
+            "turn": s.turn,
+            "step": step,
+            "message": {"role": "assistant", "content": markdown},
+        });
+        if let Some(question) = user_question {
+            event["user_question"] = question;
+        }
+        append_event(s, "assistant/message", event, true).await?;
         self.save_window(w).await?;
         append_event(
             s,

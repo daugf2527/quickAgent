@@ -448,6 +448,9 @@ pub(crate) async fn finish(
     if !single_agent {
         crate::tools::browser_control::cleanup_after_finish(state.workspace.root(), task_id, status).await;
     }
+    if matches!(status, "cancelled" | "failed") {
+        crate::server::builtin_plugins::headless_ui::cleanup_task(state.workspace.root(), task_id).await;
+    }
     let root = state.workspace.root().to_path_buf();
     let id = task_id.to_owned();
     let status = status.to_owned();

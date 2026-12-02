@@ -204,6 +204,7 @@ async fn remote_install_and_hot_swap_keep_credentials_in_memory_and_run_sse_tool
         .with_state(AiProxyState {
             config, config_path: config_path.clone(), settings_write: Arc::default(),
             client: Client::new(), local_api_client: Client::new(), runtime: runtime.clone(),
+            listen_addr: None, studio_contexts: Default::default(),
         })
         .merge(Router::new().route("/agent/skill-packages/{id}/session", post(crate::server::plugin_sessions::request))
             .with_state(agent.clone()));

@@ -9,6 +9,7 @@
 - 每棵历史树首次运行前，记录提交、源码目录、构建目录，并核对测试列表及匹配名称；零匹配不能算通过。测试总数只能辅助核对，不能证明产物来源正确。不要靠 `touch` 或共享目录的 `cargo clean -p` 在不同源码之间切换；尤其不能用 `-not -path "*/target/*"` 筛选放在 `target/` 下的源码，它会排除整棵树。
 - 每份调试构建约 4 GB，按提交编译会很快占满磁盘。每个提交的测试跑完、完整日志写入 `logs/` 后，立即删除自己的 `builds/<commit>/`，只保留 `sources/<commit>/`、日志和状态文件；之后需要复查时按源码重新编译。只有接下来马上要复用，或者有进程正在运行其中的程序时，才保留这份构建。每次开始编译前用 `df` 检查可用空间，低于 20 GB 时先停止并说明情况，不要等编译失败才发现。
 - 正常构建前优先用 `sys.disk_space({})` 检查可用空间（可替代 `df -h`）。
+- 验证 `desktop-iced/` UI 改动时，**禁止启动真实 GUI 窗口或调用 OS 桌面截图**；优先直接调用内置协议工具 `headless_ui.open` / `headless_ui.dump_tree` / `headless_ui.find_text` / `headless_ui.act` / `headless_ui.screenshot` / `headless_ui.close`（已通过 `.quickagent/headless-ui.json` 预配默认二进制，截图自动注册 `artifact_id` 供 `vision.analyze_images` / `vision.view_image` 检查；若环境未暴露 `headless_ui` 工具则退回 `self-verify-iced` 的 `--headless` / `--headless-repl` CLI）。
 - 保留原始测试日志和作废原因供后续查阅，不在调查结束时顺手清理其他调用仍可能需要的证据。构建目录不算证据，日志才是。判断预期行为以 `docs/agent-design-guide.md` 为准；看提交 diff 时区分删除的旧规则和新增的规则。
 
 ## 跨平台开发规范（Linux / Windows / macOS）

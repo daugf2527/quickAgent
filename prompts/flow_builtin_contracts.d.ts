@@ -100,5 +100,5 @@ declare namespace host {
   function guide(args?: unknown): unknown;
   function list_skills(args?: unknown): unknown;
   function read_skill(args: {name: string}): unknown;
-  function ask_user(args: unknown): unknown;
+  function ask_user(args: { question: string; options?: Array<{ label: string; description?: string; recommended?: boolean }> }): unknown;
 }

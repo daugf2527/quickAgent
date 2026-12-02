@@ -1,0 +1,7 @@
+{
+  "binary": "desktop-iced/target/debug/quickagent-iced",
+  "binary_windows": "desktop-iced/target/debug/quickagent-iced.exe",
+  "repl_flag": "--headless-repl",
+  "presets_flag": "--list-presets",
+  "scale": 1.25
+}

@@ -25,7 +25,7 @@ import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { writeClipboard } from '../dsh/ui-primitives/clipboard.ts'
 import { useCopyFeedback } from '../dsh/ui-primitives/use-copy-feedback.ts'
 import { t } from '../i18n.ts'
-import { awaitingModel, chatItems, failedToolNames, flattenItems, formatDuration, splitTurnItems, type ChatItem, type TurnEndReason } from '../model.ts'
+import { awaitingModel, chatItems, failedToolNames, flattenItems, formatDuration, latestUserQuestion, splitTurnItems, type ChatItem, type TurnEndReason, type UserQuestion } from '../model.ts'
 import { useTaskDuration } from '../useTaskDuration.ts'
 import { AssistantMessage } from './AssistantMessage.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
@@ -310,6 +310,33 @@ interface AssistantTurnData {
   durationMs?: number | undefined
 }
 
+function UserQuestionCard({ question, onAnswer }: {
+  question: UserQuestion
+  onAnswer: ((label: string) => void) | undefined
+}) {
+  return (
+    <section className={css.questionCard} aria-label="请你决定">
+      <div className={css.questionEyebrow}>请你决定</div>
+      <p className={css.questionTitle}>{question.question}</p>
+      <div className={css.questionOptions}>
+        {question.options.map(option => (
+          <button className={css.questionOption} type="button" key={option.label}
+            disabled={!onAnswer} onClick={() => onAnswer?.(option.label)}>
+            <span className={css.questionOptionText}>
+              <span className={css.questionOptionTitle}>
+                <strong>{option.label}</strong>
+                {option.recommended && <span className={css.questionBadge}>推荐</span>}
+              </span>
+              {option.description && <span className={css.questionDescription}>{option.description}</span>}
+            </span>
+            <IconChevronRightOutlineRegular size={16} />
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function AssistantTurnView({
   turn,
   taskId,
@@ -323,6 +350,8 @@ function AssistantTurnView({
   slashNames,
   onOpenTask,
   workspace,
+  questionKey,
+  answerQuestion,
 }: {
   turn: AssistantTurnData
   taskId: string
@@ -336,6 +365,8 @@ function AssistantTurnView({
   slashNames: readonly string[]
   onOpenTask: (taskId: string) => void
   workspace: string | null | undefined
+  questionKey: string | undefined
+  answerQuestion: ((label: string) => void) | undefined
 }) {
   const isTurnRunning = !turn.closed && running
   const [userToggled, setUserToggled] = useState<boolean | null>(null)
@@ -412,13 +443,14 @@ function AssistantTurnView({
       )}
 
       {/* 3. Conclusion (Final Answer Text) */}
-      {conclusionText !== '' && (
+      {conclusion?.userQuestion ? (
+        <div className={css.conclusionBody} data-event-seq={conclusion.key}>
+          <UserQuestionCard question={conclusion.userQuestion}
+            onAnswer={conclusion.key === questionKey ? answerQuestion : undefined} />
+        </div>
+      ) : conclusionText !== '' && (
         <div className={css.conclusionBody} data-event-seq={conclusion?.key}>
-          <AssistantMessage
-            text={conclusionText}
-            reasoning=""
-            streaming={conclusion?.streaming}
-          />
+          <AssistantMessage text={conclusionText} reasoning="" streaming={conclusion?.streaming} />
         </div>
       )}
 
@@ -461,7 +493,7 @@ type ChatNode =
   | { kind: 'turn-end'; item: ChatItem & { kind: 'turn-end' } }
 
 /** Transcript column using ui-chat's ChatView frame, column width, and flow gap; the conversation scroll body scrolls it. */
-export function ChatView({ events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview }: {
+export function ChatView({ events, projectedItems, task, running, onOpenTask, onChangesUpdated, onRevealRightPanel, onFilePreview, onAnswerQuestion }: {
   events: readonly AgentEvent[]
   projectedItems?: readonly ChatItem[]
   task?: Task | undefined
@@ -471,6 +503,7 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
   /** Reveal the right inspector panel; a summary file link opens it before naming the path. */
   onRevealRightPanel?: (() => void) | undefined
   onFilePreview?: OpenFilePreview | undefined
+  onAnswerQuestion?: ((label: string) => Promise<boolean>) | undefined
 }) {
   const api = useAgentApi()
   const [slashNames, setSlashNames] = useState<readonly string[]>([])
@@ -500,6 +533,26 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
     })
   }, [onFilePreview, onRevealRightPanel])
   const items = useMemo(() => projectedItems ?? chatItems(events, task), [projectedItems, events, task])
+  const questionKey = latestUserQuestion(items)
+  const questionIdentity = questionKey && task ? `${task.task_id}:${questionKey}` : undefined
+  const [submittedQuestion, setSubmittedQuestion] = useState<string>()
+  const answerLock = useRef<string>()
+  const answerQuestion = !running && task?.status === 'completed' && questionIdentity && onAnswerQuestion
+    && submittedQuestion !== questionIdentity
+    ? async (label: string) => {
+      if (answerLock.current === questionIdentity) return
+      answerLock.current = questionIdentity
+      setSubmittedQuestion(questionIdentity)
+      let sent = false
+      try { sent = await onAnswerQuestion(label) }
+      finally {
+        if (!sent && answerLock.current === questionIdentity) {
+          answerLock.current = undefined
+          setSubmittedQuestion(undefined)
+        }
+      }
+    }
+    : undefined
   const changes = useMemo(() => changeSummaries(events), [events])
   const trackingErrors = useMemo(() => {
     const map = new Map<number, string>()
@@ -648,6 +701,8 @@ export function ChatView({ events, projectedItems, task, running, onOpenTask, on
                       slashNames={slashNames}
                       onOpenTask={onOpenTask}
                       workspace={task?.workspace}
+                    questionKey={questionKey}
+                    answerQuestion={answerQuestion}
                     />
                   </div>
                 )

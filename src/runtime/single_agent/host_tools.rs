@@ -685,6 +685,22 @@ pub(super) async fn business_tool_inner(
                                 ),
                             )
                             .await
+                        } else if crate::server::builtin_plugins::headless_ui::is_tool(name) {
+                            let mut visual = visual_context(s, node)?;
+                            visual.source_tool_call_id = call_id.to_owned();
+                            visual.source_event_id = format!("{}:tool:{call_id}", s.task);
+                            crate::server::builtin_plugins::headless_ui::scoped(
+                                visual,
+                                s.cancel.clone(),
+                                crate::server::plugin_io::execute(
+                                    s.state,
+                                    s.task,
+                                    tool_workspace.clone(),
+                                    name,
+                                    args.clone(),
+                                ),
+                            )
+                            .await
                         } else {
                             // Plugins that need the calling task inside their handler
                             // scope; every other tool simply runs.

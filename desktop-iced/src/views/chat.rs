@@ -4,12 +4,13 @@ use crate::icons::{
 use crate::kernel::{
     FileOpenKind, classify_file_open_kind, resolve_preview_image_path, workspace_basename,
 };
-use crate::markdown_view::render_markdown;
+use crate::markdown_view::{MarkdownMedia, render_markdown};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::{context_ring, leaf_dot, plan_progress_ring};
+use crate::workspace_columns::{DOCK_WIDTH, SPLITTER_WIDTH};
 use cosmic_text::Weight as CosmicWeight;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::{
@@ -110,7 +111,7 @@ pub fn view_chat_area<'a>(
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
-    if app.hero_mode || app.active_task_id.is_none() {
+    if (app.hero_mode || app.active_task_id.is_none()) && app.visible_pending(PermissionTarget::Main).next().is_none() {
         return view_hero_poster(app, p, cache);
     }
     view_conversation(app, p, cache)
@@ -208,6 +209,7 @@ fn view_hero_poster<'a>(
             } else {
                 "输入代码任务，@ 引用源码或 / 唤醒技能，回车发送…"
             },
+            cache,
         ))
         .width(Length::Fixed(content_w))
         .padding(Padding {
@@ -232,6 +234,18 @@ fn view_hero_poster<'a>(
 // T05 · EXACT 48px REACT CONVERSATION HEADER (`CodexHeader.module.css`)
 // =========================================================================
 
+fn turn_title(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("](file;file://") {
+        return text.into();
+    }
+    let (body, links) = crate::kernel::split_copied_file_links(text);
+    if !body.trim().is_empty() {
+        return body.into();
+    }
+    links.first().and_then(|token| crate::kernel::copied_file_link(token))
+        .map_or_else(|| text.into(), |(_, file)| workspace_basename(&file.path).into())
+}
+
 fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -245,7 +259,10 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         .and_then(|pid| app.tasks.iter().find(|t| t.task_id == pid))
         .and_then(|pt| pt.title.as_deref())
         .filter(|s| !s.trim().is_empty())
-        .map(|s| format!("{} / ", truncate_single_line(s, 16)))
+        .map(|s| {
+            let clean = crate::kernel::strip_studio_view_context(s);
+            format!("{} / ", truncate_single_line(&clean, 16))
+        })
         .unwrap_or_default();
 
     // Collect latest 1–2 user turns for clickable `上一轮` / `当前轮` header nav (matching React)
@@ -275,7 +292,11 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
                     .filter(|s| !s.trim().is_empty())
             })
             .unwrap_or("当前对话");
-        let display = format!("{parent_prefix}{}", truncate_single_line(raw_title, title_max_units));
+        let stripped = crate::kernel::strip_studio_view_context(raw_title);
+        let display = format!(
+            "{parent_prefix}{}",
+            truncate_single_line(&turn_title(&stripped), title_max_units)
+        );
         row![
             ui_icon(UiIcon::Doc, 15.0, ink3),
             text(display)
@@ -295,7 +316,7 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         for (idx, body) in recent_turns.iter().enumerate() {
             let is_latest = idx + 1 == len;
             let tag = if is_latest { "当前轮" } else { "上一轮" };
-            let snippet = truncate_single_line(body, title_max_units);
+            let snippet = truncate_single_line(&turn_title(body), title_max_units);
             tlist = tlist.push(
                 button(
                     row![
@@ -386,8 +407,12 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     );
     right_utils = right_utils.push(history_btn);
 
-    // Real current-turn duration badge computed from task events
+    // Real current-turn status & duration badge computed from task status + events
     let is_running = app.is_active_running();
+    let active_status = app
+        .active_task()
+        .map(|t| t.status.as_str())
+        .unwrap_or("");
     let turn_start_t = app
         .events
         .iter()
@@ -396,31 +421,74 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         .map(|e| e.time)
         .or_else(|| app.events.first().map(|e| e.time));
     let last_t = app.events.last().map(|e| e.time);
-    if let (Some(t0), Some(t1)) = (turn_start_t, last_t) {
-        let delta_ms = if t1 > t0 { t1 - t0 } else { 0 };
-        if is_running || delta_ms >= 1000 {
-            let label = if is_running {
-                format!("进行中 {}", format_turn_duration(delta_ms))
-            } else {
-                format!("耗时 {}", format_turn_duration(delta_ms))
-            };
-            let mut dur_row = row![].spacing(5).align_y(Alignment::Center);
-            if is_running {
-                dur_row = dur_row.push(leaf_dot(6.0, brand));
-            }
-            dur_row = dur_row.push(
-                text(label)
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-            );
-            right_utils = right_utils.push(
-                container(dur_row)
-                    .padding([4, 10])
-                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-            );
+    let delta_ms = match (turn_start_t, last_t) {
+        (Some(t0), Some(t1)) if t1 > t0 => t1 - t0,
+        _ => 0,
+    };
+    let is_interrupted = !is_running && active_status == "interrupted";
+    let is_failed = !is_running && matches!(active_status, "failed" | "error");
+    let is_cancelled = !is_running && active_status == "cancelled";
+    if is_running || is_interrupted || is_failed || is_cancelled || delta_ms >= 1000 {
+        let dur = format_turn_duration(delta_ms);
+        let (label, dot_color, text_color, bg_color) = if is_running {
+            (
+                format!("进行中 {dur}"),
+                Some(brand),
+                brand_deep,
+                p.brand_soft,
+            )
+        } else if is_interrupted {
+            (
+                if delta_ms >= 1000 {
+                    format!("已中断 · {dur}")
+                } else {
+                    "已中断".to_owned()
+                },
+                Some(rgba(p.ochre)),
+                rgba(p.ochre),
+                p.ochre_soft,
+            )
+        } else if is_failed {
+            (
+                if delta_ms >= 1000 {
+                    format!("已失败 · {dur}")
+                } else {
+                    "已失败".to_owned()
+                },
+                Some(rgba(p.coral)),
+                rgba(p.coral),
+                p.coral_soft,
+            )
+        } else if is_cancelled {
+            (
+                if delta_ms >= 1000 {
+                    format!("已取消 · {dur}")
+                } else {
+                    "已取消".to_owned()
+                },
+                None,
+                ink2,
+                p.bg_tint_solid,
+            )
+        } else {
+            (format!("耗时 {dur}"), None, brand_deep, p.brand_soft)
+        };
+        let mut dur_row = row![].spacing(5).align_y(Alignment::Center);
+        if let Some(dot) = dot_color {
+            dur_row = dur_row.push(leaf_dot(6.0, dot));
         }
+        dur_row = dur_row.push(
+            text(label)
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(text_color),
+        );
+        right_utils = right_utils.push(
+            container(dur_row)
+                .padding([4, 10])
+                .style(move |_| flat_surface(bg_color, 999.0.into())),
+        );
     }
 
     if app.can_observe_active_task() {
@@ -524,7 +592,9 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         },
         p,
     );
-    right_utils = right_utils.push(panel_btn);
+    if !app.editor_overview {
+        right_utils = right_utils.push(panel_btn);
+    }
 
     let left_slot = container(left_area)
         .width(Length::Fill)
@@ -547,6 +617,346 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     .into()
 }
 
+enum TranscriptRow<'a> {
+    Process { key: i64, items: &'a [TranscriptBlock], live: bool },
+    Detail { block: &'a TranscriptBlock, show_body: bool },
+    Body(&'a TranscriptBlock),
+    Evidence(&'a TranscriptBlock),
+}
+
+fn transcript_rows<'a>(
+    blocks: &'a [TranscriptBlock],
+    expanded: &std::collections::HashSet<i64>,
+    running: bool,
+) -> Vec<TranscriptRow<'a>> {
+    use TranscriptBlock::{Assistant, Subagent, Tool};
+    let process = |block: &TranscriptBlock| matches!(block, Assistant { .. } | Tool { .. } | Subagent { .. });
+    let mut rows = Vec::new();
+    let mut sections = blocks.chunk_by(|a, b| process(a) && process(b)).peekable();
+    while let Some(items) = sections.next() {
+        if !process(&items[0]) {
+            rows.push(TranscriptRow::Body(&items[0]));
+            continue;
+        }
+        let live = running && sections.peek().is_none();
+        let conclusion = items.last().filter(|block| matches!(block, Assistant { text, .. } if !text.trim().is_empty()));
+        let has_detail = items.len() > 1 || match &items[0] {
+            Assistant { reasoning, .. } => !reasoning.trim().is_empty(),
+            _ => true,
+        };
+        if has_detail {
+            let key = match items[0] {
+                Assistant { seq, .. } | Tool { seq, .. } | Subagent { seq, .. } => seq,
+                _ => unreachable!(),
+            };
+            rows.push(TranscriptRow::Process { key, items, live });
+            for block in items {
+                if expanded.contains(&key) {
+                    rows.push(TranscriptRow::Detail {
+                        block,
+                        show_body: !conclusion.is_some_and(|final_block| std::ptr::eq(final_block, block)),
+                    });
+                }
+                if matches!(block, Tool { .. }) {
+                    rows.push(TranscriptRow::Evidence(block));
+                }
+            }
+        }
+        if let Some(conclusion) = conclusion {
+            rows.push(TranscriptRow::Body(conclusion));
+        }
+    }
+    rows
+}
+
+fn process_summary(items: &[TranscriptBlock], live: bool) -> (String, bool) {
+    use TranscriptBlock::{Assistant, Subagent, Tool};
+    let tool_label = |meta: &crate::tool_format::ToolDisplayMeta| {
+        if meta.summary.is_empty() { meta.title.clone() } else { format!("{} · {}", meta.title, meta.summary) }
+    };
+    let reasoning_line = |s: &str| {
+        s.lines().rev().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
+    };
+    if live {
+        for item in items.iter().rev() {
+            match item {
+                Tool { meta, status, .. } if status == "running" => return (tool_label(meta), true),
+                Subagent { title, status, .. } if matches!(status.as_str(), "running" | "in_progress" | "queued") => {
+                    return (title.clone(), true);
+                }
+                Assistant { reasoning, text, .. } if text.trim().is_empty() => {
+                    if let Some(line) = reasoning_line(reasoning) {
+                        return (line, true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for item in items.iter().rev() {
+        match item {
+            Tool { meta, .. } => return (tool_label(meta), false),
+            Subagent { title, .. } => return (title.clone(), false),
+            Assistant { reasoning, .. } => {
+                if let Some(line) = reasoning_line(reasoning) {
+                    return (line, false);
+                }
+            }
+            _ => {}
+        }
+    }
+    ("执行过程".into(), false)
+}
+
+fn view_process_header<'a>(key: i64, items: &[TranscriptBlock], live: bool, content_w: f32,
+    app: &AppRuntime, p: Palette) -> Element<'a, Message> {
+    let open = app.expanded_process.contains(&key);
+    let (summary, active) = process_summary(items, live);
+    let ink = rgba(p.ink_2);
+    let toggle = button(row![
+        container(leaf_dot(6.0, if active { rgba(p.ink_3) } else { rgba(p.ink_4) }))
+            .padding(Padding { top: 6.0, ..Padding::ZERO }),
+        container(text(summary).size(12.0).font(semibold_font())
+            .shaping(text::Shaping::Advanced).wrapping(text::Wrapping::WordOrGlyph).color(ink))
+            .max_width((content_w - 54.0).max(12.0)),
+        container(chevron_icon(open, app.tone.is_dark()))
+            .padding(Padding { top: 2.0, ..Padding::ZERO }),
+    ].spacing(8).align_y(Alignment::Start))
+        .padding([3, 6]).style(ghost_button(ink, rgba(p.ink_1)))
+        .on_press(Message::ToggleProcessExpand(key));
+    container(header_tip(toggle, if open { "收起执行过程" } else { "展开执行过程" }, p))
+        .id(Id::from(format!("chat-process-{key}"))).into()
+}
+
+pub(super) fn view_copied_file_link<'a>(
+    token: &str, remove: Option<Message>, p: Palette,
+) -> Option<Element<'a, Message>> {
+    let (uri, target) = crate::kernel::copied_file_link(token)?;
+    let name = workspace_basename(&target.path);
+    let link = button(row![
+        material_file_icon(&target.path, 16.0),
+        text(name.clone()).size(12.5).font(semibold_font())
+            .shaping(text::Shaping::Advanced).wrapping(text::Wrapping::WordOrGlyph),
+    ].spacing(5).align_y(Alignment::Center))
+        .padding([2, 4])
+        .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
+        .on_press(Message::PreviewFile(uri.to_owned()));
+    let mut chip = row![composer_tip(link, target.path, p)].spacing(2).align_y(Alignment::Center);
+    if let Some(remove) = remove {
+        chip = chip.push(composer_tip(
+            button(ui_icon(UiIcon::Close, 12.0, rgba(p.ink_3))).padding(3)
+                .style(ghost_button(rgba(p.ink_3), rgba(p.ink_1))).on_press(remove),
+            format!("移除 {name}"), p,
+        ));
+    }
+    Some(chip.into())
+}
+
+pub(super) fn view_user_attachments<'a>(
+    app: &AppRuntime, task_id: Option<&str>, attachments: &[crate::kernel::UserAttachmentInfo],
+    width: f32, p: Palette,
+) -> Element<'a, Message> {
+    let task_id = task_id.unwrap_or_default();
+    let ink = rgba(p.ink_1);
+    let muted = rgba(p.ink_3);
+    let active = rgba(p.brand_deep);
+    let mut cards = row![].spacing(8).align_y(Alignment::Center);
+    for (index, attachment) in attachments.iter().enumerate() {
+        let name = workspace_basename(&attachment.name);
+        let label = truncate_single_line(&name, 22);
+        let path = attachment.local_path.as_ref().or_else(|| {
+            let key = attachment.download_url(task_id)?;
+            app.user_attachment_paths.get(&key).and_then(Option::as_ref)
+                .or_else(|| app.pending_thumbnail_paths.get(&key))
+        });
+        let caption = text(label).size(11.5).font(semibold_font())
+            .wrapping(text::Wrapping::None).shaping(text::Shaping::Advanced).color(ink);
+        let body: Element<'a, Message> = if attachment.is_image {
+            let thumb: Element<'a, Message> = match path {
+                Some(path) if matches!(classify_file_open_kind(&name), FileOpenKind::Image { is_svg: true }) => {
+                    svg(svg::Handle::from_path(path)).width(Length::Fill).height(Length::Fill)
+                        .content_fit(ContentFit::Contain).into()
+                }
+                Some(path) => image(image::Handle::from_path(path)).width(Length::Fill).height(Length::Fill)
+                    .content_fit(ContentFit::Contain).into(),
+                None => material_file_icon(&name, 26.0),
+            };
+            column![
+                container(thumb).id(Id::from(format!("user-attachment-image-{index}")))
+                    .width(Length::Fill).height(Length::Fixed(92.0))
+                    .align_x(Alignment::Center).align_y(Alignment::Center),
+                container(caption).clip(true),
+            ].spacing(5).align_x(Alignment::Center).width(Length::Fixed(140.0)).into()
+        } else {
+            row![
+                material_file_icon(&name, 24.0),
+                column![caption, text(attachment_type_label(&name)).size(10.0)
+                    .shaping(text::Shaping::Advanced).color(muted)].spacing(2),
+            ].spacing(7).align_y(Alignment::Center).into()
+        };
+        let action = Message::OpenUserAttachment { task_id: task_id.to_owned(), attachment: attachment.clone() };
+        let card = button(body).padding([6, 8]).style(flat_button(p.bg_paper, p.bg_tint_hover, active, 8.0.into()))
+            .on_press(action);
+        cards = cards.push(composer_tip(card, name, p));
+    }
+    paper_scroll_x(cards, p).width(Length::Fixed(width)).into()
+}
+
+fn view_conversation_user<'a>(
+    app: &AppRuntime, body: &str, studio_badge: Option<&str>,
+    attachments: &[crate::kernel::UserAttachmentInfo], turn: Option<usize>,
+    content_w: f32, p: Palette, cache: &MacTextCache, id: Id,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let bubble_max_w = (content_w * 0.78).max(260.0);
+    let bubble_text_w = (bubble_max_w - 36.0).max(220.0);
+    let (parsed_ctx, parsed_body) = if studio_badge.is_none() {
+        crate::kernel::split_studio_view_context(body)
+    } else {
+        (None, body.to_owned())
+    };
+    let effective_badge: Option<String> = studio_badge
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| parsed_ctx.map(|c| c.label));
+    let clean_body = parsed_body;
+
+    let mut stack_col = column![].spacing(5).align_x(Alignment::End);
+    if let Some(badge) = effective_badge {
+        stack_col = stack_col.push(
+            container(
+                row![
+                    leaf_dot(5.5, brand),
+                    text(format!("已附带上下文 · {badge}"))
+                        .size(10.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 9])
+            .style(move |_| flat_surface(p.bg_tint_solid, capsule_cut_radius())),
+        );
+    }
+
+    let mut ucol = column![].spacing(8);
+    if !attachments.is_empty() {
+        ucol = ucol.push(view_user_attachments(
+            app, app.active_task_id.as_deref(), attachments, bubble_text_w, p,
+        ));
+    }
+    if !clean_body.trim().is_empty() || attachments.is_empty() {
+        ucol = ucol.push(view_user_text(&clean_body, bubble_text_w, p, cache, &app.active_workspace()));
+    }
+
+    let has_body = !clean_body.trim().is_empty();
+    let mut user_actions = row![].spacing(8).align_y(Alignment::Center);
+    if has_body {
+        user_actions = user_actions.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Copy, 12.5, ink3),
+                    text("复制")
+                        .size(10.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 6])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_solid,
+                ink1,
+                6.0.into(),
+            ))
+            .on_press(Message::CopyToClipboard(
+                clean_body,
+                "已复制消息内容".into(),
+            )),
+        );
+    }
+    user_actions = user_actions.push(
+        button(
+            row![
+                ui_icon(UiIcon::Rewind, 12.5, ink3),
+                text("回退")
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 6])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_solid,
+            ink1,
+            6.0.into(),
+        ))
+        .on_press_maybe(turn.map(Message::RewindToTurn)),
+    );
+
+    stack_col = stack_col
+        .push(
+            container(ucol)
+                .padding(Padding::from([12, 18]))
+                .max_width(bubble_max_w)
+                .style(move |_| flat_surface(p.bg_user, arch_radius())),
+        )
+        .push(user_actions);
+
+    container(stack_col).id(id).width(Length::Fill).align_x(Alignment::End).into()
+}
+
+pub(super) fn view_user_question<'a>(
+    app: &'a AppRuntime, target: PermissionTarget, seq: i64, question: &'a UserQuestion, p: Palette,
+) -> Element<'a, Message> {
+    let ink = rgba(p.ink_1);
+    let muted = rgba(p.ink_2);
+    let accent = rgba(p.brand_deep);
+    let session = app.permission_task(target);
+    let enabled = session.is_some()
+        && app.composer_task(target).is_some_and(|task| task.status == "completed" && task.parent_task_id.is_none())
+        && app.latest_question(target).is_some_and(|(latest, _)| latest == seq)
+        && app.visible_pending(target).next().is_none()
+        && !app.permission_saving(target) && !app.model_saving(target);
+    let line = |label: &'a str, size, color| text(label).size(size).color(color)
+        .shaping(text::Shaping::Advanced).wrapping(text::Wrapping::WordOrGlyph);
+    let mut body = column![
+        line("请你决定", 11.5, accent).font(semibold_font()),
+        line(&question.question, 15.0, ink).font(semibold_font()),
+    ].spacing(8);
+    for (index, option) in question.options.iter().enumerate() {
+        let mut title = row![line(&option.label, 13.0, ink).font(semibold_font())]
+            .spacing(8).align_y(Alignment::Center);
+        if option.recommended {
+            title = title.push(container(line("推荐", 10.5, accent))
+                .padding([2, 6]).style(move |_| flat_surface(p.brand_soft, 5.0.into())));
+        }
+        let mut copy = column![title].spacing(4).width(Length::Fill);
+        if !option.description.is_empty() {
+            copy = copy.push(line(&option.description, 12.0, muted));
+        }
+        let choice = row![copy, ui_icon(UiIcon::ArrowRight, 13.0, if enabled { accent } else { muted })]
+            .spacing(8).align_y(Alignment::Center);
+        let mut control = button(choice).padding([9, 11]).width(Length::Fill)
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink, 7.0.into()));
+        if enabled && let Some(session) = session {
+            control = control.on_press(Message::AnswerQuestion(target, session.to_owned(), seq, index));
+        }
+        body = body.push(control);
+    }
+    container(body).padding(14).width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())).into()
+}
+
 fn view_conversation<'a>(
     app: &'a AppRuntime,
     p: Palette,
@@ -559,6 +969,7 @@ fn view_conversation<'a>(
     let coral = rgba(p.coral);
     let content_w = app.center_content_width();
     let active_task = app.active_task();
+    let markdown_workspace = app.active_workspace();
 
     let top_header = view_conversation_header(app, p);
 
@@ -602,7 +1013,7 @@ fn view_conversation<'a>(
         .height(Length::Fill)
         .align_x(Alignment::Center);
         let centered_composer = container(
-            container(view_composer(app, p, "输入指令，@ 引用源码 / 唤醒技能…"))
+            container(view_composer(app, p, "输入指令，@ 引用源码 / 唤醒技能…", cache))
                 .width(Length::Fixed(content_w)),
         )
         .width(Length::Fill)
@@ -638,356 +1049,78 @@ fn view_conversation<'a>(
         );
     }
 
-    let total = app.transcript_blocks.len();
-    let start_idx = total.saturating_sub(app.visible_limit);
-    if start_idx > 0 {
-        stream = stream.push(
-            container(
-                text(format!("··· 上滑自动加载更早的 {start_idx} 条消息 ···"))
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(rgba(p.ink_4)),
-            )
-            .width(Length::Fill)
-            .align_x(Alignment::Center)
-            .padding(Padding::from([4, 0])),
-        );
-    }
+    let start_idx = app.chat_history_start();
+    // Keep the marker's height when the first page is reached so existing rows stay put.
+    let history_marker: Element<'a, Message> = if start_idx > 0 {
+        button(text("加载更早的对话").size(11.5).shaping(text::Shaping::Advanced))
+            .padding([2, 8]).style(ghost_button(ink3, ink1))
+            .on_press(Message::LoadEarlierChat).into()
+    } else {
+        space::vertical().height(Length::Fixed(1.0)).into()
+    };
+    stream = stream.push(container(history_marker).width(Length::Fill)
+        .height(Length::Fixed(24.0)).align_x(Alignment::Center).align_y(Alignment::Center));
 
-    for blk in &app.transcript_blocks[start_idx..] {
+    // Use standard `column!` instead of `iced::widget::keyed_column` because
+    // iced_widget 0.14.2's `keyed::Column::diff` calls `child.as_widget().diff(tree)`
+    // directly without checking `tree.tag`, panicking with "Downcast on stateless state"
+    // whenever keys shift or conversations switch between stateless/stateful rows.
+    let mut history = column![].spacing(18).width(Length::Fill);
+    for entry in transcript_rows(
+        &app.transcript_blocks[start_idx..], &app.expanded_process,
+        app.is_active_running() && app.visible_pending(PermissionTarget::Main).next().is_none(),
+    ) {
+        let mut rendered: Option<Element<'a, Message>> = None;
+        let (blk, detail, show_body, evidence_only) = match entry {
+            TranscriptRow::Process { key, items, live } => {
+                history = history.push(view_process_header(key, items, live, content_w, app, p));
+                continue;
+            }
+            TranscriptRow::Detail { block, show_body } => (block, true, show_body, false),
+            TranscriptRow::Body(block) => (block, false, true, false),
+            TranscriptRow::Evidence(block) => (block, false, false, true),
+        };
+        let seq = blk.seq();
         match blk {
             TranscriptBlock::User {
                 turn,
                 text: body,
                 studio_badge,
                 attachments,
-                interjection,
                 ..
             } => {
-                let bubble_max_w = (content_w * 0.78).max(260.0);
-                let bubble_text_w = (bubble_max_w - 36.0).max(220.0);
-                let mut stack_col = column![].spacing(6).align_x(Alignment::End);
-
-                // AttachmentCards cleanly stacked above user bubble:
-                // - Images render as clickable 56x56 thumbnail blocks (click -> Lightbox zoom)
-                // - PPT / Excel / Word / PDF / code files render as Material-icon + filename blocks
-                if !attachments.is_empty() {
-                    let ws_opt = app.active_workspace();
-                    let ws_ref = (!ws_opt.is_empty()).then_some(ws_opt.as_str());
-                    let ring_border = app.tone.ring_track();
-                    let user_img_gallery: Vec<LightboxItem> = attachments
-                        .iter()
-                        .filter_map(|a| {
-                            if a.is_image
-                                || matches!(
-                                    classify_file_open_kind(&a.name),
-                                    FileOpenKind::Image { .. }
-                                )
-                            {
-                                resolve_preview_image_path(ws_ref, &a.name).map(|abs| LightboxItem {
-                                    title: workspace_basename(&a.name),
-                                    subtitle: "消息附件图片".into(),
-                                    path: abs,
-                                    task_id: app.active_task_id.clone(),
-                                })
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-
-                    let mut arow = row![].spacing(8).align_y(Alignment::Center);
-                    for a in attachments {
-                        let display_name = workspace_basename(&a.name);
-                        let is_img_kind = a.is_image
-                            || matches!(
-                                classify_file_open_kind(&a.name),
-                                FileOpenKind::Image { .. }
-                            );
-                        let card: Element<'a, Message> = if is_img_kind {
-                            let is_svg = matches!(
-                                classify_file_open_kind(&a.name),
-                                FileOpenKind::Image { is_svg: true }
-                            );
-                            let abs = resolve_preview_image_path(ws_ref, &a.name);
-                            let thumb: Element<'a, Message> = match &abs {
-                                Some(pbuf) if is_svg => svg(svg::Handle::from_path(pbuf))
-                                    .width(Length::Fixed(48.0))
-                                    .height(Length::Fixed(48.0))
-                                    .content_fit(ContentFit::Contain)
-                                    .into(),
-                                Some(pbuf) => image(image::Handle::from_path(pbuf))
-                                    .width(Length::Fixed(52.0))
-                                    .height(Length::Fixed(52.0))
-                                    .content_fit(ContentFit::Contain)
-                                    .into(),
-                                None => material_file_icon(&a.name, 26.0),
-                            };
-                            let lb_idx = abs
-                                .as_ref()
-                                .and_then(|pbuf| {
-                                    user_img_gallery.iter().position(|g| &g.path == pbuf)
-                                })
-                                .unwrap_or(0);
-                            let mut btn = button(
-                                container(thumb)
-                                    .width(Length::Fixed(56.0))
-                                    .height(Length::Fixed(56.0))
-                                    .align_x(Alignment::Center)
-                                    .align_y(Alignment::Center),
-                            )
-                            .padding(0)
-                            .style(move |_theme, status| {
-                                let bg = match status {
-                                    button::Status::Hovered | button::Status::Pressed => {
-                                        p.bg_tint_hover
-                                    }
-                                    _ => p.bg_paper,
-                                };
-                                button::Style {
-                                    background: Some(Background::Color(bg)),
-                                    text_color: ink1,
-                                    border: Border {
-                                        color: ring_border,
-                                        width: 1.0,
-                                        radius: 10.0.into(),
-                                    },
-                                    ..button::Style::default()
-                                }
-                            });
-                            if !user_img_gallery.is_empty() {
-                                btn = btn.on_press(Message::OpenLightbox {
-                                    items: user_img_gallery.clone(),
-                                    index: lb_idx,
-                                });
-                            }
-                            composer_tip(btn, format!("点击放大查看 · {display_name}"), p)
-                        } else {
-                            let type_label = attachment_type_label(&a.name);
-                            let short_name = truncate_single_line(&display_name, 22);
-                            let card_btn = button(
-                                row![
-                                    material_file_icon(&a.name, 24.0),
-                                    column![
-                                        text(short_name)
-                                            .size(11.5)
-                                            .font(semibold_font())
-                                            .wrapping(text::Wrapping::None)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink1),
-                                        text(type_label)
-                                            .size(10.0)
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(ink3),
-                                    ]
-                                    .spacing(1),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([6, 11])
-                            .style(move |_theme, status| {
-                                let bg = match status {
-                                    button::Status::Hovered | button::Status::Pressed => {
-                                        p.bg_tint_hover
-                                    }
-                                    _ => p.bg_paper,
-                                };
-                                button::Style {
-                                    background: Some(Background::Color(bg)),
-                                    text_color: ink1,
-                                    border: Border {
-                                        color: ring_border,
-                                        width: 1.0,
-                                        radius: 10.0.into(),
-                                    },
-                                    ..button::Style::default()
-                                }
-                            })
-                            .on_press(Message::PreviewFileAt {
-                                path: a.name.clone(),
-                                lines: None,
-                            });
-                            composer_tip(card_btn, format!("点击预览 · {display_name}"), p)
-                        };
-                        arow = arow.push(card);
-                    }
-                    stack_col = stack_col.push(paper_scroll_x(arow, p));
-                }
-
-                let mut ucol = column![].spacing(6);
-                if *interjection {
-                    ucol = ucol.push(
-                        text("插话指令")
-                            .size(10.5)
-                            .font(bold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand),
-                    );
-                }
-                if let Some(badge) = studio_badge {
-                    ucol = ucol.push(
-                        container(
-                            row![
-                                leaf_dot(6.0, brand),
-                                text(badge.clone())
-                                    .size(11.0)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(rgba(p.brand_deep)),
-                                text("视图上下文")
-                                    .size(10.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([3, 8])
-                        .style(move |_| flat_surface(p.brand_soft, capsule_cut_radius())),
-                    );
-                }
-                if !body.trim().is_empty() {
-                    ucol = ucol.push(cache.render_selectable_text(
-                        body,
-                        14.0,
-                        23.0,
-                        bubble_text_w,
-                        p.ink_1,
-                        CosmicWeight::MEDIUM,
-                        false,
-                    ));
-                }
-
-                let has_body = !body.trim().is_empty();
-                let mut user_actions = row![].spacing(8).align_y(Alignment::Center);
-                if has_body {
-                    user_actions = user_actions.push(
-                        button(
-                            row![
-                                ui_icon(UiIcon::Copy, 12.5, ink3),
-                                text("复制")
-                                    .size(10.5)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink3),
-                            ]
-                            .spacing(4)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([2, 6])
-                        .style(flat_button(
-                            Color::TRANSPARENT,
-                            p.bg_tint_solid,
-                            ink1,
-                            6.0.into(),
-                        ))
-                        .on_press(Message::CopyToClipboard(
-                            body.clone(),
-                            "已复制消息内容".into(),
-                        )),
-                    );
-                }
-                user_actions = user_actions.push(
-                    button(
-                        row![
-                            ui_icon(UiIcon::Rewind, 12.5, ink3),
-                            text("回退")
-                                .size(10.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 6])
-                    .style(flat_button(
-                        Color::TRANSPARENT,
-                        p.bg_tint_solid,
-                        ink1,
-                        6.0.into(),
-                    ))
-                    .on_press(Message::RewindToTurn(*turn)),
-                );
-
-                stack_col = stack_col
-                    .push(
-                        container(ucol)
-                            .padding(Padding::from([12, 18]))
-                            .max_width(bubble_max_w)
-                            .style(move |_| {
-                                flat_surface(
-                                    if *interjection {
-                                        p.ochre_soft
-                                    } else {
-                                        p.bg_user
-                                    },
-                                    arch_radius(),
-                                )
-                            }),
-                    )
-                    .push(user_actions);
-
-                stream = stream.push(
-                    container(stack_col)
-                        .width(Length::Fill)
-                        .align_x(Alignment::End),
-                );
+                rendered = Some(view_conversation_user(
+                    app, body, studio_badge.as_deref(), attachments, Some(*turn), content_w, p, cache,
+                    Id::from(format!("chat-user-{seq}")),
+                ));
             }
             TranscriptBlock::Assistant {
-                seq,
                 text: body,
                 reasoning,
                 streaming,
+                question,
                 ..
             } => {
                 let mut acol = column![].spacing(10);
-                if !reasoning.trim().is_empty() {
-                    let open = app.expanded_reasoning.contains(seq);
+                if detail && !reasoning.trim().is_empty() {
                     acol = acol.push(
-                        button(
-                            row![
-                                leaf_dot(6.5, if *streaming { brand } else { ink3 }),
-                                text(if *streaming {
-                                    "正在深度思考…"
-                                } else {
-                                    "思考过程"
-                                })
-                                .size(12.0)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink2),
-                                chevron_icon(open, app.tone.is_dark()),
-                            ]
-                            .spacing(7)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([2, 0])
-                        .style(ghost_button(ink3, ink1))
-                        .on_press(Message::ToggleReasoningExpand(*seq)),
+                        container(cache.render_selectable_text(
+                            reasoning, 12.5, 20.5, (content_w - 28.0).max(160.0),
+                            p.ink_2, CosmicWeight::NORMAL, false,
+                        ))
+                        .padding(Padding { left: 20.0, ..Padding::ZERO }),
                     );
-                    if open {
-                        acol = acol.push(
-                            container(cache.render_selectable_text(
-                                reasoning,
-                                12.5,
-                                20.5,
-                                (content_w - 36.0).max(220.0),
-                                p.ink_2,
-                                CosmicWeight::NORMAL,
-                                false,
-                            ))
-                            .padding(Padding::from([10, 14]))
-                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
-                        );
-                    }
                 }
 
-                if !body.trim().is_empty() {
+                if show_body && let Some(question) = question {
+                    acol = acol.push(view_user_question(app, PermissionTarget::Main, seq, question, p));
+                } else if show_body && !body.trim().is_empty() {
                     acol = acol.push(render_markdown(
                         body,
                         (content_w - 8.0).max(240.0),
                         p,
                         cache,
+                        MarkdownMedia { workspace: &markdown_workspace, document: None },
                         |code| Message::CopyToClipboard(code, "已复制代码块".into()),
                         Message::OpenLink,
                     ));
@@ -1024,7 +1157,9 @@ fn view_conversation<'a>(
                         .align_y(Alignment::Center),
                     );
                 }
-                stream = stream.push(acol);
+                if (detail && !reasoning.trim().is_empty()) || (show_body && !body.trim().is_empty()) {
+                    rendered = Some(acol.into());
+                }
             }
             TranscriptBlock::Tool {
                 seq,
@@ -1038,32 +1173,34 @@ fn view_conversation<'a>(
                 full_result,
                 ..
             } => {
-                let open = app.expanded_tools.contains(seq);
-                stream = stream.push(crate::tool_format::view_tool_block(
-                    *seq,
-                    name,
-                    meta,
-                    status,
-                    args_val,
-                    result_val,
-                    full_args,
-                    full_result,
-                    open,
-                    &app.toggled_json_paths,
-                    content_w,
-                    p,
-                    app.tone.is_dark(),
-                ));
+                if !evidence_only {
+                    let open = app.expanded_tools.contains(seq);
+                    rendered = Some(crate::tool_format::view_tool_block(
+                        *seq,
+                        name,
+                        meta,
+                        status,
+                        args_val,
+                        result_val,
+                        full_args,
+                        full_result,
+                        open,
+                        &app.toggled_json_paths,
+                        content_w,
+                        p,
+                        app.tone.is_dark(),
+                    ));
+                }
 
                 // G09 · VisualEvidenceStrip rendered outside the collapsible tool detail
-                if !call_id.is_empty() {
+                if evidence_only && !call_id.is_empty() {
                     let matched: Vec<&crate::kernel::VisualEvidenceItem> = app
                         .cached_visuals
                         .iter()
                         .filter(|v| v.call_id.as_deref() == Some(call_id.as_str()))
                         .collect();
                     if !matched.is_empty() {
-                        stream = stream.push(view_visual_evidence_strip(
+                        rendered = Some(view_visual_evidence_strip(
                             app,
                             &matched,
                             content_w,
@@ -1116,11 +1253,11 @@ fn view_conversation<'a>(
                         .on_press(Message::SelectTask(task_id.clone())),
                     );
                 }
-                stream = stream.push(
+                rendered = Some(
                     container(r)
                         .padding(Padding::from([12, 16]))
                         .width(Length::Fixed(content_w))
-                        .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())),
+                        .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into())).into(),
                 );
             }
             TranscriptBlock::ObserverCard {
@@ -1134,7 +1271,7 @@ fn view_conversation<'a>(
                 } else {
                     p.ochre_soft
                 };
-                stream = stream.push(
+                rendered = Some(
                     container(
                         column![
                             text(format!("◈ 蓝图观察者 · {title}"))
@@ -1151,7 +1288,7 @@ fn view_conversation<'a>(
                     )
                     .padding(Padding::from([12, 16]))
                     .width(Length::Fixed(content_w))
-                    .style(move |_| flat_surface(bg, 16.0.into())),
+                    .style(move |_| flat_surface(bg, 16.0.into())).into(),
                 );
             }
             TranscriptBlock::TurnError {
@@ -1164,7 +1301,7 @@ fn view_conversation<'a>(
                 } else {
                     p.coral_soft
                 };
-                stream = stream.push(
+                rendered = Some(
                     container(
                         text(message.clone())
                             .size(12.5)
@@ -1173,10 +1310,25 @@ fn view_conversation<'a>(
                     )
                     .padding(Padding::from([10, 14]))
                     .width(Length::Fixed(content_w))
-                    .style(move |_| flat_surface(bg, 14.0.into())),
+                    .style(move |_| flat_surface(bg, 14.0.into())).into(),
                 );
             }
         }
+        if let Some(rendered) = rendered {
+            let _ = (seq, detail, evidence_only);
+            history = history.push(rendered);
+        }
+    }
+    let mut has_pending = false;
+    for pending in app.visible_pending(PermissionTarget::Main) {
+        has_pending = true;
+        history = history.push(view_conversation_user(
+            app, &pending.body, pending.badge.as_deref(), &pending.attachments, None, content_w, p, cache,
+            Id::from(format!("chat-user-pending-{}", pending.request_id)),
+        ));
+    }
+    if start_idx < app.transcript_blocks.len() || has_pending {
+        stream = stream.push(history);
     }
 
     // T11 · Inline Pure-Paper ChangesCard (matching React `ChangesCard.tsx`)
@@ -1600,6 +1752,7 @@ fn view_conversation<'a>(
                 app,
                 p,
                 "输入指令、@ 引用源码或 / 唤醒技能，回车发送…",
+                cache,
             ))
             .width(Length::Fixed(content_w)),
         )
@@ -1617,16 +1770,15 @@ fn view_conversation<'a>(
             left: 0.0,
         });
 
-    let scroll_pane: Element<'a, Message> = paper_scroll(centered_stream, p)
-        .id(chat_scroll_id())
-        .on_scroll(|vp| Message::ChatScrolled {
-            offset_y: vp.absolute_offset().y,
-            content_height: vp.content_bounds().height,
-            viewport_height: vp.bounds().height,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+    let scroll_pane = super::chat_viewport::preserve_chat_viewport(
+        paper_scroll(centered_stream, p)
+            .id(chat_scroll_id())
+            .anchor_bottom()
+            .on_scroll(|vp| Message::ChatScrolled { distance_from_bottom: vp.absolute_offset().y })
+            .width(Length::Fill)
+            .height(Length::Fill),
+        app.chat_disclosure_revision,
+    );
 
     // T08 · Floating `ScrollToBottom` button when scrolled up away from the newest line.
     // Keep `stack![scroll_pane, jump_slot]` unconditional so `scroll_pane` always stays at
@@ -2204,10 +2356,101 @@ fn composer_tip<'a, M: 'a>(
     .into()
 }
 
+pub(super) fn view_user_text<'a>(
+    body: &str, width: f32, p: Palette, cache: &MacTextCache, workspace: &str,
+) -> iced::widget::Column<'a, Message> {
+    let (message, links) = crate::kernel::split_copied_file_links(body);
+    let mut content = column![].spacing(5);
+    for token in links {
+        if let Some(chip) = view_copied_file_link(&token, None, p) {
+            content = content.push(chip);
+        }
+    }
+    if !message.trim().is_empty() {
+        content = content.push(crate::markdown_view::render_user_message(
+            &message, width, p, cache, MarkdownMedia { workspace: workspace, document: None },
+            |code| Message::CopyToClipboard(code, "已复制代码块".into()), Message::OpenLink,
+        ));
+    }
+    content
+}
+
+pub(super) fn view_prompt_queue<'a>(
+    app: &AppRuntime, target: PermissionTarget, width: f32, p: Palette, cache: &MacTextCache,
+) -> Option<Element<'a, Message>> {
+    let queue = app.prompt_queue(target)?;
+    if queue.items.is_empty() {
+        return None;
+    }
+    let ink = rgba(p.ink_1);
+    let muted = rgba(p.ink_3);
+    let action = |icon, label: &str, msg, id: String| -> Element<'a, Message> {
+        container(composer_tip(
+            button(ui_icon(icon, 14.0, muted)).width(26).height(26).padding(5)
+                .style(ghost_button(muted, ink)).on_press_maybe(msg),
+            label.to_owned(), p,
+        )).id(Id::from(id)).into()
+    };
+    let toggle = Message::QueueAction(target, QueueAction::Toggle);
+    let title = button(row![
+        text(format!("排队消息 {}", queue.items.len())).size(12).font(semibold_font()).shaping(text::Shaping::Advanced),
+        text(if queue.paused { "等待手动发送" } else { "本轮结束后发送" })
+            .size(10.5).color(muted).shaping(text::Shaping::Advanced),
+        space::horizontal(),
+        ui_icon(if queue.collapsed { UiIcon::ArrowRight } else { UiIcon::ChevronDown }, 12.0, muted),
+    ].spacing(8).align_y(Alignment::Center)).padding([3, 7]).width(Length::Fill)
+        .style(ghost_button(ink, ink)).on_press(toggle);
+    let mut panel = column![title].spacing(6);
+    if !queue.collapsed {
+        let mut entries = column![].spacing(6).width(Length::Fill);
+        let is_busy = match target {
+            PermissionTarget::Main => app.sending || app.loading_task,
+            PermissionTarget::CodeChat => app.code_chat.sending,
+        } || app.permission_saving(target);
+        for (index, item) in queue.items.iter().enumerate() {
+            let body_width = (width - 120.0).max(110.0);
+            let mut message = column![].spacing(6).width(Length::Fill);
+            let mut paths = Vec::new();
+            for path in &item.attachments {
+                if let Some(chip) = view_copied_file_link(path, None, p) {
+                    message = message.push(chip);
+                } else {
+                    paths.push(crate::kernel::UserAttachmentInfo {
+                        name: workspace_basename(path),
+                        is_image: matches!(classify_file_open_kind(path), FileOpenKind::Image { .. }),
+                        attachment_id: String::new(), local_path: Some(path.into()),
+                    });
+                }
+            }
+            if !paths.is_empty() {
+                message = message.push(view_user_attachments(app, app.permission_task(target), &paths, body_width, p));
+            }
+            let workspace = app.composer_task(target).and_then(|task| task.workspace.clone())
+                .unwrap_or_else(|| app.active_workspace());
+            message = message.push(view_user_text(&item.text, body_width, p, cache, &workspace));
+            let controls = row![
+                action(UiIcon::ArrowRight, "立即发送 / 插话", (!is_busy).then_some(Message::QueueAction(target, QueueAction::Send(index))), format!("queue-send-{index}")),
+                action(UiIcon::Pencil, "撤回编辑", Some(Message::QueueAction(target, QueueAction::Edit(index))), format!("queue-edit-{index}")),
+                action(UiIcon::Trash, "删除排队消息", Some(Message::QueueAction(target, QueueAction::Delete(index))), format!("queue-delete-{index}")),
+            ].spacing(2);
+            entries = entries.push(container(row![message, controls].spacing(6).align_y(Alignment::Start))
+                .id(Id::from(format!("queued-message-{index}")))
+                .padding([8, 10]).width(Length::Fill).style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())));
+        }
+        panel = panel.push(container(paper_scroll(entries, p).height(Length::Shrink)).max_height(230));
+    }
+    Some(container(panel).padding([6, 9]).width(Length::Fill).style(move |_| container::Style {
+        background: Some(Background::Color(p.bg_paper)),
+        border: Border { color: p.bg_tint_hover, width: 1.0, radius: 12.0.into() },
+        ..Default::default()
+    }).into())
+}
+
 fn view_composer<'a>(
     app: &'a AppRuntime,
     p: Palette,
     placeholder: &'a str,
+    cache: &MacTextCache,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -2219,32 +2462,92 @@ fn view_composer<'a>(
 
     let mut stack_col = column![].spacing(8);
 
-    // 1. Queued prompts indicator (when user queues prompts during a running turn)
-    if !app.queued_prompts.is_empty() {
-        let mut qcol = column![].spacing(5);
-        for (i, q) in app.queued_prompts.iter().enumerate() {
-            qcol = qcol.push(
+    if let Some(queue) = view_prompt_queue(app, PermissionTarget::Main, app.center_content_width(), p, cache) {
+        stack_col = stack_col.push(queue);
+    }
+
+    if !app.is_active_running()
+        && !app.sending
+        && app
+            .active_task()
+            .is_some_and(|t| t.status == "interrupted")
+    {
+        stack_col = stack_col.push(
+            container(
                 row![
-                    leaf_dot(5.5, ochre),
-                    text(format!("排队 #{} · {}", i + 1, truncate_single_line(q, 54)))
+                    leaf_dot(7.0, ochre),
+                    text("任务已中断（进程重启或连接中断）· 可直接发送消息继续，或点击右侧一键续跑")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    button(
+                        text("继续执行")
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(Color::WHITE),
+                    )
+                    .padding([4, 12])
+                    .style(flat_button(brand, brand_deep, Color::WHITE, 999.0.into()))
+                    .on_press(Message::ResumeInterruptedTask),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(move |_| flat_surface(p.ochre_soft, 14.0.into())),
+        );
+    }
+
+    if let Some(ext) = app.visible_external_studio_context() {
+        let plugin_id = ext.plugin_id.clone();
+        stack_col = stack_col.push(
+            container(
+                row![
+                    container(
+                        text(ext.badge.clone())
+                            .size(10.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([2, 8])
+                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
+                    text(truncate_single_line(&ext.detail, 56))
                         .size(11.5)
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
                     space::horizontal(),
-                    button(ui_icon(UiIcon::Close, 12.0, coral))
-                        .padding([2, 4])
-                        .style(ghost_button(coral, ink1))
-                        .on_press(Message::RemoveQueuedPrompt(i)),
+                    text("将随消息附带")
+                        .size(10.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    button(
+                        text("×")
+                            .size(12.0)
+                            .font(semibold_font())
+                            .color(ink2),
+                    )
+                    .padding([1, 6])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        ink1,
+                        999.0.into(),
+                    ))
+                    .on_press(Message::DismissExternalStudioContext(plugin_id)),
                 ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            );
-        }
-        stack_col = stack_col.push(
-            container(qcol)
-                .padding(Padding::from([8, 14]))
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.ochre_soft, 14.0.into())),
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
         );
     }
 
@@ -2340,7 +2643,7 @@ fn view_composer<'a>(
                            icon_bg: Color,
                            title: &'static str,
                            desc: &'static str| {
-            let active = app.permission_mode == mode;
+            let active = app.permission_mode(PermissionTarget::Main) == mode;
             let mut r = row![
                 container(ui_icon(icon, 14.5, icon_color))
                     .width(Length::Fixed(28.0))
@@ -2389,7 +2692,7 @@ fn view_composer<'a>(
                     ink1,
                     12.0.into(),
                 ))
-                .on_press(Message::SelectPermissionMode(mode.into()))
+                .on_press(Message::SelectPermissionMode(PermissionTarget::Main, mode.into()))
         };
 
         let perm_card = container(
@@ -2648,6 +2951,10 @@ fn view_composer<'a>(
 
         let mut arow = row![].spacing(8).align_y(Alignment::Center);
         for (idx, path) in app.composer_attachments.iter().enumerate() {
+            if let Some(chip) = view_copied_file_link(path, Some(Message::RemoveAttachment(idx)), p) {
+                arow = arow.push(chip);
+                continue;
+            }
             let name = workspace_basename(path);
             let card: Element<'a, Message> = match classify_file_open_kind(path) {
                 FileOpenKind::Image { is_svg } => {
@@ -2927,7 +3234,7 @@ fn view_composer<'a>(
         p,
     );
 
-    let (perm_icon, perm_bg, perm_fg) = match app.permission_mode.as_str() {
+    let (perm_icon, perm_bg, perm_fg) = match app.permission_mode(PermissionTarget::Main) {
         "ask" => (UiIcon::ShieldAsk, p.brand_soft, brand_deep),
         "full_access" => (UiIcon::Bolt, p.coral_soft, coral),
         _ => (UiIcon::ShieldCheck, p.bg_paper, ink2),
@@ -2936,7 +3243,7 @@ fn view_composer<'a>(
     let perm_btn = button(
         row![
             ui_icon(perm_icon, 13.5, perm_fg),
-            text(perm_label(&app.permission_mode))
+            text(perm_label(app.permission_mode(PermissionTarget::Main)))
                 .size(12.0)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
@@ -2975,14 +3282,9 @@ fn view_composer<'a>(
         ));
     }
 
-    let current_model = app
-        .settings_summary
-        .as_ref()
-        .map(|s| s.orchestrator_model.as_str())
-        .filter(|m| !m.is_empty())
-        .unwrap_or("选择模型");
-
-    let active_effort = app.resolved_main_effort();
+    let active = app.composer_generation(PermissionTarget::Main);
+    let current_model = if active.model.is_empty() { "选择模型" } else { &active.model };
+    let active_effort = &active.effort;
     let mut model_row = row![
         leaf_dot(6.0, brand),
         text(if narrow_composer {
@@ -3000,19 +3302,14 @@ fn view_composer<'a>(
     .align_y(Alignment::Center);
     if !active_effort.is_empty() {
         model_row = model_row.push(
-            text(crate::kernel::effort_word_zh(&active_effort).to_string())
+            text(crate::kernel::effort_word_zh(active_effort).to_string())
                 .size(if narrow_composer { 10.0 } else { 11.0 })
                 .shaping(text::Shaping::Advanced)
                 .wrapping(text::Wrapping::None)
                 .color(ink3),
         );
     }
-    if app.fast_mode
-        && app
-            .settings_summary
-            .as_ref()
-            .and_then(|s| s.active_model())
-            .is_some_and(|m| m.fast_mode)
+    if active.fast && app.generation_capability(&active).is_some_and(|m| m.fast_mode)
     {
         model_row = model_row.push(
             text("⚡")
@@ -3297,12 +3594,9 @@ pub fn view_model_picker_overlay<'a>(
 
     let (active_prov, active_model, active_effort, active_fast, obs_follow_main) = match target {
         ModelPickerTarget::Main | ModelPickerTarget::CodeChat => {
-            let (prov, mid) = app
-                .settings_summary
-                .as_ref()
-                .map(|s| (s.orchestrator_provider.clone(), s.orchestrator_model.clone()))
-                .unwrap_or_default();
-            (prov, mid, app.resolved_main_effort(), app.fast_mode, false)
+            let target = if target == ModelPickerTarget::Main { PermissionTarget::Main } else { PermissionTarget::CodeChat };
+            let active = app.composer_generation(target);
+            (active.provider, active.model, active.effort, active.fast, false)
         }
         ModelPickerTarget::Observer => {
             let (prov, mid, follow, eff) = app.resolved_observer_model_and_effort();
@@ -3349,12 +3643,8 @@ pub fn view_model_picker_overlay<'a>(
 
     // Observer-specific "Follow Main Session Model" top option
     if target == ModelPickerTarget::Observer {
-        let main_m = app
-            .settings_summary
-            .as_ref()
-            .map(|s| s.orchestrator_model.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("未配置");
+        let main = app.composer_generation(PermissionTarget::Main);
+        let main_m = if main.model.is_empty() { "未配置" } else { &main.model };
         let mut r = row![
             text("跟随主会话模型")
                 .size(12.5)
@@ -3734,16 +4024,13 @@ pub fn view_model_picker_overlay<'a>(
     // Position the floating popover cleanly over the triggering composer/panel without shifting layout
     let positioned: Element<'a, Message> = match target {
         ModelPickerTarget::Main => {
-            let left_offset = 48.0
-                + if app.sidebar_collapsed {
-                    40.0
-                } else {
-                    app.sidebar_width + 10.0
-                };
-            let right_offset = if !app.hero_mode && app.right_open {
-                app.right_panel_width + 18.0
+            let columns = app.workspace_columns();
+            let (left_offset, right_offset) = if app.editor_overview {
+                (app.window_width - columns.right + 12.0, 12.0)
             } else {
-                24.0
+                let left_splitter = if app.sidebar_collapsed { 0.0 } else { SPLITTER_WIDTH };
+                let right_space = if columns.right > 0.0 { columns.right + SPLITTER_WIDTH + 8.0 } else { 24.0 };
+                (DOCK_WIDTH + columns.left + left_splitter, right_space)
             };
             container(popover_pair)
                 .width(Length::Fill)
@@ -3808,7 +4095,7 @@ pub fn view_risk_confirm_overlay<'a>(
     app: &'a AppRuntime,
     p: Palette,
 ) -> Option<Element<'a, Message>> {
-    if !app.risk_confirm_open {
+    if app.risk_confirm_target.is_none() {
         return None;
     }
     let ink1 = rgba(p.ink_1);
@@ -4144,5 +4431,50 @@ fn perm_label(mode: &str) -> &'static str {
         "read_only" => "仅可查看",
         "workspace_write" => "工作区内修改",
         _ => "执行前询问",
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+
+    fn thought(seq: i64, reasoning: &str, text: &str) -> TranscriptBlock {
+        TranscriptBlock::Assistant { seq, turn: 1, text: text.into(), reasoning: reasoning.into(), streaming: true, question: None }
+    }
+
+    fn tool(seq: i64, path: &str, status: &str) -> TranscriptBlock {
+        let args = serde_json::json!({"path": path});
+        let meta = crate::tool_format::classify_tool("io.read", &args, &serde_json::Value::Null, status, None);
+        TranscriptBlock::Tool {
+            seq, call_id: format!("call-{seq}"), name: "io.read".into(), meta, status: status.into(),
+            args_val: args, result_val: serde_json::Value::Null, full_args: String::new(),
+            full_result: String::new(), result_preview: String::new(),
+        }
+    }
+
+    #[test]
+    fn folded_tool_summary_keeps_the_end_of_a_long_path() {
+        let path = format!("desktop-iced/{}/final_marker.rs", "nested/".repeat(24));
+        let summary = process_summary(&[tool(1, &path, "running")], true).0;
+        assert!(summary.ends_with(&path), "{summary}");
+    }
+
+    #[test]
+    fn folded_row_tracks_current_tool_or_reasoning_and_keeps_answer_visible() {
+        let mut blocks = vec![thought(1, "Earlier thought", ""), tool(2, "a.rs", "done"), tool(3, "latest.rs", "running")];
+        assert!(process_summary(&blocks, true).0.contains("latest.rs"));
+        blocks.push(thought(4, "First line\nCurrent thought", ""));
+        assert_eq!(process_summary(&blocks, true), ("Current thought".into(), true));
+        blocks.push(thought(5, "Final thought", "The final answer"));
+
+        let collapsed = transcript_rows(&blocks, &Default::default(), false);
+        assert!(matches!(collapsed[0], TranscriptRow::Process { key: 1, .. }));
+        assert!(matches!(collapsed.last(), Some(TranscriptRow::Body(TranscriptBlock::Assistant { seq: 5, .. }))));
+        assert_eq!(collapsed.len(), 4); // Header, two independent evidence slots, answer.
+        let expanded = transcript_rows(&blocks, &[1].into(), false);
+        assert!(expanded.iter().any(|row| matches!(row, TranscriptRow::Detail {
+            block: TranscriptBlock::Assistant { seq: 5, .. }, show_body: false,
+        })));
+        assert_eq!(expanded.len(), collapsed.len() + blocks.len());
     }
 }

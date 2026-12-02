@@ -189,6 +189,43 @@
   width: 100%;
 }
 
+
+.questionCard {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--dsw-alias-border-l2, #d9ddd9);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-content-secondary, var(--codex-bg-secondary, transparent));
+  color: var(--dsw-alias-label-primary, inherit);
+  overflow-wrap: anywhere;
+}
+.questionEyebrow { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary, inherit); }
+.questionTitle { margin: 0; font-size: 15px; line-height: 1.5; font-weight: 600; white-space: pre-wrap; }
+.questionOptions { display: grid; gap: 6px; }
+.questionOption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--dsw-alias-border-l2, #d9ddd9);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.questionOption:hover:not(:disabled) { background: var(--dsw-alias-bg-hover, rgb(127 127 127 / 9%)); }
+.questionOption:focus-visible { outline: 2px solid var(--dsw-alias-label-primary, currentColor); outline-offset: 2px; }
+.questionOption:disabled { cursor: default; }
+.questionOption:disabled > svg { visibility: hidden; }
+.questionOptionText { display: grid; gap: 3px; min-width: 0; }
+.questionOptionTitle { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.questionDescription { font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary, inherit); }
+.questionBadge { padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; background: #ddf1e5; color: #17563a; }
+
 /* Codex-Style Edited Files Summary Card */
 .delegateCard {
   padding: 12px 16px;

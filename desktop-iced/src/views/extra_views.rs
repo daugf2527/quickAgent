@@ -210,11 +210,31 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .on_press(Message::SelectSshTab(target))
     };
 
+    let ai_tab_label = if app.ssh.ai_streams.is_empty() {
+        "AI 实时终端".to_owned()
+    } else {
+        format!("AI 实时终端 ({})", app.ssh.ai_streams.len())
+    };
     let tab_switch = container(
         row![
             seg_btn(SshTab::Terminal, "终端"),
             seg_btn(SshTab::Sftp, "SFTP"),
-            seg_btn(SshTab::AiStreams, "AI 实时终端"),
+            button(
+                text(ai_tab_label)
+                    .size(12.0)
+                    .font(if tab == SshTab::AiStreams { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if tab == SshTab::AiStreams { ink1 } else { ink2 }),
+            )
+            .padding([4, 11])
+            .style(flat_button(
+                if tab == SshTab::AiStreams { p.bg_paper } else { Color::TRANSPARENT },
+                if tab == SshTab::AiStreams { p.bg_paper } else { p.bg_tint_hover },
+                ink1,
+                7.0.into(),
+            ))
+            .on_press(Message::SelectSshTab(SshTab::AiStreams)),
             seg_btn(SshTab::Overview, "审计历史"),
         ]
         .spacing(2),
@@ -318,7 +338,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             let mut out_col = column![].spacing(4);
             if app.ssh.term_lines.is_empty() {
                 out_col = out_col.push(
-                    text("输入命令并回车执行（支持历史命令上下切换、ANSI 转义清理与清屏）。\n常用示例：uname -a · df -h · systemctl status · ls -la")
+                    text("输入命令并回车执行（通过已保存主机凭据直连，支持历史命令与清屏）；\n右侧 AI 执行的 ssh__exec 命令与输出也会实时同步显示在此终端中。\n常用示例：uname -a · df -h · systemctl status · ls -la")
                         .size(12.0)
                         .font(mono_font())
                         .shaping(text::Shaping::Advanced)
@@ -379,7 +399,12 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
             column![
                 term_toolbar,
-                container(paper_scroll(out_col, p).width(Length::Fill).height(Length::Fill))
+                container(
+                    paper_scroll(out_col, p)
+                        .anchor_bottom()
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                )
                     .padding(16)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -453,34 +478,61 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 );
             } else {
                 for st in &app.ssh.ai_streams {
-                    col = col.push(
-                        container(
-                            row![
-                                leaf_dot(7.5, brand),
-                                column![
-                                    typo::title(
-                                        format!("任务 {} · 主机 {}", st.task_id, st.server_id),
-                                        TitleLevel::H5,
-                                        p,
-                                    ),
-                                    text(format!("缓冲 {} bytes", st.buffered_bytes))
-                                        .size(11.5)
-                                        .font(mono_font())
-                                        .color(ink3),
-                                ]
-                                .spacing(2),
-                                space::horizontal(),
-                                leaf_primary_btn(
-                                    "跳转到会话 →",
-                                    p,
-                                    Message::SelectTask(st.task_id.clone()),
-                                ),
+                    let srv_label = app
+                        .ssh
+                        .servers
+                        .iter()
+                        .find(|s| s.id == st.server_id)
+                        .map(|s| format!("{} ({}@{})", s.name, s.username, s.host))
+                        .unwrap_or_else(|| st.server_id.clone());
+                    let tail_lines = app
+                        .ssh
+                        .ai_stream_tails
+                        .get(&(st.task_id.clone(), st.server_id.clone()));
+                    let mut card_col = column![
+                        row![
+                            leaf_dot(7.5, brand),
+                            column![
+                                typo::title(srv_label, TitleLevel::H5, p),
+                                text(format!("任务 {} · 缓冲 {} bytes", st.task_id, st.buffered_bytes))
+                                    .size(11.0)
+                                    .font(mono_font())
+                                    .color(ink3),
                             ]
-                            .spacing(10)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding(Padding::from([12, 16]))
-                        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                            .spacing(2),
+                            space::horizontal(),
+                            leaf_primary_btn(
+                                "跳转到会话 →",
+                                p,
+                                Message::SelectTask(st.task_id.clone()),
+                            ),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(8);
+
+                    if let Some(lines) = tail_lines
+                        && !lines.is_empty()
+                    {
+                        let preview = lines.join("\n");
+                        card_col = card_col.push(
+                            container(
+                                text(preview)
+                                    .size(11.5)
+                                    .font(mono_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            )
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.bg_code, 10.0.into())),
+                        );
+                    }
+                    col = col.push(
+                        container(card_col)
+                            .padding(Padding::from([12, 16]))
+                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
                     );
                 }
             }
@@ -970,26 +1022,76 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 );
             }
             if card.ready
-                && let (Some(owner), Some(page)) = (card.owner.clone(), card.page.clone())
+                && let Some(owner) = card.owner.clone()
             {
-                ccol = ccol.push(
-                    button(
-                        text("Web 编辑器 ↗")
-                            .size(10.5)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand_deep),
-                    )
-                    .padding([3, 8])
-                    .style(flat_button(
-                        p.bg_paper,
-                        p.bg_tint_hover,
-                        brand_deep,
-                        capsule_cut_radius(),
-                    ))
-                    .on_press(Message::OpenPluginWebPage { owner, page }),
-                );
+                let mut actions = row![].spacing(6).align_y(Alignment::Center);
+                if let Some(native_page) = card.native_page.clone() {
+                    actions = actions.push(
+                        button(
+                            text("原生打开")
+                                .size(10.5)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(Color::WHITE),
+                        )
+                        .padding([3, 10])
+                        .style(flat_button(
+                            brand,
+                            brand_deep,
+                            Color::WHITE,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::OpenPluginNativeUi {
+                            owner: owner.clone(),
+                            page: native_page,
+                            file: None,
+                        }),
+                    );
+                    if let Some(web_page) = card.page.clone() {
+                        actions = actions.push(
+                            button(
+                                text("Web ↗")
+                                    .size(10.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([3, 8])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                brand_deep,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::OpenPluginWebPage {
+                                owner,
+                                page: web_page,
+                            }),
+                        );
+                    }
+                    ccol = ccol.push(actions);
+                } else if let Some(page) = card.page.clone() {
+                    ccol = ccol.push(
+                        button(
+                            text("Web 编辑器 ↗")
+                                .size(10.5)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([3, 8])
+                        .style(flat_button(
+                            p.bg_paper,
+                            p.bg_tint_hover,
+                            brand_deep,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::OpenPluginWebPage { owner, page }),
+                    );
+                }
             }
             container(ccol)
                 .width(Length::Fill)

@@ -60,12 +60,35 @@ export type ChatItem =
   | ProgramItem
   | { readonly kind: 'turn-end'; readonly key: string; readonly reason: TurnEndReason; readonly durationMs?: number | undefined; readonly time?: number | undefined }
 
+export interface UserQuestion {
+  readonly question: string
+  readonly options: readonly { label: string; description: string; recommended: boolean }[]
+}
+
+function userQuestionOf(value: unknown): UserQuestion | undefined {
+  const data = recordOf(value)
+  const question = stringOf(data.question)?.trim()
+  if (!question || !Array.isArray(data.options) || data.options.length < 2 || data.options.length > 5) return undefined
+  const options = data.options.flatMap(option => {
+    const item = recordOf(option)
+    const label = stringOf(item.label)?.trim()
+    return label ? [{ label, description: stringOf(item.description) ?? '', recommended: item.recommended === true }] : []
+  })
+  return options.length === data.options.length ? { question, options } : undefined
+}
+
+export function latestUserQuestion(items: readonly ChatItem[]): string | undefined {
+  const last = items.findLast(item => item.kind === 'user' || (item.kind === 'assistant' && item.text.trim() !== ''))
+  return last?.kind === 'assistant' && last.userQuestion ? last.key : undefined
+}
+
 /** One model reply: its text and the reasoning summary the model shared. */
 export interface AssistantItem {
   readonly kind: 'assistant'
   readonly key: string
   readonly text: string
   readonly reasoning: string
+  readonly userQuestion?: UserQuestion | undefined
   readonly time: number
   readonly streaming: boolean
   /** Metadata for arguments currently being generated; never the arguments themselves. */
@@ -622,7 +645,7 @@ export function chatItems(events: readonly AgentEvent[], task?: Task): ChatItem[
           if (index !== undefined && open?.kind === 'assistant') items[index] = { ...open, streaming: false }
           break
         }
-        const reply: AssistantItem = { kind: 'assistant', key, text, reasoning, time: event.time, streaming: false, turn, step, frame }
+        const reply: AssistantItem = { kind: 'assistant', key, text, reasoning, userQuestion: userQuestionOf(event.data.user_question), time: event.time, streaming: false, turn, step, frame }
         if (index !== undefined) items[index] = reply
         else items.push(reply)
         break

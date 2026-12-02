@@ -377,7 +377,8 @@ export function ConversationPage({
           <div className={css.session} data-slot="conversation.session" style={tab === 'flow' ? { height: '100%', flex: 1, display: 'flex', flexDirection: 'column' } : undefined}>
             <div className={root.viewArea} style={tab === 'flow' ? { height: '100%', flex: 1, minHeight: 520, display: 'flex' } : undefined}>
               {tab === 'chat'
-                ? <ChatView events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview} />
+                ? <ChatView events={session.events} projectedItems={items} task={task} running={running} onOpenTask={openTask} onChangesUpdated={session.reload} onRevealRightPanel={revealRightPanel} onFilePreview={onFilePreview}
+                  onAnswerQuestion={canContinue && !isChild ? label => submit(label, workspace.permissionMode) : undefined} />
                 : <FlowView taskId={workspace.taskId} events={session.events} task={task} running={running} />}
             </div>
           </div>

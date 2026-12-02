@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "headless-ui",
+  "library": "headless_ui",
+  "title": "无头 UI 协议驱动",
+  "skill": "SKILL.md",
+  "tools": [
+    "headless_ui__open",
+    "headless_ui__act",
+    "headless_ui__screenshot",
+    "headless_ui__dump_tree",
+    "headless_ui__find_text",
+    "headless_ui__presets",
+    "headless_ui__sessions",
+    "headless_ui__close"
+  ]
+}

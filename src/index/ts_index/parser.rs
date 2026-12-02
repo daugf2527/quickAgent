@@ -3,12 +3,12 @@ use std::{
     path::Path,
 };
 
-use swc_common::{FileName, SourceMap, Span, comments::SingleThreadedComments, sync::Lrc};
+use swc_common::{FileName, SourceMap, Span, Spanned, comments::SingleThreadedComments, sync::Lrc};
 use swc_ecma_ast::*;
-use swc_ecma_parser::{Parser, StringInput, Syntax, TsSyntax, lexer::Lexer};
+use swc_ecma_parser::{Parser, StringInput, Syntax, TsSyntax, error::Error, lexer::Lexer};
 use swc_ecma_visit::{Visit, VisitWith};
 
-use crate::index::ts_index::*;
+use crate::index::{parse_diagnostic, ts_index::*};
 
 pub(crate) fn build_index(root: &Path) -> Result<(usize, usize)> {
     build_index_scope(root, None)
@@ -161,7 +161,24 @@ pub(crate) struct ParsedTsFile {
 }
 
 pub(crate) fn parse_ts_file(root: &Path, path: &Path, content: &str) -> ParsedTsFile {
-    let relative_path = relative_display(root, path);
+    let (module, parse_error, cm) = parse_ts_source(path, content);
+    let Some(module) = module else {
+        return ParsedTsFile { parse_error, symbols: Vec::new(), re_exports: Vec::new() };
+    };
+    let mut collector = TsCollector::new(relative_display(root, path), content, cm);
+    collector.collect(&module);
+    ParsedTsFile {
+        parse_error,
+        symbols: collector.symbols,
+        re_exports: collector.re_exports,
+    }
+}
+
+pub(in crate::index) fn ts_syntax_error(path: &Path, content: &str) -> Option<String> {
+    parse_ts_source(path, content).1
+}
+
+fn parse_ts_source(path: &Path, content: &str) -> (Option<Module>, Option<String>, Lrc<SourceMap>) {
     let comments = SingleThreadedComments::default();
     let cm: Lrc<SourceMap> = Default::default();
     let fm = cm.new_source_file(
@@ -170,7 +187,7 @@ pub(crate) fn parse_ts_file(root: &Path, path: &Path, content: &str) -> ParsedTs
     );
     let syntax = Syntax::Typescript(TsSyntax {
         tsx: matches!(
-            path.extension().and_then(|value| value.to_str()),
+            path.extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase).as_deref(),
             Some("tsx" | "jsx")
         ),
         decorators: true,
@@ -183,31 +200,31 @@ pub(crate) fn parse_ts_file(root: &Path, path: &Path, content: &str) -> ParsedTs
         Some(&comments),
     );
     let mut parser = Parser::new_from(lexer);
-    let module = match parser.parse_module() {
-        Ok(module) => module,
-        Err(error) => {
-            return ParsedTsFile {
-                parse_error: Some(format!("{:?}", error.kind())),
-                symbols: Vec::new(),
-                re_exports: Vec::new(),
-            };
-        }
+    let module = parser.parse_module();
+    let mut errors = parser.take_errors();
+    let module = match module {
+        Ok(module) => Some(module),
+        Err(error) => { errors.push(error); None }
     };
-    let parse_errors = parser.take_errors();
-    let parse_error = (!parse_errors.is_empty()).then(|| {
-        format!(
-            "{} recoverable parser errors: {:?}",
-            parse_errors.len(),
-            parse_errors[0].kind()
-        )
-    });
-    let mut collector = TsCollector::new(relative_path, content, cm);
-    collector.collect(&module);
-    ParsedTsFile {
-        parse_error,
-        symbols: collector.symbols,
-        re_exports: collector.re_exports,
+    (module, format_parse_errors(&cm, errors), cm)
+}
+
+fn format_parse_errors(cm: &SourceMap, mut errors: Vec<Error>) -> Option<String> {
+    let total = errors.len();
+    if total == 0 {
+        return None;
     }
+    errors.sort_by_key(|error| error.span().lo);
+    let mut diagnostics = errors.iter().take(3).map(|error| {
+        let loc = cm.lookup_char_pos(error.span().lo);
+        let line = loc.line.max(1);
+        let source_line = loc.file.get_line(line - 1).unwrap_or_default();
+        parse_diagnostic::format(line, loc.col.0 + 1, error.kind().msg(), source_line.trim_end_matches('\r'))
+    }).collect::<Vec<_>>();
+    if total > 1 {
+        diagnostics.push(format!("({total} parser errors total)"));
+    }
+    Some(diagnostics.join("\n"))
 }
 
 pub(crate) struct TsCollector {
@@ -921,4 +938,32 @@ pub(crate) fn ensure_query_index(
         directory,
         |path, is_directory| build_index_scoped(root, path, is_directory).map(|_| ()),
     )
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn fatal_typescript_and_javascript_errors_include_location_and_source() {
+        for path in ["app.ts", "app.js"] {
+            let line = "const café = ;";
+            let source = format!("// leading\r\n{line}\r\n");
+            let error = parse_ts_file(Path::new("."), Path::new(path), &source).parse_error.unwrap();
+            assert_eq!(error, format!("L2:14: Expression expected | {line}"));
+        }
+    }
+
+    #[test]
+    fn recoverable_errors_keep_symbols_and_report_at_most_three_locations() {
+        let source = "export class Foo {\n  constructor() {}\n  constructor() {}\n  constructor() {}\n  constructor() {}\n  constructor() {}\n}\n";
+        let parsed = parse_ts_file(Path::new("."), Path::new("app.ts"), source);
+        assert!(parsed.symbols.iter().any(|symbol| symbol.name == "Foo"));
+        let expected: Vec<_> = (3..=5).map(|line| format!("L{line}:3: A class can only have one constructor |   constructor() {{}}")).collect();
+        let error = parsed.parse_error.unwrap();
+        let mut lines = error.lines();
+        for expected in expected { assert_eq!(lines.next(), Some(expected.as_str()), "{error}"); }
+        assert_eq!(lines.next(), Some("(4 parser errors total)"));
+        assert_eq!(lines.next(), None);
+    }
 }

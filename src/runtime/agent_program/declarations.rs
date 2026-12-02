@@ -418,7 +418,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "git_log" => "args?: { repo?: string; rev?: string; limit?: number; paths?: string[] }): { commits: unknown[]; truncated: boolean }",
                 "list_skills" => "args?: {}): Array<{ name: string; description: string }>",
                 "read_skill" => "args: { name: string }): { name: string; content: string }",
-                "ask_user" => "args: { question: string }): { code: string; question: string; message: string }",
+                "ask_user" => "args: { question: string; options?: Array<{ label: string; description?: string; recommended?: boolean }> }): { code: string; question: string; message: string }",
                 "read_session_history" => "args?: { scope?: 'conversation' | 'project'; view?: 'records' | 'index'; task_id?: string; match_offset?: number; query?: string; role?: string; node_id?: string; turn?: number; include_descendants?: boolean; request_id?: number; before_seq?: number; after_seq?: number; event_seq?: number; snapshot_seq?: number; snapshot_id?: number; new_snapshot?: boolean; audit_history_reads?: boolean; limit?: number; char_offset?: number; max_chars?: number; include_event?: boolean; include_context?: boolean; programs?: boolean; directory?: string; program?: string; start_line?: number; end_line?: number; output?: boolean }): unknown",
                 "list_sessions" => "args?: { query?: string; workspace?: string; date?: string; since?: string; until?: string; limit?: number }): { sessions: Array<{ task_id: string; title: string; workspace: string; status: string; kind: 'chat' | 'code'; created_at: number; updated_at: number; message_count: number; image_count: number; file_count: number }>; total: number }",
                 "read_asset" => "args: { asset_id?: string; seq?: number; char_offset?: number; max_chars?: number }): unknown",
@@ -462,6 +462,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "generate_image" => "args: { prompt: string; model?: string; reference_paths?: string[]; reference_artifact_ids?: string[]; size?: string; quality?: 'low' | 'medium' | 'high' | 'auto'; background?: 'opaque' | 'transparent' | 'auto'; output_path?: string }): { artifact_id: string; visual_artifact: Record<string, unknown>; model: string; mode: 'generate' | 'edit'; size: string; width: number; height: number; bytes: number; output_path?: string; revised_prompt?: string }",
                 _ => "args?: Record<string, unknown>): unknown",
             };
+            if matches!(target.as_str(), "write_file" | "edit_file" | "replace_range" | "apply_edits") {
+                out.push_str("  /** index_refresh is post-write feedback: syntax_error reports a saved file; syntax_skipped means no check ran. */\n");
+            }
             if target == "apply_edits" {
                 out.push_str("  /** atomic defaults to false (per-file atomicity). Set true for all-or-nothing batches. failed_files indices refer to the original request. */\n");
             }
@@ -508,6 +511,7 @@ pub fn directory(libraries: &Libraries) -> String {
             ("db", "Connect to saved or new SQLite/MySQL/PostgreSQL databases (`db.list_connections`, `db.save_connection`), inspect schemas/DDL (`db.inspect_schema`), run parameterized read-only queries (`db.query`), explain plans (`db.explain`), execute confirmed writes (`db.execute`), import/export `.xlsx`, and highlight/select whole columns, rows, or cells in Database Studio (`db.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"db\"] })`."),
             ("http", "Probe HTTP endpoints."),
             ("browser", "Open, inspect, and interact with browser pages."),
+            ("headless_ui", "Drive any desktop UI app implementing the `--headless-repl` JSONL protocol offscreen without spawning GUI windows (`headless_ui.open`, `headless_ui.act`, `headless_ui.screenshot`, `headless_ui.dump_tree`, `headless_ui.find_text`, `headless_ui.presets`, `headless_ui.close`); discover full schemas on demand with `host.contracts({ libraries: [\"headless_ui\"] })`."),
             ("desktop", "Inspect and operate the local desktop; discover contracts on demand."),
             ("web", "Search the web and fetch remote pages; discover contracts on demand."),
             ("blueprint", "Project architecture & relational memory (.quickagent/blueprint): open live class/property/method-chain handles (`const bp = blueprint.open({})`, `bp.find(keyword)`, `bp.chains()`), trace cross-layer impact/invariants, manage shortest-path playbooks, and verify sync against git diff; discover full schemas on demand with `host.contracts({ libraries: [\"blueprint\"] })`."),

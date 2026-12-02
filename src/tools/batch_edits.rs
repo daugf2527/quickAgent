@@ -300,9 +300,11 @@ pub fn apply(workspace: &Workspace, args: &Value) -> Result<Value> {
         let rel = file_edit::display_relative_or_abs(&root, &path);
         match outcome {
             Ok(wrote) => {
-                let updated = edit.unwrap().updated;
+                let Prepared { original, updated } = edit.unwrap();
                 changed += usize::from(wrote);
-                let index = crate::tools::refresh_written_index(&root, &path, wrote);
+                let index = crate::tools::refresh_written_index_with_text(
+                    &root, &path, wrote, Some(&original), std::str::from_utf8(&updated).ok(),
+                );
                 files.push(json!({"path":rel,"changed":wrote,"bytes_written":if wrote {updated.len()} else {0},"code_hash":crate::index::symbol_description::content_hash(&updated),"index_refresh":index}));
             }
             Err(error) => {
@@ -338,6 +340,26 @@ mod tests {
         fs::write(root.join("b.txt"), "old B\n").unwrap();
         let workspace = Workspace::new(&root).unwrap();
         (root, workspace)
+    }
+
+    #[test]
+    fn syntax_guard_reports_after_atomic_publication_without_counting_as_failed_write() {
+        let (root, work) = fixture();
+        fs::write(root.join("a.cpp"), "int x = 1;\n").unwrap();
+        fs::write(root.join("b.json"), "{\"a\":1}\n").unwrap();
+        let value = apply(&work, &json!({"atomic":true,"files":[
+            {"path":"a.cpp","edits":[{"old_text":"1;","new_text":"1"}]},
+            {"path":"b.json","edits":[{"old_text":"1}","new_text":"1,}"}]}
+        ]})).unwrap();
+        assert_eq!(value["changed"], 2);
+        assert_eq!(value["failed"], 0);
+        for file in value["files"].as_array().unwrap() {
+            assert_eq!(file["index_refresh"]["status"], "syntax_error", "{file}");
+        }
+        assert_eq!(value["files"][0]["index_refresh"]["new_errors_only"], true);
+        assert_eq!(fs::read_to_string(root.join("a.cpp")).unwrap(), "int x = 1\n");
+        assert_eq!(fs::read_to_string(root.join("b.json")).unwrap(), "{\"a\":1,}\n");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

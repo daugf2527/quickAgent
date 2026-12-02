@@ -7,6 +7,8 @@ use rustpython_parser::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::index::parse_diagnostic;
+
 const MAX_PYTHON_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -668,7 +670,7 @@ fn build_index_scoped(
         };
 
         plan.record_content(&tx, root, "python", path, &content)?;
-        let ast = match ast::Suite::parse(&content, "<embedded>") {
+        let ast = match parse_python_source(&content) {
             Ok(ast) => ast,
             Err(error) => {
                 plan.record(
@@ -677,7 +679,7 @@ fn build_index_scoped(
                     "python",
                     path,
                     "parse_or_read_error",
-                    &error.to_string(),
+                    &error,
                 )?;
                 continue;
             }
@@ -756,6 +758,26 @@ impl LineMap {
             Err(idx) => idx,
         }
     }
+}
+
+pub(in crate::index) fn parse_python_source(content: &str) -> std::result::Result<ast::Suite, String> {
+    ast::Suite::parse(content, "<embedded>").map_err(|error| {
+        let offset = usize::from(error.offset).min(content.len());
+        let mut start = 0;
+        let mut line = 1;
+        // Python accepts LF, CRLF and bare CR. The parser offset is in UTF-8 bytes.
+        loop {
+            let rest = &content[start..];
+            let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+            let newline = if rest[end..].starts_with("\r\n") { 2 } else { 1 };
+            if offset < start + end + newline || end == rest.len() {
+                let col = rest.char_indices().take_while(|&(i, _)| i < (offset - start).min(end)).count() + 1;
+                return parse_diagnostic::format(line, col, error.error, &rest[..end]);
+            }
+            start += end + newline;
+            line += 1;
+        }
+    })
 }
 
 fn parse_python_file(root: &Path, path: &Path, content: &str, stmts: &[Stmt]) -> ParsedPythonFile {
@@ -1342,4 +1364,18 @@ pub(crate) fn ensure_query_index(
         directory,
         |path, is_directory| build_index_scoped(root, path, is_directory).map(|_| ()),
     )
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn converts_utf8_byte_offsets_to_columns_across_newline_formats() {
+        for separator in ["\n", "\r\n", "\r"] {
+            let line = "é = 1 + * 2";
+            let source = format!("# leading{separator}{line}{separator}");
+            assert_eq!(parse_python_source(&source).unwrap_err(), format!("L2:9: invalid syntax. Got unexpected token '*' | {line}"));
+        }
+    }
 }

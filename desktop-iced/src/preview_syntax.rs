@@ -1,26 +1,30 @@
-//! Syntax colors shared by the right-panel editor and its line-numbered preview.
+//! Syntax colors for the numbered editor.
 
-use iced::advanced::text::highlighter::{Format, Highlighter as _};
-use iced::{Color, Font};
-use iced_highlighter::{Highlight, Highlighter, Settings, Theme};
-use std::ops::Range;
+use iced::Font;
+use iced::advanced::text::highlighter::Format;
+use iced_highlighter::{Highlight, Settings, Theme};
+#[cfg(test)]
+use {
+    iced::Color, iced::advanced::text::highlighter::Highlighter as _,
+    iced_highlighter::Highlighter, std::ops::Range,
+};
 
-pub(crate) const MAX_RENDER_LINES: usize = 2000;
-
+#[cfg(test)]
 type Colors = Vec<(Range<usize>, Color)>;
 
+#[cfg(test)]
 #[derive(Debug, Default)]
-pub(crate) struct PreviewSyntax {
+struct PreviewSyntax {
     cached: Option<(Settings, Vec<Colors>)>,
 }
 
+#[cfg(test)]
 impl PreviewSyntax {
     pub(crate) fn lines(&mut self, settings: Settings, source: &str) -> &[Colors] {
         if self.cached.as_ref().is_none_or(|(key, _)| key != &settings) {
             let mut highlighter = Highlighter::new(&settings);
             let lines = source
                 .lines()
-                .take(MAX_RENDER_LINES)
                 .map(|line| {
                     highlighter
                         .highlight_line(line)

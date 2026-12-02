@@ -1,0 +1,271 @@
+[
+  {
+    "name": "headless_ui__open",
+    "description": "Start or reuse a zero-window offscreen UI session for any desktop application binary implementing the `--headless-repl` JSONL protocol. Resolves `binary` inside the workspace (or reads `.quickagent/headless-ui.json` when omitted) and waits for the `{\"ready\": true}` handshake.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "binary": {
+          "type": "string",
+          "description": "Workspace-relative path to the target app executable (e.g. `desktop-iced/target/debug/quickagent-iced`). On Windows `.exe` is appended automatically when omitted. May be omitted if `.quickagent/headless-ui.json` configures a default binary."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Logical session identifier within this task (default: `default`). Use distinct IDs to hold multiple concurrent sessions (e.g. `light` and `dark`)."
+        },
+        "repl_flag": {
+          "type": "string",
+          "description": "CLI flag that enters JSONL REPL mode (default: `--headless-repl`)."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional extra CLI arguments passed to the target binary."
+        },
+        "size": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Optional viewport `[width, height]` in logical pixels (passed as `--size WxH`)."
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4.0,
+          "description": "Optional DPI scale factor such as `1.0`, `1.25`, `1.5`, or `2.0` (passed as `--scale`)."
+        },
+        "backend": {
+          "type": "string",
+          "description": "Optional renderer backend hint (e.g. `wgpu`, `tiny-skia`), passed as `--backend`."
+        },
+        "state": {
+          "type": "string",
+          "description": "Optional initial UI state preset name (passed as `--state`)."
+        },
+        "dock": {
+          "type": "string",
+          "description": "Optional initial dock or route name (passed as `--dock`)."
+        },
+        "theme": {
+          "type": "string",
+          "description": "Optional initial theme name such as `light` or `dark` (passed as `--theme`)."
+        },
+        "kernel_url": {
+          "type": "string",
+          "description": "Optional loopback HTTP URL (`http://127.0.0.1:<port>` or `http://localhost:<port>`) for binding to an isolated test backend (passed as `--kernel-url`)."
+        },
+        "settle_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000,
+          "description": "Optional settle delay in milliseconds between actions (passed as `--settle-ms`)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Optional workspace-relative working directory (defaults to workspace root)."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Optional extra environment variables passed to the target binary."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "description": "Startup handshake timeout in milliseconds (default: 20000)."
+        },
+        "restart": {
+          "type": "boolean",
+          "description": "Force-close and relaunch if `session_id` is already open (default: false; otherwise reuses matching live session)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__act",
+    "description": "Execute one JSONL protocol action (`action`) or an ordered batch (`actions`) on an open headless UI session (e.g. `state`, `dock`, `theme`, `modal`, `resize`, `scale`, `move`, `click`, `click_text`, `scroll`, `type`, `key`, `wait`, `dump_tree`, `find_text`, `screenshot`, `info`). Any `screenshot` action automatically allocates a workspace path when `out` is omitted and registers a visual artifact (`artifact_id`) for `vision.analyze_images` / `vision.view_image`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session identifier (default: `default`)."
+        },
+        "action": {
+          "type": "object",
+          "description": "Single JSONL action object with an `op` field (e.g. `{ \"op\": \"click_text\", \"text\": \"设置\" }`). Mutually exclusive with `actions`."
+        },
+        "actions": {
+          "type": "array",
+          "items": { "type": "object" },
+          "minItems": 1,
+          "maxItems": 100,
+          "description": "Ordered list of JSONL action objects executed sequentially on the session."
+        },
+        "stop_on_error": {
+          "type": "boolean",
+          "description": "Stop batch execution at the first action that returns `ok: false` (default: true)."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 120000,
+          "description": "Per-action response timeout in milliseconds (default: 15000)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__screenshot",
+    "description": "Capture an offscreen PNG screenshot from an open headless UI session, optionally cropping (`[x, y, width, height]`) and pixel-zooming (`zoom`). Automatically registers the PNG as a visual artifact (`artifact_id`) so it can be inspected immediately via `vision.analyze_images` or `vision.view_image`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session identifier (default: `default`)."
+        },
+        "out": {
+          "type": "string",
+          "description": "Optional workspace-relative PNG output path. Omit to store automatically under `.codex-workspace-mcp/headless-ui/`."
+        },
+        "crop": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "Optional crop rectangle `[x, y, width, height]` in logical pixels."
+        },
+        "zoom": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Optional integer pixel zoom factor (e.g. `2` for inspecting crispness and alignment)."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 120000,
+          "description": "Response timeout in milliseconds (default: 20000)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__dump_tree",
+    "description": "Inspect the live widget tree (text, containers, scrollables, focusables, inputs, and logical coordinates `x, y, width, height, cx, cy`) of an open headless UI session.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session identifier (default: `default`)."
+        },
+        "filter": {
+          "type": "string",
+          "description": "Optional case-insensitive substring filter matched against node text or widget id."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Optional widget kind filter (e.g. `text`, `container`, `scrollable`, `focusable`, `text_input`)."
+        },
+        "max_nodes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Maximum number of nodes returned to keep responses bounded (default: 200)."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 120000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__find_text",
+    "description": "Find visible text elements in an open headless UI session and return their exact logical bounds and click centers (`cx`, `cy`).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session identifier (default: `default`)."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Text to locate in the rendered UI."
+        },
+        "exact": {
+          "type": "boolean",
+          "description": "Require an exact text match instead of substring match (default: false)."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 120000
+        }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__presets",
+    "description": "Query the list of built-in UI state presets supported by a headless UI binary (runs `<binary> --list-presets`).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "binary": {
+          "type": "string",
+          "description": "Optional workspace-relative path to the binary. May be omitted when `.quickagent/headless-ui.json` configures a default binary."
+        },
+        "presets_flag": {
+          "type": "string",
+          "description": "CLI flag that prints the JSON preset list (default: `--list-presets`)."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__sessions",
+    "description": "List active headless UI sessions managed by this workspace/task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "headless_ui__close",
+    "description": "Gracefully stop and clean up an open headless UI session (sends `{\"op\": \"quit\"}` and terminates the child process).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "Session identifier to close (default: `default`)."
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Close all open headless UI sessions in the current scope (default: false)."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

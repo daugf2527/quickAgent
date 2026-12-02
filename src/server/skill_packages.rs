@@ -159,10 +159,19 @@ fn load_with(root: &Path, origin: Origin, native: Option<NativeBackend>) -> Resu
             "invalid or duplicate page ID"
         );
         ensure!(
-            matches!(page.renderer.as_str(), "react" | "html"),
+            matches!(page.renderer.as_str(), "react" | "html" | "iced"),
             "unsupported page renderer"
         );
-        if page.renderer == "react" && origin == Origin::Builtin {
+        if page.renderer == "iced" {
+            ensure!(
+                !page.entry.trim().is_empty() && !page.entry.contains('\0'),
+                "invalid native UI entry"
+            );
+            // Validate path stays within package root without failing load if the optional
+            // platform binary has not been built/synced yet (soft degradation to Web UI).
+            let normalized = page.entry.replace('\\', "/");
+            let _ = crate::tools::file_edit::workspace_path(&root, &normalized)?;
+        } else if page.renderer == "react" && origin == Origin::Builtin {
             ensure!(
                 native
                     .as_ref()
@@ -485,13 +494,32 @@ impl Registry {
     }
 
     pub fn catalog(&self) -> Value {
-        json!(self.entries.read().unwrap().values().map(|package|json!({
-            "id":package.manifest.id,"name":package.manifest.id,"title":package.manifest.title,"library":package.manifest.library,
-            "description":package.description,"enabled":package.available(),"toggleable":package.origin != Origin::Builtin || !package.manifest.enabled_by_default,"scope":package.scope,"has_skill":!package.manifest.skill.trim().is_empty(),
-            "prompt_profile":self.resolve_prompt_profile(&package.manifest.id, None),
-            "host_libraries":self.host_libraries(&package.manifest.id),
-            "tools":package.manifest.tools,"mcp":package.mcp.is_some(),"pages":package.manifest.pages,"package_root":package.root,"origin":package.origin,"inject":package.manifest.inject,"remote":package.remote.is_some(),
-        })).collect::<Vec<_>>())
+        json!(self.entries.read().unwrap().values().map(|package|{
+            let pages: Vec<Value> = package.manifest.pages.iter().map(|page| {
+                let available = if page.renderer == "iced" {
+                    resolve_native_ui_entry(&package.root, &page.entry)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                } else {
+                    true
+                };
+                json!({
+                    "id": page.id,
+                    "title": page.title,
+                    "entry": page.entry,
+                    "renderer": page.renderer,
+                    "available": available,
+                })
+            }).collect();
+            json!({
+                "id":package.manifest.id,"name":package.manifest.id,"title":package.manifest.title,"library":package.manifest.library,
+                "description":package.description,"enabled":package.available(),"toggleable":package.origin != Origin::Builtin || !package.manifest.enabled_by_default,"scope":package.scope,"has_skill":!package.manifest.skill.trim().is_empty(),
+                "prompt_profile":self.resolve_prompt_profile(&package.manifest.id, None),
+                "host_libraries":self.host_libraries(&package.manifest.id),
+                "tools":package.manifest.tools,"mcp":package.mcp.is_some(),"pages":pages,"package_root":package.root,"origin":package.origin,"inject":package.manifest.inject,"remote":package.remote.is_some(),
+            })
+        }).collect::<Vec<_>>())
     }
     pub fn read(&self, name: &str) -> Result<Value> {
         let package = self
@@ -635,6 +663,10 @@ impl Registry {
             .find(|page| page.id == page_id)
             .context("page not found")?;
         ensure!(
+            page.renderer != "iced",
+            "native Iced pages are launched via open-native-ui, not served over HTTP"
+        );
+        ensure!(
             page.renderer == "html" || package.origin == Origin::External,
             "project frontend contributions are served by the shared frontend build"
         );
@@ -729,6 +761,25 @@ impl Registry {
             .clone()
             .map(|remote| (remote, entry.entry.clone())))
     }
+
+    /// Resolve the package root and executable path for an enabled plugin's `renderer: "iced"` page.
+    pub fn native_ui_program(&self, id: &str, page_id: Option<&str>) -> Result<(PathBuf, PathBuf)> {
+        let entries = self.entries.read().unwrap();
+        let package = entries.get(id).context("plugin not found")?;
+        ensure!(package.scope.is_some(), "plugin disabled");
+        let page = package
+            .manifest
+            .pages
+            .iter()
+            .find(|p| p.renderer == "iced" && page_id.is_none_or(|wanted| p.id == wanted))
+            .context("native Iced UI page not found")?;
+        let program = resolve_native_ui_entry(&package.root, &page.entry)?
+            .with_context(|| format!("native Iced UI binary missing: {}", page.entry))?;
+        Ok((
+            crate::tools::file_edit::strip_verbatim_prefix(&package.root),
+            program,
+        ))
+    }
 }
 
 pub(crate) fn register_builtin(ctx: &PluginContext<'_>, tools: &ToolCatalog, package: Package, enabled: Option<bool>) -> Result<()> {
@@ -766,6 +817,36 @@ fn discover_bundled_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect::<Vec<_>>();
     dirs.sort();
     dirs
+}
+
+pub(crate) fn resolve_native_ui_entry(root: &Path, entry: &str) -> Result<Option<PathBuf>> {
+    resolve_native_ui_entry_inner(root, entry, cfg!(windows))
+}
+
+fn resolve_native_ui_entry_inner(
+    root: &Path,
+    entry: &str,
+    allow_exe_fallback: bool,
+) -> Result<Option<PathBuf>> {
+    ensure!(
+        !entry.trim().is_empty() && !entry.contains('\0'),
+        "invalid native UI entry"
+    );
+    let normalized = entry.replace('\\', "/");
+    let exact = crate::tools::file_edit::workspace_path(root, &normalized)?;
+    if exact.is_file() {
+        return Ok(Some(crate::tools::file_edit::strip_verbatim_prefix(&exact)));
+    }
+    if allow_exe_fallback && !normalized.to_ascii_lowercase().ends_with(".exe") {
+        let with_exe =
+            crate::tools::file_edit::workspace_path(root, &format!("{normalized}.exe"))?;
+        if with_exe.is_file() {
+            return Ok(Some(crate::tools::file_edit::strip_verbatim_prefix(
+                &with_exe,
+            )));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn resolve_package_executable(root: &Path, program: &str) -> Result<PathBuf> {
@@ -1819,6 +1900,98 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':r['params']}))
         assert!(body.contains("# KG Rules"));
         assert!(body.contains("Always cite node IDs."));
         assert!(!body.contains("description: Knowledge graph assistant"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn iced_native_ui_page_validates_resolves_and_soft_degrades() {
+        let root = std::env::temp_dir().join(format!(
+            "quickagent-iced-page-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("page")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("page/index.html"), "<html>ok</html>").unwrap();
+        std::fs::write(
+            root.join("SKILL.md"),
+            "---\nname: md-native\ndescription: Markdown studio\n---\n# Body\n",
+        )
+        .unwrap();
+
+        // 1. Path traversal in `renderer: "iced"` must be rejected.
+        let bad_manifest = json!({
+            "version": 1,
+            "id": "md-native",
+            "library": "md_native",
+            "title": "Markdown",
+            "skill": "SKILL.md",
+            "pages": [
+                { "id": "studio-iced", "title": "Native", "entry": "../escape-bin", "renderer": "iced" }
+            ]
+        });
+        std::fs::write(root.join("plugin.json"), bad_manifest.to_string()).unwrap();
+        assert!(load(&root).is_err(), "traversal entry must be rejected");
+
+        // 2. Missing native binary soft-degrades: plugin still loads, catalog reports available=false.
+        let good_manifest = json!({
+            "version": 1,
+            "id": "md-native",
+            "library": "md_native",
+            "title": "Markdown",
+            "skill": "SKILL.md",
+            "pages": [
+                { "id": "studio", "title": "Web", "entry": "page/index.html", "renderer": "html" },
+                { "id": "studio-iced", "title": "Native", "entry": "bin/markdown-iced", "renderer": "iced" }
+            ]
+        });
+        std::fs::write(root.join("plugin.json"), good_manifest.to_string()).unwrap();
+        let mut loaded = load(&root).unwrap();
+        loaded.scope = Some(7);
+
+        let registry = Registry::default();
+        registry
+            .entries
+            .write()
+            .unwrap()
+            .insert("md-native".into(), loaded);
+
+        let catalog = registry.catalog();
+        let pages = catalog[0]["pages"].as_array().unwrap();
+        assert_eq!(pages[0]["renderer"], "html");
+        assert_eq!(pages[0]["available"], true);
+        assert_eq!(pages[1]["renderer"], "iced");
+        assert_eq!(pages[1]["available"], false);
+        assert!(registry.native_ui_program("md-native", Some("studio-iced")).is_err());
+        assert!(
+            registry.page("md-native", "studio-iced", None).is_err(),
+            "iced page must not be served over HTTP page asset route"
+        );
+
+        // 3. Windows `.exe` fallback resolution (and backslash entry normalization).
+        std::fs::write(root.join("bin/markdown-iced.exe"), b"MZ").unwrap();
+        let resolved_win =
+            resolve_native_ui_entry_inner(&root, r"bin\markdown-iced", true).unwrap();
+        assert!(
+            resolved_win
+                .as_ref()
+                .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some("markdown-iced.exe"))
+        );
+
+        // 4. Exact native binary resolves and catalog flips available=true.
+        std::fs::write(root.join("bin/markdown-iced"), b"#!/bin/sh\n").unwrap();
+        let (_, program) = registry
+            .native_ui_program("md-native", Some("studio-iced"))
+            .unwrap();
+        assert_eq!(
+            program.file_name().and_then(|n| n.to_str()),
+            Some("markdown-iced")
+        );
+        let catalog2 = registry.catalog();
+        assert_eq!(catalog2[0]["pages"][1]["available"], true);
 
         std::fs::remove_dir_all(root).unwrap();
     }

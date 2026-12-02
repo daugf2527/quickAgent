@@ -163,3 +163,62 @@ test('conversation files, attachment and changes open the resizable preview draw
 })
 
 const pageSource = "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"></head><body><div id=\"root\"></div><script type=\"module\">\nimport React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport '/agent/src/dsh/theme/base.css';\nimport { App } from '/agent/src/App.tsx';\nimport { HostRuntimeProvider } from '/agent/src/host/runtime.tsx';\n\nconst workspace = '/project';\nconst makeTask = (task_id, model, provider_name, permission_mode = 'ask') => ({\n  task_id, model, provider_name, permission_mode, workspace, kind: 'code',\n  status: 'completed', parent_task_id: null, prompt: 'Session ' + task_id,\n  created_at: Date.now(), updated_at: Date.now(),\n});\nconst rows = new Map([['original', makeTask('original', 'gpt-6.2-sol', 'primary', 'full_access')]]);\nconst provider = (id, display_name, model) => ({ id, display_name, models: [model], model_capabilities: {} });\nconst settings = {\n  orchestrator_provider: 'local', orchestrator_model: 'qwen3.8-27b', revision: 'initial',\n  providers: [provider('local', 'Local', 'qwen3.8-27b'), provider('primary', 'Primary', 'gpt-6.2-sol'), provider('secondary', 'Secondary', 'gpt-6.2-sol')],\n};\nwindow.sent = [];\nwindow.settingsSavePending = false;\nconst agentApi = {\n  info: async () => ({ ready: true, workspace, model: settings.orchestrator_model }),\n  getSettings: async () => settings,\n  saveSettings: () => { window.settingsSavePending = true; return new Promise(() => {}); },\n  projects: async () => [{ path: workspace, title: 'Project' }],\n  listTasks: async () => [...rows.values()],\n  getTask: async id => ({ ...rows.get(id) }),\n  events: async () => [\n    {seq:1,time:1,type:'turn/start',data:{turn:1}},\n    {seq:2,time:2,type:'user/message',data:{turn:1,task_id:'original',message:{role:'user',content:[{type:'text',text:'See @src/main.ts'},{type:'file',attachment:{name:'note.md',attachmentId:'sha256:abc'}}]}}},\n    {seq:3,time:3,type:'assistant/message',data:{turn:1,step:1,message:{role:'assistant',content:'[Review code](src/main.ts#L25)'}}},\n    {seq:4,time:4,type:'workspace/changes',data:{turn:1,total:6806,files:[{path:'src/main.ts',added:1,deleted:0},{path:'src/'+ 'very-long-directory-name/'.repeat(8) + 'complete-file-name.ts',added:7,deleted:2},{path:'target/investigations/builds/debug/.cargo-build-lock',added:6800,deleted:500}]}},\n    {seq:5,time:5,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}}\n  ],\n  commands: async () => ({ commands: [] }),\n  files: async () => ({ files: [] }),\n  updateTask: async (id, input) => {\n    const task = { ...rows.get(id), ...input, provider_name: input.provider };\n    rows.set(id, task);\n    return task;\n  },\n  createSession: async () => {\n    const id = 'new-' + rows.size;\n    rows.set(id, makeTask(id, settings.orchestrator_model, settings.orchestrator_provider));\n    return id;\n  },\n  prompt: async (id, _text, input) => {\n    window.sent.push({ id, model: input.model, provider: input.provider, permission: input.permission_mode });\n    rows.set(id, makeTask(id, input.model, input.provider, input.permission_mode));\n  },\n};\nconst snapshot={packages:[],pages:[],errors:{}};\nconst pluginPages={subscribe:()=>()=>{},getSnapshot:()=>snapshot};\ncreateRoot(document.getElementById('root')).render(\n  React.createElement(HostRuntimeProvider, { runtime: { agentApi, pluginPages } }, React.createElement(App)));\n</script></body></html>"
+
+const questionFixture = {
+  question: '你希望文件预览默认怎么打开？',
+  options: [
+    { label: '在右侧打开', description: '保留当前对话，方便同时查看代码和回复。', recommended: true },
+    { label: '打开编辑器全览', description: '给文件更多空间，适合连续阅读和修改。' },
+    { label: '沿用现有行为', description: '只整理布局，不改变默认打开方式。' },
+  ],
+}
+
+test('the recommended question option is marked, sends once, and disables old choices', { skip: !playwrightModule }, async () => {
+  const { chromium } = await import(playwrightModule)
+  const userQuestionEvent = {
+    seq: 6, time: 6, type: 'assistant/message',
+    data: { turn: 1, step: 1, message: { role: 'assistant', content: questionFixture.question }, user_question: questionFixture },
+  }
+  const initial = [
+    { seq: 1, time: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, time: 2, type: 'user/message', data: { turn: 1, message: { role: 'user', content: '把工作区的文件预览整理一下。' } } },
+    userQuestionEvent,
+    { seq: 7, time: 7, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const needle = pageSource.slice(pageSource.indexOf('  events: async'), pageSource.indexOf('  commands: async'))
+  const source = pageSource.replace(needle, `  events: async () => ${JSON.stringify(initial)}.concat(window.answerEvents ?? []),\n`)
+    .replace('    window.sent.push({ id, model:', `    window.answerEvents = [{seq:8,time:8,type:'user/message',data:{turn:2,message:{role:'user',content:_text}}}];\n    window.sent.push({ id, text: _text, model:`)
+  const server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    cacheDir: 'node_modules/.vite-question-test', server: { host: '127.0.0.1', port: 0, hmr: false },
+    plugins: [{ name: 'question-fixture', configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url !== '/agent/question-test') return next()
+        res.setHeader('Content-Type', 'text/html')
+        res.end(await server.transformIndexHtml(req.url, source))
+      })
+    } }],
+  })
+  let browser
+  try {
+    await server.listen(0)
+    browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}) })
+    const page = await browser.newPage({ viewport: { width: 1320, height: 840 }, permissions: ['notifications'] })
+    await page.route('**/agent/settings/shell', route => route.fulfill({ status: 503 }))
+    await page.route('**/agent/skill-packages', route => route.fulfill({ json: { packages: [] } }))
+    await page.goto(server.resolvedUrls.local[0] + 'question-test#/tasks/original')
+    const card = page.getByRole('region', { name: '请你决定' })
+    const option = card.getByRole('button', { name: /在右侧打开/ })
+    await option.waitFor()
+    assert.equal(await card.getByRole('button').count(), 3)
+    assert.equal(await option.getByText('推荐', { exact: true }).count(), 1)
+    assert.equal(await card.getByText('推荐', { exact: true }).count(), 1)
+    assert.equal(await option.isEnabled(), true)
+    assert.equal(await page.evaluate(() => window.sent.length), 0)
+    if (process.env.QUESTION_WEB_SCREENSHOT) await page.screenshot({ path: process.env.QUESTION_WEB_SCREENSHOT, animations: 'disabled' })
+    await option.dblclick()
+    await page.waitForFunction(() => window.sent.length === 1)
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('section[aria-label="请你决定"] button')).every(b => b.disabled))
+    assert.deepEqual(await page.evaluate(() => window.sent.map(item => item.text)), ['在右侧打开'])
+  } finally { await browser?.close(); await server.close() }
+})

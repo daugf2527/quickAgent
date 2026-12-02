@@ -245,6 +245,28 @@ pub fn admit(
     request_id: Option<&str>,
     policy: Option<&[String]>,
 ) -> Result<Vec<Value>> {
+    let out = admit_parts(c, root, task, turn, prompt, content, policy)?;
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&json!([prompt, content]))?)
+    );
+    c.execute(
+        "INSERT INTO agent_attachment_messages VALUES(?1,?2,?3,?4,?5)",
+        params![task, turn, request_id, fingerprint, serde_json::to_string(&out)?],
+    )?;
+    Ok(out)
+}
+
+/// Bind uploaded parts to a session turn without recording a new turn admission.
+pub(crate) fn admit_parts(
+    c: &Connection,
+    root: &FsPath,
+    task: &str,
+    turn: usize,
+    prompt: &str,
+    content: &[Value],
+    policy: Option<&[String]>,
+) -> Result<Vec<Value>> {
     schema(c)?;
     ensure!(content.len() <= MAX_FILES + 1, "too many attachment parts");
     let mut out = vec![];
@@ -327,20 +349,7 @@ pub fn admit(
         "每条消息最多 20 个附件"
     );
     ensure!(!out.is_empty(), "prompt content must not be empty");
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&json!([prompt, content]))?)
-    );
-    c.execute(
-        "INSERT INTO agent_attachment_messages VALUES(?1,?2,?3,?4,?5)",
-        params![
-            task,
-            turn,
-            request_id,
-            fingerprint,
-            serde_json::to_string(&out)?
-        ],
-    )?;
+
     Ok(out)
 }
 fn image_part(mut r: Value, media: &str, bytes: &[u8]) -> Result<Value> {
@@ -395,18 +404,23 @@ pub(crate) fn next_turn(c: &Connection, task: &str, last_event_turn: usize) -> R
         .checked_add(1).context("conversation turn number exhausted")
 }
 pub fn admitted(root: &FsPath, task: &str, turn: usize) -> Result<Vec<Value>> {
-    let c = agent_service::open_db(root)?;
-    schema(&c)?;
-    let raw: Option<String> = c
-        .query_row(
-            "SELECT content FROM agent_attachment_messages WHERE task_id=?1 AND turn=?2",
-            params![task, turn],
-            |r| r.get(0),
-        )
-        .optional()?;
-    raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
-        .unwrap_or_else(|| Ok(vec![]))
+    admitted_message(root, task, turn).map(|(parts, _)| parts)
 }
+
+pub(crate) fn admitted_message(root: &FsPath, task: &str, turn: usize) -> Result<(Vec<Value>, Option<String>)> {
+    let conn = agent_service::open_db(root)?;
+    schema(&conn)?;
+    let row = conn.query_row(
+        "SELECT content, request_id FROM agent_attachment_messages WHERE task_id=?1 AND turn=?2",
+        params![task, turn],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    ).optional()?;
+    match row {
+        Some((raw, request_id)) => Ok((serde_json::from_str(&raw)?, request_id)),
+        None => Ok((Vec::new(), None)),
+    }
+}
+
 pub fn model_content(root: &FsPath, task: &str, turn: usize, expanded: &str) -> Result<Vec<Value>> {
     let mut out = vec![];
     if !expanded.is_empty() {
@@ -1117,7 +1131,10 @@ mod tests {
         assert_eq!(next_turn(&tx, "a", 8).unwrap(), 9, "event-only older sessions keep their numbering");
         tx.commit().unwrap();
         assert_eq!(admitted(&f.root, "a", 2).unwrap()[0]["text"], "accepted before shutdown");
-        assert_eq!(admitted(&f.root, "a", 3).unwrap()[0]["text"], "continue after restart");
+        let (parts, request_id) = admitted_message(&f.root, "a", 3).unwrap();
+        assert_eq!(parts[0]["text"], "continue after restart");
+        assert_eq!(request_id.as_deref(), Some("request-3"));
+        assert_eq!(admitted_message(&f.root, "b", 3).unwrap(), (Vec::new(), None));
     }
 
     #[test]

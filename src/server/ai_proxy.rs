@@ -1121,6 +1121,8 @@ struct AiProxyState {
     client: Client,
     local_api_client: Client,
     runtime: Arc<plugin_runtime::PluginRuntime>,
+    listen_addr: Option<std::net::SocketAddr>,
+    studio_contexts: Arc<RwLock<HashMap<String, Value>>>,
 }
 
 async fn plugin_tree(State(state): State<AiProxyState>) -> Json<Value> {
@@ -1464,6 +1466,302 @@ async fn skill_local_api_proxy(
     local_api_proxy::forward(&state.local_api_client, port, request).await
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct OpenNativeUiRequest {
+    page: Option<String>,
+    workspace: Option<String>,
+    file: Option<String>,
+    theme: Option<String>,
+}
+
+fn kernel_base_url_for_native_ui(
+    listen_addr: Option<std::net::SocketAddr>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if let Some(addr) = listen_addr {
+        let port = addr.port();
+        let host = if addr.ip().is_unspecified() {
+            if addr.is_ipv6() {
+                "[::1]".to_owned()
+            } else {
+                "127.0.0.1".to_owned()
+            }
+        } else if addr.is_ipv6() {
+            format!("[{}]", addr.ip())
+        } else {
+            addr.ip().to_string()
+        };
+        return Some(format!("http://{host}:{port}"));
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("http://{h}"))
+}
+
+async fn open_skill_native_ui(
+    State(state): State<AiProxyState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: HeaderMap,
+    payload: Option<Json<OpenNativeUiRequest>>,
+) -> Response {
+    let input = payload.map(|Json(v)| v).unwrap_or_default();
+    let registry = state
+        .runtime
+        .service::<builtin_plugins::ToolCatalog>(plugin_runtime::ROOT, "tools")
+        .unwrap();
+    let (package_root, program) = match registry
+        .packages
+        .native_ui_program(&id, input.page.as_deref().filter(|s| !s.trim().is_empty()))
+    {
+        Ok(found) => found,
+        Err(error) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": format!("{error:#}")})),
+            )
+                .into_response();
+        }
+    };
+    let Some(kernel_url) = kernel_base_url_for_native_ui(state.listen_addr, &headers) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "kernel listen address unavailable"})),
+        )
+            .into_response();
+    };
+
+    let mut command = std::process::Command::new(&program);
+    command
+        .current_dir(&package_root)
+        .arg("--kernel-url")
+        .arg(&kernel_url)
+        .arg("--plugin-id")
+        .arg(&id)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    if let Some(ws) = input.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if ws.contains('\0') {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid workspace path"})),
+            )
+                .into_response();
+        }
+        let clean = crate::tools::file_edit::strip_verbatim_prefix(Path::new(ws));
+        command.arg("--workspace").arg(clean);
+    }
+    if let Some(file) = input.file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if file.contains('\0') {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid file path"})),
+            )
+                .into_response();
+        }
+        let clean = crate::tools::file_edit::strip_verbatim_prefix(Path::new(file));
+        command.arg("--file").arg(clean);
+    }
+    if let Some(theme_raw) = input.theme.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = match theme_raw.to_ascii_lowercase().as_str() {
+            "dark" => "dark",
+            "warm_paper" | "warm-paper" | "warm_cotton" | "warm-cotton" | "warm" => "warm_paper",
+            _ => "pure_white",
+        };
+        command.arg("--theme").arg(normalized);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+        if std::env::var_os("HOME").is_none_or(|v| v.is_empty())
+            && let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())
+        {
+            command.env("HOME", profile);
+        }
+    }
+
+    match command.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            info!(
+                plugin = %id,
+                pid,
+                program = %crate::tools::file_edit::display_path(&program),
+                "launched external native Iced plugin UI"
+            );
+            Json(json!({
+                "ok": true,
+                "plugin_id": id,
+                "pid": pid,
+                "program": crate::tools::file_edit::display_path(&program),
+                "kernel_url": kernel_url,
+            }))
+            .into_response()
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": format!(
+                    "failed to launch native UI {}: {error}",
+                    crate::tools::file_edit::display_path(&program)
+                )
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn post_studio_context(
+    State(state): State<AiProxyState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(mut payload): Json<Value>,
+) -> Response {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("plugin_id".to_owned(), json!(id));
+        obj.insert("updated_at_ms".to_owned(), json!(now_ms));
+    } else {
+        payload = json!({
+            "plugin_id": id,
+            "updated_at_ms": now_ms,
+            "payload": payload,
+        });
+    }
+    state
+        .studio_contexts
+        .write()
+        .await
+        .insert(id.clone(), payload.clone());
+    Json(json!({
+        "ok": true,
+        "plugin_id": id,
+        "updated_at_ms": now_ms,
+    }))
+    .into_response()
+}
+
+async fn list_studio_contexts(State(state): State<AiProxyState>) -> Json<Value> {
+    let guard = state.studio_contexts.read().await;
+    Json(json!({ "contexts": *guard }))
+}
+
+async fn delete_studio_context(
+    State(state): State<AiProxyState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Json<Value> {
+    let removed = state.studio_contexts.write().await.remove(&id).is_some();
+    Json(json!({ "ok": true, "plugin_id": id, "removed": removed }))
+}
+
+#[derive(Default)]
+struct StudioActionBus {
+    next_seq: u64,
+    queues: HashMap<String, std::collections::VecDeque<Value>>,
+}
+
+fn studio_action_bus() -> &'static std::sync::RwLock<StudioActionBus> {
+    static BUS: std::sync::OnceLock<std::sync::RwLock<StudioActionBus>> =
+        std::sync::OnceLock::new();
+    BUS.get_or_init(|| std::sync::RwLock::new(StudioActionBus::default()))
+}
+
+/// Push a UI-driving command onto the per-plugin ring buffer so external native Iced
+/// studios can react just like a human clicking the UI (focus column/row/cell/page/block).
+pub(crate) fn push_studio_action(plugin_id: &str, action: &str, params: Value) -> u64 {
+    let mut bus = studio_action_bus().write().unwrap_or_else(|e| e.into_inner());
+    bus.next_seq = bus.next_seq.saturating_add(1);
+    let seq = bus.next_seq;
+    let created_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let entry = json!({
+        "seq": seq,
+        "action": action,
+        "params": params,
+        "created_at_ms": created_at_ms,
+    });
+    let queue = bus.queues.entry(plugin_id.to_owned()).or_default();
+    queue.push_back(entry);
+    while queue.len() > 64 {
+        queue.pop_front();
+    }
+    seq
+}
+
+pub(crate) fn poll_studio_actions(plugin_id: &str, after_seq: u64) -> (u64, Vec<Value>) {
+    let bus = studio_action_bus().read().unwrap_or_else(|e| e.into_inner());
+    let Some(queue) = bus.queues.get(plugin_id) else {
+        return (bus.next_seq, Vec::new());
+    };
+    let latest = queue
+        .back()
+        .and_then(|v| v["seq"].as_u64())
+        .unwrap_or(bus.next_seq);
+    let actions = queue
+        .iter()
+        .filter(|v| v["seq"].as_u64().unwrap_or(0) > after_seq)
+        .cloned()
+        .collect();
+    (latest, actions)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct StudioActionPushRequest {
+    action: String,
+    params: Value,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct StudioActionPollQuery {
+    after_seq: Option<u64>,
+}
+
+async fn post_studio_action(
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(input): Json<StudioActionPushRequest>,
+) -> Response {
+    let action = input.action.trim();
+    if action.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "action must be non-empty" })),
+        )
+            .into_response();
+    }
+    let seq = push_studio_action(&id, action, input.params);
+    Json(json!({
+        "ok": true,
+        "plugin_id": id,
+        "seq": seq,
+    }))
+    .into_response()
+}
+
+async fn get_studio_actions(
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<StudioActionPollQuery>,
+) -> Json<Value> {
+    let after_seq = query.after_seq.unwrap_or(0);
+    let (latest_seq, actions) = poll_studio_actions(&id, after_seq);
+    Json(json!({
+        "plugin_id": id,
+        "latest_seq": latest_seq,
+        "actions": actions,
+    }))
+}
+
 pub async fn run(
     listener: TcpListener,
     config_path: &Path,
@@ -1725,6 +2023,7 @@ pub async fn run(
         )
         .with_state(agent_state.clone());
 
+    let addr = listener.local_addr()?;
     let state = AiProxyState {
         config,
         config_path: config_path.to_path_buf(),
@@ -1732,6 +2031,8 @@ pub async fn run(
         client,
         local_api_client: local_api_proxy::client(local_api_proxy::READ_TIMEOUT)?,
         runtime: runtime.clone(),
+        listen_addr: Some(addr),
+        studio_contexts: Arc::new(RwLock::new(HashMap::new())),
     };
 
     let app = Router::new()
@@ -1784,12 +2085,27 @@ pub async fn run(
             "/agent/skill-packages/{id}/pages/{page}/{*resource}",
             get(skill_page_asset),
         )
+        .route(
+            "/agent/skill-packages/{id}/open-native-ui",
+            post(open_skill_native_ui),
+        )
+        .route(
+            "/agent/skill-packages/{id}/studio-context",
+            post(post_studio_context).delete(delete_studio_context),
+        )
+        .route(
+            "/agent/skill-packages/studio-contexts",
+            get(list_studio_contexts),
+        )
+        .route(
+            "/agent/skill-packages/{id}/studio-actions",
+            get(get_studio_actions).post(post_studio_action),
+        )
         .route(local_api_proxy::ROUTE, skill_local_api_route())
         .merge(agent_routes)
         .with_state(state)
         .layer(CorsLayer::permissive());
 
-    let addr = listener.local_addr()?;
     #[allow(unused_mut)]
     let mut app = if addr.ip().is_loopback() {
         app.merge(crate::server::builtin_plugins::ssh::routes::router())

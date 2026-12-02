@@ -10,6 +10,7 @@ cosmic-text = "0.19.0"
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "tokio"] }
 iced_highlighter = "0.14.0"
 iced_runtime = "0.14.0"
+ignore = "0.4.25"
 png = "0.17"
 resvg = { version = "0.45", default-features = false }
 tiny-skia = "0.11"

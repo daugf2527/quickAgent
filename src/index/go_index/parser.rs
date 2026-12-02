@@ -7,6 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser};
 
+use crate::index::parse_diagnostic;
+
 const MAX_GO_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -778,9 +780,7 @@ fn parse_go_file(root: &Path, path: &Path, content: &str) -> ParsedGoFile {
     );
 
     ParsedGoFile {
-        parse_error: root_node
-            .has_error()
-            .then(|| "Go syntax tree contains errors; symbols may be partial".to_owned()),
+        parse_error: parse_diagnostic::summarize(&parse_diagnostic::tree_sitter_diagnostics(root_node, content)),
         file: GoFileInfo {
             file_path: relative_path,
             package,
@@ -789,6 +789,8 @@ fn parse_go_file(root: &Path, path: &Path, content: &str) -> ParsedGoFile {
         symbols,
     }
 }
+
+
 
 fn parse_package_ast(root: Node<'_>, content: &str) -> String {
     let mut cursor = root.walk();
@@ -1415,4 +1417,26 @@ pub(crate) fn ensure_query_index(
         directory,
         |path, is_directory| build_index_scoped(root, path, is_directory).map(|_| ()),
     )
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn reports_error_nodes_in_source_order_and_retains_symbols() {
+        let source = "package demo\nfunc good() {}\nfunc f() {\n    @\n    println(1)\n    @\n    println(2)\n    @\n    println(3)\n    @\n}\n";
+        let parsed = parse_go_file(Path::new("."), Path::new("demo.go"), source);
+        assert!(parsed.symbols.iter().any(|symbol| symbol.name == "good"));
+        let error = parsed.parse_error.unwrap();
+        let expected = [4, 6, 8].map(|line| format!("L{line}:5: syntax error near \"@\" |     @")).join("\n");
+        assert_eq!(error, format!("{expected}\n(+1 more syntax errors)"));
+    }
+
+    #[test]
+    fn reports_missing_delimiter_nodes() {
+        let source = "package demo\nfunc f() { println(1 }\n";
+        let parsed = parse_go_file(Path::new("."), Path::new("demo.go"), source);
+        assert_eq!(parsed.parse_error.as_deref(), Some("L2:21: MISSING ) | func f() { println(1 }"));
+    }
 }

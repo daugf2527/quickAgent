@@ -1,6 +1,9 @@
 pub mod chat;
+mod chat_viewport;
 pub mod extra_views;
+pub(crate) mod horizontal_viewport;
 pub mod right_panel;
+pub(crate) mod preview_editor;
 pub mod sidebar;
 pub mod typography;
 pub mod workbenches;
@@ -64,8 +67,8 @@ pub fn leaf_primary_btn<'a, M: Clone + 'a>(
 pub fn status_color(status: &str, p: Palette) -> Color {
     match status {
         "running" | "in_progress" | "queued" => rgba(p.brand),
-        "error" | "failed" | "interrupted" => rgba(p.coral),
-        "awaiting_approval" | "warning" => rgba(p.ochre),
+        "error" | "failed" => rgba(p.coral),
+        "interrupted" | "awaiting_approval" | "warning" => rgba(p.ochre),
         _ => rgba(p.ink_4),
     }
 }
@@ -111,7 +114,7 @@ pub fn panel_resizer<'a>(
         .style(move |_| flat_surface(pill_color, 999.0.into()));
     mouse_area(
         container(handle_pill)
-            .width(Length::Fixed(10.0))
+            .width(Length::Fixed(crate::workspace_columns::SPLITTER_WIDTH))
             .height(Length::Fill)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center),

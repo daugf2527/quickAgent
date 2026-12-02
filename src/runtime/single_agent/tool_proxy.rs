@@ -246,24 +246,43 @@ pub(super) async fn proxy_rust_tool(
 }
 
 fn handle_ask_user(args: &Value) -> (Value, bool) {
-    let question = args["question"]
-        .as_str()
-        .map(str::trim)
-        .filter(|q| !q.is_empty());
-    match question {
-        Some(q) => (
-            json!({
-                "code": agent_program::runtime::NEEDS_USER,
-                "question": q,
-                "message": q,
-            }),
-            true,
-        ),
-        None => (
-            json!({"error": "ask_user requires a non-empty `question` string"}),
-            true,
-        ),
+    match ask_user_payload(args) {
+        Ok(payload) => (payload, true),
+        Err(error) => (json!({"error":error.to_string()}), true),
     }
+}
+
+fn ask_user_payload(args: &Value) -> Result<Value> {
+    let question = args["question"].as_str().map(str::trim).filter(|q| !q.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ask_user requires a non-empty question"))?;
+    let mut payload = json!({"code":agent_program::runtime::NEEDS_USER,"question":question,"message":question});
+    let Some(options) = args.get("options") else { return Ok(payload); };
+    let options = options.as_array().filter(|items| (2..=5).contains(&items.len()))
+        .ok_or_else(|| anyhow::anyhow!("ask_user options must contain 2 to 5 choices"))?;
+    let mut labels = std::collections::HashSet::new();
+    let mut normalized = Vec::new();
+    let mut recommended = false;
+    for option in options {
+        let label = option["label"].as_str().unwrap_or_default()
+            .split_whitespace().collect::<Vec<_>>().join(" ");
+        ensure!(!label.is_empty() && label.chars().count() <= 100, "each option needs a label of 1 to 100 characters");
+        ensure!(labels.insert(label.clone()), "option labels must be distinct");
+        let description = match option.get("description") {
+            Some(value) => value.as_str().ok_or_else(|| anyhow::anyhow!("option description must be text"))?
+                .split_whitespace().collect::<Vec<_>>().join(" "),
+            None => String::new(),
+        };
+        ensure!(description.chars().count() <= 300, "option description may not exceed 300 characters");
+        let recommend = match option.get("recommended") {
+            Some(value) => value.as_bool().ok_or_else(|| anyhow::anyhow!("recommended must be a boolean"))?,
+            None => false,
+        };
+        ensure!(!recommend || !recommended, "only one option may be recommended");
+        recommended |= recommend;
+        normalized.push(json!({"label":label,"description":description,"recommended":recommend}));
+    }
+    payload["options"] = json!(normalized);
+    Ok(payload)
 }
 
 fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
@@ -444,6 +463,25 @@ mod tests {
     use super::{handle_read_tool_contracts, normalize_edit_file_args};
     use crate::runtime::agent_program::libraries;
     use serde_json::json;
+
+    #[test]
+    fn ask_user_accepts_text_and_one_recommendation_but_rejects_ambiguous_choices() {
+        use super::ask_user_payload;
+        let text = ask_user_payload(&json!({"question":"  What next?  "})).unwrap();
+        assert_eq!(text["question"], "What next?");
+        assert!(text.get("options").is_none());
+        let allowed = json!({"question":"What next?","options":[
+            {"label":" A ","description":"Safe default","recommended":true},{"label":"B"},
+        ]});
+        let result = ask_user_payload(&allowed).unwrap();
+        assert_eq!(result["options"][0], json!({"label":"A","description":"Safe default","recommended":true}));
+        assert_eq!(result["options"][1]["recommended"], false);
+        let mut bad = allowed.clone();
+        bad["options"][1]["recommended"] = json!(true);
+        assert!(ask_user_payload(&bad).unwrap_err().to_string().contains("only one"));
+        bad["options"][1] = json!({"label":" A"});
+        assert!(ask_user_payload(&bad).unwrap_err().to_string().contains("distinct"));
+    }
 
     #[test]
     fn read_tool_contracts_filters_libraries_methods_and_legacy_library() {

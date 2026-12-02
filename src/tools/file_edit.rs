@@ -1032,8 +1032,7 @@ fn adjust_ranges(ranges: &mut Vec<(usize, usize)>, start: usize, end: usize, new
 
 fn old_text_preview(raw: &str) -> String {
     const MAX_CHARS: usize = 80;
-    let escaped = raw.replace('\r', "\\r").replace('\n', "\\n");
-    let mut chars = escaped.chars();
+    let mut chars = raw.chars();
     let clipped: String = chars.by_ref().take(MAX_CHARS).collect();
     let suffix = if chars.next().is_some() { "…" } else { "" };
     format!("{:?}{suffix}", clipped)
@@ -1175,6 +1174,19 @@ mod tests {
 
     fn error(source: &str, old_text: &str) -> String {
         text_edits(source, &[edit(old_text)]).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn old_text_preview_escapes_control_characters_once() {
+        let anchor = "old\r\nnew\t\"quote\"\\n";
+        let expected = r#""old\r\nnew\t\"quote\"\\n""#;
+        assert_eq!(old_text_preview(anchor), expected);
+        let message = error("another file", anchor);
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains(r"old\\r\\n"), "{message}");
+
+        let long = "é".repeat(80) + "\nlast";
+        assert_eq!(old_text_preview(&long), format!("\"{}\"…", "é".repeat(80)));
     }
 
     #[test]

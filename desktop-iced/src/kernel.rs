@@ -6,13 +6,13 @@
 //!   with `CREATE_NO_WINDOW` + Kill-on-Close Job Object on Windows and clean pipe drop on Unix.
 //! - Shares the exact same SQLite session store & `.quickagent/blueprint/` as the Tauri React shell.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -209,9 +209,24 @@ impl std::fmt::Debug for KernelClient {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SendReceipt {
+    pub turn: Option<u64>,
+    pub seq: Option<i64>,
+}
+
 impl KernelClient {
     /// Connect strictly to an explicit QuickAgent kernel URL (e.g. an `--isolated` instance)
     /// without touching the live desktop port file or spawning a new process.
+    #[cfg(test)]
+    pub(crate) fn test_client() -> Self {
+        std::thread::spawn(|| Self {
+            base_url: "http://127.0.0.1:1".into(),
+            http: Client::builder().no_proxy().build().unwrap(),
+            _process: None,
+        }).join().unwrap()
+    }
+
     pub fn connect_url(url: &str) -> Result<Self> {
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
@@ -610,15 +625,24 @@ impl KernelClient {
         self.get_json(&format!("/agent/tasks/{id}"), false)
     }
 
-    pub fn update_task(&self, task_id: &str, body: Value) -> Result<()> {
+    pub fn update_task_generation(&self, task_id: &str, body: Value) -> Result<TaskItem> {
         let id = urlencoding::encode(task_id);
-        let _: Value = self.send_json(
+        self.send_json(
             reqwest::Method::PATCH,
             &format!("/agent/tasks/{id}"),
             &body,
             false,
-        )?;
-        Ok(())
+        )
+    }
+
+    pub fn update_permission(&self, task_id: &str, mode: &str) -> Result<TaskItem> {
+        let id = urlencoding::encode(task_id);
+        self.send_json(
+            reqwest::Method::PATCH,
+            &format!("/agent/tasks/{id}"),
+            &json!({"permission_mode": mode}),
+            false,
+        )
     }
 
     pub fn get_settings(&self) -> Result<SettingsSummary> {
@@ -784,36 +808,70 @@ impl KernelClient {
             .context("missing receiptId")
     }
 
+    pub fn send_prompt_with_attachments(
+        &self,
+        task_id: &str,
+        prompt: &str,
+        permission_mode: Option<&str>,
+        paths: &[String],
+        generation: Option<&ChatGeneration>,
+        request_id: &str,
+    ) -> Result<SendReceipt> {
+        let (prompt, content) = self.prepare_prompt_attachments(task_id, prompt, paths)?;
+        self.send_prompt_request(task_id, prompt_payload(&prompt, permission_mode, content, generation, request_id))
+    }
+
+    fn prepare_prompt_attachments(&self, task_id: &str, prompt: &str, paths: &[String]) -> Result<(String, Vec<Value>)> {
+        ensure!(paths.len() <= 20, "单条消息最多可发送 20 个附件");
+        let mut prompt = prompt.to_owned();
+        let mut content = Vec::with_capacity(paths.len());
+        for path in paths {
+            if copied_file_link(path).is_some() {
+                // Keep the reference in the user message without uploading the file itself.
+                if !prompt.is_empty() {
+                    prompt.push_str("\n\n");
+                }
+                prompt.push_str(path);
+                continue;
+            }
+            let receipt = self.upload_attachment_binary(task_id, Path::new(path))
+                .with_context(|| format!("上传附件 {}", workspace_basename(path)))?;
+            content.push(json!({"type":"file","receiptId":receipt}));
+        }
+        Ok((prompt, content))
+    }
+
+    pub fn fetch_user_attachment(&self, task_id: &str, attachment: &UserAttachmentInfo) -> Result<PathBuf> {
+        let url = attachment.download_url(task_id).context("invalid attachment reference")?;
+        self.fetch_media_url_cached(&url, &attachment.name)
+    }
+
     pub fn send_prompt(
         &self,
         task_id: &str,
         prompt: &str,
-        permission_mode: &str,
+        permission_mode: Option<&str>,
         content: Vec<Value>,
         reasoning_effort: Option<&str>,
         fast_mode: bool,
     ) -> Result<()> {
+        let request_id = format!("iced-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        let generation = ChatGeneration {
+            effort: reasoning_effort.unwrap_or_default().into(), fast: fast_mode,
+            ..Default::default()
+        };
+        self.send_prompt_request(task_id, prompt_payload(prompt, permission_mode, content, Some(&generation), &request_id))
+            .map(|_| ())
+    }
+
+    fn send_prompt_request(&self, task_id: &str, payload: Value) -> Result<SendReceipt> {
         let id = urlencoding::encode(task_id);
-        let mut payload = json!({
-            "prompt": prompt,
-            "permission_mode": permission_mode,
-            "permissionMode": permission_mode,
-            "fast_mode": fast_mode,
-            "requestId": format!("iced-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()),
-        });
-        if !content.is_empty() {
-            payload["content"] = Value::Array(content);
-        }
-        if let Some(eff) = reasoning_effort.filter(|s| !s.is_empty()) {
-            payload["reasoning_effort"] = json!(eff);
-        }
-        let _: Value = self.send_json(
+        self.send_json(
             reqwest::Method::POST,
             &format!("/agent/tasks/{id}/messages"),
             &payload,
             false,
-        )?;
-        Ok(())
+        )
     }
 
     pub fn rewind_task(&self, task_id: &str, turn: usize) -> Result<String> {
@@ -1136,21 +1194,6 @@ impl KernelClient {
             .delete(format!("{}/agent/tasks/{id}", self.base_url))
             .send()?;
         Ok(())
-    }
-
-    #[allow(dead_code)]
-    pub fn list_workspace_files(&self, task_id: &str) -> Result<Vec<String>> {
-        let id = urlencoding::encode(task_id);
-        let res: Value = self.get_json(&format!("/agent/workspace/files?task_id={id}&limit=120"), false)?;
-        let files = res["files"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().or_else(|| v["path"].as_str()).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(files)
     }
 
     pub fn read_workspace_doc(&self, task_id: &str, rel_path: &str) -> Result<WorkspaceDoc> {
@@ -1543,14 +1586,17 @@ impl KernelClient {
     }
 
     pub fn interject_task(&self, task_id: &str, text: &str) -> Result<()> {
+        self.interject_with_attachments(task_id, text, &[], "").map(|_| ())
+    }
+
+    pub fn interject_with_attachments(
+        &self, task_id: &str, text: &str, paths: &[String], request_id: &str,
+    ) -> Result<SendReceipt> {
+        let (text, content) = self.prepare_prompt_attachments(task_id, text, paths)?;
         let id = urlencoding::encode(task_id);
-        let _: Value = self.send_json(
-            reqwest::Method::POST,
-            &format!("/agent/tasks/{id}/interjections"),
-            &json!({ "text": text }),
-            false,
-        )?;
-        Ok(())
+        let mut payload = json!({ "text": text, "content": content });
+        if !request_id.is_empty() { payload["requestId"] = json!(request_id); }
+        self.send_json(reqwest::Method::POST, &format!("/agent/tasks/{id}/interjections"), &payload, false)
     }
 
     pub fn get_change_diff(&self, task_id: &str, turn: usize, path: &str) -> Result<FileDiff> {
@@ -1687,6 +1733,7 @@ impl KernelClient {
                                                 .as_str()
                                                 .unwrap_or("html")
                                                 .to_owned(),
+                                            available: pg["available"].as_bool().unwrap_or(true),
                                         })
                                     })
                                     .collect()
@@ -1850,12 +1897,83 @@ impl KernelClient {
         Ok(())
     }
 
+    pub fn open_plugin_native_ui(
+        &self,
+        owner: &str,
+        page: Option<&str>,
+        workspace: Option<&str>,
+        file: Option<&str>,
+        theme: &str,
+    ) -> Result<Value> {
+        let endpoint = format!(
+            "/agent/skill-packages/{}/open-native-ui",
+            urlencoding::encode(owner)
+        );
+        self.send_json(
+            reqwest::Method::POST,
+            &endpoint,
+            &json!({
+                "page": page,
+                "workspace": workspace,
+                "file": file,
+                "theme": theme,
+            }),
+            false,
+        )
+    }
+
+    pub fn list_studio_contexts(&self) -> Result<Vec<ExternalStudioContext>> {
+        let raw: Value = self.get_json("/agent/skill-packages/studio-contexts", false)?;
+        let mut items = Vec::new();
+        if let Some(map) = raw["contexts"].as_object() {
+            for (plugin_id, val) in map {
+                let prompt_text = val["prompt_text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if prompt_text.is_empty() {
+                    continue;
+                }
+                let badge = val["badge"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(plugin_id)
+                    .to_owned();
+                let detail = val["detail"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&badge)
+                    .to_owned();
+                let updated_at_ms = val["updated_at_ms"].as_u64().unwrap_or(0);
+                items.push(ExternalStudioContext {
+                    plugin_id: plugin_id.clone(),
+                    badge,
+                    detail,
+                    prompt_text,
+                    updated_at_ms,
+                });
+            }
+        }
+        items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        Ok(items)
+    }
+
+    pub fn clear_studio_context(&self, plugin_id: &str) -> Result<()> {
+        let endpoint = format!(
+            "/agent/skill-packages/{}/studio-context",
+            urlencoding::encode(plugin_id)
+        );
+        let _: Value = self.send_json(reqwest::Method::DELETE, &endpoint, &json!({}), false)?;
+        Ok(())
+    }
+
     pub fn list_ssh_servers(&self) -> Result<Vec<SshServerItem>> {
-        self.get_json("/agent/ssh/servers", false)
+        self.get_json("/agent/ssh/servers", true)
     }
 
     pub fn create_ssh_server(&self, payload: &Value) -> Result<SshServerItem> {
-        self.send_json(reqwest::Method::POST, "/agent/ssh/servers", payload, false)
+        self.send_json(reqwest::Method::POST, "/agent/ssh/servers", payload, true)
     }
 
     pub fn delete_ssh_server(&self, id: &str) -> Result<()> {
@@ -1863,6 +1981,7 @@ impl KernelClient {
         let resp = self
             .http
             .delete(format!("{}/agent/ssh/servers/{enc}", self.base_url))
+            .header("Sec-Fetch-Site", "same-origin")
             .send()?;
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
@@ -1872,7 +1991,7 @@ impl KernelClient {
 
     pub fn list_ssh_history(&self, id: &str) -> Result<Vec<SshUsageItem>> {
         let enc = urlencoding::encode(id);
-        let raw: Value = self.get_json(&format!("/agent/ssh/servers/{enc}/history"), false)?;
+        let raw: Value = self.get_json(&format!("/agent/ssh/servers/{enc}/history"), true)?;
         let list = raw["history"]
             .as_array()
             .map(|arr| {
@@ -1897,7 +2016,7 @@ impl KernelClient {
     }
 
     pub fn list_ssh_ai_streams(&self) -> Result<Vec<SshAiStreamItem>> {
-        let raw: Value = self.get_json("/agent/ssh/ai-streams", false)?;
+        let raw: Value = self.get_json("/agent/ssh/ai-streams", true)?;
         let mut list: Vec<SshAiStreamItem> = raw["streams"]
             .as_array()
             .map(|arr| {
@@ -1915,11 +2034,60 @@ impl KernelClient {
         Ok(list)
     }
 
+    pub fn exec_ssh_command(
+        &self,
+        id: &str,
+        command: &str,
+        cwd: Option<&str>,
+        approved: bool,
+    ) -> Result<(i32, String, String)> {
+        let enc = urlencoding::encode(id);
+        let mut body = serde_json::json!({
+            "command": command,
+            "approved": approved,
+        });
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            body["cwd"] = Value::String(dir.to_owned());
+        }
+        let raw: Value = self.send_json(
+            reqwest::Method::POST,
+            &format!("/agent/ssh/servers/{enc}/exec"),
+            &body,
+            true,
+        )?;
+        let code = raw["exit_code"].as_i64().unwrap_or(0) as i32;
+        let stdout = raw["stdout"].as_str().unwrap_or("").to_owned();
+        let stderr = raw["stderr"].as_str().unwrap_or("").to_owned();
+        Ok((code, stdout, stderr))
+    }
+
+    pub fn get_ssh_ai_stream_tail(
+        &self,
+        task_id: &str,
+        server_id: &str,
+        max_lines: usize,
+    ) -> Result<Vec<String>> {
+        let enc_task = urlencoding::encode(task_id);
+        let enc_srv = urlencoding::encode(server_id);
+        let raw: Value = self.get_json(
+            &format!("/agent/ssh/ai-streams/{enc_task}/{enc_srv}/tail?max_lines={max_lines}"),
+            true,
+        )?;
+        Ok(raw["lines"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub fn list_ssh_sftp(&self, id: &str, path: &str) -> Result<(String, Vec<SshSftpEntry>)> {
         let enc = urlencoding::encode(id);
         let p = urlencoding::encode(path);
         let raw: Value =
-            self.get_json(&format!("/agent/ssh/servers/{enc}/sftp/list?path={p}"), false)?;
+            self.get_json(&format!("/agent/ssh/servers/{enc}/sftp/list?path={p}"), true)?;
         let resolved = raw["path"].as_str().unwrap_or(path).to_owned();
         let entries = raw["entries"]
             .as_array()
@@ -1941,7 +2109,7 @@ impl KernelClient {
         let p = urlencoding::encode(path);
         let raw: Value = self.get_json(
             &format!("/agent/ssh/servers/{enc}/sftp/preview?path={p}&approved=true"),
-            false,
+            true,
         )?;
         Ok(raw["text"].as_str().unwrap_or("").to_owned())
     }
@@ -1952,7 +2120,7 @@ impl KernelClient {
             reqwest::Method::PATCH,
             &format!("/agent/ssh/servers/{enc}"),
             payload,
-            false,
+            true,
         )
     }
 
@@ -1962,7 +2130,7 @@ impl KernelClient {
             reqwest::Method::PUT,
             &format!("/agent/ssh/servers/{enc}/credential"),
             &json!({ "value": value }),
-            false,
+            true,
         )?;
         Ok(())
     }
@@ -1987,7 +2155,7 @@ impl KernelClient {
             reqwest::Method::POST,
             &format!("/agent/ssh/servers/{enc}/sftp/mutate"),
             &body,
-            false,
+            true,
         )?;
         Ok(())
     }
@@ -2007,6 +2175,7 @@ impl KernelClient {
                 "{}/agent/ssh/servers/{enc}/sftp/upload?path={p}&approved=true",
                 self.base_url
             ))
+            .header("Sec-Fetch-Site", "same-origin")
             .header("Content-Type", "application/octet-stream")
             .body(bytes)
             .send()?;
@@ -2027,6 +2196,7 @@ impl KernelClient {
                 "{}/agent/ssh/servers/{enc}/sftp/download?path={p}&approved=true",
                 self.base_url
             ))
+            .header("Sec-Fetch-Site", "same-origin")
             .send()?;
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
@@ -2045,7 +2215,7 @@ impl KernelClient {
             reqwest::Method::PUT,
             &format!("/agent/ssh/servers/{enc}/host-key"),
             &json!({ "trusted": trusted, "received": received }),
-            false,
+            true,
         )?;
         Ok(())
     }
@@ -2055,6 +2225,7 @@ impl KernelClient {
         let resp = self
             .http
             .post(format!("{}/agent/ssh/servers/{enc}/test", self.base_url))
+            .header("Sec-Fetch-Site", "same-origin")
             .json(&json!({}))
             .send()?;
         let status = resp.status();
@@ -3161,6 +3332,8 @@ pub struct UiPrefs {
     #[serde(default = "default_right_panel_w")]
     pub right_panel_width: f32,
     #[serde(default)]
+    pub prefer_left_panel: bool,
+    #[serde(default)]
     pub active_workspace: Option<String>,
     #[serde(default)]
     pub office_recent_local: Vec<String>,
@@ -3188,6 +3361,7 @@ impl Default for UiPrefs {
             sidebar_collapsed: false,
             sidebar_width: default_sidebar_w(),
             right_panel_width: default_right_panel_w(),
+            prefer_left_panel: false,
             active_workspace: None,
             office_recent_local: Vec::new(),
             notifications_enabled: true,
@@ -3467,7 +3641,71 @@ pub fn split_studio_view_context(raw: &str) -> (Option<ParsedStudioViewContext>,
             );
         }
     }
+    // Legacy bracket headers persisted before `<studio-view-context>` unified serialization:
+    // `[当前视图上下文：<label>]\n<ctx>\n\n<user>`
+    // `[外部原生工作台上下文 · <label>]\n<ctx>\n\n<user>`
+    // `[当前工作台视图上下文 — <label>]\n<ctx>\n\n<user>`
+    for prefix in [
+        "[当前视图上下文：",
+        "[当前视图上下文:",
+        "[外部原生工作台上下文 · ",
+        "[外部原生工作台上下文·",
+        "[当前工作台视图上下文 — ",
+        "[当前工作台视图上下文—",
+    ] {
+        if let Some(after_prefix) = trimmed.strip_prefix(prefix)
+            && let Some(end_bracket) = after_prefix.find(']')
+        {
+            let label = after_prefix[..end_bracket].trim();
+            let after_header = &after_prefix[end_bracket + 1..];
+            let Some(rest) = after_header
+                .strip_prefix("\r\n")
+                .or_else(|| after_header.strip_prefix('\n'))
+            else {
+                continue;
+            };
+            let normalized_label = if label.is_empty() {
+                "工作台视图上下文".to_owned()
+            } else {
+                label.to_owned()
+            };
+            let split_sep = rest
+                .find("\r\n\r\n")
+                .map(|i| (i, 4usize))
+                .or_else(|| rest.find("\n\n").map(|i| (i, 2usize)));
+            let (ctx_text, body) = match split_sep {
+                Some((sep_idx, sep_len)) => (
+                    rest[..sep_idx].trim().to_owned(),
+                    rest[sep_idx + sep_len..].trim().to_owned(),
+                ),
+                None => (rest.trim().to_owned(), String::new()),
+            };
+            return (
+                Some(ParsedStudioViewContext {
+                    label: normalized_label,
+                    text: ctx_text,
+                }),
+                body,
+            );
+        }
+    }
     (None, raw.to_owned())
+}
+
+/// Strip leading studio view context metadata (both `<studio-view-context>` and legacy bracket
+/// formats) so session titles, search rows, and turn headers display only the user's actual text.
+pub fn strip_studio_view_context(raw: &str) -> String {
+    let (ctx, body) = split_studio_view_context(raw);
+    if !body.trim().is_empty() {
+        return body;
+    }
+    if let Some(parsed) = ctx {
+        if !parsed.label.trim().is_empty() {
+            return parsed.label;
+        }
+        return parsed.text;
+    }
+    raw.trim().to_owned()
 }
 
 /// Strip Windows verbatim prefix (`\\?\UNC\` or `\\?\`).
@@ -3859,6 +4097,14 @@ pub struct ModelOption {
     pub fast_mode: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatGeneration {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub fast: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SettingsSummary {
     pub orchestrator_provider: String,
@@ -3890,10 +4136,38 @@ pub struct ProjectItem {
     pub title: String,
 }
 
+fn prompt_payload(
+    prompt: &str, permission_mode: Option<&str>, content: Vec<Value>,
+    generation: Option<&ChatGeneration>, request_id: &str,
+) -> Value {
+    let mut payload = json!({"prompt":prompt,"requestId":request_id});
+    if let Some(generation) = generation {
+        if !generation.model.is_empty() {
+            payload["model"] = json!(generation.model);
+            if !generation.provider.is_empty() {
+                payload["provider"] = json!(generation.provider);
+            }
+            payload["reasoning_effort"] = json!(generation.effort);
+        } else if !generation.effort.is_empty() {
+            payload["reasoning_effort"] = json!(generation.effort);
+        }
+        payload["fast_mode"] = json!(generation.fast);
+    }
+    if let Some(mode) = permission_mode {
+        payload["permission_mode"] = json!(mode);
+    }
+    if !content.is_empty() {
+        payload["content"] = Value::Array(content);
+    }
+    payload
+}
+
 #[allow(dead_code)]
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct TaskItem {
     pub task_id: String,
+    #[serde(default)]
+    pub permission_mode: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -3902,6 +4176,12 @@ pub struct TaskItem {
     pub status: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub provider_name: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fast_mode: bool,
     #[serde(default)]
     pub workspace: Option<String>,
     #[serde(default)]
@@ -4221,7 +4501,7 @@ pub struct TaskFrameItem {
     pub tool_calls: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct AgentEventItem {
     pub seq: i64,
     #[serde(rename = "type")]
@@ -4749,11 +5029,21 @@ pub struct McpSummary {
     pub last_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalStudioContext {
+    pub plugin_id: String,
+    pub badge: String,
+    pub detail: String,
+    pub prompt_text: String,
+    pub updated_at_ms: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SkillPageInfo {
     pub id: String,
     pub title: String,
     pub renderer: String,
+    pub available: bool,
 }
 
 #[allow(dead_code)]
@@ -4780,6 +5070,7 @@ pub struct StudioModuleCard {
     pub slot_id: String,
     pub owner: Option<String>,
     pub page: Option<String>,
+    pub native_page: Option<String>,
     pub title: String,
     pub subtitle: String,
     pub formats: Vec<&'static str>,
@@ -4857,12 +5148,18 @@ pub fn build_studio_catalog(packages: &[SkillPackageSummary]) -> Vec<StudioModul
         });
         if let Some(pkg) = matched {
             claimed.insert(pkg.id.clone());
-            let primary = &pkg.pages[0];
+            let web_page = pkg.pages.iter().find(|p| p.renderer != "iced");
+            let native_page = pkg
+                .pages
+                .iter()
+                .find(|p| p.renderer == "iced" && p.available);
+            let primary = web_page.unwrap_or(&pkg.pages[0]);
             cards.push(StudioModuleCard {
                 key: format!("{}:{}", pkg.id, primary.id),
                 slot_id: slot.slot_id.to_owned(),
                 owner: Some(pkg.id.clone()),
-                page: Some(primary.id.clone()),
+                page: web_page.map(|p| p.id.clone()),
+                native_page: native_page.map(|p| p.id.clone()),
                 title: if !primary.title.is_empty() {
                     primary.title.clone()
                 } else if !pkg.title.is_empty() {
@@ -4886,6 +5183,7 @@ pub fn build_studio_catalog(packages: &[SkillPackageSummary]) -> Vec<StudioModul
                 slot_id: slot.slot_id.to_owned(),
                 owner: None,
                 page: None,
+                native_page: None,
                 title: slot.title.to_owned(),
                 subtitle: slot.subtitle.to_owned(),
                 formats: slot.formats.to_vec(),
@@ -4900,7 +5198,12 @@ pub fn build_studio_catalog(packages: &[SkillPackageSummary]) -> Vec<StudioModul
         if claimed.contains(&pkg.id) {
             continue;
         }
-        let primary = &pkg.pages[0];
+        let web_page = pkg.pages.iter().find(|p| p.renderer != "iced");
+        let native_page = pkg
+            .pages
+            .iter()
+            .find(|p| p.renderer == "iced" && p.available);
+        let primary = web_page.unwrap_or(&pkg.pages[0]);
         let lower = pkg.id.to_lowercase();
         let accent = if lower.contains("db") || lower.contains("sql") || lower.contains("database")
         {
@@ -4912,7 +5215,8 @@ pub fn build_studio_catalog(packages: &[SkillPackageSummary]) -> Vec<StudioModul
             key: format!("{}:{}", pkg.id, primary.id),
             slot_id: pkg.id.clone(),
             owner: Some(pkg.id.clone()),
-            page: Some(primary.id.clone()),
+            page: web_page.map(|p| p.id.clone()),
+            native_page: native_page.map(|p| p.id.clone()),
             title: if !primary.title.is_empty() {
                 primary.title.clone()
             } else {
@@ -4931,6 +5235,53 @@ pub fn build_studio_catalog(packages: &[SkillPackageSummary]) -> Vec<StudioModul
     }
 
     cards
+}
+
+/// Demo plugin catalog used by headless `--state office` verification when no live kernel is attached.
+pub fn demo_office_studio_packages() -> Vec<SkillPackageSummary> {
+    let mk = |id: &str, title: &str, desc: &str, native: bool| SkillPackageSummary {
+        id: id.into(),
+        name: id.into(),
+        title: title.into(),
+        description: desc.into(),
+        enabled: true,
+        origin: "external".into(),
+        scope: Some(1),
+        remote: false,
+        mcp: false,
+        tools: vec![format!("{id}__tool")],
+        pages: if native {
+            vec![
+                SkillPageInfo {
+                    id: "studio".into(),
+                    title: title.into(),
+                    renderer: "html".into(),
+                    available: true,
+                },
+                SkillPageInfo {
+                    id: "studio-iced".into(),
+                    title: format!("{title}（原生）"),
+                    renderer: "iced".into(),
+                    available: true,
+                },
+            ]
+        } else {
+            vec![SkillPageInfo {
+                id: "studio".into(),
+                title: title.into(),
+                renderer: "html".into(),
+                available: true,
+            }]
+        },
+    };
+    vec![
+        mk("ppt", "PPT 演示文稿", "原生 16:9 幻灯片画布、大纲与 .pptx 编辑导出。", true),
+        mk("word", "Word 文档", "OOXML 无损结构化读写、A4 纸张流式排版与大纲。", true),
+        mk("markdown", "Markdown 编辑器", "原生大纲、行号源码与双栏实时预览。", true),
+        mk("excel", "Excel 表格", "多工作表虚拟网格、公式栏与 .xlsx 导出。", true),
+        mk("pdf", "PDF 阅读与批注", "高清分页渲染、缩放旋转与批注工作台。", true),
+        mk("db", "数据库", "多库连接、SQL 编辑、分页表格与 Explain。", true),
+    ]
 }
 
 /// 1:1 port of `studioUrl` from `frontend/src/filePreview.ts`.
@@ -5613,6 +5964,7 @@ pub struct UserAttachmentInfo {
     pub name: String,
     pub attachment_id: String,
     pub is_image: bool,
+    pub local_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -6486,7 +6838,12 @@ pub fn parse_local_file_link(href: &str, workspace_root: &str) -> Option<ParsedF
     };
 
     // Strip Windows verbatim prefix `\\?\` and leading `/` before Windows drive (`/C:/...` -> `C:/...`)
-    let mut clean = strip_verbatim_prefix(&path_no_line);
+    let raw = if is_file_uri && path_no_line.starts_with(r"/\\?\") {
+        &path_no_line[1..]
+    } else {
+        &path_no_line
+    };
+    let mut clean = strip_verbatim_prefix(raw);
     if clean.starts_with('/') && has_windows_drive_prefix(&clean[1..]) {
         clean = clean[1..].to_owned();
     }
@@ -6530,6 +6887,85 @@ pub fn parse_local_file_link(href: &str, workspace_root: &str) -> Option<ParsedF
         path: final_path,
         lines,
     })
+}
+
+/// QuickAgent's clipboard serializes a file chip as `[name](file;file:///absolute/path)`.
+/// Only accept local URI targets; the existing preview resolver owns workspace checks.
+fn copied_file_link_prefix(line: &str) -> Option<(&str, &str, &str)> {
+    let rest = line.strip_prefix('[')?;
+    let (name, dest) = rest.split_once("](file;")?;
+    if name.is_empty() || name.contains(['[', ']']) {
+        return None;
+    }
+    let (uri, suffix) = dest.split_once(')')?;
+    let path = uri.strip_prefix("file://")?;
+    if !(path.starts_with('/') || path.starts_with("localhost/")) {
+        return None;
+    }
+    let decoded = urlencoding::decode(path).ok()?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
+    Some((&line[..line.len() - suffix.len()], uri, suffix))
+}
+
+pub fn copied_file_link(token: &str) -> Option<(&str, ParsedFileLink)> {
+    let (_, uri, suffix) = copied_file_link_prefix(token)?;
+    if !suffix.is_empty() {
+        return None;
+    }
+    let parsed = parse_local_file_link(uri, "")?;
+    Some((uri, parsed))
+}
+
+/// Pull leading file chips out of each prose line, leaving normal Markdown and fenced code intact.
+pub fn split_copied_file_links(text: &str) -> (String, Vec<String>) {
+    if !text.contains("](file;file://") {
+        return (text.to_owned(), Vec::new());
+    }
+    let mut body = String::new();
+    let mut links = Vec::new();
+    let mut fence = None;
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let leading = line.trim_start_matches(' ');
+        let ending = &raw[line.len()..];
+        if line.len() - leading.len() < 4
+            && let Some(marker @ ('`' | '~')) = leading.chars().next()
+        {
+            let count = leading.bytes().take_while(|&c| c == marker as u8).count();
+            if count >= 3 {
+                match fence {
+                    None => fence = Some((marker, count)),
+                    Some((start, min)) if start == marker && count >= min && leading[count..].trim().is_empty() => fence = None,
+                    _ => {}
+                }
+                body.push_str(raw);
+                continue;
+            }
+        }
+        if fence.is_some() || line.len() - leading.len() >= 4 || line.starts_with('\t') {
+            body.push_str(raw);
+            continue;
+        }
+        let mut rest = leading;
+        let mut found = false;
+        while let Some((token, _, suffix)) = copied_file_link_prefix(rest) {
+            if copied_file_link(token).is_none() {
+                break;
+            }
+            links.push(token.to_owned());
+            found = true;
+            rest = suffix.trim_start();
+        }
+        if !found {
+            body.push_str(raw);
+        } else if !rest.is_empty() {
+            body.push_str(rest);
+            body.push_str(ending);
+        }
+    }
+    (body, links)
 }
 
 /// Parse `text/uri-list` or newline-separated local file paths copied from an OS file manager.
@@ -6794,6 +7230,46 @@ pub fn read_os_clipboard_text_fallback() -> Option<String> {
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .filter(|s| !s.is_empty())
     }
+}
+
+/// Preview needs actual files in the active workspace, not composer @-suggestions.
+pub fn list_preview_files(workspace: &str, limit: usize) -> Vec<String> {
+    let root = Path::new(workspace);
+    if !root.is_dir() || limit == 0 {
+        return Vec::new();
+    }
+
+    ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .sort_by_file_name(|left, right| left.cmp(right))
+        .filter_entry(|entry| {
+            let Some(kind) = entry.file_type() else { return true };
+            preview_catalog_entry(entry.depth(), &entry.file_name().to_string_lossy(), kind.is_dir())
+        })
+        .build()
+        .skip(1)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let relative = entry.path().strip_prefix(root).ok()?;
+            Some(relative.to_string_lossy().replace('\\', "/"))
+        })
+        .take(limit)
+        .collect()
+}
+
+fn preview_catalog_entry(depth: usize, name: &str, directory: bool) -> bool {
+    let matches_name = |names: &[&str]| names.iter().any(|candidate| name.eq_ignore_ascii_case(candidate));
+    if depth == 0 {
+        return true;
+    }
+    if directory {
+        return !matches_name(&[
+            ".git", ".codex-workspace-mcp", "node_modules", "target", "dist", ".next", "__pycache__",
+        ]) && !(depth == 1 && matches_name(&["logs"]));
+    }
+    !(depth == 1 && matches_name(&["agent.db", "agent.db-wal", "agent.db-shm", "agent.db-journal"]))
 }
 
 /// Cross-platform workspace file walker for the Git Repository File Tree (normalizes to POSIX `/`).
@@ -7081,6 +7557,37 @@ fn extract_visual_evidence_uncached(events: &[AgentEventItem], default_task_id: 
     out
 }
 
+impl UserAttachmentInfo {
+    pub fn download_url(&self, task: &str) -> Option<String> {
+        let id = self.attachment_id.as_str();
+        if task.is_empty() || id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_')) {
+            return None;
+        }
+        Some(format!("/agent/tasks/{}/attachments/{}", urlencoding::encode(task), urlencoding::encode(id)))
+    }
+}
+
+/// Old desktop builds appended a final line of absolute `@` paths instead of uploading.
+/// Keep ordinary @ mentions and unresolved references as text.
+pub fn split_legacy_user_attachments(body: String) -> (String, Vec<UserAttachmentInfo>) {
+    let (text, tail) = body.trim_end().rsplit_once('\n').unwrap_or(("", body.trim_end()));
+    let Some(tail) = tail.strip_prefix('@') else { return (body, Vec::new()); };
+    let mut attachments = Vec::new();
+    for path in tail.split(" @") {
+        let normalized = strip_verbatim_prefix(path);
+        if !Path::new(&normalized).is_absolute() || !Path::new(&normalized).is_file() {
+            return (body, Vec::new());
+        }
+        attachments.push(UserAttachmentInfo {
+            name: workspace_basename(&normalized),
+            is_image: is_image_path(&normalized),
+            attachment_id: String::new(),
+            local_path: Some(PathBuf::from(normalized)),
+        });
+    }
+    (text.to_owned(), attachments)
+}
+
 pub fn extract_user_attachments(ev: &AgentEventItem) -> Vec<UserAttachmentInfo> {
     let mut out = Vec::new();
     let Some(parts) = ev.data["message"]["content"].as_array() else {
@@ -7101,9 +7608,10 @@ pub fn extract_user_attachments(ev: &AgentEventItem) -> Vec<UserAttachmentInfo> 
                 .unwrap_or("")
                 .to_owned();
             out.push(UserAttachmentInfo {
+                is_image: ptype == "image" || is_image_path(&name),
                 name,
                 attachment_id,
-                is_image: ptype == "image",
+                local_path: None,
             });
         }
     }
@@ -7423,12 +7931,67 @@ pub struct DiffRenderLine {
     pub text: String,
 }
 
-/// Multi-hunk line-level LCS Diff with 3-line context windows and `@@ -old +new @@` hunk headers.
-/// Falls back to prefix/suffix diff for very large files (> 1200 lines in both changed slices)
-/// to stay O(1)-fast on huge generated files.
+/// Shortest insert/delete path up to `max_d`. Store only the reachable shell
+/// at each distance, so the traceback costs O(D²) space independent of file length.
+fn myers_line_edits(old: &[&str], new: &[&str], max_d: usize) -> Option<Vec<DiffLineKind>> {
+    if old.len().abs_diff(new.len()) > max_d {
+        return None;
+    }
+    let limit = max_d.min(old.len() + new.len());
+    let mut trace: Vec<Vec<isize>> = Vec::with_capacity(limit + 1);
+    let (m, n) = (old.len() as isize, new.len() as isize);
+    // For distance d, slot i represents diagonal k = 2i - d.
+    let predecessor = |prev: &[isize], i: usize| {
+        i == 0 || (i < prev.len() && prev[i - 1] < prev[i])
+    };
+    for d in 0..=limit {
+        let mut shell = vec![0; d + 1];
+        for (i, endpoint) in shell.iter_mut().enumerate() {
+            let diagonal = 2 * i as isize - d as isize;
+            let mut x = match trace.last() {
+                None => 0,
+                Some(prev) if predecessor(prev, i) => prev[i],
+                Some(prev) => prev[i - 1] + 1,
+            };
+            let mut y = x - diagonal;
+            while x < m && y < n && old[x as usize] == new[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            *endpoint = x;
+            if x == m && y == n {
+                let mut edits = Vec::with_capacity(old.len() + new.len());
+                let mut slot = i;
+                for (depth, prev) in trace.iter().enumerate().rev() {
+                    let add = predecessor(prev, slot);
+                    if !add {
+                        slot -= 1;
+                    }
+                    let prev_x = prev[slot];
+                    let prev_y = prev_x - (2 * slot as isize - depth as isize);
+                    while x > prev_x && y > prev_y {
+                        edits.push(DiffLineKind::Context);
+                        x -= 1;
+                        y -= 1;
+                    }
+                    edits.push(if add { DiffLineKind::Added } else { DiffLineKind::Deleted });
+                    (x, y) = (prev_x, prev_y);
+                }
+                edits.extend(std::iter::repeat_n(DiffLineKind::Context, x as usize));
+                edits.reverse();
+                return Some(edits);
+            }
+        }
+        trace.push(shell);
+    }
+    None
+}
+
+/// Multi-hunk line diff with three lines of context. Large rewrites beyond
+/// the Myers search budget are rendered as one replacement of the changed span.
 pub fn compute_diff_render_lines(old_text: &str, new_text: &str) -> Vec<DiffRenderLine> {
     const CTX: usize = 3;
-    const LCS_MAX_CELLS: usize = 1_500_000;
+    const MAX_D: usize = 2000;
 
     let old_norm = old_text.replace("\r\n", "\n");
     let new_norm = new_text.replace("\r\n", "\n");
@@ -7472,86 +8035,30 @@ pub fn compute_diff_render_lines(old_text: &str, new_text: &str) -> Vec<DiffRend
         });
     }
 
-    let m = old_mid.len();
-    let n = new_mid.len();
-    if m.saturating_mul(n) <= LCS_MAX_CELLS {
-        // Bottom-up LCS DP table
-        let cols = n + 1;
-        let mut dp = vec![0u32; (m + 1) * cols];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[i * cols + j] = if old_mid[i] == new_mid[j] {
-                    dp[(i + 1) * cols + (j + 1)] + 1
-                } else {
-                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
-                };
-            }
-        }
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < m && j < n {
-            if old_mid[i] == new_mid[j] {
-                all_ops.push(DiffRenderLine {
-                    kind: DiffLineKind::Context,
-                    old_no: Some(prefix + i + 1),
-                    new_no: Some(prefix + j + 1),
-                    text: old_mid[i].to_owned(),
-                });
+    let ops = myers_line_edits(old_mid, new_mid, MAX_D).unwrap_or_else(|| {
+        std::iter::repeat_n(DiffLineKind::Deleted, old_mid.len())
+            .chain(std::iter::repeat_n(DiffLineKind::Added, new_mid.len()))
+            .collect()
+    });
+    let (mut i, mut j) = (0, 0);
+    for kind in ops {
+        let (old_no, new_no, text) = match kind {
+            DiffLineKind::Context => {
                 i += 1;
                 j += 1;
-            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
-                all_ops.push(DiffRenderLine {
-                    kind: DiffLineKind::Deleted,
-                    old_no: Some(prefix + i + 1),
-                    new_no: None,
-                    text: old_mid[i].to_owned(),
-                });
-                i += 1;
-            } else {
-                all_ops.push(DiffRenderLine {
-                    kind: DiffLineKind::Added,
-                    old_no: None,
-                    new_no: Some(prefix + j + 1),
-                    text: new_mid[j].to_owned(),
-                });
-                j += 1;
+                (Some(prefix + i), Some(prefix + j), old_mid[i - 1])
             }
-        }
-        while i < m {
-            all_ops.push(DiffRenderLine {
-                kind: DiffLineKind::Deleted,
-                old_no: Some(prefix + i + 1),
-                new_no: None,
-                text: old_mid[i].to_owned(),
-            });
-            i += 1;
-        }
-        while j < n {
-            all_ops.push(DiffRenderLine {
-                kind: DiffLineKind::Added,
-                old_no: None,
-                new_no: Some(prefix + j + 1),
-                text: new_mid[j].to_owned(),
-            });
-            j += 1;
-        }
-    } else {
-        for (idx, line) in old_mid.iter().enumerate() {
-            all_ops.push(DiffRenderLine {
-                kind: DiffLineKind::Deleted,
-                old_no: Some(prefix + idx + 1),
-                new_no: None,
-                text: (*line).to_owned(),
-            });
-        }
-        for (idx, line) in new_mid.iter().enumerate() {
-            all_ops.push(DiffRenderLine {
-                kind: DiffLineKind::Added,
-                old_no: None,
-                new_no: Some(prefix + idx + 1),
-                text: (*line).to_owned(),
-            });
-        }
+            DiffLineKind::Deleted => {
+                i += 1;
+                (Some(prefix + i), None, old_mid[i - 1])
+            }
+            DiffLineKind::Added => {
+                j += 1;
+                (None, Some(prefix + j), new_mid[j - 1])
+            }
+            DiffLineKind::HunkHeader => unreachable!("edit scripts do not contain hunk headers"),
+        };
+        all_ops.push(DiffRenderLine { kind, old_no, new_no, text: text.to_owned() });
     }
 
     let old_tail_start = old_lines.len() - suffix;
@@ -7641,13 +8148,29 @@ mod tests {
     }
 
     #[test]
+    fn resume_payload_does_not_override_saved_generation_but_first_send_includes_selection() {
+        let resume = prompt_payload("follow up", None, vec![], None, "req-1");
+        assert_eq!(resume, json!({"prompt":"follow up","requestId":"req-1"}));
+        let pick = ChatGeneration {
+            provider: "deepseek".into(), model: "deepseek-flash".into(), effort: String::new(), fast: false,
+        };
+        let initial = prompt_payload("first", Some("ask"), vec![], Some(&pick), "req-2");
+        assert_eq!(initial, json!({"prompt":"first","requestId":"req-2","permission_mode":"ask",
+            "provider":"deepseek","model":"deepseek-flash","reasoning_effort":"","fast_mode":false}));
+    }
+
+    #[test]
     fn workspace_name_is_cross_platform_for_windows_verbatim_and_posix() {
         let mk = |ws: Option<&str>| TaskItem {
             task_id: "t1".into(),
+            permission_mode: None,
             title: None,
             prompt: "hello".into(),
             status: "completed".into(),
             model: "openai/gpt-6.2-sol".into(),
+            provider_name: None,
+            reasoning_effort: None,
+            fast_mode: false,
             workspace: ws.map(str::to_owned),
             archived: false,
             pinned: false,
@@ -7703,6 +8226,37 @@ mod tests {
         );
         assert_eq!(format_duration_ms(45_000), "45s");
         assert_eq!(format_duration_ms(125_000), "2m 5s");
+    }
+
+    #[test]
+    fn myers_keeps_distant_insertions_in_separate_hunks_of_a_large_file() {
+        let old: Vec<_> = (1..=7200).map(|i| format!("original line {i}")).collect();
+        let mut new = old.clone();
+        new.splice(7197..7197, (1..=4).map(|i| format!("bottom insertion {i}")));
+        new.splice(3..3, (1..=3).map(|i| format!("top insertion {i}")));
+        let diff = compute_diff_render_lines(&old.join("\r\n"), &new.join("\n"));
+        let hunks: Vec<_> = diff.iter().filter(|l| l.kind == DiffLineKind::HunkHeader).collect();
+        assert_eq!(hunks.len(), 2);
+        let added: Vec<_> = diff.iter().filter(|l| l.kind == DiffLineKind::Added).collect();
+        assert_eq!(added.len(), 7);
+        assert_eq!(added[0].new_no, Some(4));
+        assert_eq!(added[6].new_no, Some(7204));
+        assert!(!diff.iter().any(|l| l.kind == DiffLineKind::Deleted));
+        assert_eq!(diff.len(), 2 + 7 + 12);
+        assert!(!diff.iter().any(|l| l.text.contains('\r')));
+    }
+
+    #[test]
+    fn myers_limit_uses_actual_edit_distance() {
+        let old = ["old"; 1001];
+        let new = ["new"; 1001];
+        assert!(myers_line_edits(&old[..1000], &new[..1000], 2000).is_some());
+        assert!(myers_line_edits(&old, &new, 2000).is_none());
+        let diff = compute_diff_render_lines(&old.join("\n"), &new.join("\n"));
+        // A single hunk covering both complete files has no synthetic header.
+        assert_eq!(diff.len(), 2002);
+        assert!(diff[..1001].iter().all(|l| l.kind == DiffLineKind::Deleted));
+        assert!(diff[1001..].iter().all(|l| l.kind == DiffLineKind::Added));
     }
 
     #[test]
@@ -7813,11 +8367,20 @@ mod tests {
                 remote: false,
                 mcp: false,
                 tools: vec!["md_read".into()],
-                pages: vec![SkillPageInfo {
-                    id: "editor".into(),
-                    title: "Markdown 编辑器".into(),
-                    renderer: "html".into(),
-                }],
+                pages: vec![
+                    SkillPageInfo {
+                        id: "editor".into(),
+                        title: "Markdown 编辑器".into(),
+                        renderer: "html".into(),
+                        available: true,
+                    },
+                    SkillPageInfo {
+                        id: "studio-iced".into(),
+                        title: "Markdown 编辑器（原生）".into(),
+                        renderer: "iced".into(),
+                        available: true,
+                    },
+                ],
             },
             SkillPackageSummary {
                 id: "db".into(),
@@ -7830,16 +8393,35 @@ mod tests {
                 remote: false,
                 mcp: false,
                 tools: vec!["db_query".into()],
-                pages: vec![SkillPageInfo {
-                    id: "main".into(),
-                    title: "DB Studio".into(),
-                    renderer: "html".into(),
-                }],
+                pages: vec![
+                    SkillPageInfo {
+                        id: "main".into(),
+                        title: "DB Studio".into(),
+                        renderer: "html".into(),
+                        available: true,
+                    },
+                    SkillPageInfo {
+                        id: "studio-iced".into(),
+                        title: "DB Studio（原生）".into(),
+                        renderer: "iced".into(),
+                        available: false,
+                    },
+                ],
             },
         ];
         let catalog = build_studio_catalog(&packages);
-        assert!(catalog.iter().any(|c| c.slot_id == "markdown" && c.ready));
-        assert!(catalog.iter().any(|c| c.slot_id == "db" && c.ready));
+        assert!(catalog.iter().any(|c| {
+            c.slot_id == "markdown"
+                && c.ready
+                && c.page.as_deref() == Some("editor")
+                && c.native_page.as_deref() == Some("studio-iced")
+        }));
+        assert!(catalog.iter().any(|c| {
+            c.slot_id == "db"
+                && c.ready
+                && c.page.as_deref() == Some("main")
+                && c.native_page.is_none()
+        }));
         assert!(catalog.iter().any(|c| c.slot_id == "ppt" && !c.ready));
 
         let found = find_preview_module(r"docs\guide.md", &packages);
@@ -7858,6 +8440,75 @@ mod tests {
         assert!(url.starts_with("http://127.0.0.1:41234/agent/skill-packages/markdown/pages/editor/index?"));
         assert!(url.contains("mode=edit"));
         assert!(url.contains("theme=light"));
+    }
+
+    #[test]
+    fn copied_file_chips_split_prose_and_keep_local_targets_only() {
+        let win = r"[doc](file;file:///C:/Work/a%20b.md#L12-L15)";
+        let verbatim = r"[doc](file;file:///%5C%5C%3F%5CD:%5CWork%5Cnotes.md)";
+        let unix = "[doc](file;file:///home/dev/plan.md)";
+        let remote = "[doc](file;file://remote/share/plan.md)";
+        let escaped = "[doc](file;file:///home/dev/bad%00.md)";
+        let fenced = format!("```md\n{unix}\n```");
+        let source = format!("{win} 请核对\r\n{verbatim}\n{unix}\n{fenced}\n{remote}\n{escaped}");
+        let (body, links) = split_copied_file_links(&source);
+        assert_eq!(body, format!("请核对\r\n{fenced}\n{remote}\n{escaped}"));
+        assert_eq!(links, [win, verbatim, unix]);
+        assert_eq!(copied_file_link(win).unwrap().1, ParsedFileLink {
+            path: "C:/Work/a b.md".into(), lines: Some((12, 15)),
+        });
+        assert_eq!(copied_file_link(verbatim).unwrap().1.path, "D:/Work/notes.md");
+        assert_eq!(copied_file_link(unix).unwrap().1.path, "/home/dev/plan.md");
+    }
+
+    #[test]
+    fn uploaded_attachments_use_scoped_urls_and_legacy_paths_stay_separate() {
+        let ev = AgentEventItem { seq: 1, time: 0, event_type: "user/message".into(), data: json!({
+            "message":{"content":[
+                {"type":"text","text":"check these"},
+                {"type":"image","attachment":{"attachmentId":"sha256:abc","name":"image.png"}},
+                {"type":"file","attachment":{"attachment_id":"r-2","name":"review.md"}}
+            ]}
+        })};
+        let parts = extract_user_attachments(&ev);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(ev.message_text(), "check these");
+        assert_eq!(parts[0].download_url("session 1").as_deref(), Some("/agent/tasks/session%201/attachments/sha256%3Aabc"));
+        assert!(parts[0].is_image && !parts[1].is_image);
+        let mut unsafe_ref = parts[1].clone();
+        unsafe_ref.attachment_id = "../secret".into();
+        assert!(unsafe_ref.download_url("session 1").is_none());
+
+        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/icons/icon.png");
+        let body = format!("check this\n@{}", icon.display());
+        let (text, legacy) = split_legacy_user_attachments(body);
+        assert_eq!(text, "check this");
+        assert_eq!(legacy[0].local_path.as_ref(), Some(&icon));
+        assert!(legacy[0].is_image);
+        let mention = "plain @mention\n@src/main.rs".to_owned();
+        assert_eq!(split_legacy_user_attachments(mention.clone()).0, mention);
+    }
+
+    #[test]
+    fn preview_catalog_filters_runtime_and_ignored_paths_before_applying_limit() {
+        let workspace = std::env::temp_dir().join(format!(
+            "qa-preview-catalog-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join(".gitignore"), "/private/\n").unwrap();
+        for file in ["agent.db", "agent.db-wal", ".codex-workspace-mcp/state.json", "logs/run.log",
+            "private/hidden.txt", "src/Target/generated.rs", "src/nested/main.rs", "docs/logs/notes.md"]
+        {
+            let path = workspace.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "contents").unwrap();
+        }
+        let all = list_preview_files(workspace.to_str().unwrap(), 300);
+        let limited = list_preview_files(workspace.to_str().unwrap(), 2);
+        std::fs::remove_dir_all(&workspace).unwrap();
+        assert_eq!(all, [".gitignore", "docs/logs/notes.md", "src/nested/main.rs"]);
+        assert_eq!(limited, [".gitignore", "docs/logs/notes.md"]);
     }
 
     #[test]
@@ -8018,6 +8669,7 @@ mod tests {
         }];
         let tasks = vec![TaskItem {
             task_id: "t1".into(),
+            permission_mode: None,
             prompt: "hi".into(),
             kind: Some("code".into()),
             title: None,
@@ -8028,6 +8680,9 @@ mod tests {
             updated_at: 1,
             created_at: 1,
             model: String::new(),
+            provider_name: None,
+            reasoning_effort: None,
+            fast_mode: false,
             plugin_id: None,
             parent_task_id: None,
             awaiting_approval: false,
@@ -8096,8 +8751,31 @@ mod tests {
         assert_eq!(parsed.label, "Excel · Sheet1 · A1:C10");
         assert_eq!(parsed.text, "表格摘要内容");
         assert_eq!(body, "帮我汇总这一列");
+        assert_eq!(strip_studio_view_context(&encoded), "帮我汇总这一列");
 
-        // Multi-hunk LCS diff separates distant edits with @@ hunk headers
+        // Legacy bracket studio context formats also separate cleanly from user prose
+        let legacy_ssh = "[当前视图上下文：SSH 运维]\n当前处于 SSH 运维页，选中服务器: 服务器3 A100 (root@10.10.10.201:22)，当前 SFTP 目录: /\n\n上这台服务器看看，rag-go 部署在哪？";
+        let (parsed_ssh, ssh_body) = split_studio_view_context(legacy_ssh);
+        let parsed_ssh = parsed_ssh.expect("legacy ssh context parsed");
+        assert_eq!(parsed_ssh.label, "SSH 运维");
+        assert!(parsed_ssh.text.contains("服务器3 A100"));
+        assert_eq!(ssh_body, "上这台服务器看看，rag-go 部署在哪？");
+        assert_eq!(
+            strip_studio_view_context(legacy_ssh),
+            "上这台服务器看看，rag-go 部署在哪？"
+        );
+
+        let legacy_ext = "[外部原生工作台上下文 · Word 编辑器]\n文档: report.docx\n\n帮我润色第 2 段";
+        let (parsed_ext, ext_body) = split_studio_view_context(legacy_ext);
+        assert_eq!(parsed_ext.unwrap().label, "Word 编辑器");
+        assert_eq!(ext_body, "帮我润色第 2 段");
+
+        let legacy_web = "[当前工作台视图上下文 — 数据库工作台]\n当前表: users\n\n统计活跃用户";
+        let (parsed_web, web_body) = split_studio_view_context(legacy_web);
+        assert_eq!(parsed_web.unwrap().label, "数据库工作台");
+        assert_eq!(web_body, "统计活跃用户");
+
+        // Multi-hunk diff separates distant edits with @@ hunk headers
         let old_doc = (1..=20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         let new_doc = (1..=20)
             .map(|i| {
@@ -8388,7 +9066,8 @@ mod tests {
             theme_choice: "paper".into(),
             sidebar_collapsed: true,
             sidebar_width: 280.0,
-            right_panel_width: 440.0,
+            right_panel_width: 1040.0,
+            prefer_left_panel: true,
             active_workspace: Some("C:/Projects/demo".into()),
             office_recent_local: vec!["/docs/plan.md".into(), "D:\\notes\\spec.docx".into()],
             notifications_enabled: false,
@@ -8396,6 +9075,8 @@ mod tests {
         let encoded = serde_json::to_string(&prefs).expect("serialize UiPrefs");
         let decoded: UiPrefs = serde_json::from_str(&encoded).expect("deserialize UiPrefs");
         assert_eq!(decoded.theme_choice, "paper");
+        assert_eq!(decoded.right_panel_width, 1040.0);
+        assert!(decoded.prefer_left_panel);
         assert_eq!(decoded.office_recent_local.len(), 2);
         assert!(!decoded.notifications_enabled);
     }

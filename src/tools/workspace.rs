@@ -1189,6 +1189,17 @@ fn check_write_size(size: usize) -> Result<()> {
 }
 
 pub(crate) fn refresh_written_index(root: &Path, path: &Path, changed: bool) -> serde_json::Value {
+    refresh_written_index_with_text(root, path, changed, None, None)
+}
+
+pub(crate) fn refresh_written_index_with_text(
+    root: &Path,
+    path: &Path,
+    changed: bool,
+    before: Option<&[u8]>,
+    after: Option<&str>,
+) -> serde_json::Value {
+    use crate::index::syntax_guard::post_write_feedback;
     use serde_json::json;
     if !changed {
         return json!({"status":"unchanged"});
@@ -1222,7 +1233,7 @@ pub(crate) fn refresh_written_index(root: &Path, path: &Path, changed: bool) -> 
                 .map(|value| value.is_some())
                 .map_err(|error| error.to_string()),
         ),
-        _ => return json!({"status":"not_applicable"}),
+        _ => return post_write_feedback(path, before, after, false),
     };
     match result {
         Ok(true) => {
@@ -1243,7 +1254,7 @@ pub(crate) fn refresh_written_index(root: &Path, path: &Path, changed: bool) -> 
                 }
             }
         }
-        Ok(false) => json!({"status":"not_initialized","language":language}),
+        Ok(false) => post_write_feedback(path, before, after, true),
         Err(error) => {
             tracing::warn!(%language,%error,"file saved but index refresh failed");
             json!({"status":"failed","language":language,"error":error,"file_saved":true})

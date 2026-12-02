@@ -496,7 +496,7 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
     };
 
     if !specific.is_empty() {
-        return truncate_str(&specific, 72);
+        return specific;
     }
 
     // Generic summary fields from React `ToolRow.tsx::SUMMARY_FIELDS`
@@ -520,7 +520,7 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
     ] {
         let v = str_field(args, key);
         if !v.is_empty() {
-            return truncate_str(&v, 72);
+            return v;
         }
     }
     String::new()

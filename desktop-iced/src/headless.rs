@@ -47,9 +47,20 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "right_changes",
     "right_preview",
     "tool_json_and_table",
+    "chat_process_tool",
+    "chat_process_reasoning",
+    "chat_user_question",
+    "chat_markdown_image",
+    "right_markdown_image",
+    "chat_history_prepend",
+    "chat_disclosure_anchor",
+    "user_attachment_message",
+    "copied_file_reference",
+    "queued_messages",
     "right_preview_tabs",
     "right_preview_image",
     "right_preview_editor",
+    "right_large_diff",
     "settings_general",
     "settings_models",
     "settings_edit_provider",
@@ -75,6 +86,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "ssh_terminal",
     "ssh_server_modal",
     "office",
+    "interrupted",
     "office_g12",
     "warm_cotton",
     "plugins",
@@ -146,6 +158,12 @@ pub enum HeadlessAction {
         #[serde(default)]
         button: Option<String>,
     },
+    Drag {
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+    },
     ClickText {
         text: String,
         #[serde(default)]
@@ -212,6 +230,10 @@ pub struct TreeNode {
     pub height: f32,
     pub cx: f32,
     pub cy: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_y: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_height: Option<f32>,
 }
 
 struct TreeCollector {
@@ -244,6 +266,8 @@ impl TreeCollector {
             height: round1(bounds.height),
             cx: round1(bounds.x + bounds.width * 0.5),
             cy: round1(bounds.y + bounds.height * 0.5),
+            scroll_y: None,
+            content_height: None,
         });
     }
 }
@@ -263,11 +287,16 @@ impl Operation<()> for TreeCollector {
         &mut self,
         id: Option<&iced::widget::Id>,
         bounds: Rectangle,
-        _content_bounds: Rectangle,
-        _translation: Vector,
+        content_bounds: Rectangle,
+        translation: Vector,
         _state: &mut dyn Scrollable,
     ) {
+        let before = self.nodes.len();
         self.push_node("scrollable", id, bounds, None);
+        if let Some(node) = self.nodes.get_mut(before) {
+            node.scroll_y = Some(translation.y);
+            node.content_height = Some(content_bounds.height);
+        }
     }
 
     fn focusable(
@@ -576,6 +605,20 @@ impl HeadlessSession {
                 self.perform_click(Point::new(x, y), btn).await;
                 Ok(json!({ "op": "click", "x": x, "y": y }))
             }
+            HeadlessAction::Drag { from_x, from_y, to_x, to_y } => {
+                let from = Point::new(from_x, from_y);
+                self.cursor = mouse::Cursor::Available(from);
+                self.sync_ui_events(&[Event::Mouse(mouse::Event::CursorMoved { position: from })], Duration::ZERO).await;
+                self.sync_ui_events(&[Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))], Duration::ZERO).await;
+                for i in 1..=6 {
+                    let t = i as f32 / 6.0;
+                    let position = Point::new(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
+                    self.cursor = mouse::Cursor::Available(position);
+                    self.sync_ui_events(&[Event::Mouse(mouse::Event::CursorMoved { position })], Duration::ZERO).await;
+                }
+                self.sync_ui_events(&[Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))], Duration::ZERO).await;
+                Ok(json!({ "op": "drag", "x": to_x, "y": to_y }))
+            }
             HeadlessAction::ClickText { text, index, exact } => {
                 let matches = self.find_text_nodes(&text, exact);
                 let target = matches.get(index).ok_or_else(|| {
@@ -787,6 +830,14 @@ impl HeadlessSession {
         let mut tasks = Vec::new();
         for msg in messages {
             tasks.push(self.app.update(msg));
+        }
+        // The headless runner does not install the native window event subscription.
+        for event in events {
+            if self.app.state.resizing_side.is_some()
+                && let Some(message) = QuickAgentApp::panel_drag_event(event)
+            {
+                tasks.push(self.app.update(message));
+            }
         }
         if !tasks.is_empty() {
             self.pump_task(Task::batch(tasks), task_budget).await;
@@ -1310,6 +1361,109 @@ mod tests {
         // Bottom-right pixel is white
         let last = zoomed.len() - 4;
         assert_eq!(&zoomed[last..], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn disclosure_preserves_the_reading_offset_and_only_upward_scroll_loads_history() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(
+                Size::new(1320.0, 800.0), 1.0, Some("tiny-skia"), None, 220,
+            ).await.unwrap();
+            async fn reset(session: &mut HeadlessSession) {
+                session.exec_action(HeadlessAction::State { name: "chat_disclosure_anchor".into() }).await.unwrap();
+            }
+            fn layout(session: &mut HeadlessSession) -> (TreeNode, TreeNode) {
+                let nodes = session.collect_tree();
+                let by_id = |id: &str| nodes.iter().find(|node| {
+                    node.id.as_deref().is_some_and(|value| value.contains(id))
+                }).unwrap().clone();
+                (by_id("chat_stream_scroll"), by_id("chat-process-21"))
+            }
+            async fn wheel(session: &mut HeadlessSession, dy: f32) {
+                let (pane, _) = layout(session);
+                session.exec_action(HeadlessAction::Scroll { x: pane.x + 90.0, y: pane.y + 240.0, dx: 0.0, dy }).await.unwrap();
+            }
+            async fn assert_toggle_cycle(session: &mut HeadlessSession) {
+                let (pane, header) = layout(session);
+                let top = pane.scroll_y.unwrap();
+                let anchor_y = header.cy - top;
+                let initial_height = pane.content_height.unwrap();
+                let history_start = session.app.state.chat_history_start;
+                for expanded in [true, false] {
+                    session.perform_click(Point::new(header.cx, anchor_y), mouse::Button::Left).await;
+                    let (pane, header) = layout(session);
+                    assert_eq!(pane.scroll_y, Some(top));
+                    assert!((header.cy - top - anchor_y).abs() < 0.5);
+                    if expanded {
+                        assert!(pane.content_height.unwrap() > initial_height + 1000.0);
+                    } else {
+                        assert_eq!(pane.content_height, Some(initial_height));
+                    }
+                    assert_eq!(session.app.state.chat_history_start, history_start);
+                }
+            }
+
+            reset(&mut session).await;
+            assert_eq!(session.app.state.chat_history_start, Some(16));
+            assert_toggle_cycle(&mut session).await;
+            wheel(&mut session, -200.0).await;
+            assert_eq!(session.app.state.chat_history_start, Some(16));
+            assert_toggle_cycle(&mut session).await;
+            wheel(&mut session, 160.0).await;
+            assert!(session.app.state.chat_history_start.unwrap() < 16);
+
+            reset(&mut session).await;
+            assert_eq!(layout(&mut session).0.scroll_y, Some(0.0));
+            wheel(&mut session, 40.0).await;
+            assert!(session.app.state.chat_history_start.unwrap() < 16);
+        });
+    }
+
+    #[test]
+    fn follow_up_is_appended_before_the_network_task_runs() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use crate::state::{PermissionTarget, TranscriptBlock};
+            let mut session = HeadlessSession::new(
+                Size::new(1320.0, 800.0), 1.0, Some("tiny-skia"), None, 80,
+            ).await.unwrap();
+            session.app.state.active_task_id = Some("existing".into());
+            session.app.state.hero_mode = false;
+            let old = crate::kernel::AgentEventItem { seq: 1, time: 0,
+                event_type: "user/message".into(), data: json!({"text":"An earlier message"}) };
+            session.app.state.apply_chat_events(vec![old.clone()]);
+            // Seed a local client without ever polling the returned send task.
+            let client = Arc::new(KernelClient::test_client());
+            session.app.state.client = Some(client);
+            session.app.state.set_draft("Instant follow-up");
+            let _send = session.app.update(Message::SendPrompt);
+            assert!(session.app.state.draft.is_empty());
+            assert!(session.app.state.sending);
+            assert_eq!(session.app.state.events.len(), 1);
+            fn bubbles(session: &mut HeadlessSession) -> Vec<TreeNode> {
+                session.collect_tree().into_iter().filter(|node| {
+                    node.kind == "container" && node.id.as_deref().is_some_and(|id| id.contains("chat-user-"))
+                }).collect()
+            }
+            let immediate = bubbles(&mut session);
+            assert_eq!(immediate.len(), 2);
+            assert!(immediate[0].id.as_deref().unwrap().contains("chat-user-1"));
+            assert!(immediate[1].id.as_deref().unwrap().contains("chat-user-pending-"));
+            assert!(immediate[1].y > immediate[0].y);
+            let request_id = session.app.state.visible_pending(PermissionTarget::Main).next().unwrap().request_id.clone();
+            let accepted = crate::kernel::AgentEventItem { seq: 2, time: 0,
+                event_type: "user/message".into(), data: json!({"text":"Instant follow-up", "requestId":request_id}) };
+            let _poll = session.app.update(Message::TaskPolled {
+                task_id: "existing".into(), task: None, events: Some(vec![old, accepted]),
+            });
+            assert!(session.app.state.visible_pending(PermissionTarget::Main).next().is_none());
+            assert!(matches!(session.app.state.transcript_blocks.last(), Some(TranscriptBlock::User { seq: 2, .. })));
+            let confirmed = bubbles(&mut session);
+            assert_eq!(confirmed.len(), 2);
+            assert!(confirmed[1].id.as_deref().unwrap().contains("chat-user-2"));
+            assert_eq!((immediate[0].y, immediate[1].y), (confirmed[0].y, confirmed[1].y));
+        });
     }
 
     #[test]

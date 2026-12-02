@@ -7,7 +7,35 @@ description: Render, interact with, and visually verify desktop-iced changes off
 
 When modifying `desktop-iced/`, use the built-in headless renderer instead of launching a live GUI window or guessing layout coordinates. It drives the real `QuickAgentApp` offscreen via `iced::advanced::renderer::Headless` (`wgpu` GPU with automatic `tiny-skia` CPU fallback) + `iced_runtime::UserInterface`.
 
-## Standard Workflow
+## Preferred Method: `headless_ui` Protocol Tool Methods (QuickAgent Built-In Plugin)
+
+This repository pre-configures `.quickagent/headless-ui.json`, so after building `desktop-iced`, call the typed `headless_ui.*` tool methods directly (no shell quoting or manual REPL piping required; child processes are cleaned up automatically and screenshots auto-register `artifact_id` for `vision.analyze_images` / `vision.view_image`):
+
+```js
+// 1. Open or reuse the offscreen session (binary auto-resolved from .quickagent/headless-ui.json)
+headless_ui.open({ state: "right_preview_tabs", theme: "light", scale: 1.25 });
+
+// 2. Inspect widget bounds / click targets before acting
+headless_ui.dump_tree({ filter: "right_panel" });
+headless_ui.find_text({ text: "设置" });
+
+// 3. Run multi-step interactions + capture screenshots (auto-registers artifact_id)
+const res = headless_ui.act({
+  actions: [
+    { op: "click_text", text: "设置" },
+    { op: "theme", name: "dark" },
+    { op: "screenshot", crop: [0, 0, 420, 420], zoom: 2 },
+  ],
+});
+// Inspect res.results[2].artifact_id with vision.analyze_images / vision.view_image.
+
+// 4. Close when finished
+headless_ui.close({});
+```
+
+For live backend verification, pass `kernel_url: "http://127.0.0.1:<port>"` to `headless_ui.open` pointing at an `--isolated` QuickAgent server.
+
+## Direct CLI Workflow (Fallback Outside QuickAgent Runtime)
 
 1. **Build and run unit tests**:
    ```bash

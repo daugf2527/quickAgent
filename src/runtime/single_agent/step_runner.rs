@@ -187,19 +187,25 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                         assistant_msg,
                         call_id,
                     );
-                    append_event(
-                        s,
-                        "agent/needs_user",
-                        json!({
-                            "actor": "agent",
-                            "turn": s.turn,
-                            "step": step,
-                            "question": question,
-                        }),
-                        false,
-                    )
-                    .await?;
-                    context.finish_turn_with_reply(w, step, question).await?;
+                    let options = err["options"].as_array();
+                    let mut event = json!({"actor":"agent","turn":s.turn,"step":step,"question":question});
+                    let mut reply = question.clone();
+                    if let Some(options) = options {
+                        event["options"] = json!(options);
+                        reply.push('\n');
+                        for (index, option) in options.iter().enumerate() {
+                            let label = option["label"].as_str().unwrap_or_default();
+                            let description = option["description"].as_str().unwrap_or_default();
+                            let badge = if option["recommended"] == true { "（推荐）" } else { "" };
+                            reply.push_str(&format!("\n{}. {label}{badge}", index + 1));
+                            if !description.is_empty() {
+                                reply.push_str(&format!("：{description}"));
+                            }
+                        }
+                    }
+                    append_event(s, "agent/needs_user", event, false).await?;
+                    let card = options.map(|options| json!({"question":question,"options":options}));
+                    context.finish_turn_with_question(w, step, reply, card).await?;
                     return Ok(StepFlow::Stop);
                 }
                 append_event(

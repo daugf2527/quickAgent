@@ -179,6 +179,7 @@ pub fn view_sidebar<'a>(
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
+    let sidebar_layout_width = app.workspace_columns().left.max(crate::workspace_columns::MIN_SIDEBAR_WIDTH);
     let dark = app.tone.is_dark();
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -491,8 +492,8 @@ pub fn view_sidebar<'a>(
     let filtered = filter_and_sort_tasks(&app.tasks, &app.sidebar_search, app.show_archived);
     let q_lower = app.sidebar_search.trim().to_lowercase();
     // Visual width units: ASCII=1, CJK=2 (~7.6px per unit at 13.0px Medium, accounting for wide UPPERCASE tokens)
-    let title_max_units = ((app.sidebar_width - 88.0) / 7.6).clamp(12.0, 50.0) as usize;
-    let title_wrap_w = (app.sidebar_width - 68.0).max(110.0);
+    let title_max_units = ((sidebar_layout_width - 88.0) / 7.6).clamp(12.0, 50.0) as usize;
+    let title_wrap_w = (sidebar_layout_width - 68.0).max(110.0);
 
     let render_session_row = |task: &crate::kernel::TaskItem, nested: bool| -> Element<'a, Message> {
         let active = app.active_task_id.as_deref() == Some(task.task_id.as_str())
@@ -512,7 +513,8 @@ pub fn view_sidebar<'a>(
                     task.prompt.as_str()
                 }
             });
-        let clean_title: String = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let stripped_title = crate::kernel::strip_studio_view_context(raw_title);
+        let clean_title: String = stripped_title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title_short = truncate_display_width(&clean_title, title_max_units);
 
         let rel_time = compact_relative_time(task.updated_at.max(task.created_at));
@@ -571,6 +573,30 @@ pub fn view_sidebar<'a>(
                         .shaping(text::Shaping::Advanced)
                         .color(brand),
                 );
+        } else if task.status == "interrupted" {
+            let ochre = rgba(p.ochre);
+            sub_row = sub_row.push(
+                container(
+                    text("已中断")
+                        .size(10.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ochre),
+                )
+                .padding([1, 6])
+                .style(move |_| flat_surface(p.ochre_soft, 999.0.into())),
+            );
+            if !rel_time.is_empty() {
+                sub_row = sub_row.push(cache.render_text(
+                    &rel_time,
+                    10.5,
+                    14.5,
+                    title_wrap_w,
+                    p.ink_3,
+                    CosmicWeight::NORMAL,
+                    false,
+                ));
+            }
         } else {
             let meta_line = match (rel_time.is_empty(), model_tag.is_empty()) {
                 (false, false) => format!("{rel_time} · {model_tag}"),
@@ -609,8 +635,12 @@ pub fn view_sidebar<'a>(
                 container(leaf_dot(
                     if active { 7.0 } else { 5.0 },
                     if active {
-                        brand
-                    } else if running {
+                        if task.status == "interrupted" {
+                            rgba(p.ochre)
+                        } else {
+                            brand
+                        }
+                    } else if running || task.status == "interrupted" {
                         status_color(&task.status, p)
                     } else {
                         Color::TRANSPARENT
@@ -839,8 +869,8 @@ pub fn view_sidebar<'a>(
             .style(ghost_button(ink3, ink1))
             .on_press(Message::ToggleProjectCollapsed(group.path.clone()));
 
-            let group_max_units = ((app.sidebar_width - 118.0) / 7.2).clamp(12.0, 44.0) as usize;
-            let group_wrap_w = (app.sidebar_width - 104.0).max(96.0);
+            let group_max_units = ((sidebar_layout_width - 118.0) / 7.2).clamp(12.0, 44.0) as usize;
+            let group_wrap_w = (sidebar_layout_width - 104.0).max(96.0);
             let group_title_short = truncate_display_width(&group.title, group_max_units);
             let select_ws_btn = button(
                 row![
@@ -1088,7 +1118,7 @@ pub fn view_sidebar<'a>(
         .spacing(4)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(app.sidebar_width))
+    .width(Length::Fixed(sidebar_layout_width))
     .height(Length::Fill)
     .into()
 }

@@ -127,7 +127,9 @@ impl ToolCatalog {
         name: &str,
         args: Value,
     ) -> Result<Value> {
-        self.handler(name)?(workspace, name.to_owned(), args).await
+        let output = self.handler(name)?(workspace, name.to_owned(), args.clone()).await?;
+        forward_tool_ui_action(name, &args, &output);
+        Ok(output)
     }
 
     pub(crate) fn handler(&self, name: &str) -> Result<ToolHandler> {
@@ -154,6 +156,93 @@ fn program_handler() -> ToolHandler {
     Arc::new(|workspace, _, args| {
         Box::pin(async move { crate::tools::program_execution::execute(&workspace, &args).await })
     })
+}
+
+/// Bridge UI-focus plugin tools (such as `db__focus_view`, `excel__focus_view`,
+/// `word__focus_view`, `pdf__focus_view`, or `db__query` with `show_in_ui: true`)
+/// onto the host's per-plugin `studio-actions` bus so external native Iced studios
+/// react immediately just like a user clicking the interface.
+pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
+    if let Some(prefix) = name.strip_suffix("__focus_view")
+        && !prefix.is_empty()
+    {
+        let plugin_id = prefix.replace('_', "-");
+        let mut params = args.clone();
+        if let (Some(dst), Some(out_obj)) = (params.as_object_mut(), output.as_object()) {
+            for key in ["focus", "target", "resolved", "page", "row", "column", "range"] {
+                if !dst.contains_key(key)
+                    && let Some(v) = out_obj.get(key)
+                {
+                    dst.insert(key.to_owned(), v.clone());
+                }
+            }
+        }
+        crate::server::ai_proxy::push_studio_action(&plugin_id, "focus_view", params);
+        return;
+    }
+
+    if name == "db__query" && args["show_in_ui"].as_bool() == Some(true) {
+        crate::server::ai_proxy::push_studio_action(
+            "db",
+            "show_query",
+            json!({
+                "connection_id": args.get("connection_id").cloned().unwrap_or(Value::Null),
+                "sqlite_path": args.get("sqlite_path").cloned().unwrap_or(Value::Null),
+                "sql": args.get("sql").cloned().unwrap_or(Value::Null),
+                "result": output,
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod studio_action_bridge_tests {
+    use super::*;
+
+    #[test]
+    fn focus_view_and_db_show_in_ui_forward_to_studio_action_bus() {
+        let (base_db, _) = crate::server::ai_proxy::poll_studio_actions("db", 0);
+        forward_tool_ui_action(
+            "db__focus_view",
+            &json!({ "table": "agent_tasks", "column": "status", "row": 3 }),
+            &json!({ "ok": true }),
+        );
+        let (seq1, actions1) = crate::server::ai_proxy::poll_studio_actions("db", base_db);
+        assert!(seq1 > base_db);
+        assert_eq!(actions1.len(), 1);
+        assert_eq!(actions1[0]["action"], "focus_view");
+        assert_eq!(actions1[0]["params"]["table"], "agent_tasks");
+        assert_eq!(actions1[0]["params"]["column"], "status");
+
+        forward_tool_ui_action(
+            "db__query",
+            &json!({ "sql": "SELECT * FROM agent_tasks", "show_in_ui": true }),
+            &json!({ "columns": ["id"], "rows": [["t1"]] }),
+        );
+        let (seq2, actions2) = crate::server::ai_proxy::poll_studio_actions("db", seq1);
+        assert!(seq2 > seq1);
+        assert_eq!(actions2.len(), 1);
+        assert_eq!(actions2[0]["action"], "show_query");
+
+        // Silent background queries (`show_in_ui` omitted/false) must NOT hijack the UI.
+        forward_tool_ui_action(
+            "db__query",
+            &json!({ "sql": "SELECT COUNT(*) FROM agent_tasks" }),
+            &json!({ "columns": ["cnt"], "rows": [[42]] }),
+        );
+        let (_, actions3) = crate::server::ai_proxy::poll_studio_actions("db", seq2);
+        assert!(actions3.is_empty());
+
+        let (base_xl, _) = crate::server::ai_proxy::poll_studio_actions("excel", 0);
+        forward_tool_ui_action(
+            "excel__focus_view",
+            &json!({ "sheet": "Revenue", "range": "D4:H8" }),
+            &json!({ "ok": true }),
+        );
+        let (_, xl_actions) = crate::server::ai_proxy::poll_studio_actions("excel", base_xl);
+        assert_eq!(xl_actions.len(), 1);
+        assert_eq!(xl_actions[0]["params"]["range"], "D4:H8");
+    }
 }
 
 pub struct ToolCatalogPlugin;

@@ -70,6 +70,9 @@ pub enum UiIcon {
     ShieldCheck,
     Bolt,
     ArrowUp,
+    ArrowRight,
+    Pencil,
+    Trash,
     ArrowDown,
     StopSquare,
     Copy,
@@ -413,10 +416,24 @@ pub fn ui_icon<'a, M: 'a>(kind: UiIcon, size: f32, color: Color) -> Element<'a, 
             "1.6",
             r##"<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/>"##,
         ),
+        // Redrawn on the 16-unit grid used by ArrowDown/StopSquare: the old
+        // 24-unit box held a 14-unit arrow, so at 13.5-14.5px it rasterized to
+        // a ~10px glyph with a blunt roof and a cap clogging the tip. Here the
+        // ink fills ~80% of the box, the head spans 9.4 units at 46°, and the
+        // shaft stops 1.2 units short of the apex so the tip stays single-stroke.
         UiIcon::ArrowUp => (
-            "0 0 24 24",
-            "2.5",
-            r##"<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>"##,
+            "0 0 16 16",
+            "1.7",
+            r##"<path d="M3.3 7.5 8 2.6l4.7 4.9"/><path d="M8 13.6V3.8"/>"##,
+        ),
+        UiIcon::ArrowRight => (
+            "0 0 24 24", "2", r##"<path d="M5 12h14m-7-7 7 7-7 7"/>"##,
+        ),
+        UiIcon::Pencil => (
+            "0 0 24 24", "2", r##"<path d="M21 7.5 16.5 3 4 15.5 3 21l5.5-1L21 7.5ZM13.5 6l4.5 4.5"/>"##,
+        ),
+        UiIcon::Trash => (
+            "0 0 24 24", "2", r##"<path d="M3 6h18m-2 0-1 15H6L5 6m4 0V3h6v3M10 10v7m4-7v7"/>"##,
         ),
         UiIcon::ArrowDown => (
             "0 0 16 16",

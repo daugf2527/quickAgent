@@ -4,6 +4,7 @@
 use crate::kernel::*;
 use crate::theme::PaperTone;
 use crate::tool_format::{ToolDisplayMeta, classify_tool};
+use crate::workspace_columns::{COLLAPSED_WIDTH, MIN_CENTER_LAYOUT, MIN_COMPANION_WIDTH, MIN_INSPECTOR_WIDTH, WorkspaceColumns};
 use iced::widget::text_editor;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -56,6 +57,18 @@ pub enum InspectorTab {
     Preview,
     Changes,
     Observer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PermissionTarget {
+    Main,
+    CodeChat,
+}
+
+pub const DEFAULT_PERMISSION_MODE: &str = "ask";
+
+pub fn known_permission_mode(mode: &str) -> bool {
+    matches!(mode, "ask" | "read_only" | "workspace_write" | "auto_review" | "full_access")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +269,21 @@ pub struct ToastNotice {
 // TRANSCRIPT PROJECTION (O(1) FINGERPRINT-CACHED)
 // =========================================================================
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct UserQuestion {
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum TranscriptBlock {
@@ -273,6 +301,7 @@ pub enum TranscriptBlock {
         text: String,
         reasoning: String,
         streaming: bool,
+        question: Option<UserQuestion>,
     },
     Tool {
         seq: i64,
@@ -304,6 +333,57 @@ pub enum TranscriptBlock {
         message: String,
         interrupted: bool,
     },
+}
+
+impl TranscriptBlock {
+    pub fn seq(&self) -> i64 {
+        match self {
+            Self::User { seq, .. } | Self::Assistant { seq, .. } | Self::Tool { seq, .. }
+            | Self::Subagent { seq, .. } | Self::ObserverCard { seq, .. } | Self::TurnError { seq, .. } => *seq,
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_history_tests {
+    use super::*;
+
+    #[test]
+    fn pages_begin_at_complete_turns_even_after_a_tool_heavy_turn() {
+        let mut blocks = Vec::new();
+        for turn in 1..=30 {
+            blocks.push(TranscriptBlock::User {
+                seq: turn as i64, turn, text: "question".into(), studio_badge: None,
+                attachments: Vec::new(), interjection: false,
+            });
+            let steps = if turn == 30 { 96 } else { 11 };
+            for _ in 0..steps {
+                blocks.push(TranscriptBlock::Assistant {
+                    seq: turn as i64, turn, text: "reply".into(), reasoning: String::new(), streaming: false, question: None,
+                });
+            }
+        }
+        let start = earlier_chat_start(&blocks, blocks.len(), 80);
+        let earlier = earlier_chat_start(&blocks, start, 0);
+        assert!(matches!(blocks[start], TranscriptBlock::User { turn: 23, .. }));
+        assert!(matches!(blocks[earlier], TranscriptBlock::User { turn: 15, .. }));
+        assert_eq!(earlier_chat_start(&blocks, 24, 0), 0);
+    }
+}
+
+/// Keep complete user turns. The initial view additionally has a minimum block count;
+/// subsequent pages only add a fixed number of turns, avoiding a large layout burst.
+pub fn earlier_chat_start(blocks: &[TranscriptBlock], end: usize, min_blocks: usize) -> usize {
+    let mut turns = 0;
+    for (index, block) in blocks[..end].iter().enumerate().rev() {
+        if matches!(block, TranscriptBlock::User { interjection: false, .. }) {
+            turns += 1;
+            if turns >= 8 && end - index >= min_blocks {
+                return index;
+            }
+        }
+    }
+    0
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -345,10 +425,24 @@ fn stringify_payload(v: &Value) -> String {
 /// (supports streaming `assistant/delta`, reasoning, tool call+result pairing,
 /// subagents, interjections, observer cards, and turn errors).
 pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock> {
-    let mut blocks: Vec<TranscriptBlock> = Vec::new();
-    let mut tool_index_by_call: HashMap<String, usize> = HashMap::new();
-    let mut turn: usize = 0;
+    let mut blocks = Vec::new();
+    extend_transcript(&mut blocks, &mut TranscriptCursor::default(), events);
+    blocks
+}
 
+#[derive(Default)]
+pub struct TranscriptCursor {
+    tool_indices: HashMap<String, usize>,
+    turn: usize,
+}
+
+fn extend_transcript(
+    blocks: &mut Vec<TranscriptBlock>,
+    cursor: &mut TranscriptCursor,
+    events: &[AgentEventItem],
+) {
+    let tool_index_by_call = &mut cursor.tool_indices;
+    let mut turn = cursor.turn;
     for ev in events {
         let et = ev.event_type.as_str();
         match et {
@@ -382,7 +476,14 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
                         truncate_chars(&c.text, 48)
                     }
                 });
-                let attachments = extract_user_attachments(ev);
+                let mut attachments = extract_user_attachments(ev);
+                let clean = if attachments.is_empty() {
+                    let (text, legacy) = split_legacy_user_attachments(clean);
+                    attachments = legacy;
+                    text
+                } else {
+                    clean
+                };
                 if !clean.trim().is_empty() || !attachments.is_empty() {
                     blocks.push(TranscriptBlock::User {
                         seq: ev.seq,
@@ -440,9 +541,12 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
                         String::new()
                     },
                     streaming: true,
+                    question: None,
                 });
             }
             "assistant" | "assistant/message" => {
+                let question: Option<UserQuestion> = serde_json::from_value(ev.data["user_question"].clone()).ok()
+                    .filter(|question: &UserQuestion| !question.options.is_empty());
                 let msg = ev.message_text();
                 let mut reason = String::new();
                 if let Some(parts) = ev.data["message"]["content"].as_array() {
@@ -473,6 +577,7 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
                     reasoning,
                     streaming,
                     seq,
+                    question: current_question,
                     ..
                 }) = blocks.last_mut()
                 {
@@ -485,6 +590,7 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
                         }
                         *streaming = false;
                         *seq = ev.seq;
+                        *current_question = question;
                         continue;
                     }
                 }
@@ -495,6 +601,7 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
                         text: msg,
                         reasoning: reason,
                         streaming: false,
+                        question,
                     });
                 }
             }
@@ -743,12 +850,20 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
         }
     }
 
-    blocks
+    cursor.turn = turn;
 }
 
 // =========================================================================
 // MESSAGES
 // =========================================================================
+
+#[derive(Clone, Copy, Debug)]
+pub enum QueueAction {
+    Edit(usize),
+    Send(usize),
+    Delete(usize),
+    Toggle,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -826,7 +941,7 @@ pub enum Message {
     TaskPolled {
         task_id: String,
         task: Option<TaskItem>,
-        events: Vec<AgentEventItem>,
+        events: Option<Vec<AgentEventItem>>,
     },
     PinTask(String, bool),
     ArchiveTask(String, bool),
@@ -838,14 +953,20 @@ pub enum Message {
     ToggleToolExpand(i64),
     ToggleJsonNode(String),
     VisualArtifactCached(String, std::path::PathBuf),
-    ToggleReasoningExpand(i64),
+    OpenUserAttachment { task_id: String, attachment: UserAttachmentInfo },
+    UserAttachmentLoaded {
+        key: String,
+        task_id: String,
+        attachment: UserAttachmentInfo,
+        open: bool,
+        result: Result<std::path::PathBuf, String>,
+    },
+    ToggleProcessExpand(i64),
     TogglePlanExpand,
     SelectEditorAction(text_editor::Action),
-    ChatScrolled {
-        offset_y: f32,
-        content_height: f32,
-        viewport_height: f32,
-    },
+    ChatScrolled { distance_from_bottom: f32 },
+    ChatScrollUp { near_top: bool },
+    LoadEarlierChat,
     ScrollChatToBottom,
     DecideApproval {
         call_id: String,
@@ -866,6 +987,7 @@ pub enum Message {
     },
     ToggleWorkspaceMenu,
     SendPrompt,
+    ResumeInterruptedTask,
     QueuePrompt,
     CancelRunningTask,
     OpenModelPicker(ModelPickerTarget),
@@ -877,10 +999,13 @@ pub enum Message {
         model: String,
         effort: String,
     },
+    ModelSaved { task_id: String, result: Result<TaskItem, String> },
     ToggleFastMode(ModelPickerTarget),
     SelectModel(String, String),
     TogglePermMenu,
-    SelectPermissionMode(String),
+    SelectPermissionMode(PermissionTarget, String),
+    PermissionSaved { task_id: String, result: Result<TaskItem, String> },
+    PermissionTaskLoaded(Option<TaskItem>),
     ToggleRiskAcknowledge,
     CancelRiskConfirm,
     ConfirmFullAccess,
@@ -890,18 +1015,23 @@ pub enum Message {
     ApplyAutocomplete(String),
     WorkspaceFileMatches(Vec<String>),
     SendStarterPrompt(String),
-    PopNextQueuedPrompt,
-    RemoveQueuedPrompt(usize),
-    PromptSent {
+    AnswerQuestion(PermissionTarget, String, i64, usize),
+    QueueAction(PermissionTarget, QueueAction),
+    ComposerSent {
+        target: PermissionTarget,
+        session: Option<String>,
         task_id: String,
-        result: Result<(), String>,
+        request_id: String,
+        item: QueuedPrompt,
+        queue_index: Option<usize>,
+        result: Result<SendReceipt, String>,
     },
 
     // Right Panel (Diff / File Preview)
     SelectDiffFile(usize, String),
     DiffLoaded(String, Result<FileDiff, String>),
     LoadWorkspaceFiles,
-    WorkspaceFilesLoaded(Vec<String>),
+    WorkspaceFilesLoaded { workspace: String, files: Vec<String> },
     PreviewFile(String),
     PreviewFileAt {
         path: String,
@@ -912,10 +1042,15 @@ pub enum Message {
     RefreshActivePreviewTab,
     WorkspaceDocLoaded(String, Result<WorkspaceDoc, String>),
     TogglePreviewMarkdown,
-    PreviewToggleEditMode,
+    ToggleEditorOverview,
+    ToggleEditorChanges,
+    ToggleEditorFolder(String),
+    ResizeEditorStack(iced::widget::pane_grid::ResizeEvent),
+    ResizeInspectorChanges(iced::widget::pane_grid::ResizeEvent),
+    EditorPage(i32, bool),
     PreviewEditorAction(text_editor::Action),
     PreviewSaveActiveFile,
-    PreviewFileSaved(String, Result<PatchDocResponse, String>),
+    PreviewFileSaved(String, String, Result<PatchDocResponse, String>),
 
     // FlowView
     LoadTaskFrames,
@@ -1056,6 +1191,7 @@ pub enum Message {
     SelectSshTab(SshTab),
     LoadSsh,
     SshLoaded(Vec<SshServerItem>, Vec<SshAiStreamItem>),
+    SshAiStreamTailLoaded(String, String, Vec<String>),
     SelectSshServer(String),
     SshHistoryLoaded(Vec<SshUsageItem>),
     SshTestServer(String),
@@ -1102,6 +1238,16 @@ pub enum Message {
         owner: String,
         page: String,
     },
+    OpenPluginNativeUi {
+        owner: String,
+        page: String,
+        file: Option<String>,
+    },
+    NativeUiOpened(Result<String, String>),
+    StudioContextsLoaded(Vec<ExternalStudioContext>),
+    RefreshStudioContexts,
+    DismissExternalStudioContext(String),
+    StudioContextCleared,
     SkillOpDone(Result<String, String>),
 
     // Modals: Settings / History / Workspace
@@ -1141,10 +1287,7 @@ pub enum Message {
     CodeChatSend,
     CodeChatQueuePrompt,
     CodeChatInterjectPrompt,
-    CodeChatSent {
-        task_id: String,
-        result: Result<(), String>,
-    },
+
     CodeChatStop,
     CodeChatOpenInMain(String),
     CodeChatDismissContext(String),
@@ -1427,6 +1570,11 @@ pub struct SshUiState {
     pub term_history: Vec<String>,
     pub term_history_idx: Option<usize>,
     pub term_running: bool,
+    /// Tracks AI `ssh__exec` blocks already mirrored into `term_lines`:
+    /// `(task_id, seq) -> completed_output_mirrored`.
+    pub mirrored_ssh_calls: std::collections::HashMap<(String, i64), bool>,
+    /// Live tail output lines fetched from `/agent/ssh/ai-streams/{task_id}/{server_id}/tail`.
+    pub ai_stream_tails: std::collections::HashMap<(String, String), Vec<String>>,
     pub server_modal: Option<SshServerModalState>,
     pub loading: bool,
 }
@@ -1582,19 +1730,31 @@ pub struct CodeChatDockState {
     pub session_scope: CodeChatScope,
     pub session_query: String,
     pub dismissed_context_id: Option<String>,
+    pub new_chat_permission: Option<String>,
+}
+
+pub(crate) fn vertical_split(ratio: f32) -> iced::widget::pane_grid::State<bool> {
+    use iced::widget::pane_grid::{Axis, Configuration, State};
+    State::with_configuration(Configuration::Split {
+        axis: Axis::Horizontal,
+        ratio,
+        a: Box::new(Configuration::Pane(true)),
+        b: Box::new(Configuration::Pane(false)),
+    })
 }
 
 #[derive(Debug)]
 pub struct OpenPreviewTab {
     pub path: String,
     pub doc: Option<WorkspaceDoc>,
-    pub(crate) syntax: std::cell::RefCell<crate::preview_syntax::PreviewSyntax>,
+    pub editor_columns: usize,
+    pub editor_viewport: std::cell::Cell<Option<iced::Rectangle>>,
     pub highlight_lines: Option<(usize, usize)>,
     pub is_image: bool,
     pub is_svg: bool,
     pub image_path: Option<std::path::PathBuf>,
     pub markdown_source: bool,
-    pub edit_mode: bool,
+
     pub editor: text_editor::Content,
     pub dirty: bool,
     pub saving: bool,
@@ -1673,6 +1833,71 @@ impl Default for PanelSplits {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedPrompt {
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub context: Option<String>,
+}
+
+#[derive(Default)]
+pub struct PromptQueue {
+    pub items: Vec<QueuedPrompt>,
+    pub collapsed: bool,
+    pub paused: bool,
+}
+
+#[derive(Debug)]
+pub struct PendingUserMessage {
+    pub request_id: String,
+    pub target: PermissionTarget,
+    pub session: Option<String>,
+    pub body: String,
+    pub badge: Option<String>,
+    pub attachments: Vec<UserAttachmentInfo>,
+    pub receipt: Option<SendReceipt>,
+    pub detached: bool,
+}
+
+impl PendingUserMessage {
+    pub fn new(request_id: String, target: PermissionTarget, session: Option<String>, prompt: &str, paths: &[String]) -> Self {
+        let (context, mut body) = split_studio_view_context(prompt);
+        let badge = context.map(|ctx| if ctx.label.is_empty() { truncate_chars(&ctx.text, 48) } else { ctx.label });
+        let mut attachments = Vec::new();
+        for path in paths {
+            if copied_file_link(path).is_some() {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str(path);
+            } else {
+                attachments.push(UserAttachmentInfo {
+                    name: workspace_basename(path), is_image: is_image_path(path),
+                    attachment_id: String::new(), local_path: Some(path.into()),
+                });
+            }
+        }
+        Self { request_id, target, session, body, badge, attachments, receipt: None, detached: false }
+    }
+
+    fn matches_event(&self, ev: &AgentEventItem) -> bool {
+        if !matches!(ev.event_type.as_str(), "user/message" | "user/interjection") {
+            return false;
+        }
+        if let Some(id) = ev.data["requestId"].as_str() {
+            return id == self.request_id;
+        }
+        // Older kernels still identify the admitted turn / interjection in the POST response.
+        self.receipt.as_ref().is_some_and(|receipt| {
+            if ev.event_type == "user/interjection" {
+                receipt.seq == Some(ev.seq)
+            } else {
+                receipt.turn.is_some_and(|turn| ev.data["turn"].as_u64() == Some(turn))
+            }
+        })
+    }
+}
+
 pub struct AppRuntime {
     pub client: Option<Arc<KernelClient>>,
     pub connect_error: Option<String>,
@@ -1685,6 +1910,8 @@ pub struct AppRuntime {
     pub plugins_inventory: Option<PluginsInventory>,
     pub studio_catalog: Vec<StudioModuleCard>,
     pub office_recents: Vec<OfficeRecentDoc>,
+    pub external_studio_context: Option<ExternalStudioContext>,
+    pub dismissed_external_studio_ctx: Option<String>,
 
     // Visual & prefs
     pub scale_factor: f32,
@@ -1692,6 +1919,7 @@ pub struct AppRuntime {
     pub window_height: f32,
     pub sidebar_width: f32,
     pub right_panel_width: f32,
+    pub prefer_left_panel: bool,
     pub splits: PanelSplits,
     pub resizing_side: Option<ResizeSide>,
     pub hovered_resizer: Option<ResizeSide>,
@@ -1735,6 +1963,7 @@ pub struct AppRuntime {
     pub loading_task: bool,
     pub events: Vec<AgentEventItem>,
     pub events_fingerprint: (usize, i64),
+    pub transcript_cursor: TranscriptCursor,
     pub transcript_blocks: Vec<TranscriptBlock>,
     pub cached_changes: Vec<TurnChangeSummary>,
     pub cached_approvals: Vec<PendingApproval>,
@@ -1743,15 +1972,15 @@ pub struct AppRuntime {
     pub cached_context: Option<ContextUsageSummary>,
     pub cached_visuals: Vec<VisualEvidenceItem>,
     pub visual_cache_paths: HashMap<String, std::path::PathBuf>,
+    pub user_attachment_paths: HashMap<String, Option<std::path::PathBuf>>,
     pub dismissed_notes: HashSet<String>,
     pub expanded_tools: HashSet<i64>,
     pub toggled_json_paths: HashSet<String>,
-    pub expanded_reasoning: HashSet<i64>,
+    pub expanded_process: HashSet<i64>,
     pub plan_expanded: Option<bool>,
-    pub visible_limit: usize,
-    pub chat_scroll_content_h: f32,
-    pub pending_scroll_anchor: Option<f32>,
+    pub chat_history_start: Option<usize>,
     pub chat_scrolled_away: bool,
+    pub chat_disclosure_revision: u64,
 
     // Native free text selection mode (real mouse-drag selectable text_editor!)
     pub select_mode: bool,
@@ -1761,16 +1990,18 @@ pub struct AppRuntime {
     pub draft: String,
     pub draft_editor: text_editor::Content,
     pub session_drafts: HashMap<String, String>,
-    pub queued_prompts: Vec<String>,
+    pub prompt_queues: HashMap<(PermissionTarget, String), PromptQueue>,
     pub composer_attachments: Vec<String>,
-    pub permission_mode: String,
-    pub reasoning_effort: String,
-    pub fast_mode: bool,
+    pub pending_user_messages: Vec<PendingUserMessage>,
+    pub pending_thumbnail_paths: HashMap<String, std::path::PathBuf>,
+    pub new_chat_permission: String,
+    pub saving_permissions: HashSet<String>,
+    pub saving_models: HashSet<String>,
     pub model_picker: ModelPickerPopoverState,
     pub workspace_menu_open: bool,
     pub model_menu_open: bool,
     pub perm_menu_open: bool,
-    pub risk_confirm_open: bool,
+    pub risk_confirm_target: Option<(PermissionTarget, Option<String>)>,
     pub risk_acknowledged: bool,
     pub slash_commands: Vec<(String, String)>,
     pub file_suggestions: Vec<String>,
@@ -1780,8 +2011,15 @@ pub struct AppRuntime {
     pub selected_diff_path: String,
     pub active_diff: Option<FileDiff>,
     pub workspace_files: Vec<String>,
+    pub workspace_files_root: Option<String>,
     pub open_preview_tabs: Vec<OpenPreviewTab>,
     pub active_preview_idx: usize,
+    pub editor_overview: bool,
+    pub editor_changes_open: bool,
+    pub editor_collapsed_folders: std::collections::BTreeSet<String>,
+    pub editor_stack: iced::widget::pane_grid::State<bool>,
+    pub inspector_changes_stack: iced::widget::pane_grid::State<bool>,
+
 
     // Workbenches & modals
     pub workbench_mode: WorkbenchMode,
@@ -1918,15 +2156,24 @@ impl AppRuntime {
                 }
             }
             ActiveDock::Office => {
-                let ws_name = workspace_basename(&self.active_workspace());
-                StudioContextTag {
-                    id: format!("office:{ws_name}:{}", self.office_recents.len()),
-                    badge: "Office Studio".into(),
-                    detail: format!("{ws_name} · {} 份文档", self.office_recents.len()),
-                    prompt_text: format!(
-                        "当前处于 Office Studio，工作区：{ws_name}，最近文档数：{}。",
-                        self.office_recents.len()
-                    ),
+                if let Some(ext) = self.visible_external_studio_context() {
+                    StudioContextTag {
+                        id: format!("ext:{}:{}", ext.plugin_id, ext.updated_at_ms),
+                        badge: ext.badge.clone(),
+                        detail: ext.detail.clone(),
+                        prompt_text: ext.prompt_text.clone(),
+                    }
+                } else {
+                    let ws_name = workspace_basename(&self.active_workspace());
+                    StudioContextTag {
+                        id: format!("office:{ws_name}:{}", self.office_recents.len()),
+                        badge: "Office Studio".into(),
+                        detail: format!("{ws_name} · {} 份文档", self.office_recents.len()),
+                        prompt_text: format!(
+                            "当前处于 Office Studio，工作区：{ws_name}，最近文档数：{}。",
+                            self.office_recents.len()
+                        ),
+                    }
                 }
             }
             ActiveDock::Plugins => {
@@ -2005,6 +2252,544 @@ impl AppRuntime {
             .unwrap_or_else(|_| ".".into())
     }
 
+    pub fn chat_history_start(&self) -> usize {
+        let total = self.transcript_blocks.len();
+        self.chat_history_start
+            .filter(|&start| start <= total)
+            .unwrap_or_else(|| earlier_chat_start(&self.transcript_blocks, total, 80))
+    }
+
+    pub fn latest_question(&self, target: PermissionTarget) -> Option<(i64, &UserQuestion)> {
+        let blocks = match target {
+            PermissionTarget::Main => &self.transcript_blocks,
+            PermissionTarget::CodeChat => &self.code_chat.blocks,
+        };
+        for block in blocks.iter().rev() {
+            match block {
+                TranscriptBlock::User { .. } => return None,
+                TranscriptBlock::Assistant { seq, text, question, .. } if !text.trim().is_empty() => {
+                    return question.as_ref().map(|question| (*seq, question));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub fn visible_pending(&self, target: PermissionTarget) -> impl Iterator<Item = &PendingUserMessage> {
+        self.pending_user_messages.iter().filter(move |pending| {
+            !pending.detached && pending.target == target && pending.session.as_deref() == self.permission_task(target)
+        })
+    }
+
+    /// Confirm only messages from this session, in the same update as the durable snapshot.
+    pub fn reconcile_pending(&mut self, task_id: &str, events: &[AgentEventItem]) {
+        self.pending_user_messages.retain(|pending| {
+            if pending.session.as_deref() != Some(task_id) { return true; }
+            let Some(event) = events.iter().rev().find(|ev| pending.matches_event(ev)) else { return true; };
+            for (saved, local) in extract_user_attachments(event).iter().zip(&pending.attachments) {
+                if saved.is_image && saved.name == local.name
+                    && let Some(key) = saved.download_url(task_id)
+                    && let Some(path) = &local.local_path
+                {
+                    self.pending_thumbnail_paths.insert(key, path.clone());
+                }
+            }
+            false
+        });
+    }
+
+    pub fn prompt_queue(&self, target: PermissionTarget) -> Option<&PromptQueue> {
+        self.prompt_queues.get(&(target, self.permission_task(target).unwrap_or_default().to_owned()))
+    }
+
+    pub fn prompt_queue_mut(&mut self, target: PermissionTarget, session: Option<&str>) -> &mut PromptQueue {
+        self.prompt_queues.entry((target, session.unwrap_or_default().to_owned())).or_default()
+    }
+
+    pub fn composer_has_content(&self, target: PermissionTarget) -> bool {
+        match target {
+            PermissionTarget::Main => !self.draft.trim().is_empty() || !self.composer_attachments.is_empty(),
+            PermissionTarget::CodeChat => !self.code_chat.draft.trim().is_empty() || !self.code_chat.attachments.is_empty(),
+        }
+    }
+
+    pub fn visible_external_studio_context(&self) -> Option<&ExternalStudioContext> {
+        let ext = self.external_studio_context.as_ref()?;
+        let key = format!("{}:{}", ext.plugin_id, ext.updated_at_ms);
+        if self.dismissed_external_studio_ctx.as_deref() == Some(key.as_str()) {
+            None
+        } else {
+            Some(ext)
+        }
+    }
+
+    pub fn take_composer(&mut self, target: PermissionTarget) -> QueuedPrompt {
+        let context = match target {
+            PermissionTarget::Main => self
+                .visible_external_studio_context()
+                .map(|ctx| {
+                    let wire = crate::kernel::format_studio_view_context(&crate::kernel::StudioViewContext {
+                        plugin: ctx.plugin_id.clone(),
+                        id: ctx.plugin_id.clone(),
+                        badge: ctx.badge.clone(),
+                        detail: ctx.detail.clone(),
+                        text: ctx.prompt_text.clone(),
+                    });
+                    format!("{wire}\n\n")
+                }),
+            PermissionTarget::CodeChat => self
+                .active_studio_context()
+                .map(|ctx| {
+                    let wire = crate::kernel::format_studio_view_context(&crate::kernel::StudioViewContext {
+                        plugin: ctx.id.clone(),
+                        id: ctx.id.clone(),
+                        badge: ctx.badge.clone(),
+                        detail: ctx.detail.clone(),
+                        text: ctx.prompt_text.clone(),
+                    });
+                    format!("{wire}\n\n")
+                }),
+        };
+        let (text, attachments) = match target {
+            PermissionTarget::Main => {
+                let text = std::mem::take(&mut self.draft);
+                self.set_draft("");
+                (text, std::mem::take(&mut self.composer_attachments))
+            }
+            PermissionTarget::CodeChat => {
+                let text = std::mem::take(&mut self.code_chat.draft);
+                self.set_code_chat_draft("");
+                (text, std::mem::take(&mut self.code_chat.attachments))
+            }
+        };
+        QueuedPrompt { text, attachments, context }
+    }
+
+    /// Rewrite any mirrored `[AI] <server_id>:` prompt prefixes once `ssh.servers` finishes loading.
+    pub fn resolve_ssh_term_server_prefixes(&mut self) {
+        self.ssh.resolve_term_server_prefixes();
+    }
+
+    /// Mirror AI `ssh__*` tool calls (`ssh__exec`, `ssh__list_dir`, `ssh__read_file`,
+    /// `ssh__tail_log`, `ssh__write_file`, `ssh__edit_file`, `ssh__upload`, `ssh__download`)
+    /// from a transcript into the SSH terminal pane (and keep SFTP state synced) so the user sees
+    /// every live AI remote operation directly inside the SSH workbench.
+    pub fn mirror_ssh_blocks_to_terminal(&mut self, task_id: &str, blocks: &[TranscriptBlock]) -> bool {
+        self.ssh
+            .mirror_blocks_to_terminal(task_id, blocks, self.active_dock == ActiveDock::Ssh)
+    }
+}
+
+impl SshUiState {
+    pub fn resolve_term_server_prefixes(&mut self) {
+        if self.servers.is_empty() || self.term_lines.is_empty() {
+            return;
+        }
+        for line in &mut self.term_lines {
+            if line.kind != SshTermLineKind::Prompt {
+                continue;
+            }
+            for srv in &self.servers {
+                let raw_pat = format!("[AI] {}:", srv.id);
+                if line.text.starts_with(&raw_pat) {
+                    let pretty = format!("[AI] {}@{}:", srv.username, srv.host);
+                    line.text = line.text.replacen(&raw_pat, &pretty, 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn mirror_blocks_to_terminal(
+        &mut self,
+        task_id: &str,
+        blocks: &[TranscriptBlock],
+        on_ssh_dock: bool,
+    ) -> bool {
+        if task_id.trim().is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for blk in blocks {
+            let TranscriptBlock::Tool {
+                seq,
+                name,
+                status,
+                args_val,
+                result_val,
+                full_result,
+                ..
+            } = blk
+            else {
+                continue;
+            };
+            let is_exec = matches!(
+                name.as_str(),
+                "ssh__exec" | "ssh_exec" | "ssh_run" | "ssh_command"
+            );
+            let is_sftp_op = matches!(
+                name.as_str(),
+                "ssh__list_dir"
+                    | "ssh__read_file"
+                    | "ssh__tail_log"
+                    | "ssh__write_file"
+                    | "ssh__edit_file"
+                    | "ssh__upload"
+                    | "ssh__download"
+            );
+            if !is_exec && !is_sftp_op {
+                continue;
+            }
+
+            let key = (task_id.to_owned(), *seq);
+            let done_already = self.mirrored_ssh_calls.get(&key).copied();
+            let is_running = status == "running";
+            if done_already == Some(true) || (is_running && done_already == Some(false)) {
+                continue;
+            }
+
+            let req_server = args_val["server_id"]
+                .as_str()
+                .or_else(|| args_val["server"].as_str())
+                .or_else(|| result_val["server_id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let matched_srv = req_server
+                .and_then(|sid| {
+                    self.servers
+                        .iter()
+                        .find(|s| s.id == sid || s.name == sid || s.host == sid)
+                })
+                .or_else(|| {
+                    self.selected_id
+                        .as_deref()
+                        .and_then(|id| self.servers.iter().find(|s| s.id == id))
+                })
+                .or_else(|| self.servers.first())
+                .cloned();
+
+            if let Some(ref srv) = matched_srv
+                && on_ssh_dock
+                && self.selected_id.is_none()
+            {
+                self.selected_id = Some(srv.id.clone());
+            }
+
+            let host_prefix = match matched_srv {
+                Some(ref srv) => format!("{}@{}", srv.username, srv.host),
+                None => req_server.unwrap_or("ssh").to_owned(),
+            };
+
+            let prompt_line: Option<String> = if is_exec {
+                let command = args_val["command"]
+                    .as_str()
+                    .or_else(|| args_val["cmd"].as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if command.is_empty() {
+                    None
+                } else {
+                    let cwd = args_val["cwd"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("~");
+                    Some(format!("[AI] {host_prefix}:{cwd}$ {command}"))
+                }
+            } else {
+                let path = result_val["path"]
+                    .as_str()
+                    .or_else(|| args_val["path"].as_str())
+                    .or_else(|| args_val["remote_path"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(".");
+                let cmd_desc = match name.as_str() {
+                    "ssh__list_dir" => format!("ls -la {path}  # ssh__list_dir"),
+                    "ssh__read_file" => format!("cat {path}  # ssh__read_file"),
+                    "ssh__tail_log" => {
+                        let n = args_val["lines"].as_u64().unwrap_or(100);
+                        format!("tail -n {n} {path}  # ssh__tail_log")
+                    }
+                    "ssh__write_file" => format!("write {path}  # ssh__write_file"),
+                    "ssh__edit_file" => format!("edit {path}  # ssh__edit_file"),
+                    "ssh__upload" => format!("upload -> {path}  # ssh__upload"),
+                    "ssh__download" => format!("download {path}  # ssh__download"),
+                    _ => format!("{name} {path}"),
+                };
+                Some(format!("[AI] {host_prefix}:~$ {cmd_desc}"))
+            };
+
+            let Some(prompt_text) = prompt_line else {
+                continue;
+            };
+
+            if done_already.is_none() {
+                self.term_lines.push(SshTermLine {
+                    kind: SshTermLineKind::Prompt,
+                    text: prompt_text,
+                });
+                changed = true;
+            }
+
+            if is_running {
+                self.mirrored_ssh_calls.insert(key, false);
+                continue;
+            }
+
+            let mut push_capped = |kind: SshTermLineKind, raw: &str| {
+                let trimmed = raw.trim_end();
+                if trimmed.is_empty() {
+                    return;
+                }
+                let lines: Vec<&str> = trimmed.lines().collect();
+                const MAX_LINES: usize = 160;
+                if lines.len() > MAX_LINES {
+                    let body = lines[..MAX_LINES].join("\n");
+                    self.term_lines.push(SshTermLine { kind, text: body });
+                    self.term_lines.push(SshTermLine {
+                        kind: SshTermLineKind::Info,
+                        text: format!("…（已截断，共 {} 行）", lines.len()),
+                    });
+                } else {
+                    self.term_lines.push(SshTermLine {
+                        kind,
+                        text: trimmed.to_owned(),
+                    });
+                }
+            };
+
+            if is_exec {
+                let stdout_str = result_val["stdout"]
+                    .as_str()
+                    .map(crate::kernel::strip_ansi_escapes)
+                    .unwrap_or_default();
+                let stderr_str = result_val["stderr"]
+                    .as_str()
+                    .map(crate::kernel::strip_ansi_escapes)
+                    .unwrap_or_default();
+                let err_str = result_val["error"]
+                    .as_str()
+                    .map(crate::kernel::strip_ansi_escapes)
+                    .unwrap_or_default();
+                let exit_code = result_val["exit_code"]
+                    .as_i64()
+                    .or_else(|| result_val["exitCode"].as_i64());
+
+                if !stdout_str.trim().is_empty()
+                    || !stderr_str.trim().is_empty()
+                    || !err_str.trim().is_empty()
+                {
+                    push_capped(SshTermLineKind::Output, &stdout_str);
+                    push_capped(SshTermLineKind::Error, &stderr_str);
+                    push_capped(SshTermLineKind::Error, &err_str);
+                } else if !full_result.trim().is_empty() {
+                    let fallback = crate::kernel::strip_ansi_escapes(full_result);
+                    push_capped(
+                        if status == "error" {
+                            SshTermLineKind::Error
+                        } else {
+                            SshTermLineKind::Output
+                        },
+                        &fallback,
+                    );
+                }
+                if let Some(code) = exit_code
+                    && code != 0
+                {
+                    self.term_lines.push(SshTermLine {
+                        kind: SshTermLineKind::Info,
+                        text: format!("[AI 退出码 {code}]"),
+                    });
+                }
+            } else if name == "ssh__list_dir" {
+                let resolved_path = result_val["path"]
+                    .as_str()
+                    .or_else(|| args_val["path"].as_str())
+                    .unwrap_or(".")
+                    .to_owned();
+                if let Some(entries) = result_val["entries"].as_array() {
+                    let mut formatted = Vec::with_capacity(entries.len());
+                    let mut parsed_sftp = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        let ename = entry["name"].as_str().unwrap_or("");
+                        if ename.is_empty() {
+                            continue;
+                        }
+                        let kind = entry["kind"].as_str().unwrap_or("file");
+                        let size = entry["size"].as_u64();
+                        let tag = match kind {
+                            "dir" | "directory" => "d",
+                            "symlink" | "link" => "l",
+                            _ => "-",
+                        };
+                        let suffix = if tag == "d" { "/" } else { "" };
+                        let size_col = match (tag, size) {
+                            ("d", _) => "<DIR>".to_owned(),
+                            (_, Some(b)) if b >= 1024 * 1024 => {
+                                format!("{:.1} MB", b as f64 / (1024.0 * 1024.0))
+                            }
+                            (_, Some(b)) if b >= 1024 => format!("{:.1} KB", b as f64 / 1024.0),
+                            (_, Some(b)) => format!("{b} B"),
+                            _ => String::new(),
+                        };
+                        formatted.push(format!("{tag}  {size_col:>9}  {ename}{suffix}"));
+                        parsed_sftp.push(SshSftpEntry {
+                            name: ename.to_owned(),
+                            kind: kind.to_owned(),
+                            size,
+                        });
+                    }
+                    let total = result_val["total"].as_u64().unwrap_or(formatted.len() as u64);
+                    let header = format!("目录 {resolved_path}（共 {total} 项）：");
+                    push_capped(SshTermLineKind::Info, &header);
+                    if !formatted.is_empty() {
+                        push_capped(SshTermLineKind::Output, &formatted.join("\n"));
+                    }
+                    self.sftp_dir = resolved_path;
+                    self.sftp_entries = parsed_sftp;
+                } else if let Some(err) = result_val["error"].as_str() {
+                    push_capped(SshTermLineKind::Error, err);
+                } else if !full_result.trim().is_empty() {
+                    push_capped(
+                        if status == "error" {
+                            SshTermLineKind::Error
+                        } else {
+                            SshTermLineKind::Output
+                        },
+                        &crate::kernel::strip_ansi_escapes(full_result),
+                    );
+                }
+            } else if matches!(name.as_str(), "ssh__read_file" | "ssh__tail_log") {
+                let content = result_val["content"]
+                    .as_str()
+                    .or_else(|| result_val["text"].as_str())
+                    .or_else(|| result_val["lines"].as_str())
+                    .map(crate::kernel::strip_ansi_escapes)
+                    .unwrap_or_default();
+                if !content.trim().is_empty() {
+                    push_capped(SshTermLineKind::Output, &content);
+                    self.sftp_preview = content;
+                } else if let Some(err) = result_val["error"].as_str() {
+                    push_capped(SshTermLineKind::Error, err);
+                }
+            } else if let Some(err) = result_val["error"].as_str() {
+                push_capped(SshTermLineKind::Error, err);
+            } else if let Some(bytes) = result_val["bytes_written"].as_u64() {
+                self.term_lines.push(SshTermLine {
+                    kind: SshTermLineKind::Info,
+                    text: format!("已写入 {bytes} bytes"),
+                });
+            } else if !full_result.trim().is_empty() {
+                push_capped(
+                    if status == "error" {
+                        SshTermLineKind::Error
+                    } else {
+                        SshTermLineKind::Info
+                    },
+                    &crate::kernel::strip_ansi_escapes(full_result),
+                );
+            }
+
+            if self.term_lines.len() > 600 {
+                let excess = self.term_lines.len() - 600;
+                self.term_lines.drain(..excess);
+            }
+            self.mirrored_ssh_calls.insert(key, true);
+            changed = true;
+        }
+        changed
+    }
+}
+
+impl AppRuntime {
+
+    pub fn recall_prompt(&mut self, target: PermissionTarget, item: QueuedPrompt) {
+        let (draft, attachments) = match target {
+            PermissionTarget::Main => (&self.draft, &mut self.composer_attachments),
+            PermissionTarget::CodeChat => (&self.code_chat.draft, &mut self.code_chat.attachments),
+        };
+        let text = if item.text.trim().is_empty() { draft.clone() }
+            else if draft.trim().is_empty() { item.text }
+            else { format!("{}\n{draft}", item.text) };
+        for path in item.attachments {
+            if !attachments.contains(&path) {
+                attachments.push(path);
+            }
+        }
+        match target {
+            PermissionTarget::Main => self.set_draft(text),
+            PermissionTarget::CodeChat => self.set_code_chat_draft(text),
+        }
+    }
+
+    pub fn permission_task(&self, target: PermissionTarget) -> Option<&str> {
+        match target {
+            PermissionTarget::Main => self.active_task_id.as_deref(),
+            PermissionTarget::CodeChat => self.code_chat.task_id.as_deref(),
+        }
+    }
+
+    pub fn permission_mode(&self, target: PermissionTarget) -> &str {
+        if let Some(id) = self.permission_task(target) {
+            self.tasks.iter().find(|task| task.task_id == id)
+                .and_then(|task| task.permission_mode.as_deref())
+                .filter(|mode| known_permission_mode(mode))
+                .unwrap_or(DEFAULT_PERMISSION_MODE)
+        } else {
+            match target {
+                PermissionTarget::Main => self.new_chat_permission.as_str(),
+                PermissionTarget::CodeChat => self.code_chat.new_chat_permission
+                    .as_deref().unwrap_or(DEFAULT_PERMISSION_MODE),
+            }
+        }
+    }
+
+    /// Keep older in-flight list/poll replies from rolling back a saved model.
+    pub fn retain_newer_generation(&self, incoming: &mut TaskItem) {
+        if let Some(current) = self.tasks.iter().find(|task| task.task_id == incoming.task_id)
+            && current.updated_at > incoming.updated_at
+        {
+            incoming.model.clone_from(&current.model);
+            incoming.provider_name.clone_from(&current.provider_name);
+            incoming.reasoning_effort.clone_from(&current.reasoning_effort);
+            incoming.fast_mode = current.fast_mode;
+            incoming.updated_at = current.updated_at;
+        }
+    }
+
+    pub fn apply_saved_generation(&mut self, task: TaskItem) {
+        if let Some(current) = self.tasks.iter_mut().find(|current| current.task_id == task.task_id) {
+            if task.updated_at >= current.updated_at {
+                current.model = task.model;
+                current.provider_name = task.provider_name;
+                current.reasoning_effort = task.reasoning_effort;
+                current.fast_mode = task.fast_mode;
+                current.updated_at = task.updated_at;
+            }
+        } else {
+            self.tasks.push(task);
+        }
+    }
+
+    pub fn upsert_permission_task(&mut self, task: TaskItem, saved: bool) {
+        if let Some(slot) = self.tasks.iter_mut().find(|slot| slot.task_id == task.task_id) {
+            if saved || slot.permission_mode.is_none() {
+                slot.permission_mode = task.permission_mode;
+            }
+        } else if saved || self.active_task_id.as_deref() == Some(task.task_id.as_str())
+            || self.code_chat.task_id.as_deref() == Some(task.task_id.as_str())
+        {
+            self.tasks.push(task);
+        }
+    }
+
+    pub fn permission_saving(&self, target: PermissionTarget) -> bool {
+        self.permission_task(target).is_some_and(|id| self.saving_permissions.contains(id))
+    }
+
     pub fn active_task(&self) -> Option<&TaskItem> {
         let tid = self.active_task_id.as_deref()?;
         self.tasks.iter().find(|t| t.task_id == tid)
@@ -2026,7 +2811,33 @@ impl AppRuntime {
             return;
         }
         self.events_fingerprint = fp;
-        self.transcript_blocks = build_transcript_blocks(&self.events);
+        self.transcript_cursor = TranscriptCursor::default();
+        self.transcript_blocks.clear();
+        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &self.events);
+        self.refresh_derived_event_caches();
+    }
+
+    /// Reuse projected blocks and their tool/turn state when polling adds a suffix.
+    /// The server may compact older deltas on completion; non-prefix snapshots must be rebuilt.
+    pub fn apply_chat_events(&mut self, events: Vec<AgentEventItem>) -> bool {
+        if events == self.events || events.last().map(|e| e.seq) < self.events.last().map(|e| e.seq) {
+            return false;
+        }
+        let from = if events.starts_with(&self.events) {
+            self.events.len()
+        } else {
+            self.transcript_blocks.clear();
+            self.transcript_cursor = TranscriptCursor::default();
+            0
+        };
+        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &events[from..]);
+        self.events_fingerprint = (events.len(), events.last().map(|e| e.seq).unwrap_or(-1));
+        self.events = events;
+        self.refresh_derived_event_caches();
+        true
+    }
+
+    fn refresh_derived_event_caches(&mut self) {
         self.cached_changes = extract_turn_changes(&self.events);
         self.cached_approvals = extract_pending_approvals(&self.events);
         self.cached_plan = extract_latest_plan(&self.events);
@@ -2069,23 +2880,62 @@ impl AppRuntime {
         self.select_editor = text_editor::Content::with_text(&buf);
     }
 
-    /// Resolve the active main/companion model's valid reasoning effort strictly
-    /// against its declared `reasoning_efforts` (empty when model has no thinking levels).
-    pub fn resolved_main_effort(&self) -> String {
-        let Some(summary) = self.settings_summary.as_ref() else {
-            return String::new();
-        };
-        let Some(opt) = summary.active_model() else {
-            return String::new();
-        };
-        let pref = if !self.reasoning_effort.is_empty() {
-            Some(self.reasoning_effort.as_str())
-        } else if !summary.reasoning_effort.is_empty() {
-            Some(summary.reasoning_effort.as_str())
+    pub fn composer_task(&self, target: PermissionTarget) -> Option<&TaskItem> {
+        let id = self.permission_task(target)?;
+        self.tasks.iter().find(|task| task.task_id == id)
+    }
+
+    pub fn composer_generation(&self, target: PermissionTarget) -> ChatGeneration {
+        let mut pick = if self.permission_task(target).is_some() {
+            let Some(task) = self.composer_task(target) else { return ChatGeneration::default(); };
+            ChatGeneration {
+                provider: task.provider_name.clone().unwrap_or_default(),
+                model: task.model.clone(),
+                effort: task.reasoning_effort.clone().unwrap_or_default(),
+                fast: task.fast_mode,
+            }
+        } else if let Some(summary) = &self.settings_summary {
+            ChatGeneration {
+                provider: summary.orchestrator_provider.clone(),
+                model: summary.orchestrator_model.clone(),
+                effort: summary.reasoning_effort.clone(),
+                fast: summary.fast_mode,
+            }
         } else {
-            None
+            return ChatGeneration::default();
         };
-        resolve_effort(pref, &opt.reasoning_efforts, opt.default_effort.as_deref())
+        if let Some(option) = self.generation_capability(&pick) {
+            pick.provider = option.provider_id.clone();
+            pick.effort = resolve_effort(
+                Some(&pick.effort), &option.reasoning_efforts, option.default_effort.as_deref(),
+            );
+            pick.fast &= option.fast_mode;
+        }
+        pick
+    }
+
+    pub fn generation_capability(&self, pick: &ChatGeneration) -> Option<&ModelOption> {
+        let mut matches = self.settings_summary.as_ref()?.models.iter().filter(|option| {
+            option.model_id == pick.model
+                && (pick.provider.is_empty() || option.provider_id == pick.provider)
+        });
+        let first = matches.next()?;
+        (matches.next().is_none()).then_some(first)
+    }
+
+    /// Resuming a saved conversation lets the kernel use its stored configuration.
+    /// The first send carries the draft selection even if saving defaults is still in flight.
+    pub fn new_turn_generation(&self, target: PermissionTarget) -> Option<ChatGeneration> {
+        if self.permission_task(target).is_none() {
+            return self.settings_summary.as_ref().map(|_| self.composer_generation(target));
+        }
+        self.composer_task(target)
+            .filter(|task| task.status == "draft" && !task.model.is_empty())
+            .map(|_| self.composer_generation(target))
+    }
+
+    pub fn model_saving(&self, target: PermissionTarget) -> bool {
+        self.permission_task(target).is_some_and(|id| self.saving_models.contains(id))
     }
 
     /// Resolve the Observer's active `(provider, model)` (falling back to main orchestrator model)
@@ -2101,25 +2951,21 @@ impl AppRuntime {
         let is_follow_main = explicit_m.is_none();
         let (prov, model) = if let Some(m) = explicit_m {
             (explicit_p.unwrap_or("").to_owned(), m.to_owned())
-        } else if let Some(s) = self.settings_summary.as_ref() {
-            (s.orchestrator_provider.clone(), s.orchestrator_model.clone())
         } else {
-            (String::new(), String::new())
+            let main = self.composer_generation(PermissionTarget::Main);
+            (main.provider, main.model)
         };
         let eff_raw = cfg
             .and_then(|c| c.reasoning_effort.as_deref())
             .filter(|s| !s.trim().is_empty());
+        let main = is_follow_main.then(|| self.composer_generation(PermissionTarget::Main));
         let effort = if let Some(opt) = self
             .settings_summary
             .as_ref()
             .and_then(|s| s.find_model(&prov, &model))
         {
             resolve_effort(
-                eff_raw.or(if is_follow_main {
-                    Some(self.reasoning_effort.as_str())
-                } else {
-                    None
-                }),
+                eff_raw.or_else(|| main.as_ref().map(|pick| pick.effort.as_str())),
                 &opt.reasoning_efforts,
                 opt.default_effort.as_deref(),
             )
@@ -2198,29 +3044,88 @@ impl AppRuntime {
         id
     }
 
-    /// Responsive centered width for the middle Chat column, adapting automatically
-    /// to live window size and draggable left/right panel widths.
-    pub fn center_content_width(&self) -> f32 {
-        let dock_w = 48.0;
-        let left_w = if self.active_dock == ActiveDock::Home {
-            if self.sidebar_collapsed {
-                40.0
+    pub(crate) fn workspace_columns(&self) -> WorkspaceColumns {
+        let home = self.active_dock == ActiveDock::Home;
+        let collapsed = home && self.sidebar_collapsed && !self.editor_overview;
+        let inspector = home && (self.editor_overview || (!self.hero_mode && self.right_open));
+        let companion = self.supports_code_chat_dock() && self.code_chat.open;
+        WorkspaceColumns::fit(
+            self.window_width,
+            if collapsed { COLLAPSED_WIDTH } else { 0.0 },
+            (home && !collapsed).then_some(self.sidebar_width),
+            if inspector {
+                Some(self.right_panel_width)
+            } else if companion {
+                Some(self.right_panel_width.max(MIN_COMPANION_WIDTH))
             } else {
-                self.sidebar_width + 10.0
-            }
-        } else {
-            0.0
-        };
-        let right_w = if self.active_dock == ActiveDock::Home
-            && !self.hero_mode
-            && (self.observer.open || self.right_open)
-        {
-            self.right_panel_width + 10.0
-        } else {
-            0.0
-        };
-        let avail = (self.window_width - dock_w - left_w - right_w - 64.0).max(320.0);
-        let clamped = avail.min(860.0);
-        ((clamped / 8.0).floor() * 8.0).max(320.0)
+                None
+            },
+            self.prefer_left_panel,
+        )
+    }
+
+    /// The chat and editor keep a stable layout width when the visible column becomes a sliver.
+    pub fn center_content_width(&self) -> f32 {
+        let columns = self.workspace_columns();
+        if self.editor_overview && self.active_dock == ActiveDock::Home {
+            return (columns.right.max(MIN_INSPECTOR_WIDTH) - 52.0).max(200.0);
+        }
+        let avail = (columns.center.max(MIN_CENTER_LAYOUT) - 64.0).min(860.0);
+        (avail / 8.0).floor() * 8.0
+    }
+}
+
+#[cfg(test)]
+mod ssh_mirror_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mirrors_ssh_list_dir_and_resolves_server_id_prefix() {
+        let mut ssh = SshUiState::default();
+        let blocks = vec![TranscriptBlock::Tool {
+            seq: 10,
+            call_id: "c1".into(),
+            name: "ssh__list_dir".into(),
+            meta: classify_tool("ssh__list_dir", &json!({"path": "/opt/rag-go"}), &Value::Null, "done", None),
+            status: "done".into(),
+            args_val: json!({"server_id": "srv-uuid-201", "path": "/opt/rag-go"}),
+            result_val: json!({
+                "server_id": "srv-uuid-201",
+                "path": "/opt/rag-go",
+                "total": 2,
+                "entries": [
+                    {"name": "bin", "kind": "dir"},
+                    {"name": "run-linux.sh", "kind": "file", "size": 2048}
+                ]
+            }),
+            full_args: String::new(),
+            full_result: String::new(),
+            result_preview: String::new(),
+        }];
+
+        // Mirror before servers arrive -> temporarily shows UUID, syncs SFTP entries
+        assert!(ssh.mirror_blocks_to_terminal("task-1", &blocks, true));
+        assert_eq!(ssh.sftp_dir, "/opt/rag-go");
+        assert_eq!(ssh.sftp_entries.len(), 2);
+        assert!(ssh.term_lines[0].text.contains("[AI] srv-uuid-201:~$ ls -la /opt/rag-go"));
+        assert!(ssh.term_lines.iter().any(|l| l.text.contains("run-linux.sh")));
+
+        // Once servers load, UUID prefix resolves cleanly to username@host
+        ssh.servers.push(SshServerItem {
+            id: "srv-uuid-201".into(),
+            name: "服务器3 A100".into(),
+            host: "10.10.10.201".into(),
+            port: 22,
+            username: "root".into(),
+            auth_type: "password".into(),
+            key_path: None,
+            env_tier: "dev".into(),
+            require_approval: false,
+            default_dir: None,
+            host_key_fingerprint: None,
+        });
+        ssh.resolve_term_server_prefixes();
+        assert!(ssh.term_lines[0].text.starts_with("[AI] root@10.10.10.201:~$ "));
     }
 }

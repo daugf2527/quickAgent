@@ -5,12 +5,14 @@
 
 use crate::font_engine::TextSpan;
 use crate::icons::material_file_icon;
+use crate::state::{LightboxItem, Message};
 use crate::text_cache::MacTextCache;
 use crate::theme::{Palette, flat_button, flat_surface, ghost_button, rgba};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
-use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::widget::{Id, button, column, container, image, row, space, svg, text, tooltip};
+use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub enum MdBlock {
@@ -379,15 +381,171 @@ pub fn extract_markdown_links(raw: &str) -> Vec<(String, String)> {
     out
 }
 
-pub fn render_markdown<'a, M: Clone + 'a>(
+#[derive(Debug, PartialEq, Eq)]
+struct MarkdownImage<'a> {
+    start: usize,
+    end: usize,
+    alt: &'a str,
+    destination: &'a str,
+}
+
+fn image_at(input: &str, start: usize) -> Option<MarkdownImage<'_>> {
+    fn closing(input: &str, open: char, close: char) -> Option<usize> {
+        let mut depth = 1;
+        let mut escaped = false;
+        for (at, ch) in input.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth -= 1;
+                if depth == 0 { return Some(at); }
+            }
+        }
+        None
+    }
+
+    let alt = input.get(start..)?.strip_prefix("![")?;
+    let alt_end = closing(alt, '[', ']')?;
+    let body = alt[alt_end + 1..].strip_prefix('(')?.trim_start();
+    let (destination, tail) = if let Some(angle) = body.strip_prefix('<') {
+        let (path, rest) = angle.split_once('>')?;
+        (path, rest)
+    } else {
+        let end = closing(body, '(', ')')?;
+        let token_end = body[..end].find(char::is_whitespace).unwrap_or(end);
+        (&body[..token_end], &body[token_end..])
+    };
+    let tail = tail.trim_start();
+    let close = if let Some(quote @ ('"' | '\'')) = tail.chars().next() {
+        let (_, rest) = tail[1..].split_once(quote)?;
+        rest.trim_start().strip_prefix(')')?
+    } else {
+        tail.strip_prefix(')')?
+    };
+    if destination.is_empty() || destination.contains('\n') {
+        return None;
+    }
+    Some(MarkdownImage { start, end: input.len() - close.len(), alt: &alt[..alt_end], destination })
+}
+
+fn markdown_images(input: &str) -> Vec<MarkdownImage<'_>> {
+    let mut images = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+            b'`' => {
+                let start = i;
+                while bytes.get(i) == Some(&b'`') { i += 1; }
+                let count = i - start;
+                let mut scan = i;
+                while let Some(offset) = input[scan..].find('`') {
+                    let open = scan + offset;
+                    scan = open;
+                    while bytes.get(scan) == Some(&b'`') { scan += 1; }
+                    if scan - open == count {
+                        i = scan;
+                        break;
+                    }
+                }
+            }
+            b'!' => {
+                if let Some(reference) = image_at(input, i) {
+                    i = reference.end;
+                    images.push(reference);
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    images
+}
+
+/// Markdown is untrusted. Only images inside the relevant workspace are read automatically.
+fn local_image_path(workspace: &str, document: Option<&str>, destination: &str) -> Option<PathBuf> {
+    use crate::kernel::{classify_file_open_kind, strip_verbatim_prefix, FileOpenKind};
+    let root = Path::new(workspace).canonicalize().ok()?;
+    let source = if destination.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
+        let url = reqwest::Url::parse(destination).ok()?;
+        if url.host_str().is_some_and(|host| host != "localhost") { return None; }
+        url.to_file_path().ok()?
+    } else {
+        let decoded = urlencoding::decode(destination).ok()?;
+        let cleaned = strip_verbatim_prefix(&decoded).replace('\\', "/");
+        if cleaned.starts_with("//") || cleaned.contains("://") { return None; }
+        PathBuf::from(cleaned)
+    };
+    let base = document.and_then(|doc| Path::new(doc).parent()).map_or_else(|| root.clone(), |dir| root.join(dir));
+    let candidate = base.join(source).canonicalize().ok()?;
+    if !candidate.starts_with(&root)
+        || !matches!(classify_file_open_kind(&candidate.to_string_lossy()), FileOpenKind::Image { .. })
+    {
+        return None;
+    }
+    let meta = candidate.metadata().ok()?;
+    (meta.is_file() && meta.len() <= 20 * 1024 * 1024).then_some(candidate)
+}
+
+#[derive(Clone, Copy)]
+pub struct MarkdownMedia<'a> {
+    pub workspace: &'a str,
+    pub document: Option<&'a str>,
+}
+
+fn has_user_markup(blocks: &[MdBlock]) -> bool {
+    blocks.iter().any(|block| match block {
+        MdBlock::Paragraph(body) => !markdown_images(body).is_empty() || parse_inline_runs(body)
+            .iter().any(|run| run.bold || run.italic || run.mono || run.is_link),
+        _ => true,
+    })
+}
+
+pub fn render_user_message<'a>(
     raw: &str,
     max_width: f32,
     p: Palette,
     cache: &MacTextCache,
-    on_copy: impl Fn(String) -> M + 'a,
-    on_link: impl Fn(String) -> M + 'a,
-) -> Element<'a, M> {
+    media: MarkdownMedia<'_>,
+    on_copy: impl Fn(String) -> Message + 'a,
+    on_link: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
     let blocks = parse_markdown_blocks(raw);
+    if has_user_markup(&blocks) {
+        render_blocks(raw, blocks, max_width, p, cache, media, on_copy, on_link)
+    } else {
+        cache.render_selectable_text(raw, 14.0, 23.0, max_width, p.ink_1, CosmicWeight::MEDIUM, false)
+    }
+}
+
+pub fn render_markdown<'a>(
+    raw: &str,
+    max_width: f32,
+    p: Palette,
+    cache: &MacTextCache,
+    media: MarkdownMedia<'_>,
+    on_copy: impl Fn(String) -> Message + 'a,
+    on_link: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    render_blocks(raw, parse_markdown_blocks(raw), max_width, p, cache, media, on_copy, on_link)
+}
+
+fn render_blocks<'a>(
+    raw: &str,
+    blocks: Vec<MdBlock>,
+    max_width: f32,
+    p: Palette,
+    cache: &MacTextCache,
+    media: MarkdownMedia<'_>,
+    on_copy: impl Fn(String) -> Message + 'a,
+    on_link: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
     let mut col = column![].spacing(10);
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
@@ -422,7 +580,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 }
             }
             MdBlock::Paragraph(body) => {
-                col = col.push(render_rich_inline(&body, 14.0, 22.5, max_width, p.ink_1, p, cache));
+                col = col.push(render_media_inline(&body, 14.0, 22.5, max_width, p.ink_1, p, cache, media));
             }
             MdBlock::Quote(q) => {
                 let bar = container(space())
@@ -432,7 +590,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 col = col.push(
                     row![
                         bar,
-                        render_rich_inline(&q, 13.5, 22.0, (max_width - 18.0).max(120.0), p.ink_2, p, cache),
+                        render_media_inline(&q, 13.5, 22.0, (max_width - 18.0).max(120.0), p.ink_2, p, cache, media),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Start),
@@ -482,7 +640,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                     frow = frow.push(file_btn);
                     if !rest.is_empty() {
                         let rest_w = (max_width - 210.0).max(140.0);
-                        frow = frow.push(render_rich_inline(
+                        frow = frow.push(render_media_inline(
                             &rest,
                             13.5,
                             22.0,
@@ -490,11 +648,12 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                             p.ink_2,
                             p,
                             cache,
+                            media,
                         ));
                     }
                     col = col.push(frow);
                 } else {
-                    let bullet: Element<'a, M> = if let Some(done) = checked {
+                    let bullet: Element<'a, Message> = if let Some(done) = checked {
                         text(if done { "✓" } else { "○" })
                             .size(13.0)
                             .color(if done { brand } else { ink3 })
@@ -513,7 +672,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                     col = col.push(
                         row![
                             bullet,
-                            render_rich_inline(
+                            render_media_inline(
                                 &item,
                                 14.0,
                                 22.5,
@@ -521,6 +680,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                                 p.ink_1,
                                 p,
                                 cache,
+                                media,
                             ),
                         ]
                         .spacing(10)
@@ -685,7 +845,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                     );
                 }
 
-                let table_box: Element<'a, M> = if table_total_w > target_w + 1.0 {
+                let table_box: Element<'a, Message> = if table_total_w > target_w + 1.0 {
                     crate::theme::paper_scroll_x(
                         tcol.padding(Padding {
                             bottom: 6.0,
@@ -732,7 +892,7 @@ pub fn render_markdown<'a, M: Clone + 'a>(
                 label.clone()
             };
             let is_web = href.starts_with("http://") || href.starts_with("https://");
-            let pill_content: Element<'a, M> = if is_web {
+            let pill_content: Element<'a, Message> = if is_web {
                 text(format!("↗ {short_label}"))
                     .size(11.5)
                     .wrapping(text::Wrapping::None)
@@ -937,6 +1097,60 @@ fn icon_path_for_link(label: &str, href: &str) -> String {
     }
 }
 
+fn render_media_inline<'a>(
+    input: &str, font_size: f32, line_height: f32, max_width: f32,
+    base_color: [u8; 4], p: Palette, cache: &MacTextCache, media: MarkdownMedia<'_>,
+) -> Element<'a, Message> {
+    let refs = markdown_images(input);
+    let copy = |text: &str| render_rich_inline(text, font_size, line_height, max_width, base_color, p, cache);
+    if refs.is_empty() {
+        return copy(input);
+    }
+    let mut parts = column![].spacing(6);
+    let mut start = 0;
+    for reference in refs {
+        let before = input[start..reference.start].trim();
+        if !before.is_empty() {
+            parts = parts.push(copy(before));
+        }
+        start = reference.end;
+        let caption = if reference.alt.is_empty() { "图片" } else { reference.alt };
+        if let Some(path) = local_image_path(media.workspace, media.document, reference.destination) {
+            let is_svg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+            let visual: Element<'a, Message> = if is_svg {
+                svg(svg::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
+                    .content_fit(ContentFit::Contain).into()
+            } else {
+                image(image::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
+                    .content_fit(ContentFit::Contain).into()
+            };
+            let item = LightboxItem {
+                title: caption.to_owned(), subtitle: reference.destination.to_owned(), path, task_id: None,
+            };
+            let picture = container(visual).max_width(max_width.min(640.0)).max_height(280.0)
+                .id(Id::new("markdown-image-thumbnail"));
+            let preview = button(picture).padding(0)
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
+                .on_press(Message::OpenLightbox { items: vec![item], index: 0 });
+            parts = parts.push(tooltip(
+                preview, text(caption.to_owned()).size(12).shaping(text::Shaping::Advanced),
+                tooltip::Position::Top,
+            ));
+        } else if reqwest::Url::parse(reference.destination).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+            parts = parts.push(button(text(format!("↗ {caption}")).size(12).shaping(text::Shaping::Advanced))
+                .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
+                .on_press(Message::OpenLink(reference.destination.to_owned())));
+        } else {
+            parts = parts.push(copy(&format!("图片不可用：{caption}")));
+        }
+    }
+    let after = input[start..].trim();
+    if !after.is_empty() {
+        parts = parts.push(copy(after));
+    }
+    parts.into()
+}
+
 fn render_rich_inline<'a, M: 'a>(
     input: &str,
     font_size: f32,
@@ -970,6 +1184,45 @@ fn render_rich_inline<'a, M: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_images_parse_spaces_and_balanced_paths_but_skip_code_and_escapes() {
+        let input = r#"开头 ![First [alt]](<folder/图 (1).png> "a title") and ![Second](dir/a(b).png) `![code](a.png)` \![escaped](b.png)"#;
+        let refs = markdown_images(input);
+        assert_eq!(refs.iter().map(|r| (r.alt,r.destination)).collect::<Vec<_>>(),
+            [("First [alt]", "folder/图 (1).png"), ("Second", "dir/a(b).png")]);
+        assert_eq!(&input[refs[1].start..refs[1].end], "![Second](dir/a(b).png)");
+        assert!(markdown_images("``` ![code](a.png) ```").is_empty());
+        assert!(markdown_images("![partial](a.png").is_empty());
+    }
+
+    #[test]
+    fn markdown_image_paths_resolve_relative_to_the_document_but_never_escape_the_workspace() {
+        let desktop = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = desktop.parent().unwrap();
+        let root = workspace.to_str().unwrap();
+        let icon = workspace.join("desktop/icons/icon.png").canonicalize().unwrap();
+        assert_eq!(local_image_path(root, None, "desktop/icons/icon.png"), Some(icon.clone()));
+        assert_eq!(local_image_path(root, Some("docs/README.md"), r"..\desktop\icons\icon.png"), Some(icon.clone()));
+        let file_uri = reqwest::Url::from_file_path(workspace.join("desktop/icons/icon.png")).unwrap();
+        assert_eq!(local_image_path(root, None, file_uri.as_str()), Some(icon));
+        assert!(local_image_path(desktop.to_str().unwrap(), None, "../desktop/icons/icon.png").is_none());
+        assert!(local_image_path(root, None, "//network/share/file.png").is_none());
+        assert!(local_image_path(root, None, "https://example.invalid/test.png").is_none());
+        assert!(local_image_path(root, None, "desktop/icons/missing.png").is_none());
+    }
+
+    #[test]
+    fn user_message_only_switches_renderer_when_markdown_is_present() {
+        assert!(!has_user_markup(&parse_markdown_blocks("普通消息\n保留原始换行")));
+        assert!(has_user_markup(&parse_markdown_blocks("Plain text with **bold** and `code`")));
+        let pasted = "# 验收清单\n\n- [x] 第一项\n\n```rust\nfn main() {}\n```";
+        let blocks = parse_markdown_blocks(pasted);
+        assert!(has_user_markup(&blocks));
+        assert!(matches!(blocks[0], MdBlock::Heading { .. }));
+        assert!(matches!(blocks[1], MdBlock::ListItem { checked: Some(true), .. }));
+        assert!(matches!(blocks[2], MdBlock::Code { .. }));
+    }
 
     #[test]
     fn parses_headings_code_lists_and_links() {

@@ -344,6 +344,46 @@ async fn step4_host_ask_user_pauses_turn_gracefully_and_resumes_on_next_turn() {
 }
 
 #[tokio::test]
+async fn step4_host_ask_user_options_survive_in_events_and_next_turn_context() {
+    let ws = TestWorkspace::new("cac-v2-question-options");
+    let task = "option-question";
+    init_task_row(ws.path(), task);
+    let (state, _, server) = spawn_mock_provider(ws.path(), |idx, body| match idx {
+        0 => run_js(r#"host.ask_user({ question: 'How should the preview open?', options: [
+            {label:'Open at the side',description:'Keep chat visible',recommended:true},
+            {label:'Open the full editor'}
+        ] });"#),
+        1 => {
+            let text = all_messages_text(&body);
+            assert!(text.contains("Open at the side（推荐）：Keep chat visible"), "{text}");
+            assert!(text.contains("Open the full editor"), "{text}");
+            completion("Decision received.")
+        }
+        other => panic!("unexpected round {other}"),
+    }).await;
+    run_task(state.clone(), task.into(), "fake".into(), "Adjust preview".into(), 5,
+        CancellationToken::new(), 1, false).await.unwrap();
+    {
+        let conn = agent_service::open_db(ws.path()).unwrap();
+        let event = |kind: &str| -> Value {
+            let raw: String = conn.query_row(
+                "SELECT data FROM agent_task_events WHERE task_id=?1 AND kind=?2 ORDER BY seq DESC LIMIT 1",
+                [task, kind], |row| row.get(0),
+            ).unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let waiting = event("agent/needs_user");
+        let reply = event("assistant/message");
+        assert_eq!(waiting["options"], reply["user_question"]["options"]);
+        assert_eq!(waiting["options"][0]["recommended"], true);
+        assert_eq!(reply["user_question"]["question"], "How should the preview open?");
+    }
+    run_task(state, task.into(), "fake".into(), "Open at the side".into(), 5,
+        CancellationToken::new(), 2, false).await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn step4_host_folder_turn_js_archive_and_rewind_roundtrip() {
     let ws = TestWorkspace::new("cac-v2-step4");
     std::fs::write(ws.path().join("state.txt"), "v0").unwrap();

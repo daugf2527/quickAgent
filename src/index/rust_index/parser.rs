@@ -12,6 +12,11 @@ use syn::{
     spanned::Spanned, visit::Visit,
 };
 
+use crate::index::parse_diagnostic;
+
+#[path = "lex_diagnostic.rs"]
+mod lex_diagnostic;
+
 const MAX_RUST_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +35,25 @@ pub enum RustIndexError {
 }
 
 pub type Result<T> = std::result::Result<T, RustIndexError>;
+
+pub(in crate::index) fn parse_rust_source(content: &str) -> std::result::Result<syn::File, String> {
+    syn::parse_file(content).map_err(|error| {
+        // syn strips a BOM and parses the shebang's newline as line 1.
+        let source = content.strip_prefix('\u{feff}').unwrap_or(content);
+        let reason = error.to_string();
+        if reason == "cannot parse string into token stream"
+            && let Some((offset, detail)) = lex_diagnostic::first_error(source)
+        {
+            let before = &source[..offset];
+            let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+            let col = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+            return parse_diagnostic::format(line, col, detail, parse_diagnostic::source_line(source, line));
+        }
+        let start = error.span().start();
+        let line = start.line.max(1);
+        parse_diagnostic::format(line, start.column + 1, reason, parse_diagnostic::source_line(source, line))
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
@@ -684,7 +708,7 @@ fn build_index_scoped(
             }
         };
         plan.record_content(&tx, root, "rust", path, &content)?;
-        let parsed = match syn::parse_file(&content) {
+        let parsed = match parse_rust_source(&content) {
             Ok(parsed) => parsed,
             Err(error) => {
                 plan.record(
@@ -693,7 +717,7 @@ fn build_index_scoped(
                     "rust",
                     path,
                     "parse_or_read_error",
-                    &error.to_string(),
+                    &error,
                 )?;
                 continue;
             }
@@ -1430,4 +1454,49 @@ pub(crate) fn ensure_query_index(
         directory,
         |path, is_directory| build_index_scoped(root, path, is_directory).map(|_| ()),
     )
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn reports_unclosed_and_unexpected_delimiters() {
+        let missing = "// leading comment\r\nfn main() {\r\n    let x = 1;\r\n";
+        assert_eq!(parse_rust_source(missing).unwrap_err(), "L2:11: unclosed delimiter `{` (expected `}`) | fn main() {");
+        let extra = "fn main() {}\n  }\n";
+        assert_eq!(parse_rust_source(extra).unwrap_err(), "L2:3: unexpected closing delimiter `}` |   }");
+        let mismatch = "fn f() { let x = [1, 2); }";
+        assert_eq!(parse_rust_source(mismatch).unwrap_err(), format!("L1:23: mismatched closing delimiter `)` (expected `]`) | {mismatch}"));
+    }
+
+    #[test]
+    fn preserves_syn_syntax_error_and_caps_the_source_at_160_characters() {
+        let line = format!("    let x = ; // {}", "é".repeat(170));
+        let source = format!("fn main() {{\n{line}\n}}");
+        let expected_line: String = line.chars().take(160).collect();
+        assert_eq!(parse_rust_source(&source).unwrap_err(), format!("L2:13: expected an expression | {expected_line}"));
+    }
+
+    #[test]
+    fn scanner_skips_comments_literals_and_lifetimes() {
+        let source = r###"fn f<'a>(value: &'a str) {
+    // )}]
+    /* outer [ /* inner } */ ) */
+    let s = "\"} /*";
+    let raw = r##"}"# /* ]"##;
+    let c = '}';
+    let q = '\'';
+    let b = b']';
+    let unicode = 'é';
+    'label: loop { break 'label; }
+  ]"###;
+        assert!(parse_rust_source(source).unwrap_err().starts_with("L11:3: mismatched closing delimiter `]` (expected `}`) |   ]"));
+        let source = "fn f() {\n    /* outer /* inner */\n";
+        assert_eq!(parse_rust_source(source).unwrap_err(), "L2:5: unterminated block comment |     /* outer /* inner */");
+        let source = "fn f() {\n    let s = \"not closed;\n";
+        assert_eq!(parse_rust_source(source).unwrap_err(), "L2:13: unterminated string literal |     let s = \"not closed;");
+        let source = "fn f() {\n    let s = r##\"inside \"#\n";
+        assert_eq!(parse_rust_source(source).unwrap_err(), "L2:13: unterminated raw string literal |     let s = r##\"inside \"#");
+    }
 }

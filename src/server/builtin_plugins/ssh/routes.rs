@@ -64,6 +64,10 @@ pub(crate) fn router() -> Router {
 pub(super) fn with_directory(directory: PathBuf) -> Router {
     Router::new()
         .route("/agent/ssh/ai-streams", get(ai_streams))
+        .route(
+            "/agent/ssh/ai-streams/{task_id}/{server_id}/tail",
+            get(ai_stream_tail),
+        )
         .route("/agent/ssh/servers", get(list).post(create))
         .route(
             "/agent/ssh/servers/{id}",
@@ -71,6 +75,7 @@ pub(super) fn with_directory(directory: PathBuf) -> Router {
         )
         .route("/agent/ssh/servers/{id}/credential", put(credential))
         .route("/agent/ssh/servers/{id}/test", post(test_connection))
+        .route("/agent/ssh/servers/{id}/exec", post(exec_oneshot))
         .route("/agent/ssh/servers/{id}/host-key", put(confirm_key))
         .route("/agent/ssh/servers/{id}/history", get(history))
         .route(
@@ -398,6 +403,74 @@ async fn terminal_ticket(
 #[derive(Deserialize)]
 struct AiStreamRequest {
     task_id: String,
+}
+
+#[derive(Deserialize)]
+struct ExecRequest {
+    command: String,
+    cwd: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(flatten)]
+    access: Access,
+}
+
+async fn exec_oneshot(
+    State(state): State<Workbench>,
+    Path(id): Path<String>,
+    Json(input): Json<ExecRequest>,
+) -> ApiResult<Json<Value>> {
+    let command = input.command.trim();
+    if command.is_empty() || command.contains('\0') {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Invalid SSH command",
+        ));
+    }
+    let timeout = Duration::from_secs(input.timeout_secs.unwrap_or(60).clamp(1, 300));
+    let (_permit, connection) = state.connection(&id, Some(input.access.approved)).await?;
+    let output = client::exec(
+        &connection,
+        command,
+        input.cwd.as_deref(),
+        timeout,
+        None,
+        None,
+    )
+    .await?;
+    state
+        .record(id, Action::Exec, input.access, input.cwd)
+        .await?;
+    Ok(Json(json!({
+        "exit_code": output.exit_code.map(|c| c as i32).unwrap_or(0),
+        "stdout": live::strip_ansi_csi(&output.stdout),
+        "stderr": live::strip_ansi_csi(&output.stderr),
+        "stdout_truncated": output.stdout_truncated,
+        "stderr_truncated": output.stderr_truncated,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TailQuery {
+    max_lines: Option<usize>,
+}
+
+async fn ai_stream_tail(
+    Path((task_id, server_id)): Path<(String, String)>,
+    Query(query): Query<TailQuery>,
+) -> ApiResult<Json<Value>> {
+    let max_lines = query.max_lines.unwrap_or(160).clamp(1, 500);
+    let snapshot = live::tail_lines_for_task(&task_id, Some(&server_id), max_lines);
+    let (last_output_at_ms, lines) = match snapshot {
+        Some(s) => (s.last_output_at_ms, s.tail_lines),
+        None => (0, Vec::new()),
+    };
+    Ok(Json(json!({
+        "task_id": task_id,
+        "server_id": server_id,
+        "last_output_at_ms": last_output_at_ms,
+        "lines": lines,
+    })))
 }
 
 async fn ai_stream_ticket(

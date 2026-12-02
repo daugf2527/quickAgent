@@ -496,6 +496,34 @@
     }
 
     #[test]
+    fn syntax_guard_file_edit_write_and_replace_return_diagnostics_after_commit() {
+        let root = temp_workspace("syntax_guard");
+        let workspace = Workspace::new(&root).unwrap();
+        let java = "class Main { int x = 1; }";
+        fs::write(root.join("Main.java"), java).unwrap();
+        let edited = workspace.edit_file(EditFileRequest {
+            workspace_root: None, path: "Main.java".into(),
+            edits: vec![TextEdit { old_text: "1;".into(), new_text: "1".into(), line_hint: None, replace_all: false }],
+            replace_all: false, expected_code_hash: None,
+        }).unwrap();
+        assert!(edited.changed);
+        assert_eq!(edited.index_refresh["status"], "syntax_error");
+        assert_eq!(fs::read_to_string(root.join("Main.java")).unwrap(), "class Main { int x = 1 }");
+        let wrote = workspace.write_file(WriteFileRequest {
+            workspace_root: None, path: "config.json".into(), content: "{\"a\":1,}\n".into(),
+            create_parent_dirs: false, expected_code_hash: None,
+        }).unwrap();
+        assert_eq!(wrote.index_refresh["status"], "syntax_error");
+        assert!(wrote.index_refresh["error"].as_str().unwrap().starts_with("L1:8: trailing comma"), "{}", wrote.index_refresh);
+        let fixed = workspace.replace_range(ReplaceRangeRequest {
+            workspace_root: None, path: "config.json".into(), start_line: 1, end_line: 1,
+            replacement: "{\"a\":1}".into(), expected_old_text: None, expected_code_hash: Some(wrote.code_hash),
+        }).unwrap();
+        assert_eq!(fixed.index_refresh["status"], "syntax_ok");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn edit_file_returns_merged_line_numbered_preview() {
         let root = temp_workspace("edit_preview");
         fs::write(root.join("demo.txt"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n").unwrap();
