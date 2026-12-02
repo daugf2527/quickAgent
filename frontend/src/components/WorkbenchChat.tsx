@@ -5,7 +5,7 @@ import { api, type Task } from '../api.ts'
 import { changeSummaries } from '../changes.ts'
 import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { t } from '../i18n.ts'
-import { chatItems } from '../model.ts'
+import { chatItems, isAskUserPause } from '../model.ts'
 import { useSession } from '../useSession.ts'
 import { clock } from '../workbenchModel.ts'
 import { toolVisual } from './toolVisuals.tsx'
@@ -118,9 +118,11 @@ export function DraftChat({ chatId, draftLabel, draftFolder, source, hidden, exp
         const record = typeof args === 'object' && args !== null ? args as Record<string, unknown> : {}
         // What the call worked on: the tool's own summary, else the file it named.
         const target = visual.summary ?? [record.path, record.file_path, record.query, record.pattern].find((value): value is string => typeof value === 'string')
-        rows.push(<div key={item.key} className={clsx(styles.chatStep, item.result?.isError && styles.chatStepFailed)}>
+        const askPause = isAskUserPause(item.name, item.result)
+        const failed = item.result?.isError === true && !askPause
+        rows.push(<div key={item.key} className={clsx(styles.chatStep, failed && styles.chatStepFailed)}>
           {visual.icon}<span>{visual.title}</span>{target && <code title={target}>{target}</code>}
-          {item.result === undefined ? <em>进行中</em> : item.result.isError ? <em>失败</em> : null}
+          {item.result === undefined ? <em>进行中</em> : askPause ? <em>等待回复</em> : failed ? <em>失败</em> : null}
         </div>)
         break
       }

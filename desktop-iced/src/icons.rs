@@ -51,7 +51,7 @@ pub enum DockIcon {
 }
 
 /// Crisp UI icons for React-aligned Sidebar & Header chrome (baked-color native AA SVGs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiIcon {
     Search,
     SidebarToggle,
@@ -335,7 +335,7 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
 }
 
 /// Crisp Sidebar & Header chrome icons with baked hex colors (zero `svg::Style::color` edge artifacts).
-pub fn ui_icon<'a, M: 'a>(kind: UiIcon, size: f32, color: Color) -> Element<'a, M> {
+fn ui_icon_svg(kind: UiIcon, color: Color) -> String {
     let hex = color_to_hex(color);
     let (vb, sw, body) = match kind {
         UiIcon::Search => (
@@ -471,12 +471,61 @@ pub fn ui_icon<'a, M: 'a>(kind: UiIcon, size: f32, color: Color) -> Element<'a, 
             r##"<polyline points="20 6 9 17 4 12"/>"##,
         ),
     };
-    let svg_str = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="none" stroke="{hex}" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
-    );
-    iced::widget::svg(Handle::from_memory(svg_str.into_bytes()))
+    let opacity_attr = if color.a < 0.999 {
+        format!(r#" stroke-opacity="{:.3}""#, color.a.clamp(0.0, 1.0))
+    } else {
+        String::new()
+    };
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" fill="none" stroke="{hex}"{opacity_attr} stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
+    )
+}
+
+fn color_rgba_key(c: Color) -> u32 {
+    let r = (c.r * 255.0).round().clamp(0.0, 255.0) as u32;
+    let g = (c.g * 255.0).round().clamp(0.0, 255.0) as u32;
+    let b = (c.b * 255.0).round().clamp(0.0, 255.0) as u32;
+    let a = (c.a * 255.0).round().clamp(0.0, 255.0) as u32;
+    (r << 24) | (g << 16) | (b << 8) | a
+}
+
+/// Rasterize & cache `UiIcon` SVGs into straight-alpha RGBA handles (4x supersampled + un-premultiplied
+/// + 2-pass RGB bleed). Using `iced::widget::image` instead of `iced::widget::svg` avoids `iced_wgpu 0.14`'s
+/// double-premultiply bug (`resvg` premultiplied Pixmap blended with `SrcAlpha/OneMinusSrcAlpha`), which
+/// turned subpixel-centered white strokes like `ArrowUp`'s shaft into dark gray at 100% DPI.
+fn cached_ui_icon_handle(kind: UiIcon, size: f32, color: Color) -> iced::widget::image::Handle {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    let dst_px = ((size.round() as u32).saturating_mul(2)).clamp(24, 96);
+    let key = (kind, color_rgba_key(color), dst_px);
+
+    static CACHE: OnceLock<Mutex<HashMap<(UiIcon, u32, u32), iced::widget::image::Handle>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(h) = guard.get(&key)
+    {
+        return h.clone();
+    }
+
+    let svg_str = ui_icon_svg(kind, color);
+    let handle = match rasterize_material_svg_straight_rgba(svg_str.as_bytes(), dst_px) {
+        Some(rgba) => iced::widget::image::Handle::from_rgba(dst_px, dst_px, rgba),
+        None => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, handle.clone());
+    }
+    handle
+}
+
+pub fn ui_icon<'a, M: 'a>(kind: UiIcon, size: f32, color: Color) -> Element<'a, M> {
+    let handle = cached_ui_icon_handle(kind, size, color);
+    iced::widget::image(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
+        .filter_method(iced::widget::image::FilterMethod::Linear)
         .into()
 }
 
@@ -1358,6 +1407,35 @@ pub fn material_folder_icon<'a, M: 'a>(open: bool, size: f32) -> Element<'a, M> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrow_up_raster_contains_head_and_shaft() {
+        let svg = ui_icon_svg(UiIcon::ArrowUp, Color::WHITE);
+        let pixels = rasterize_material_svg_straight_rgba(svg.as_bytes(), 30)
+            .expect("arrow SVG should rasterize");
+        let px = |x: usize, y: usize| {
+            let i = (y * 30 + x) * 4;
+            (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3])
+        };
+        // Shaft pixels must be visible AND preserve pure straight white RGB (255,255,255)
+        // even on semi-transparent anti-aliased edges (no double-premultiply graying).
+        let (sr, sg, sb, sa) = px(15, 19);
+        assert!(sa > 100, "arrow shaft must be visible below the head (alpha={sa})");
+        assert_eq!((sr, sg, sb), (255, 255, 255), "shaft RGB must remain pure white in straight RGBA");
+        let (_, _, _, la) = px(8, 12);
+        let (_, _, _, ra) = px(22, 12);
+        assert!(la > 50, "left side of arrow head must be visible");
+        assert!(ra > 50, "right side of arrow head must be visible");
+        // Verify semi-transparent anti-aliased pixels also keep pure white RGB.
+        let mut saw_antialiased = false;
+        for chunk in pixels.chunks_exact(4) {
+            if chunk[3] > 0 && chunk[3] < 255 {
+                saw_antialiased = true;
+                assert_eq!((chunk[0], chunk[1], chunk[2]), (255, 255, 255));
+            }
+        }
+        assert!(saw_antialiased, "expected anti-aliased edge pixels");
+    }
 
     #[test]
     fn material_file_icon_resolves_code_images_office_and_windows_paths() {

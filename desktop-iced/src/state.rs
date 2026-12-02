@@ -715,7 +715,9 @@ fn extend_transcript(
                         ..
                     }) = blocks.get_mut(idx)
                     {
-                        let new_status = if is_err { "error" } else { "done" };
+                        let is_ask_user_pause = matches!(name.as_str(), "ask_user" | "request_input")
+                            && result_val.get("code").and_then(|v| v.as_str()) == Some("NEEDS_USER");
+                        let new_status = if is_err && !is_ask_user_pause { "error" } else { "done" };
                         *status = new_status.into();
                         *meta = classify_tool(name, args_val, &result_val, new_status, duration_ms);
                         *rv = result_val;

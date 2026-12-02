@@ -173,11 +173,15 @@ export function splitTurnItems(items: readonly ChatItem[]): {
 }
 
 /** Failures are historical facts, even if the agent may have recovered later. */
+/** `ask_user` pauses the step with `NEEDS_USER` to request user input, not a tool failure. */
+export function isAskUserPause(name: string, result: ToolResult | undefined): boolean {
+  return (name === 'ask_user' || name === 'request_input') && result?.text.includes('"NEEDS_USER"') === true
+}
+
 export function failedToolNames(items: readonly ChatItem[]): string[] {
   return [...new Set(flattenItems(items).flatMap(item => {
     if (item.kind !== 'tool' || !item.result?.isError) return []
-    // `ask_user` pauses the step with NEEDS_USER to request user input, not a tool failure.
-    if (item.name === 'ask_user' && item.result.text.includes('"NEEDS_USER"')) return []
+    if (isAskUserPause(item.name, item.result)) return []
     return [item.name]
   }))]
 }

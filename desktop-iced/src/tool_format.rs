@@ -484,6 +484,19 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
                 str_field(args, "path")
             }
         }
+        "ask_user" | "request_input" => {
+            let q = str_field(args, "question");
+            if !q.is_empty() {
+                q
+            } else {
+                result
+                    .get("question")
+                    .or_else(|| result.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            }
+        }
         "spawn_agent" | "spawn_subagent" => {
             let n = str_field(args, "name");
             if !n.is_empty() {
@@ -537,8 +550,13 @@ pub fn classify_tool(
     let (icon, title) = base_icon_and_title(name, args, result);
     let summary = summary_for(name, args, result, is_running);
 
+    let is_ask_user_pause = matches!(name, "ask_user" | "request_input")
+        && result.get("code").and_then(|v| v.as_str()) == Some("NEEDS_USER");
+
     // Shell exit code / status badge
-    let shell_badge = if is_shell_tool(name) {
+    let shell_badge = if is_ask_user_pause {
+        Some(("等待回复".into(), false))
+    } else if is_shell_tool(name) {
         if is_running || result.get("running").and_then(|v| v.as_bool()) == Some(true) {
             Some(("运行中".into(), false))
         } else if let Some(code) = result
@@ -2230,5 +2248,28 @@ mod tests {
             "",
         );
         assert!(!has_expandable_detail(&trivial_ack));
+    }
+
+    #[test]
+    fn ask_user_needs_user_is_not_classified_as_error() {
+        let meta = classify_tool(
+            "ask_user",
+            &json!({"question": "请确认缩放比例？"}),
+            &json!({"code": "NEEDS_USER", "question": "请确认缩放比例？", "message": "请确认缩放比例？"}),
+            "done",
+            Some(12),
+        );
+        assert_eq!(meta.title, "向你提问");
+        assert_eq!(meta.summary, "请确认缩放比例？");
+        assert_eq!(meta.shell_badge, Some(("等待回复".into(), false)));
+
+        let invalid = classify_tool(
+            "ask_user",
+            &json!({"question": ""}),
+            &json!({"error": "ask_user requires a non-empty question"}),
+            "error",
+            Some(5),
+        );
+        assert_eq!(invalid.shell_badge, Some(("失败".into(), true)));
     }
 }

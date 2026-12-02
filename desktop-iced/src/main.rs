@@ -291,7 +291,37 @@ mod chat_continuation_tests {
     }
 }
 
+fn install_crash_log_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let log_path = desktop_data_dir().join("iced-crash.log");
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "=== quickagent-iced panic @ unix={ts} thread={thread_name} ===\n{info}\n{bt}\n\n"
+        );
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(entry.as_bytes());
+        }
+        prev(info);
+    }));
+}
+
 fn main() -> iced::Result {
+    install_crash_log_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if headless::should_intercept(&args) {
         if let Err(err) = headless::run_cli(&args) {
@@ -3590,14 +3620,7 @@ impl QuickAgentApp {
                     }
                     return Task::none();
                 }
-                if let Some(txt) = fallback_text {
-                    let resolved = if !txt.is_empty() {
-                        txt
-                    } else {
-                        read_os_clipboard_text_fallback()
-                            .or_else(widgets::recent_internal_clipboard_copy)
-                            .unwrap_or_default()
-                    };
+                if let Some(resolved) = fallback_text {
                     let (resolved, references) = split_copied_file_links(&resolved);
                     let target = if to_code_chat {
                         &mut self.state.code_chat.attachments
@@ -3629,10 +3652,32 @@ impl QuickAgentApp {
                     }
                     return Task::none();
                 }
-                // No files/image on clipboard -> read plain text via iced clipboard and paste into editor
-                clipboard::read().map(|opt| Message::ComposerPasteResolved {
-                    files: Vec::new(),
-                    fallback_text: Some(opt.unwrap_or_default()),
+                // No files/image on clipboard -> read plain text via iced clipboard, falling back
+                // off-thread so Windows PowerShell clipboard reads never stall the UI thread.
+                clipboard::read().then(|opt| {
+                    let txt = opt.unwrap_or_default();
+                    if !txt.is_empty() {
+                        Task::done(Message::ComposerPasteResolved {
+                            files: Vec::new(),
+                            fallback_text: Some(txt),
+                        })
+                    } else {
+                        Task::perform(
+                            async {
+                                tokio::task::spawn_blocking(|| {
+                                    read_os_clipboard_text_fallback()
+                                        .or_else(widgets::recent_internal_clipboard_copy)
+                                        .unwrap_or_default()
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            |resolved| Message::ComposerPasteResolved {
+                                files: Vec::new(),
+                                fallback_text: Some(resolved),
+                            },
+                        )
+                    }
                 })
             }
             Message::ToggleWorkspaceMenu => {

@@ -86,3 +86,5 @@ For live backend verification, pass `kernel_url: "http://127.0.0.1:<port>"` to `
 
 6. **Visual inspection**:
    Inspect every generated PNG via `read_file` / `vision.analyze_images` before claiming a visual or layout fix is complete. Check both light (`light`/`paper`) and dark (`dark`) themes, clipping, overflow, and crispness.
+   - **Multi-DPI & GPU backend check**: Do NOT rely solely on `--scale 1.25` or `--backend tiny-skia`. For icons, thin strokes, anti-aliasing, or color/fringe bugs, always verify with the real GPU backend (`wgpu`) at **both `--scale 1.0` and `--scale 1.25`** (100% DPI exposes subpixel-centered stroke alignment and `iced_wgpu` premultiplied-alpha blending issues that 1.25x or `tiny-skia` can hide).
+   - **Test the live widget path**: Unit tests must cover the exact rendering path used by the widget (not a separate helper rasterizer that bypasses `iced::widget::svg` or GPU blending).

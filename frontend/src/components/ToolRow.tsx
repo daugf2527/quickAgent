@@ -19,14 +19,14 @@ import { useDisclosure } from '../disclosure.ts'
 import { loadToolDetail } from '../toolDetail.ts'
 import css from '../dsh/tool/ToolRow.module.css'
 import { t } from '../i18n.ts'
-import { cleanToolError, type ToolResult } from '../model.ts'
+import { cleanToolError, isAskUserPause, type ToolResult } from '../model.ts'
 import { visualEvidenceOf } from '../visual.ts'
 import { useConversationTaskId } from './ConversationTask.tsx'
 import { VisualEvidenceStrip } from './VisualEvidenceStrip.tsx'
 import { formatDuration } from './toolSummary.ts'
 import { toolVisual } from './toolVisuals.tsx'
 
-const SUMMARY_FIELDS = ['path', 'file_path', 'TargetFile', 'AbsolutePath', 'query', 'pattern', 'cmd', 'command', 'CommandLine', 'program', 'symbol', 'symbol_id', 'name', 'prompt', 'area']
+const SUMMARY_FIELDS = ['path', 'file_path', 'TargetFile', 'AbsolutePath', 'query', 'pattern', 'cmd', 'command', 'CommandLine', 'program', 'symbol', 'symbol_id', 'name', 'question', 'prompt', 'area']
 
 function parse(raw: string): unknown {
   try { return JSON.parse(raw) } catch { return raw }
@@ -231,7 +231,9 @@ export const ToolRow = memo(function ToolRow({ name, rawArguments, result: previ
   // A shell result reports the session state even when the call is an error, so the
   // row can show the real exit code instead of falling back to "waiting for output".
   const parsedResult = useMemo(() => (result === undefined ? undefined : result.summary ?? parse(result.text)), [result])
-  const visualResult = result?.isError === true && !isShellSession ? undefined : parsedResult
+  const askUserPause = isAskUserPause(name, result)
+  const effectiveError = result?.isError === true && !askUserPause
+  const visualResult = effectiveError && !isShellSession ? undefined : parsedResult
   const visual = useMemo(() => toolVisual(name, args, visualResult, { stopped }), [name, args, visualResult, stopped])
   const shellParsed = isShellSession ? parsedResult : undefined
   const shellResult = typeof shellParsed === 'object' && shellParsed !== null && !Array.isArray(shellParsed)
@@ -239,7 +241,7 @@ export const ToolRow = memo(function ToolRow({ name, rawArguments, result: previ
   const shellExitCode = typeof shellResult?.exit_code === 'number' ? shellResult.exit_code : null
   const intermediatePoll = result?.intermediatePoll === true
   const state = result === undefined ? (stopped ? 'stopped' : 'running')
-    : result.isError ? 'error'
+    : effectiveError ? 'error'
     : shellResult?.running === true ? 'running'
     : intermediatePoll ? 'ok'
     : isShellSession && shellExitCode !== null && shellExitCode !== 0 ? 'error' : 'ok'
@@ -270,7 +272,7 @@ export const ToolRow = memo(function ToolRow({ name, rawArguments, result: previ
   // The pictures this very call handled, shown in the row rather than inside its
   // detail: a screenshot or an analysed image is the call's result.
   const evidence = useMemo(() => visualEvidenceOf([{ name, result }], taskId), [name, result, taskId])
-  const errorLine = result?.isError === true && !shellResult ? cleanToolError(result.text) : ''
+  const errorLine = effectiveError && !shellResult ? cleanToolError(result.text) : ''
   const nativeSummary = nativeResult
     ? nativeResult.outcome === 'exited'
       ? `退出码 ${String(nativeResult.process_exit_code ?? '未知')}${nativeDiagnostics.length > 0 ? ` · ${nativeDiagnostics.length} 项输出诊断` : ''}`
@@ -500,7 +502,7 @@ export const ToolRow = memo(function ToolRow({ name, rawArguments, result: previ
                           <GenericIoCard
                             args={args}
                             resultText={result?.text}
-                            isError={result?.isError}
+                            isError={effectiveError}
                             badges={paramBadges}
                           />
                         )}

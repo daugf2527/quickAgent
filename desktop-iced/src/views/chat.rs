@@ -1946,7 +1946,11 @@ fn is_step_running(status: &str) -> bool {
 }
 
 fn is_step_blocked(status: &str) -> bool {
-    matches!(status, "blocked" | "interrupted" | "failed")
+    status == "blocked"
+}
+
+fn is_step_failed(status: &str) -> bool {
+    matches!(status, "interrupted" | "failed")
 }
 
 fn view_plan_progress<'a>(
@@ -1968,10 +1972,14 @@ fn view_plan_progress<'a>(
 
     let total = steps.len();
     let done = steps.iter().filter(|s| is_step_done(&s.status)).count();
+    let has_failed = steps
+        .iter()
+        .any(|s| is_step_failed(&s.status) || s.substeps.iter().any(|c| is_step_failed(&c.status)));
     let has_blocked = steps
         .iter()
         .any(|s| is_step_blocked(&s.status) || s.substeps.iter().any(|c| is_step_blocked(&c.status)));
-    let all_done = total > 0 && done == total && !has_blocked;
+    let has_halted = has_failed || has_blocked;
+    let all_done = total > 0 && done == total && !has_halted;
     let ratio = if total == 0 {
         0.0
     } else {
@@ -1984,10 +1992,17 @@ fn view_plan_progress<'a>(
     // Find current focus step for the compact right-side status pill
     let focus_step = steps
         .iter()
-        .find(|s| is_step_blocked(&s.status))
+        .find(|s| is_step_failed(&s.status))
+        .or_else(|| steps.iter().find(|s| is_step_blocked(&s.status)))
         .or_else(|| steps.iter().find(|s| is_step_running(&s.status)));
 
-    let ring_accent = if has_blocked { coral } else { brand };
+    let ring_accent = if has_failed {
+        coral
+    } else if has_blocked {
+        ochre
+    } else {
+        brand
+    };
     let check_hex = if is_dark { "#29be8f" } else { "#1d9e75" };
 
     let ring_track = if is_dark {
@@ -2000,11 +2015,17 @@ fn view_plan_progress<'a>(
         plan_progress_ring(
             ratio,
             all_done,
-            has_blocked,
+            has_halted,
             ring_track,
             ring_accent,
             check_hex,
-            if has_blocked { coral } else { brand_deep },
+            if has_failed {
+                coral
+            } else if has_blocked {
+                ochre
+            } else {
+                brand_deep
+            },
         ),
         text("任务计划")
             .size(13.0)
@@ -2036,17 +2057,18 @@ fn view_plan_progress<'a>(
                 .color(if all_done { brand_deep } else { ink3 }),
         );
     } else if let Some(active) = focus_step {
+        let failed = is_step_failed(&active.status);
         let blocked = is_step_blocked(&active.status);
-        let pill_bg = if blocked {
+        let pill_bg = if failed {
             p.coral_soft
-        } else if task_running {
+        } else if blocked || task_running {
             p.ochre_soft
         } else {
             p.bg_paper
         };
-        let dot_c = if blocked {
+        let dot_c = if failed {
             coral
-        } else if task_running {
+        } else if blocked || task_running {
             ochre
         } else {
             ink3
@@ -2064,7 +2086,13 @@ fn view_plan_progress<'a>(
                         .size(11.5)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(if blocked { coral } else { ink1 }),
+                        .color(if failed {
+                            coral
+                        } else if blocked {
+                            ochre
+                        } else {
+                            ink1
+                        }),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -2093,8 +2121,10 @@ fn view_plan_progress<'a>(
     for step in steps.iter().take(16) {
         let seg_color = if is_step_done(&step.status) {
             brand
-        } else if is_step_blocked(&step.status) {
+        } else if is_step_failed(&step.status) {
             coral
+        } else if is_step_blocked(&step.status) {
+            ochre
         } else if is_step_running(&step.status) {
             if task_running { ochre } else { ink3 }
         } else {
@@ -2127,8 +2157,9 @@ fn view_plan_progress<'a>(
         for (idx, step) in steps.iter().enumerate() {
             let done_s = is_step_done(&step.status);
             let run_s = is_step_running(&step.status);
+            let fail_s = is_step_failed(&step.status);
             let blk_s = is_step_blocked(&step.status);
-            let highlighted = run_s || blk_s;
+            let highlighted = run_s || fail_s || blk_s;
 
             // Left milestone node (organic leaf-stamp flat chip)
             let node: Element<'a, Message> = if done_s {
@@ -2139,13 +2170,21 @@ fn view_plan_progress<'a>(
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(brand, leaf_stamp_radius()))
                     .into()
-            } else if blk_s {
+            } else if fail_s {
                 container(leaf_dot(7.0, coral))
                     .width(Length::Fixed(18.0))
                     .height(Length::Fixed(18.0))
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center)
                     .style(move |_| flat_surface(p.coral_soft, leaf_stamp_radius()))
+                    .into()
+            } else if blk_s {
+                container(leaf_dot(7.0, ochre))
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.ochre_soft, leaf_stamp_radius()))
                     .into()
             } else if run_s {
                 container(leaf_dot(7.0, if task_running { ochre } else { ink3 }))
@@ -2228,8 +2267,14 @@ fn view_plan_progress<'a>(
             }
 
             if highlighted {
-                let (badge_txt, badge_bg, badge_fg) = if blk_s {
-                    ("受阻", p.coral_soft, coral)
+                let (badge_txt, badge_bg, badge_fg) = if fail_s {
+                    (
+                        if step.status == "interrupted" { "已中断" } else { "已失败" },
+                        p.coral_soft,
+                        coral,
+                    )
+                } else if blk_s {
+                    ("受阻", p.ochre_soft, ochre)
                 } else if task_running {
                     ("进行中", p.ochre_soft, ink1)
                 } else {
@@ -2263,12 +2308,13 @@ fn view_plan_progress<'a>(
                 for sub in &step.substeps {
                     let s_done = is_step_done(&sub.status);
                     let s_run = is_step_running(&sub.status);
+                    let s_fail = is_step_failed(&sub.status);
                     let s_blk = is_step_blocked(&sub.status);
                     let dot_c = if s_done {
                         brand
-                    } else if s_blk {
+                    } else if s_fail {
                         coral
-                    } else if s_run {
+                    } else if s_blk || s_run {
                         ochre
                     } else {
                         ink4
@@ -2279,7 +2325,7 @@ fn view_plan_progress<'a>(
                             text(sub.title.clone())
                                 .size(11.5)
                                 .shaping(text::Shaping::Advanced)
-                                .color(if s_run || s_blk { ink1 } else { ink3 }),
+                                .color(if s_run || s_fail || s_blk { ink1 } else { ink3 }),
                         ]
                         .spacing(7)
                         .align_y(Alignment::Center),
@@ -2289,7 +2335,13 @@ fn view_plan_progress<'a>(
             }
 
             if highlighted {
-                let hi_bg = if blk_s { p.coral_soft } else { p.bg_paper };
+                let hi_bg = if fail_s {
+                    p.coral_soft
+                } else if blk_s {
+                    p.ochre_soft
+                } else {
+                    p.bg_paper
+                };
                 list_col = list_col.push(
                     container(step_wrap)
                         .padding(Padding::from([8, 12]))
