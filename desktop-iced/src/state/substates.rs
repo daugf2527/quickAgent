@@ -12,7 +12,6 @@ use iced::widget::text_editor;
 pub struct BlueprintAgentState {
     pub open: bool,
     pub task_id: Option<String>,
-    pub events: Vec<AgentEventItem>,
     pub blocks: Vec<TranscriptBlock>,
     pub draft: String,
     pub sending: bool,
@@ -126,7 +125,6 @@ pub struct FlowUiState {
 pub struct ObserverUiState {
     pub open: bool,
     pub state: Option<ObserverStateResponse>,
-    pub events: Vec<AgentEventItem>,
     pub blocks: Vec<TranscriptBlock>,
     pub cached_context: Option<ContextUsageSummary>,
     pub draft: String,
@@ -161,7 +159,28 @@ pub struct EditableProvider {
     pub api_type: String,
     pub api_key_input: String,
     pub has_api_key: bool,
-    pub models_csv: String,
+    pub models: Vec<String>,
+    pub model_discovery: ModelDiscovery,
+    pub model_filter: String,
+    pub model_page: usize,
+    pub manual_model: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum ModelDiscovery {
+    #[default]
+    Idle,
+    Loading(u64),
+    Ready(Vec<String>),
+    Failed(String),
+}
+
+impl EditableProvider {
+    pub fn invalidate_model_discovery(&mut self) {
+        self.model_discovery = ModelDiscovery::Idle;
+        self.model_filter.clear();
+        self.model_page = 0;
+    }
 }
 
 #[derive(Default)]
@@ -177,6 +196,7 @@ pub struct SettingsDraftState {
     pub delegate_model: String,
     pub providers: Vec<EditableProvider>,
     pub editing_provider_idx: Option<usize>,
+    pub model_request_id: u64,
 }
 
 impl SettingsDraftState {
@@ -200,7 +220,8 @@ impl SettingsDraftState {
                 api_type: p.api_type.clone(),
                 api_key_input: String::new(),
                 has_api_key: p.has_api_key,
-                models_csv: p.models.join(", "),
+                models: p.models.clone(),
+                ..EditableProvider::default()
             })
             .collect();
         self.editing_provider_idx = None;
@@ -249,10 +270,11 @@ pub struct SkillWorkbenchState {
 
 #[derive(Default)]
 pub struct CodeChatDockState {
+    pub events: EventIndex,
+    pub transcript_cursor: TranscriptCursor,
     pub open: bool,
     pub mode: Option<SidebarMode>,
     pub task_id: Option<String>,
-    pub events: Vec<AgentEventItem>,
     pub blocks: Vec<TranscriptBlock>,
     pub cached_context: Option<ContextUsageSummary>,
     pub draft: String,
@@ -266,6 +288,30 @@ pub struct CodeChatDockState {
     pub session_query: String,
     pub dismissed_context_id: Option<String>,
     pub new_chat_permission: Option<String>,
+}
+
+impl CodeChatDockState {
+    pub fn reset_history(&mut self) {
+        self.events = EventIndex::default();
+        self.transcript_cursor = TranscriptCursor::default();
+        self.blocks = Vec::new();
+        self.cached_context = None;
+    }
+
+    pub fn apply_events(&mut self, events: Vec<AgentEventItem>) -> bool {
+        let next = EventIndex::new(&events);
+        let Some(from) = next.changed_from(&self.events) else {
+            return false;
+        };
+        if from == 0 {
+            self.blocks = Vec::new();
+            self.transcript_cursor = TranscriptCursor::default();
+        }
+        super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &events[from..]);
+        self.cached_context = extract_context_usage(&events);
+        self.events = next;
+        true
+    }
 }
 
 pub(crate) fn vertical_split(ratio: f32) -> iced::widget::pane_grid::State<bool> {

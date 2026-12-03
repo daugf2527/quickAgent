@@ -171,8 +171,16 @@ impl KernelClient {
 
     pub fn get_task_events(&self, task_id: &str) -> Result<Vec<AgentEventItem>> {
         let id = urlencoding::encode(task_id);
-        let res: EventsEnvelope = self.get_json(&format!("/agent/tasks/{id}/events"), false)?;
+        let response = self.http.get(format!("{}/agent/tasks/{id}/events", self.base_url)).send()?;
+        let res: EventsEnvelope = serde_json::from_reader(BufReader::new(response.error_for_status()?))?;
         Ok(res.events)
+    }
+
+    pub fn get_task_event(&self, task_id: &str, seq: i64) -> Result<AgentEventItem> {
+        let id = urlencoding::encode(task_id);
+        let url = format!("{}/agent/tasks/{id}/events/{seq}", self.base_url);
+        let response = self.http.get(url).send()?.error_for_status()?;
+        Ok(serde_json::from_reader(BufReader::new(response))?)
     }
 
     pub fn get_task_frames(&self, task_id: &str) -> Result<Vec<TaskFrameItem>> {

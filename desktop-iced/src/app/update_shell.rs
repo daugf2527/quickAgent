@@ -912,6 +912,9 @@ impl QuickAgentApp {
                 self.state.toasts.retain(|t| t.id != id);
                 Task::none()
             }
+            Message::CopyCompactText(content, toast_msg) => self.update(
+                Message::CopyToClipboard(content.to_string_lossy().into_owned(), toast_msg),
+            ),
             Message::CopyToClipboard(content, toast_msg) => {
                 widgets::record_internal_clipboard_copy(&content);
                 let copy = clipboard::write::<Message>(content);
@@ -1076,14 +1079,11 @@ impl QuickAgentApp {
         self.state.hero_mode = true;
         self.state.new_chat_permission = DEFAULT_PERMISSION_MODE.into();
         self.state.loading_task = false;
-        self.state.events.clear();
-        self.state.events_fingerprint = (0, -1);
-        self.state.recompute_event_caches();
+        self.state.reset_chat_history();
         self.state.plan_expanded = None;
         self.state.chat_history_start = None;
         self.state.chat_scrolled_away = false;
         self.state.observer.state = None;
-        self.state.observer.events.clear();
         self.state.observer.blocks.clear();
         self.state.observer.cached_context = None;
         self.state.observer.loading = false;

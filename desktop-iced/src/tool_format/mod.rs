@@ -1066,6 +1066,7 @@ pub fn format_tool_result(
 
 /// Returns `true` only when the tool actually produced meaningful output or
 /// structured detail worth expanding (hides empty/trivial-ack disclosure arrows).
+#[cfg(test)]
 pub fn has_expandable_detail(formatted: &FormattedResult) -> bool {
     match formatted {
         FormattedResult::PlanSteps { steps } => !steps.is_empty(),

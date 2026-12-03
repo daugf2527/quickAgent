@@ -631,7 +631,19 @@ fn history_events(conn: &rusqlite::Connection, task_id: &str) -> anyhow::Result<
     let mut snapshots = HashSet::new();
     let mut output = Vec::new();
     // Work backwards: only a later event can supersede a delta or snapshot.
-    for mut event in load_events(conn, task_id, &EventQuery::default())?.into_iter().rev() {
+    let mut statement = conn.prepare(
+        "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
+         WHERE task_id=?1 ORDER BY seq DESC",
+    )?;
+    let mut rows = statement.query([task_id])?;
+    while let Some(row) = rows.next()? {
+        let mut event = StoredEvent {
+            seq: row.get(0)?,
+            time: row.get(1)?,
+            kind: row.get(2)?,
+            raw: row.get(3)?,
+            surface_op: row.get(4)?,
+        };
         if matches!(event.kind.as_str(), "turn/end" | "assistant/message" | "assistant/delta" | "workspace/changes") {
             #[derive(serde::Deserialize)]
             struct Coordinates<'a> {

@@ -1,3 +1,6 @@
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod ansi;
 mod app;
 mod font_engine;
@@ -220,8 +223,7 @@ impl QuickAgentApp {
             active_task_id: None,
             hero_mode: true,
             loading_task: false,
-            events: Vec::new(),
-            events_fingerprint: (0, -1),
+            events: EventIndex::default(),
             transcript_cursor: TranscriptCursor::default(),
             transcript_blocks: Vec::new(),
             cached_changes: Vec::new(),
@@ -236,6 +238,8 @@ impl QuickAgentApp {
             user_attachment_paths: HashMap::new(),
             dismissed_notes: HashSet::new(),
             expanded_tools: HashSet::new(),
+            tool_details: HashMap::new(),
+            pending_tool_details: HashSet::new(),
             toggled_json_paths: HashSet::new(),
             expanded_process: HashSet::new(),
             plan_expanded: None,

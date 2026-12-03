@@ -36,7 +36,6 @@ impl QuickAgentApp {
                         },
                     );
                 }
-                self.state.observer.events.clear();
                 self.state.observer.blocks.clear();
                 self.state.observer.cached_context = None;
                 Task::none()
@@ -58,7 +57,6 @@ impl QuickAgentApp {
                 if current_obs_tid == Some(observer_task_id.as_str()) {
                     self.state.observer.blocks = build_transcript_blocks(&events);
                     self.state.observer.cached_context = extract_context_usage(&events);
-                    self.state.observer.events = events;
                 }
                 Task::none()
             }
@@ -827,7 +825,6 @@ impl QuickAgentApp {
                     let was_running = self.state.blueprint.agent.running;
                     self.state.blueprint.agent.running = running;
                     self.state.blueprint.agent.blocks = build_transcript_blocks(&events);
-                    self.state.blueprint.agent.events = events;
                     if was_running && !running {
                         return Task::batch([
                             self.notify_toast("蓝图助手任务已完成，已刷新蓝图", false),
@@ -861,7 +858,6 @@ impl QuickAgentApp {
             }
             Message::BlueprintAgentReset => {
                 self.state.blueprint.agent.task_id = None;
-                self.state.blueprint.agent.events.clear();
                 self.state.blueprint.agent.blocks.clear();
                 self.state.blueprint.agent.running = false;
                 self.state.blueprint.agent.sending = false;

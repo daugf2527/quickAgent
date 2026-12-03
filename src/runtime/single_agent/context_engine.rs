@@ -8,11 +8,14 @@ use crate::{
     runtime::agent_program::{Runtime, libraries::Libraries},
     server::agent_service::{self, AgentServiceState},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    io::BufReader,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -68,6 +71,26 @@ pub(crate) struct Window {
     pub(crate) nudges: super::runtime_nudges::TurnNudgeTracker,
 }
 
+const WINDOW_STATE_PREFIX: &str = "gz1:";
+
+fn encode_window_state(window: &Window) -> Result<String> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    serde_json::to_writer(&mut encoder, window)?;
+    let compressed = encoder.finish()?;
+    let mut encoded = WINDOW_STATE_PREFIX.to_owned();
+    STANDARD.encode_string(compressed, &mut encoded);
+    Ok(encoded)
+}
+
+pub(super) fn decode_window_state(raw: &str) -> Result<Window> {
+    if let Some(encoded) = raw.strip_prefix(WINDOW_STATE_PREFIX) {
+        let compressed = STANDARD.decode(encoded).context("invalid window snapshot base64")?;
+        let decoder = BufReader::new(GzDecoder::new(compressed.as_slice()));
+        return serde_json::from_reader(decoder).context("invalid compressed window snapshot");
+    }
+    serde_json::from_str(raw).context("invalid legacy window snapshot")
+}
+
 pub(super) struct ContextEngine<'s, 'a> {
     session: &'s Session<'a>,
 }
@@ -96,10 +119,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         })
         .await?;
 
-        Ok(saved_raw
-            .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default())
+        saved_raw.as_deref().map(decode_window_state).transpose().map(Option::unwrap_or_default)
     }
 
     pub(super) async fn begin_turn(&self, prompt: String) -> Result<(Window, Libraries)> {
@@ -251,7 +271,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         let s = self.session;
         let task = s.task.to_owned();
         let scope = s.scope.clone();
-        let encoded = serde_json::to_string(w)?;
+        let encoded = encode_window_state(w)?;
         db(s.state.workspace.root(), move |conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO agent_runtime_windows(task_id,scope,state) VALUES (?1,?2,?3)",
@@ -298,7 +318,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 }
             }
             if count > 0 {
-                let encoded = serde_json::to_string(&draft)?;
+                let encoded = encode_window_state(&draft)?;
                 tx.execute(
                     "INSERT OR REPLACE INTO agent_runtime_windows(task_id,scope,state) VALUES (?1,?2,?3)",
                     params![task, scope, encoded],
@@ -1225,14 +1245,14 @@ pub(crate) async fn cancel_saved_programs(state: &AgentServiceState, task: &str)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (scope, raw) in rows {
-            let Ok(mut window) = serde_json::from_str::<Window>(&raw) else {
+            let Ok(mut window) = decode_window_state(&raw) else {
                 continue;
             };
             if let Some(program) = window.program.as_mut().filter(|p| !p.finished) {
                 program.cancel();
                 tx.execute(
                     "UPDATE agent_runtime_windows SET state=?3 WHERE task_id=?1 AND scope=?2",
-                    params![task, scope, serde_json::to_string(&window)?],
+                    params![task, scope, encode_window_state(&window)?],
                 )?;
             }
         }
@@ -1245,6 +1265,26 @@ pub(crate) async fn cancel_saved_programs(state: &AgentServiceState, task: &str)
 #[cfg(test)]
 mod context_guard_tests {
     use super::*;
+
+    #[test]
+    fn window_snapshot_round_trips_gzip_and_legacy_json() {
+        let mut window = Window {
+            pinned_system_prompt: Some("窗口快照: a context instruction with repeated metadata\n".repeat(16_384)),
+            next_ref_id: 12,
+            ..Window::default()
+        };
+        window.context_doc.record_interjection("继续处理", None);
+        let legacy = serde_json::to_string(&window).unwrap();
+        let encoded = encode_window_state(&window).unwrap();
+        assert!(encoded.starts_with("gz1:"));
+        println!("window snapshot: {} -> {} bytes", legacy.len(), encoded.len());
+        assert!(encoded.len() < legacy.len() / 6);
+        for raw in [&legacy, &encoded] {
+            let decoded = decode_window_state(raw).unwrap();
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), legacy);
+        }
+        assert!(decode_window_state("gz1:invalid!").is_err());
+    }
 
     #[test]
     fn idle_soft_fold_respects_hot_cache_and_turn_boundary() {

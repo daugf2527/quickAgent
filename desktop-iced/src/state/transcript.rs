@@ -119,10 +119,9 @@ pub enum TranscriptBlock {
         name: String,
         meta: ToolDisplayMeta,
         status: String,
-        args_val: Value,
-        result_val: Value,
-        full_args: String,
-        full_result: String,
+        full_args: CompactText,
+        full_result: CompactText,
+        detail_seq: Option<i64>,
         result_preview: String,
     },
     Subagent {
@@ -157,6 +156,39 @@ impl TranscriptBlock {
 #[cfg(test)]
 mod chat_history_tests {
     use super::*;
+
+    #[test]
+    fn compact_tool_text_is_lossless_and_expands_to_full_json() {
+        let args = serde_json::json!({"path":"src/中文.rs"});
+        let result = serde_json::json!({"records":(0..1000)
+            .map(|i| serde_json::json!({"line":i,"text":"示例数据与重复属性 QuickAgent"}))
+            .collect::<Vec<_>>()});
+        let raw = stringify_payload(&result);
+        let compact: CompactText = raw.clone().into();
+        let CompactText::Compressed { bytes, .. } = &compact else {
+            panic!("fixture did not compress");
+        };
+        println!("CompactText: {} -> {} bytes", raw.len(), bytes.len());
+        assert!(bytes.len() < raw.len() / 6);
+        assert_eq!(compact.len(), raw.len());
+        assert_eq!(compact.to_string_lossy(), raw);
+        assert_eq!(compact.value(), result);
+        let events = [
+            AgentEventItem { seq: 1, time: 0, event_type: "tool/call".into(),
+                data: serde_json::json!({"callId":"c", "name":"io.read", "input":args}) },
+            AgentEventItem { seq: 2, time: 0, event_type: "tool/result".into(),
+                data: serde_json::json!({"callId":"c", "output":result, "duration_ms":1250}) },
+        ];
+        let blocks = build_transcript_blocks(&events);
+        let [TranscriptBlock::Tool { meta, status, full_result, .. }] = &blocks[..] else {
+            panic!("missing tool block");
+        };
+        assert_eq!(status, "done");
+        assert!(meta.summary.contains("中文.rs"));
+        assert!(meta.duration_label.is_some());
+        assert_eq!(full_result.value(), result);
+        assert!(matches!(CompactText::from("短文本".to_owned()), CompactText::Raw(_)));
+    }
 
     #[test]
     fn pages_begin_at_complete_turns_even_after_a_tool_heavy_turn() {
@@ -342,6 +374,35 @@ fn parse_json_payload(v: Option<&Value>) -> Value {
     }
 }
 
+fn tool_result_value(ev: &AgentEventItem) -> Value {
+    let msg_text = ev.message_text();
+    let raw_result_opt = ev
+        .data
+        .get("output")
+        .or_else(|| ev.data.get("result"))
+        .or_else(|| ev.data.get("content"))
+        .or_else(|| ev.data.get("meta").and_then(|m| m.get("result")))
+        .or_else(|| ev.data.get("summary"))
+        .or_else(|| ev.data.get("error"));
+    if !msg_text.trim().is_empty() {
+        let t = msg_text.trim();
+        if (t.starts_with('{') && t.ends_with('}'))
+            || (t.starts_with('[') && t.ends_with(']'))
+        {
+            serde_json::from_str::<Value>(t)
+                .unwrap_or_else(|_| Value::String(msg_text.clone()))
+        } else {
+            Value::String(msg_text.clone())
+        }
+    } else {
+        parse_json_payload(raw_result_opt)
+    }
+}
+
+pub fn compact_tool_result(event: &AgentEventItem) -> CompactText {
+    stringify_payload(&tool_result_value(event)).into()
+}
+
 fn stringify_payload(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -359,7 +420,7 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
     blocks
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TranscriptCursor {
     tool_indices: HashMap<String, usize>,
     turn: usize,
@@ -617,7 +678,7 @@ pub(super) fn extend_transcript(
                         .or_else(|| ev.data.get("arguments"))
                         .or_else(|| ev.data.get("args")),
                 );
-                let full_args = stringify_payload(&args_val);
+                let full_args = stringify_payload(&args_val).into();
                 let meta = classify_tool(&name, &args_val, &Value::Null, "running", None);
                 let idx = blocks.len();
                 blocks.push(TranscriptBlock::Tool {
@@ -626,10 +687,9 @@ pub(super) fn extend_transcript(
                     name,
                     meta,
                     status: "running".into(),
-                    args_val,
-                    result_val: Value::Null,
                     full_args,
-                    full_result: String::new(),
+                    full_result: CompactText::default(),
+                    detail_seq: None,
                     result_preview: String::new(),
                 });
                 if !call_id.is_empty() {
@@ -662,28 +722,7 @@ pub(super) fn extend_transcript(
                     || ev.data.get("isError").and_then(|v| v.as_bool()) == Some(true)
                     || ev.data.get("is_error").and_then(|v| v.as_bool()) == Some(true)
                     || ev.data.get("ok").and_then(|v| v.as_bool()) == Some(false);
-                let msg_text = ev.message_text();
-                let raw_result_opt = ev
-                    .data
-                    .get("output")
-                    .or_else(|| ev.data.get("result"))
-                    .or_else(|| ev.data.get("content"))
-                    .or_else(|| ev.data.get("meta").and_then(|m| m.get("result")))
-                    .or_else(|| ev.data.get("summary"))
-                    .or_else(|| ev.data.get("error"));
-                let result_val = if !msg_text.trim().is_empty() {
-                    let t = msg_text.trim();
-                    if (t.starts_with('{') && t.ends_with('}'))
-                        || (t.starts_with('[') && t.ends_with(']'))
-                    {
-                        serde_json::from_str::<Value>(t)
-                            .unwrap_or_else(|_| Value::String(msg_text.clone()))
-                    } else {
-                        Value::String(msg_text.clone())
-                    }
-                } else {
-                    parse_json_payload(raw_result_opt)
-                };
+                let result_val = tool_result_value(ev);
                 let duration_ms = ev
                     .data
                     .get("meta")
@@ -698,10 +737,10 @@ pub(super) fn extend_transcript(
                         name,
                         meta,
                         status,
-                        args_val,
-                        result_val: rv,
+                        full_args,
                         result_preview: rp,
                         full_result: fr,
+                        detail_seq,
                         ..
                     }) = blocks.get_mut(idx)
                     {
@@ -709,10 +748,11 @@ pub(super) fn extend_transcript(
                             && result_val.get("code").and_then(|v| v.as_str()) == Some("NEEDS_USER");
                         let new_status = if is_err && !is_ask_user_pause { "error" } else { "done" };
                         *status = new_status.into();
-                        *meta = classify_tool(name, args_val, &result_val, new_status, duration_ms);
-                        *rv = result_val;
+                        *meta = classify_tool(name, &full_args.value(), &result_val, new_status, duration_ms);
                         *rp = result_preview;
-                        *fr = full_result;
+                        *fr = full_result.into();
+                        *detail_seq = (ev.data["truncated"].as_bool() == Some(true))
+                            .then(|| ev.data["detail_seq"].as_i64().unwrap_or(ev.seq));
                         continue;
                     }
                 }
@@ -809,14 +849,13 @@ pub(super) fn extend_transcript(
                         name,
                         meta,
                         status,
-                        args_val,
-                        result_val,
+                        full_args,
                         ..
                     } = blk
                     {
                         if status == "running" {
                             *status = "done".into();
-                            *meta = classify_tool(name, args_val, result_val, "done", None);
+                            *meta = classify_tool(name, &full_args.value(), &Value::Null, "done", None);
                         }
                     }
                 }

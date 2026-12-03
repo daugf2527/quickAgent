@@ -436,13 +436,13 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::FullSettingsLoaded(Ok(fs)) => {
-                let was_dirty = self.state.settings_draft.dirty;
-                self.state.settings_draft.load_from(&fs);
-                if was_dirty && !self.state.settings_draft.providers.is_empty() {
-                    self.state.settings_draft.editing_provider_idx = Some(0);
-                    self.state.settings_draft.dirty = true;
+                let draft = &mut self.state.settings_draft;
+                if self.state.full_settings.is_none() || (!draft.saving && !draft.dirty) {
+                    let editing = draft.editing_provider_idx;
+                    draft.load_from(&fs);
+                    draft.editing_provider_idx = editing.filter(|&idx| idx < draft.providers.len());
+                    self.state.full_settings = Some(fs);
                 }
-                self.state.full_settings = Some(fs);
                 Task::none()
             }
             Message::FullSettingsLoaded(Err(_)) => Task::none(),
@@ -584,9 +584,7 @@ impl QuickAgentApp {
                 self.detach_new_send(PermissionTarget::CodeChat);
                 self.state.code_chat.task_id = None;
                 self.state.code_chat.new_chat_permission = None;
-                self.state.code_chat.events.clear();
-                self.state.code_chat.blocks.clear();
-                self.state.code_chat.cached_context = None;
+                self.state.code_chat.reset_history();
                 self.state.code_chat.attachments.clear();
                 self.state.code_chat.perm_menu_open = false;
                 self.state.code_chat.model_menu_open = false;
@@ -595,6 +593,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::CodeChatSelectTask(task_id) => {
+                if self.state.code_chat.task_id.as_deref() != Some(task_id.as_str()) {
+                    self.state.code_chat.reset_history();
+                }
                 self.state.code_chat.task_id = Some(task_id.clone());
                 self.state.code_chat.sessions_open = false;
                 let Some(client) = self.state.client.clone() else {
@@ -617,14 +618,9 @@ impl QuickAgentApp {
             Message::CodeChatEventsLoaded { task_id, events } => {
                 if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
                     self.state.reconcile_pending(&task_id, &events);
-                    if events == self.state.code_chat.events
-                        || events.last().map(|event| event.seq) < self.state.code_chat.events.last().map(|event| event.seq)
-                    {
+                    if !self.state.code_chat.apply_events(events) {
                         return Task::none();
                     }
-                    self.state.code_chat.blocks = build_transcript_blocks(&events);
-                    self.state.code_chat.cached_context = extract_context_usage(&events);
-                    self.state.code_chat.events = events;
                     let blocks_snapshot = self.state.code_chat.blocks.clone();
                     let ssh_act = self
                         .state
@@ -942,10 +938,10 @@ impl QuickAgentApp {
                     id: format!("custom-{n}"),
                     display_name: format!("自定义提供商 {n}"),
                     url: "https://api.openai.com/v1".into(),
-                    api_type: "openai_compatible".into(),
+                    api_type: "openai-completions".into(),
                     api_key_input: String::new(),
                     has_api_key: false,
-                    models_csv: "gpt-4o".into(),
+                    ..EditableProvider::default()
                 });
                 self.state.settings_draft.editing_provider_idx =
                     Some(self.state.settings_draft.providers.len() - 1);
@@ -962,15 +958,96 @@ impl QuickAgentApp {
             }
             Message::SettingsProviderField(idx, field, val) => {
                 if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    let request_changed = match field {
+                        ProviderField::Id => pr.id != val,
+                        ProviderField::Url => pr.url != val,
+                        ProviderField::ApiType => pr.api_type != val,
+                        ProviderField::ApiKey => pr.api_key_input != val,
+                        ProviderField::DisplayName => false,
+                    };
                     match field {
                         ProviderField::Id => pr.id = val,
                         ProviderField::DisplayName => pr.display_name = val,
                         ProviderField::Url => pr.url = val,
                         ProviderField::ApiType => pr.api_type = val,
                         ProviderField::ApiKey => pr.api_key_input = val,
-                        ProviderField::ModelsCsv => pr.models_csv = val,
+                    }
+                    if request_changed {
+                        pr.invalidate_model_discovery();
                     }
                     self.state.settings_draft.dirty = true;
+                }
+                Task::none()
+            }
+            Message::SettingsDiscoverModels(idx) => self.discover_settings_models(idx),
+            Message::SettingsModelsDiscovered(idx, request, result) => {
+                if let Some(pr) = self.state.settings_draft.providers.get_mut(idx)
+                    && matches!(pr.model_discovery, ModelDiscovery::Loading(id) if id == request)
+                {
+                    pr.model_discovery = match result {
+                        Ok(mut models) => {
+                            models.retain(|model| !model.trim().is_empty());
+                            models.sort_unstable();
+                            models.dedup();
+                            ModelDiscovery::Ready(models)
+                        }
+                        Err(error) => ModelDiscovery::Failed(error),
+                    };
+                    pr.model_page = 0;
+                }
+                Task::none()
+            }
+            Message::SettingsModelFilter(idx, filter) => {
+                if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    pr.model_filter = filter;
+                    pr.model_page = 0;
+                }
+                Task::none()
+            }
+            Message::SettingsModelPage(idx, page) => {
+                if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    pr.model_page = page;
+                }
+                Task::none()
+            }
+            Message::SettingsManualModel(idx, model) => {
+                if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    pr.manual_model = model;
+                }
+                Task::none()
+            }
+            Message::SettingsAddManualModel(idx) => {
+                let draft = &mut self.state.settings_draft;
+                if !draft.saving && let Some(pr) = draft.providers.get_mut(idx) {
+                    let model = pr.manual_model.trim();
+                    if !model.is_empty() && !pr.models.iter().any(|id| id == model) {
+                        pr.models.push(model.to_owned());
+                        pr.model_filter.clear();
+                        pr.model_page = 0;
+                        draft.dirty = true;
+                    }
+                    pr.manual_model.clear();
+                }
+                Task::none()
+            }
+            Message::SettingsToggleModel(idx, model) => {
+                let current = self.state.full_settings.as_ref().is_some_and(|settings| {
+                    settings.orchestrator_model == model
+                        && self.state.settings_draft.providers.get(idx)
+                            .is_some_and(|pr| pr.id == settings.orchestrator_provider)
+                });
+                if current {
+                    return Task::none();
+                }
+                let draft = &mut self.state.settings_draft;
+                if !draft.saving && let Some(pr) = draft.providers.get_mut(idx) {
+                    if let Some(pos) = pr.models.iter().position(|id| id == &model) {
+                        pr.models.remove(pos);
+                        draft.dirty = true;
+                    } else if matches!(&pr.model_discovery, ModelDiscovery::Ready(ids) if ids.contains(&model)) {
+                        pr.models.push(model);
+                        draft.dirty = true;
+                    }
                 }
                 Task::none()
             }
@@ -1011,12 +1088,19 @@ impl QuickAgentApp {
                 self.notify_toast("已放弃未保存的设置更改", false)
             }
             Message::SettingsSave => {
+                if self.state.settings_draft.saving {
+                    return Task::none();
+                }
                 let (Some(client), Some(fs)) = (
                     self.state.client.clone(),
                     self.state.full_settings.clone(),
                 ) else {
                     return self.notify_toast("本地内核尚未连接", true);
                 };
+                if let Some(provider) = self.state.settings_draft.providers.iter().find(|p| p.models.is_empty()) {
+                    let message = format!("请为「{}」至少选择一个模型", provider.display_name);
+                    return self.notify_toast(message, true);
+                }
                 let mut payload = fs.raw.clone();
                 if !payload.is_object() {
                     payload = json!({});
@@ -1044,18 +1128,13 @@ impl QuickAgentApp {
                             .get(&ep.id)
                             .cloned()
                             .unwrap_or_else(|| json!({}));
-                        let models: Vec<String> = ep
-                            .models_csv
-                            .split([',', '\n', ';'])
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
+
                         if let Some(map) = obj.as_object_mut() {
                             map.insert("id".into(), json!(ep.id.trim()));
                             map.insert("display_name".into(), json!(ep.display_name.trim()));
                             map.insert("url".into(), json!(ep.url.trim()));
                             map.insert("api_type".into(), json!(ep.api_type.trim()));
-                            map.insert("models".into(), json!(models));
+                            map.insert("models".into(), json!(ep.models));
                             if !ep.api_key_input.trim().is_empty() {
                                 map.insert("api_key".into(), json!(ep.api_key_input.trim()));
                             }
@@ -1234,6 +1313,41 @@ impl QuickAgentApp {
             }
             _ => unreachable!("message routed to wrong domain handler"),
         }
+    }
+
+    fn discover_settings_models(&mut self, idx: usize) -> Task<Message> {
+        let draft = &mut self.state.settings_draft;
+        let Some(pr) = draft.providers.get_mut(idx) else {
+            return Task::none();
+        };
+        if draft.saving || matches!(pr.model_discovery, ModelDiscovery::Loading(_)) {
+            return Task::none();
+        }
+        pr.invalidate_model_discovery();
+        let Some(client) = self.state.client.clone() else {
+            pr.model_discovery = ModelDiscovery::Failed("本地内核尚未连接".into());
+            return Task::none();
+        };
+        draft.model_request_id += 1;
+        let request = draft.model_request_id;
+        pr.model_discovery = ModelDiscovery::Loading(request);
+        let (id, url, key) = (
+            pr.id.trim().to_owned(),
+            pr.url.trim().to_owned(),
+            pr.api_key_input.trim().to_owned(),
+        );
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    client
+                        .discover_provider_models(&id, &url, Some(&key))
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            move |result| Message::SettingsModelsDiscovered(idx, request, result),
+        )
     }
 }
 

@@ -78,6 +78,7 @@ pub enum Message {
     ExecuteConfirm,
     DismissToast(u64),
     CopyToClipboard(String, String),
+    CopyCompactText(super::CompactText, String),
     OpenLink(String),
 
     // Sidebar & Session management
@@ -105,6 +106,12 @@ pub enum Message {
 
     // Chat Transcript interactions
     ToggleToolExpand(i64),
+    ToolDetailLoaded {
+        task_id: String,
+        seq: i64,
+        detail_seq: i64,
+        result: Result<CompactText, String>,
+    },
     ToggleJsonNode(String),
     VisualArtifactCached {
         key: String,
@@ -495,6 +502,13 @@ pub enum Message {
     SettingsAddProvider,
     SettingsDeleteProvider(usize),
     SettingsProviderField(usize, ProviderField, String),
+    SettingsDiscoverModels(usize),
+    SettingsModelsDiscovered(usize, u64, Result<Vec<String>, String>),
+    SettingsModelFilter(usize, String),
+    SettingsModelPage(usize, usize),
+    SettingsManualModel(usize, String),
+    SettingsAddManualModel(usize),
+    SettingsToggleModel(usize, String),
     SettingsSetSpecialModel(SpecialModelRole, String, String),
     SettingsSetWebSearch(String),
     SettingsShellPathChanged(bool, String), // is_pwsh, value
@@ -528,7 +542,7 @@ pub enum ProviderField {
     Url,
     ApiType,
     ApiKey,
-    ModelsCsv,
+
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

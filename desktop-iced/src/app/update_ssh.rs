@@ -812,6 +812,7 @@ impl QuickAgentApp {
             self.state.code_chat.task_id = Some(task_id.to_owned());
             self.state.code_chat.mode = Some(self.state.sidebar_mode);
             self.state.code_chat.events = self.state.events.clone();
+            self.state.code_chat.transcript_cursor = self.state.transcript_cursor.clone();
             self.state.code_chat.blocks = self.state.transcript_blocks.clone();
             self.state.code_chat.cached_context = self.state.cached_context.clone();
 

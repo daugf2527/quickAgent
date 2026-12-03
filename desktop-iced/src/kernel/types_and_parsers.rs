@@ -365,40 +365,8 @@ pub(super) fn recorded_change_is_visible(path: &str) -> bool {
     })
 }
 
-/// Extract per-turn file change summaries from task events (mirrors `frontend/src/changes.ts`).
-pub(super) type EventsCacheKey = (usize, usize, i64, i64, i64);
-
-pub(super) fn events_cache_key(events: &[AgentEventItem]) -> Option<EventsCacheKey> {
-    if events.len() < 12 {
-        return None;
-    }
-    let first = events.first().map(|e| e.seq).unwrap_or(-1);
-    let (last, last_t) = events.last().map(|e| (e.seq, e.time)).unwrap_or((-1, 0));
-    Some((events.as_ptr() as usize, events.len(), first, last, last_t))
-}
-
+/// Extract per-turn file change summaries from task events.
 pub fn extract_turn_changes(events: &[AgentEventItem]) -> Vec<TurnChangeSummary> {
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Vec<TurnChangeSummary>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(key) = events_cache_key(events) {
-        if let Some(hit) = CACHE.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        }) {
-            return hit;
-        }
-        let val = extract_turn_changes_uncached(events);
-        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
-        return val;
-    }
-    extract_turn_changes_uncached(events)
-}
-
-fn extract_turn_changes_uncached(events: &[AgentEventItem]) -> Vec<TurnChangeSummary> {
     let mut turns = std::collections::BTreeMap::new();
     let mut current_turn = 1usize;
     for ev in events {
@@ -449,7 +417,7 @@ pub struct TaskFrameItem {
     pub tool_calls: i64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
 pub struct AgentEventItem {
     pub seq: i64,
     #[serde(rename = "type")]

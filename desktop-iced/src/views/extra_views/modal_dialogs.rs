@@ -1109,12 +1109,13 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
     };
 
     let scrim = container(card)
+        .padding(if kind == ModalKind::Settings { 16 } else { 0 })
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .style(|_| flat_surface(Color::from_rgba8(14, 24, 21, 0.36), 0.0.into()));
 
-    Some(scrim.into())
+    Some(iced::widget::opaque(scrim))
 }
 

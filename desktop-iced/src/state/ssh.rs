@@ -382,8 +382,7 @@ impl SshUiState {
                 seq,
                 name,
                 status,
-                args_val,
-                result_val,
+                full_args,
                 full_result,
                 ..
             } = blk
@@ -413,6 +412,9 @@ impl SshUiState {
                 continue;
             }
 
+            let args_val = full_args.value();
+            let full_result = full_result.to_string_lossy();
+            let result_val = super::CompactText::parse(&full_result);
             let req_server = args_val["server_id"]
                 .as_str()
                 .or_else(|| args_val["server"].as_str())
@@ -558,9 +560,9 @@ impl SshUiState {
                         && !full_result.trim().is_empty()
                     {
                         if status == "error" {
-                            stderr_ansi = full_result.clone();
+                            stderr_ansi = full_result.to_string();
                         } else {
-                            output_ansi = full_result.clone();
+                            output_ansi = full_result.to_string();
                         }
                     }
                     if !output_ansi.trim().is_empty() {
@@ -681,7 +683,7 @@ impl SshUiState {
                     } else if let Some(bytes) = result_val["bytes_written"].as_u64() {
                         output_ansi = format!("\x1b[32m✓ 已写入 {bytes} bytes\x1b[0m");
                     } else if !full_result.trim().is_empty() {
-                        output_ansi = full_result.clone();
+                        output_ansi = full_result.to_string();
                     }
                     if let Some(dir) = sftp_follow_path.clone() {
                         action.follow_sftp_dir = Some((resolved_srv_id.clone(), dir));
@@ -754,8 +756,8 @@ mod ssh_mirror_tests {
             name: "ssh__list_dir".into(),
             meta: classify_tool("ssh__list_dir", &json!({"path": "/opt/rag-go"}), &Value::Null, "done", None),
             status: "done".into(),
-            args_val: json!({"server_id": "srv-uuid-201", "path": "/opt/rag-go"}),
-            result_val: json!({
+            full_args: json!({"server_id": "srv-uuid-201", "path": "/opt/rag-go"}).to_string().into(),
+            full_result: json!({
                 "server_id": "srv-uuid-201",
                 "path": "/opt/rag-go",
                 "total": 2,
@@ -763,9 +765,8 @@ mod ssh_mirror_tests {
                     {"name": "bin", "kind": "dir"},
                     {"name": "run-linux.sh", "kind": "file", "size": 2048}
                 ]
-            }),
-            full_args: String::new(),
-            full_result: String::new(),
+            }).to_string().into(),
+            detail_seq: None,
             result_preview: String::new(),
         }];
 

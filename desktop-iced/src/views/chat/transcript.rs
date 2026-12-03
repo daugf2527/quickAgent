@@ -587,10 +587,9 @@ pub(super) fn view_conversation<'a>(
                 name,
                 meta,
                 status,
-                args_val,
-                result_val,
                 full_args,
                 full_result,
+                detail_seq,
                 ..
             } => {
                 let open = !evidence_only && app.expanded_tools.contains(seq);
@@ -604,8 +603,11 @@ pub(super) fn view_conversation<'a>(
                 if evidence_only {
                     rendered = evidence;
                 } else {
+                    let loaded = app.tool_details.get(seq);
+                    let preview_only = detail_seq.is_some() && loaded.is_none();
                     rendered = Some(crate::tool_format::view_tool_block(
-                        *seq, name, meta, status, args_val, result_val, full_args, full_result,
+                        *seq, name, meta, status, full_args, loaded.unwrap_or(full_result),
+                        preview_only, app.pending_tool_details.contains(seq),
                         open, evidence.take(), &app.toggled_json_paths, content_w, p, app.tone.is_dark(),
                         app.cached_visuals.iter().any(|v| v.call_id.as_deref() == Some(call_id.as_str())),
                     ));

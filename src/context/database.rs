@@ -45,6 +45,8 @@ pub(crate) fn open_initialized(
     let mut conn = Connection::open(&path)?;
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "cache_size", -8000)?;
+    conn.pragma_update(None, "temp_store", "FILE")?;
     let file = identity(&path)?;
     anyhow::ensure!(before.as_ref().is_none_or(|previous| previous == &file), "database replaced while opening; retry");
     if before.is_none() || slot.file.as_ref() != Some(&file) {
@@ -471,6 +473,18 @@ pub fn get_index_generated_at(conn: &Connection, workspace_root: &str, lang: &st
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn memory_pragmas_apply_to_each_state_connection() {
+        let root = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let conn = crate::server::agent_service::open_db(root.path()).unwrap();
+            for (name, expected) in [("cache_size", -8000), ("temp_store", 1), ("busy_timeout", 30_000)] {
+                let value: i64 = conn.pragma_query_value(None, name, |row| row.get(0)).unwrap();
+                assert_eq!(value, expected, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn schema_reinitializes_when_the_db_at_the_same_path_is_replaced() {

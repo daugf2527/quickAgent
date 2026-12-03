@@ -167,6 +167,40 @@ mod chat_continuation_tests {
     }
 
     #[test]
+    fn expanded_history_output_is_released_on_close_or_session_change() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let task_id = "old-session".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        let preview = event(2, "tool/result", json!({
+            "callId":"read-1", "output":"preview", "truncated":true, "detail_seq":2
+        }));
+        let call = event(1, "tool/call", json!({"name":"io.read", "callId":"read-1"}));
+        assert!(app.state.apply_chat_events(vec![call, preview]));
+        let raw = json!({"lines": "完整输出\n".repeat(2000)});
+        let full = compact_tool_result(&event(2, "tool/result", json!({"output":raw})));
+        let loaded = || Message::ToolDetailLoaded {
+            task_id: task_id.clone(), seq: 1, detail_seq: 2, result: Ok(full.clone()),
+        };
+        let _ = app.update(Message::ToggleToolExpand(1));
+        app.state.pending_tool_details.insert(1);
+        let _ = app.update(loaded());
+        let text = app.state.tool_details[&1].to_string_lossy();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), raw);
+        let _ = app.update(Message::ToggleToolExpand(1));
+        assert!(app.state.tool_details.is_empty());
+        let _ = app.update(loaded());
+        assert!(app.state.tool_details.is_empty());
+
+        let _ = app.update(Message::ToggleToolExpand(1));
+        app.state.pending_tool_details.insert(1);
+        let _ = app.update(loaded());
+        let _ = app.update(Message::SelectTask("new-session".into()));
+        let _ = app.update(loaded());
+        assert!(app.state.tool_details.is_empty() && app.state.expanded_tools.is_empty());
+        assert!(app.state.transcript_blocks.is_empty());
+    }
+
+    #[test]
     fn continuing_chat_keeps_history_scroll_and_polling_appends_new_events() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         let task_id = "existing-session".to_string();
@@ -186,7 +220,7 @@ mod chat_continuation_tests {
         assert!(!app.state.loading_task);
         assert_eq!(app.state.chat_history_start, Some(0));
         assert!(app.state.chat_scrolled_away && app.state.expanded_process.contains(&2));
-        assert_eq!(app.state.events.len(), 2);
+        assert_eq!(app.state.events.fingerprint().0, 2);
         assert_eq!(app.state.transcript_blocks.len(), 2);
         let result = event(3, "tool/result", json!({"callId":"read-1", "output":"done"}));
         let next = event(4, "user/message", json!({"text":"follow-up"}));

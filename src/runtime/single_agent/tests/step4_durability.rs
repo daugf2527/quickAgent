@@ -782,9 +782,9 @@ async fn step4_idle_soft_fold_respects_hot_window_and_preserves_history() {
             |row| row.get(0),
         )
         .unwrap();
-    let mut saved: Value = serde_json::from_str(&raw).unwrap();
-    assert!(saved["last_model_request_at_ms"].as_u64().is_some());
-    saved["last_model_request_at_ms"] = 0.into();
+    let mut saved = super::super::context_engine::decode_window_state(&raw).unwrap();
+    assert!(saved.last_model_request_at_ms.is_some());
+    saved.last_model_request_at_ms = Some(0);
     conn.execute(
         "UPDATE agent_runtime_windows SET state=?1 WHERE task_id=?2 AND scope='main'",
         rusqlite::params![serde_json::to_string(&saved).unwrap(), "step4-idle-fold"],

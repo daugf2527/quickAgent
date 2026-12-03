@@ -65,6 +65,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "settings_general",
     "settings_models",
     "settings_edit_provider",
+    "settings_model_directory",
     "shell_setup",
     "settings_special",
     "history_modal",
@@ -1307,6 +1308,78 @@ mod tests {
 
 
     #[test]
+    fn settings_model_cards_discover_and_save_only_selected_models() {
+        use crate::state::{ModelDiscovery, ProviderField};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (expected, response) in [
+                ("POST /agent/settings/discover", json!({"models":["gpt-4.1", "not-picked", "gpt-4.1"]})),
+                ("PUT /agent/settings/data", json!(null)),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                assert!(header.starts_with(expected));
+                let mut length = 0;
+                loop {
+                    header.clear();
+                    assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let response = if response.is_null() {
+                    assert_eq!(body["providers"][0]["models"], json!(["gpt-4o", "gpt-4.1"]));
+                    assert_eq!(body["orchestrator_model"], "gpt-4o");
+                    body
+                } else {
+                    assert_eq!(body, json!({
+                        "id":"example", "url":"https://changed.example.test/v1", "api_key":"test-key",
+                    }));
+                    response
+                }.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(Size::new(1200.0, 950.0), 1.0, Some("tiny-skia"), None, 2000).await.unwrap();
+            session.exec_action(HeadlessAction::State { name: "settings_model_directory".into() }).await.unwrap();
+            let mut client = KernelClient::test_client();
+            client.base_url = base_url;
+            session.app.state.client = Some(Arc::new(client));
+
+            let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::Url, "https://changed.example.test/v1".into()));
+            let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::ApiKey, "test-key".into()));
+            let _ = session.app.update(Message::SettingsModelsDiscovered(0, 0, Ok(vec!["stale".into()])));
+            assert!(matches!(session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Idle));
+            session.exec_action(HeadlessAction::ClickText { text: "从端点拉取".into(), index: 0, exact: true }).await.unwrap();
+            assert!(matches!(&session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Ready(ids) if ids == &["gpt-4.1", "not-picked"]));
+            session.exec_action(HeadlessAction::ClickText { text: "gpt-4.1".into(), index: 0, exact: true }).await.unwrap();
+            assert_eq!(session.app.state.settings_draft.providers[0].models, ["gpt-4o", "gpt-4.1"]);
+            session.exec_action(HeadlessAction::ClickText { text: "保存设置".into(), index: 0, exact: true }).await.unwrap();
+            assert!(!session.app.state.settings_draft.dirty);
+        });
+        server.join().unwrap();
+    }
+
+    #[test]
     fn db_studio_drags_selects_copies_and_previews() {
         let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -1402,6 +1475,40 @@ mod tests {
             assert_eq!(lightbox.items[0].title, "preview.png");
             let _ = session.app.update(Message::ToggleProcessExpand(2));
             assert_eq!(session.collect_tree().iter().filter(thumbnail).count(), 1);
+        });
+    }
+
+    #[test]
+    fn settings_modal_blocks_clicks_on_covered_thumbnail() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(
+                Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 80,
+            ).await.unwrap();
+            session.exec_action(HeadlessAction::State { name: "chat_visual_reasoning".into() })
+                .await.unwrap();
+            let thumb = session.collect_tree().into_iter().find(|node| {
+                node.id.as_deref().is_some_and(|id| id.contains("visual-evidence-thumbnail"))
+            }).expect("fixture thumbnail");
+
+            session.exec_action(HeadlessAction::Modal { name: Some("settings".into()) })
+                .await.unwrap();
+            session.perform_click(Point::new(thumb.cx, thumb.cy), mouse::Button::Left).await;
+            assert_eq!(session.app.state.active_modal, Some(ModalKind::Settings));
+            assert!(session.app.state.lightbox.is_none(), "click reached the covered thumbnail");
+
+            session.exec_action(HeadlessAction::ClickText {
+                text: "模型与提供商".into(), index: 0, exact: true,
+            }).await.unwrap();
+            assert!(session.app.state.settings_tab == crate::state::SettingsTab::Models);
+
+            session.exec_action(HeadlessAction::Modal { name: None }).await.unwrap();
+            session.perform_click(Point::new(thumb.cx, thumb.cy), mouse::Button::Left).await;
+            assert_eq!(session.app.state.lightbox.as_ref().unwrap().items[0].title, "preview.png");
         });
     }
 
@@ -1604,7 +1711,7 @@ mod tests {
             let _send = session.app.update(Message::SendPrompt);
             assert!(session.app.state.draft.is_empty());
             assert!(session.app.state.sending);
-            assert_eq!(session.app.state.events.len(), 1);
+            assert_eq!(session.app.state.events.fingerprint().0, 1);
             fn bubbles(session: &mut HeadlessSession) -> Vec<TreeNode> {
                 session.collect_tree().into_iter().filter(|node| {
                     node.kind == "container" && node.id.as_deref().is_some_and(|id| id.contains("chat-user-"))

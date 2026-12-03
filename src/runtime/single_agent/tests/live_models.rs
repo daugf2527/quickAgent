@@ -5,7 +5,7 @@
 
 use super::{TestWorkspace, assistant_messages, init_task_row, tool_call_count};
 use crate::server::agent_service;
-use crate::runtime::single_agent::{Window, run_task};
+use crate::runtime::single_agent::run_task;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -135,7 +135,7 @@ async fn live_step1_analyze_real_code_file() {
         [task_id],
         |r| r.get::<_, String>(0),
     ) {
-        let win: Window = serde_json::from_str(&raw_win).unwrap();
+        let win = super::super::context_engine::decode_window_state(&raw_win).unwrap();
         let wire = win.context_doc.render_conversation_messages();
         println!("\n=== USER #1 TRACE ===\n{}", wire[0]["content"].as_str().unwrap_or(""));
         if let Some(a) = wire.get(1) {
@@ -363,7 +363,7 @@ async fn live_step2_virtual_parallel_audit() {
         [task_id],
         |r| r.get::<_, String>(0),
     ) {
-        let win: Window = serde_json::from_str(&raw_win).unwrap();
+        let win = super::super::context_engine::decode_window_state(&raw_win).unwrap();
         let wire = win.context_doc.render_conversation_messages();
         let final_user = wire[0]["content"].as_str().unwrap_or("");
         println!("\n=== FINAL OUTER USER #1 TRACE ===\n{final_user}");

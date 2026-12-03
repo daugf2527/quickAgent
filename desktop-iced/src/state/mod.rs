@@ -1,13 +1,17 @@
 //! Central Elm-architecture state, `Message` definitions, and runtime orchestration.
 
+mod compact_text;
 mod db;
+mod event_index;
 mod message;
 mod ssh;
 mod substates;
 mod transcript;
 mod types;
 
+pub use compact_text::CompactText;
 pub use db::*;
+pub use event_index::EventIndex;
 pub use message::*;
 pub use ssh::*;
 pub use substates::*;
@@ -186,8 +190,7 @@ pub struct AppRuntime {
     pub active_task_id: Option<String>,
     pub hero_mode: bool,
     pub loading_task: bool,
-    pub events: Vec<AgentEventItem>,
-    pub events_fingerprint: (usize, i64),
+    pub events: EventIndex,
     pub transcript_cursor: TranscriptCursor,
     pub transcript_blocks: Vec<TranscriptBlock>,
     pub cached_changes: Vec<TurnChangeSummary>,
@@ -202,6 +205,8 @@ pub struct AppRuntime {
     pub user_attachment_paths: HashMap<String, Option<std::path::PathBuf>>,
     pub dismissed_notes: HashSet<String>,
     pub expanded_tools: HashSet<i64>,
+    pub tool_details: HashMap<i64, CompactText>,
+    pub pending_tool_details: HashSet<i64>,
     pub toggled_json_paths: HashSet<String>,
     pub expanded_process: HashSet<i64>,
     pub plan_expanded: Option<bool>,
@@ -741,52 +746,45 @@ impl AppRuntime {
             .unwrap_or(false)
     }
 
-    /// Recompute cached transcript blocks & derived panels only when events fingerprint changes (O(1) steady-state).
-    pub fn recompute_event_caches(&mut self) {
-        let fp = (
-            self.events.len(),
-            self.events.last().map(|e| e.seq).unwrap_or(-1),
-        );
-        if fp == self.events_fingerprint && (!self.events.is_empty() || self.transcript_blocks.is_empty()) {
-            return;
-        }
-        self.events_fingerprint = fp;
+    pub fn reset_chat_history(&mut self) {
+        self.events = EventIndex::default();
         self.transcript_cursor = TranscriptCursor::default();
-        self.transcript_blocks.clear();
-        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &self.events);
-        self.refresh_derived_event_caches();
+        self.transcript_blocks = Vec::new();
+        self.expanded_tools = HashSet::new();
+        self.tool_details = HashMap::new();
+        self.pending_tool_details = HashSet::new();
+        self.toggled_json_paths = HashSet::new();
+        self.expanded_process = HashSet::new();
+        self.select_mode = false;
+        self.select_editor = text_editor::Content::new();
+        self.refresh_derived_event_caches(&[]);
     }
 
-    /// Reuse projected blocks and their tool/turn state when polling adds a suffix.
-    /// The server may compact older deltas on completion; non-prefix snapshots must be rebuilt.
+    /// Reuse projected blocks on append. A server compaction or replacement
+    /// requires a rebuild, even when the most recent sequence has not changed.
     pub fn apply_chat_events(&mut self, events: Vec<AgentEventItem>) -> bool {
-        if events == self.events || events.last().map(|e| e.seq) < self.events.last().map(|e| e.seq) {
+        let next = EventIndex::new(&events);
+        let Some(from) = next.changed_from(&self.events) else {
             return false;
-        }
-        let from = if events.starts_with(&self.events) {
-            self.events.len()
-        } else {
-            self.transcript_blocks.clear();
-            self.transcript_cursor = TranscriptCursor::default();
-            0
         };
+        if from == 0 {
+            self.transcript_blocks = Vec::new();
+            self.transcript_cursor = TranscriptCursor::default();
+        }
         extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &events[from..]);
-        self.events_fingerprint = (events.len(), events.last().map(|e| e.seq).unwrap_or(-1));
-        self.events = events;
-        self.refresh_derived_event_caches();
+        self.events = next;
+        self.refresh_derived_event_caches(&events);
         true
     }
 
-    fn refresh_derived_event_caches(&mut self) {
-        self.cached_changes = extract_turn_changes(&self.events);
-        self.cached_approvals = extract_pending_approvals(&self.events);
-        self.cached_plan = extract_latest_plan(&self.events);
-        self.cached_notes = extract_note_proposals(&self.events);
-        self.cached_context = extract_context_usage(&self.events);
+    fn refresh_derived_event_caches(&mut self, events: &[AgentEventItem]) {
+        self.cached_changes = extract_turn_changes(events);
+        self.cached_approvals = extract_pending_approvals(events);
+        self.cached_plan = extract_latest_plan(events);
+        self.cached_notes = extract_note_proposals(events);
+        self.cached_context = extract_context_usage(events);
         let tid = self.active_task_id.as_deref().unwrap_or("");
-        self.cached_visuals = extract_visual_evidence(&self.events, tid);
-
-        // Refresh selectable transcript buffer when user is in free-selection mode
+        self.cached_visuals = extract_visual_evidence(events, tid);
         if self.select_mode {
             self.sync_select_editor();
         }

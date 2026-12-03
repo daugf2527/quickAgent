@@ -1,6 +1,6 @@
 use super::*;
 use crate::icons::{chevron_icon, tool_icon_badge};
-use crate::state::Message;
+use crate::state::{CompactText, Message};
 use crate::theme::{
     Palette, capsule_cut_radius, flat_surface, ghost_button, paper_scroll, rgba,
 };
@@ -20,10 +20,10 @@ pub fn view_tool_block<'a>(
     name: &'a str,
     meta: &'a ToolDisplayMeta,
     status: &'a str,
-    args_val: &'a Value,
-    result_val: &'a Value,
-    full_args: &'a str,
-    full_result: &'a str,
+    full_args: &CompactText,
+    full_result: &CompactText,
+    preview_only: bool,
+    loading: bool,
     expanded: bool,
     visual_evidence: Option<Element<'a, Message>>,
     toggled_json_paths: &'a HashSet<String>,
@@ -43,8 +43,7 @@ pub fn view_tool_block<'a>(
     let is_error = status == "error";
     let is_running = status == "running";
 
-    let formatted = format_tool_result(name, args_val, result_val, full_result);
-    let can_expand = has_visual_evidence || has_expandable_detail(&formatted);
+    let can_expand = has_visual_evidence || preview_only || !full_result.is_empty() || !full_args.is_empty();
 
     // Collapsed disclosure header: [Leaf-Stamp Icon] [Title] · [Smart Summary] [Badges] [Chevron]
     let mut header_row = row![
@@ -191,14 +190,24 @@ pub fn view_tool_block<'a>(
         return root.into();
     }
 
+    let args_val = CompactText::parse(&full_args.to_string_lossy());
+    let raw_result = full_result.to_string_lossy();
+    let result_val = CompactText::parse(&raw_result);
+    let formatted = format_tool_result(name, &args_val, &result_val, &raw_result);
+
     // Expanded formatted Pure-Paper card
     let mut detail = column![].spacing(10).width(Length::Fill);
     if let Some(evidence) = visual_evidence {
         detail = detail.push(evidence);
     }
 
+    if preview_only {
+        detail = detail.push(text(if loading { "正在加载完整输出…" } else { "仅预览" })
+            .size(11.0).color(ink3));
+    }
+
     // Parameter badges bar (zero raw JSON clutter)
-    let badges = extract_param_badges(args_val);
+    let badges = extract_param_badges(&args_val);
     if !badges.is_empty() {
         let mut brow = row![].spacing(6).align_y(Alignment::Center);
         for b in badges.into_iter().take(4) {
@@ -574,12 +583,11 @@ pub fn view_tool_block<'a>(
             raw_value,
         } => {
             if let Some(val) = raw_value {
-                let copy_str = pretty_json
-                    .unwrap_or_else(|| serde_json::to_string_pretty(&val).unwrap_or_default());
+                let copy = (!preview_only).then(|| full_result.clone());
                 detail = detail.push(render_json_tree_card(
                     seq,
                     &val,
-                    copy_str,
+                    copy,
                     toggled_json_paths,
                     p,
                     is_dark,
@@ -694,13 +702,13 @@ pub fn view_tool_block<'a>(
             )
             .padding([2, 4])
             .style(ghost_button(ink3, ink1))
-            .on_press(Message::CopyToClipboard(
-                full_args.to_string(),
+            .on_press(Message::CopyCompactText(
+                full_args.clone(),
                 "已复制工具参数".into(),
             )),
         );
     }
-    if !full_result.is_empty() {
+    if !preview_only && !full_result.is_empty() {
         footer = footer.push(
             button(
                 text("复制完整输出")
@@ -711,8 +719,8 @@ pub fn view_tool_block<'a>(
             )
             .padding([2, 4])
             .style(ghost_button(brand, ink1))
-            .on_press(Message::CopyToClipboard(
-                full_result.to_string(),
+            .on_press(Message::CopyCompactText(
+                full_result.clone(),
                 "已复制工具输出".into(),
             )),
         );
@@ -733,7 +741,7 @@ pub fn view_tool_block<'a>(
 fn render_json_tree_card<'a>(
     seq: i64,
     val: &Value,
-    pretty_json: String,
+    copy: Option<CompactText>,
     toggled: &HashSet<String>,
     p: Palette,
     is_dark: bool,
@@ -772,10 +780,7 @@ fn render_json_tree_card<'a>(
             brand_deep,
             capsule_cut_radius(),
         ))
-        .on_press(Message::CopyToClipboard(
-            pretty_json,
-            "已复制完整 JSON".into(),
-        )),
+        .on_press_maybe(copy.map(|payload| Message::CopyCompactText(payload, "已复制完整 JSON".into()))),
     ]
     .align_y(Alignment::Center);
 

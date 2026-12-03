@@ -212,6 +212,7 @@ impl QuickAgentApp {
                 | Message::ExecuteConfirm
                 | Message::DismissToast(..)
                 | Message::CopyToClipboard(..)
+            | Message::CopyCompactText(..)
                 | Message::OpenLink(..)
                 | Message::SidebarSearchChanged(..)
                 | Message::SidebarSearchResults(..)
@@ -236,6 +237,7 @@ impl QuickAgentApp {
                 | Message::NewProjectTitleChanged(..)
                 | Message::AddProjectSubmit
                 | Message::ToggleToolExpand(..)
+                | Message::ToolDetailLoaded { .. }
                 | Message::ToggleJsonNode(..)
                 | Message::OpenUserAttachment { .. }
                 | Message::UserAttachmentLoaded { .. }
@@ -533,6 +535,13 @@ impl QuickAgentApp {
                 | Message::SettingsAddProvider
                 | Message::SettingsDeleteProvider(..)
                 | Message::SettingsProviderField(..)
+                | Message::SettingsDiscoverModels(..)
+                | Message::SettingsModelsDiscovered(..)
+                | Message::SettingsModelFilter(..)
+                | Message::SettingsModelPage(..)
+                | Message::SettingsManualModel(..)
+                | Message::SettingsAddManualModel(..)
+                | Message::SettingsToggleModel(..)
                 | Message::SettingsSetSpecialModel(..)
                 | Message::SettingsSetWebSearch(..)
                 | Message::SettingsShellPathChanged(..)

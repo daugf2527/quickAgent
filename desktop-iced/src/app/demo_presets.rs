@@ -370,9 +370,7 @@ impl QuickAgentApp {
                         let event = |seq, event_type: &str, data| AgentEventItem {
                             seq, time: 0, event_type: event_type.into(), data,
                         };
-                        self.state.transcript_blocks.clear();
-                        self.state.transcript_cursor = Default::default();
-                        self.state.events.clear();
+                        self.state.reset_chat_history();
                         self.state.apply_chat_events(vec![
                             event(1, "user/message", json!({"text":"请检查图片预览。"})),
                             event(2, "assistant/delta", json!({"reasoning":"**Inspecting UI API content**"})),
@@ -441,10 +439,9 @@ impl QuickAgentApp {
                                 name: "browser_screenshot".into(),
                                 meta,
                                 status: "done".into(),
-                                args_val: demo_args,
-                                result_val: demo_res,
-                                full_args: r#"{"target":"desktop-iced","include_metrics":true}"#.into(),
-                                full_result: full_res.clone(),
+                                full_args: r#"{"target":"desktop-iced","include_metrics":true}"#.to_owned().into(),
+                                full_result: full_res.clone().into(),
+                                detail_seq: None,
                                 result_preview: full_res,
                             },
                             TranscriptBlock::Assistant {
@@ -678,13 +675,96 @@ impl QuickAgentApp {
                         self.state.shell_setup.manual_open = true;
                         tasks_out.push(self.update(Message::OpenModal(ModalKind::ShellSetup)));
                     }
+                    Some("settings_model_directory") => {
+                        let provider = ProviderEntry {
+                            id: "example".into(),
+                            display_name: "示例提供商".into(),
+                            url: "https://models.example.test/v1".into(),
+                            api_type: "openai-responses".into(),
+                            models: vec!["gpt-4o".into()],
+                            has_api_key: true,
+                        };
+                        let settings = FullSettingsData {
+                            raw: json!({
+                                "revision": "demo",
+                                "providers": [{
+                                    "id": provider.id, "display_name": provider.display_name,
+                                    "url": provider.url, "api_type": provider.api_type,
+                                    "models": provider.models, "has_api_key": provider.has_api_key,
+                                }],
+                                "orchestrator_provider": provider.id,
+                                "orchestrator_model": "gpt-4o",
+                            }),
+                            orchestrator_provider: provider.id.clone(),
+                            orchestrator_model: "gpt-4o".into(),
+                            providers: vec![provider],
+                            ..FullSettingsData::default()
+                        };
+                        self.state.settings_draft.load_from(&settings);
+                        self.state.full_settings = Some(settings);
+                        self.state.settings_draft.editing_provider_idx = Some(0);
+                        self.state.settings_draft.providers[0].model_discovery =
+                            ModelDiscovery::Ready(vec!["gpt-4.1".into(), "gpt-4o".into(), "o4-mini".into()]);
+                        self.state.active_modal = Some(ModalKind::Settings);
+                        self.state.settings_tab = SettingsTab::Models;
+                    }
                     Some("settings_special") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
                         }
-                        self.state.settings_tab = SettingsTab::SpecialModels;
-                        tasks_out.push(self.update(Message::OpenModal(ModalKind::Settings)));
+                        if self.state.full_settings.is_none() {
+                            let providers = vec![
+                                ProviderEntry {
+                                    id: "deepseek".into(),
+                                    display_name: "DeepSeek 官方".into(),
+                                    url: "https://api.deepseek.com/v1".into(),
+                                    api_type: "openai-chat".into(),
+                                    models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
+                                    has_api_key: true,
+                                },
+                                ProviderEntry {
+                                    id: "deepseek-self".into(),
+                                    display_name: "DeepSeek 中转".into(),
+                                    url: "https://proxy.example.test/v1".into(),
+                                    api_type: "openai-chat".into(),
+                                    models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
+                                    has_api_key: true,
+                                },
+                                ProviderEntry {
+                                    id: "subapi".into(),
+                                    display_name: "SubAPI".into(),
+                                    url: "https://sub.example.test/v1".into(),
+                                    api_type: "openai-responses".into(),
+                                    models: vec!["gpt-6.1-sol".into(), "gpt-6.2-sol".into()],
+                                    has_api_key: true,
+                                },
+                            ];
+                            let settings = FullSettingsData {
+                                raw: json!({
+                                    "revision": "demo",
+                                    "orchestrator_provider": "subapi",
+                                    "orchestrator_model": "gpt-6.2-sol",
+                                    "visual_tool_provider": "subapi",
+                                    "visual_tool_model": "gpt-6.1-sol",
+                                    "web_search_provider": "deepseek",
+                                }),
+                                orchestrator_provider: "subapi".into(),
+                                orchestrator_model: "gpt-6.2-sol".into(),
+                                visual_provider: "subapi".into(),
+                                visual_model: "gpt-6.1-sol".into(),
+                                web_search_provider: "deepseek".into(),
+                                providers,
+                                ..FullSettingsData::default()
+                            };
+                            self.state.settings_draft.load_from(&settings);
+                            self.state.full_settings = Some(settings);
+                            self.state.active_modal = Some(ModalKind::Settings);
+                            self.state.settings_tab = SettingsTab::SpecialModels;
+                        } else {
+                            self.state.settings_tab = SettingsTab::SpecialModels;
+                            tasks_out.push(self.update(Message::OpenModal(ModalKind::Settings)));
+                        }
                     }
                     Some("history_modal") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
@@ -1099,10 +1179,9 @@ impl QuickAgentApp {
                                         Some(38),
                                     ),
                                     status: "done".into(),
-                                    args_val: json!({}),
-                                    result_val: json!({}),
-                                    full_args: String::new(),
-                                    full_result: String::new(),
+                                    full_args: Default::default(),
+                                    full_result: Default::default(),
+                                detail_seq: None,
                                     result_preview: String::new(),
                                 },
                                 TranscriptBlock::Assistant {
@@ -1287,7 +1366,7 @@ impl QuickAgentApp {
                             pinned: false,
                             ..Default::default()
                         }];
-                        self.state.events = vec![
+                        self.state.apply_chat_events(vec![
                             AgentEventItem {
                                 seq: 1,
                                 event_type: "user/message".into(),
@@ -1300,7 +1379,7 @@ impl QuickAgentApp {
                                 time: 1_796_198_383_000,
                                 data: json!({ "text": "已完成 `backend.rs`、`model.rs`、`ui.rs` 编写，准备执行最终测试…" }),
                             },
-                        ];
+                        ]);
                         self.state.external_studio_context = Some(ExternalStudioContext {
                             plugin_id: "word".into(),
                             badge: "Word Studio".into(),

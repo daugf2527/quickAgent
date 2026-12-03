@@ -424,14 +424,8 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         .active_task()
         .map(|t| t.status.as_str())
         .unwrap_or("");
-    let turn_start_t = app
-        .events
-        .iter()
-        .rev()
-        .find(|e| e.event_type == "turn/start" || e.event_type == "user/message")
-        .map(|e| e.time)
-        .or_else(|| app.events.first().map(|e| e.time));
-    let last_t = app.events.last().map(|e| e.time);
+    let turn_start_t = app.events.turn_start_time;
+    let last_t = app.events.last_time;
     let delta_ms = match (turn_start_t, last_t) {
         (Some(t0), Some(t1)) if t1 > t0 => t1 - t0,
         _ => 0,
@@ -649,8 +643,8 @@ mod process_tests {
         let meta = crate::tool_format::classify_tool("io.read", &args, &serde_json::Value::Null, status, None);
         TranscriptBlock::Tool {
             seq, call_id: format!("call-{seq}"), name: "io.read".into(), meta, status: status.into(),
-            args_val: args, result_val: serde_json::Value::Null, full_args: String::new(),
-            full_result: String::new(), result_preview: String::new(),
+            full_args: args.to_string().into(), full_result: Default::default(),
+            detail_seq: None, result_preview: String::new(),
         }
     }
 

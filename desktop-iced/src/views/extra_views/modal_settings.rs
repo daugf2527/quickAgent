@@ -407,7 +407,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             column![
                                 typo::title("模型与提供商", TitleLevel::H2, p),
                                 typo::secondary(
-                                    "点击模型标签切换默认编排模型，或展开卡片编辑提供商 URL、协议、API Key 与模型清单。",
+                                    "管理提供商连接与已注册的模型。",
                                     p,
                                 ),
                             ]
@@ -471,14 +471,11 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 "openai-responses" => "Responses",
                                 _ => "Chat",
                             };
-                            let parsed_models: Vec<String> = pr
-                                .models_csv
-                                .split([',', '\n', ';'])
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect();
+
                             let mut model_chips = row![].spacing(6).align_y(Alignment::Center);
-                            for mid in parsed_models.iter().take(8) {
+                            for mid in pr.models.iter().filter(|id| {
+                                fs.providers.iter().any(|saved| saved.id == pr.id && saved.models.contains(id))
+                            }).take(8) {
                                 let is_cur = pr.id == fs.orchestrator_provider
                                     && *mid == fs.orchestrator_model;
                                 model_chips = model_chips.push(
@@ -544,9 +541,12 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                     .size(11.0)
                                     .font(mono_font())
                                     .color(ink3),
-                                paper_scroll_x(model_chips, p),
                             ]
                             .spacing(7);
+
+                            if !is_editing && !pr.models.is_empty() {
+                                card_col = card_col.push(paper_scroll_x(model_chips, p));
+                            }
 
                             if is_editing {
                                 let proto_pill = |label: &'static str, code: &'static str| {
@@ -609,7 +609,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                             .spacing(8),
                                             row![
                                                 typo::field_label("接口协议", p),
-                                                proto_pill("OpenAI Chat", "openai_compatible"),
+                                                proto_pill("OpenAI Chat", "openai-completions"),
                                                 proto_pill("OpenAI Responses", "openai-responses"),
                                                 proto_pill("Anthropic Messages", "anthropic-messages"),
                                             ]
@@ -651,20 +651,14 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                                 .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
                                             ]
                                             .spacing(4),
-                                            column![
-                                                typo::field_label("模型列表（逗号分隔）", p),
-                                                container(
-                                                    text_input("gpt-4o, claude-3-7-sonnet, deepseek-chat", &pr.models_csv)
-                                                        .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::ModelsCsv, v))
-                                                        .size(12.0)
-                                                        .font(mono_font())
-                                                        .padding([6, 9])
-                                                        .style(borderless_input(p)),
-                                                )
-                                                .width(Length::Fill)
-                                                .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
-                                            ]
-                                            .spacing(3),
+                                            super::settings_model_directory::model_directory(
+                                                pr,
+                                                idx,
+                                                (pr.id == fs.orchestrator_provider)
+                                                    .then_some(fs.orchestrator_model.as_str()),
+                                                app.settings_draft.saving,
+                                                p,
+                                            ),
                                             row![
                                                 space::horizontal(),
                                                 button(
@@ -706,190 +700,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                 }
                 // G05 (T20) · Editable Special Models (`专用模型`)
                 SettingsTab::SpecialModels => {
-                    let mut scol = column![
-                        column![
-                            typo::title("专用模型", TitleLevel::H2, p),
-                            typo::secondary(
-                                "为视觉理解、子代理委派与联网搜索选择专用模型或服务，修改后点击底部保存生效。",
-                                p,
-                            ),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(12);
-
-                    if app.full_settings.is_some() {
-                        let all_models: Vec<(String, String)> = app
-                            .settings_draft
-                            .providers
-                            .iter()
-                            .flat_map(|pr| {
-                                pr.models_csv
-                                    .split([',', '\n', ';'])
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|m| (pr.id.clone(), m))
-                                    .collect::<Vec<_>>()
-                            })
-                            .collect();
-
-                        let special_picker = |title: &'static str,
-                                              desc: &'static str,
-                                              role: SpecialModelRole,
-                                              cur_prov: &str,
-                                              cur_model: &str| {
-                            let is_follow = cur_model.is_empty();
-                            let mut chips = row![
-                                button(
-                                    text("跟随主模型")
-                                        .size(11.0)
-                                        .font(if is_follow { bold_font() } else { semibold_font() })
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(if is_follow { p.brand_ink } else { ink2 }),
-                                )
-                                .padding([4, 10])
-                                .style(flat_button(
-                                    if is_follow { brand } else { p.bg_paper },
-                                    p.bg_tint_hover,
-                                    ink1,
-                                    999.0.into(),
-                                ))
-                                .on_press(Message::SettingsSetSpecialModel(
-                                    role,
-                                    String::new(),
-                                    String::new(),
-                                )),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center);
-
-                            for (pid, mid) in all_models.iter().take(12) {
-                                let active = cur_prov == pid && cur_model == mid;
-                                chips = chips.push(
-                                    button(
-                                        text(format!("{pid}/{mid}"))
-                                            .size(11.0)
-                                            .font(if active { semibold_font() } else { mono_font() })
-                                            .color(if active { p.brand_ink } else { ink2 }),
-                                    )
-                                    .padding([4, 9])
-                                    .style(flat_button(
-                                        if active { brand } else { p.bg_paper },
-                                        p.bg_tint_hover,
-                                        ink1,
-                                        999.0.into(),
-                                    ))
-                                    .on_press(Message::SettingsSetSpecialModel(
-                                        role,
-                                        pid.clone(),
-                                        mid.clone(),
-                                    )),
-                                );
-                            }
-
-                            container(
-                                column![
-                                    row![
-                                        column![
-                                            typo::title(title, TitleLevel::H4, p),
-                                            typo::secondary(desc, p),
-                                        ]
-                                        .spacing(2)
-                                        .width(Length::Fill),
-                                        container(
-                                            text(if is_follow {
-                                                "跟随主编排模型".into()
-                                            } else {
-                                                format!("{cur_prov} · {cur_model}")
-                                            })
-                                            .size(11.5)
-                                            .font(mono_font())
-                                            .color(if is_follow { ink3 } else { brand_deep }),
-                                        )
-                                        .padding([3, 9])
-                                        .style(move |_| {
-                                            flat_surface(
-                                                if is_follow { p.bg_paper } else { p.brand_soft },
-                                                999.0.into(),
-                                            )
-                                        }),
-                                    ]
-                                    .align_y(Alignment::Center),
-                                    paper_scroll_x(chips, p),
-                                ]
-                                .spacing(8),
-                            )
-                            .padding(Padding::from([12, 14]))
-                            .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
-                        };
-
-                        let mut search_chips = row![].spacing(6).align_y(Alignment::Center);
-                        for (val, label) in [
-                            ("", "关闭"),
-                            ("tavily", "Tavily"),
-                            ("exa", "Exa"),
-                            ("serper", "Serper"),
-                            ("brave", "Brave"),
-                            ("bocha", "博查 Bocha"),
-                        ] {
-                            let active = app.settings_draft.web_search_provider == val;
-                            search_chips = search_chips.push(
-                                button(
-                                    text(label)
-                                        .size(11.5)
-                                        .font(if active { bold_font() } else { semibold_font() })
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(if active { p.brand_ink } else { ink2 }),
-                                )
-                                .padding([5, 11])
-                                .style(flat_button(
-                                    if active { brand } else { p.bg_paper },
-                                    p.bg_tint_hover,
-                                    ink1,
-                                    999.0.into(),
-                                ))
-                                .on_press(Message::SettingsSetWebSearch(val.into())),
-                            );
-                        }
-
-                        scol = scol
-                            .push(special_picker(
-                                "视觉理解模型",
-                                "用于分析截图、设计稿与图片附件",
-                                SpecialModelRole::Visual,
-                                &app.settings_draft.visual_provider,
-                                &app.settings_draft.visual_model,
-                            ))
-                            .push(special_picker(
-                                "子代理委派模型",
-                                "用于独立子代理任务执行与代码审查",
-                                SpecialModelRole::Delegate,
-                                &app.settings_draft.delegate_provider,
-                                &app.settings_draft.delegate_model,
-                            ))
-                            .push(
-                                container(
-                                    column![
-                                        typo::title("联网搜索服务", TitleLevel::H4, p),
-                                        typo::secondary("用于实时网页检索与外部文档查询", p),
-                                        search_chips,
-                                    ]
-                                    .spacing(7),
-                                )
-                                .padding(Padding::from([12, 14]))
-                                .width(Length::Fill)
-                                .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
-                            );
-                    } else {
-                        scol = scol.push(
-                            text("正在读取专用模型配置…")
-                                .size(12.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        );
-                    }
-                    paper_scroll(scol, p).height(Length::Fill).into()
+                    super::settings_special_models::view_special_models_tab(app, p)
                 }
                 // T20 · Plugins Status (`插件状态`)
                 SettingsTab::PluginsAndMcp => {
@@ -1030,6 +841,26 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                     .padding(Padding::from([9, 14]))
                     .style(move |_| flat_surface(p.brand_mist, 14.0.into())),
                 );
+            } else if matches!(
+                app.settings_tab,
+                SettingsTab::Models | SettingsTab::SpecialModels
+            ) && app.full_settings.is_some()
+            {
+                right_col = right_col.push(
+                    container(
+                        row![
+                            text("✓ 当前配置已是最新；修改任意选项后可在此保存生效")
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                            space::horizontal(),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding(Padding::from([8, 14]))
+                    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+                );
             }
 
             let right_pane = container(right_col)
@@ -1043,8 +874,10 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                     .width(Length::Fill)
                     .height(Length::Fill),
             )
-            .width(Length::Fixed(820.0))
-            .height(Length::Fixed(580.0))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .max_width(1120.0)
+            .max_height(780.0)
             .clip(true)
             .style(move |_| flat_surface(p.bg_paper, 22.0.into()))
             .into()

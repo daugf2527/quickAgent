@@ -23,27 +23,6 @@ pub struct PendingApproval {
 }
 
 pub fn extract_pending_approvals(events: &[AgentEventItem]) -> Vec<PendingApproval> {
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Vec<PendingApproval>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(key) = events_cache_key(events) {
-        if let Some(hit) = CACHE.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        }) {
-            return hit;
-        }
-        let val = extract_pending_approvals_uncached(events);
-        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
-        return val;
-    }
-    extract_pending_approvals_uncached(events)
-}
-
-fn extract_pending_approvals_uncached(events: &[AgentEventItem]) -> Vec<PendingApproval> {
     let decided: std::collections::HashSet<&str> = events
         .iter()
         .filter(|e| e.event_type == "approval/decision")
@@ -875,27 +854,6 @@ pub struct VisualEvidenceItem {
 
 /// 1:1 port of `visualEvidenceOf` from `frontend/src/visual.ts`.
 pub fn extract_visual_evidence(events: &[AgentEventItem], default_task_id: &str) -> Vec<VisualEvidenceItem> {
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, String, Vec<VisualEvidenceItem>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(key) = events_cache_key(events) {
-        if let Some(hit) = CACHE.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(k, tid, _)| *k == key && tid == default_task_id)
-                .map(|(_, _, v)| v.clone())
-        }) {
-            return hit;
-        }
-        let val = extract_visual_evidence_uncached(events, default_task_id);
-        CACHE.with(|c| *c.borrow_mut() = Some((key, default_task_id.to_owned(), val.clone())));
-        return val;
-    }
-    extract_visual_evidence_uncached(events, default_task_id)
-}
-
-fn extract_visual_evidence_uncached(events: &[AgentEventItem], default_task_id: &str) -> Vec<VisualEvidenceItem> {
     fn call_id(data: &Value) -> Option<&str> {
         let message = &data["message"];
         [&message["source"]["callId"], &message["source"]["call_id"],
@@ -1078,27 +1036,6 @@ pub struct NoteProposalItem {
 }
 
 pub fn extract_note_proposals(events: &[AgentEventItem]) -> Vec<NoteProposalItem> {
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Vec<NoteProposalItem>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(key) = events_cache_key(events) {
-        if let Some(hit) = CACHE.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        }) {
-            return hit;
-        }
-        let val = extract_note_proposals_uncached(events);
-        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
-        return val;
-    }
-    extract_note_proposals_uncached(events)
-}
-
-fn extract_note_proposals_uncached(events: &[AgentEventItem]) -> Vec<NoteProposalItem> {
     let mut out = Vec::new();
     for ev in events {
         if ev.event_type != "tool/call" {
@@ -1189,27 +1126,6 @@ impl ContextUsageSummary {
 }
 
 pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Option<ContextUsageSummary>)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(key) = events_cache_key(events) {
-        if let Some(hit) = CACHE.with(|c| {
-            c.borrow()
-                .as_ref()
-                .filter(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        }) {
-            return hit;
-        }
-        let val = extract_context_usage_uncached(events);
-        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
-        return val;
-    }
-    extract_context_usage_uncached(events)
-}
-
-fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
     let mut actual: Option<(u64, u64)> = None;
     let mut estimate: Option<(u64, u64)> = None;
     let mut input_tokens = 0u64;

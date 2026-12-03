@@ -7,6 +7,8 @@
 mod diagnostics_view;
 mod modal_dialogs;
 mod modal_settings;
+mod settings_model_directory;
+mod settings_special_models;
 mod office_and_plugins;
 mod overlays;
 

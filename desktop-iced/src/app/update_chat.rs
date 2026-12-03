@@ -30,14 +30,11 @@ impl QuickAgentApp {
                 self.state.switch_main_draft(mode, Some(task_id.clone()));
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
                 self.state.loading_task = true;
-                self.state.events.clear();
-                self.state.events_fingerprint = (0, -1);
-                self.state.recompute_event_caches();
+                self.state.reset_chat_history();
                 self.state.chat_history_start = None;
                 self.state.plan_expanded = None;
                 self.state.chat_scrolled_away = false;
                 self.state.observer.state = None;
-                self.state.observer.events.clear();
                 self.state.observer.blocks.clear();
                 self.state.observer.cached_context = None;
                 self.state.observer.loading = false;
@@ -91,9 +88,8 @@ impl QuickAgentApp {
                 }
                 self.state.loading_task = false;
                 self.state.reconcile_pending(&task_id, &events);
-                self.state.events = events;
-                self.state.recompute_event_caches();
-                let max_seq = self.state.events.last().map(|e| e.seq).unwrap_or(-1);
+                self.state.apply_chat_events(events);
+                let max_seq = self.state.events.tail.unwrap_or(-1);
                 self.state.ssh.record_history_baseline(&task_id, max_seq);
                 let blocks_snapshot = self.state.transcript_blocks.clone();
                 let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
@@ -139,7 +135,7 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 let Some(events) = events else { return Task::none(); };
-                let old_tail = self.state.events.last().map(|event| event.seq);
+                let old_tail = self.state.events.tail;
                 let new_tail = events.last().map(|event| event.seq);
                 if new_tail < old_tail {
                     return Task::none();
@@ -165,6 +161,7 @@ impl QuickAgentApp {
                     && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
                 {
                     self.state.code_chat.events = self.state.events.clone();
+                    self.state.code_chat.transcript_cursor = self.state.transcript_cursor.clone();
                     self.state.code_chat.blocks = blocks_snapshot;
                     self.state.code_chat.cached_context = self.state.cached_context.clone();
                 }
@@ -248,8 +245,47 @@ impl QuickAgentApp {
             // Transcript interactions
             Message::ToggleToolExpand(seq) => {
                 self.state.chat_disclosure_revision = self.state.chat_disclosure_revision.wrapping_add(1);
-                if !self.state.expanded_tools.remove(&seq) {
-                    self.state.expanded_tools.insert(seq);
+                if self.state.expanded_tools.remove(&seq) {
+                    self.state.tool_details.remove(&seq);
+                    self.state.pending_tool_details.remove(&seq);
+                    let prefix = format!("{seq}.");
+                    self.state.toggled_json_paths.retain(|path| !path.starts_with(&prefix));
+                    return Task::none();
+                }
+                self.state.expanded_tools.insert(seq);
+                let Some(detail_seq) = self.state.transcript_blocks.iter().find_map(|block| match block {
+                    TranscriptBlock::Tool { seq: id, detail_seq, .. } if *id == seq => *detail_seq,
+                    _ => None,
+                }) else { return Task::none(); };
+                let (Some(client), Some(task_id)) = (self.state.client.clone(), self.state.active_task_id.clone()) else {
+                    return Task::none();
+                };
+                self.state.pending_tool_details.insert(seq);
+                Task::perform(async move {
+                    let requested_task = task_id.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        client.get_task_event(&requested_task, detail_seq)
+                            .map(|ev| compact_tool_result(&ev))
+                            .map_err(|e| e.to_string())
+                    }).await.unwrap_or_else(|e| Err(e.to_string()));
+                    (task_id, seq, detail_seq, result)
+                }, |(task_id, seq, detail_seq, result)| Message::ToolDetailLoaded {
+                    task_id, seq, detail_seq, result,
+                })
+            }
+            Message::ToolDetailLoaded { task_id, seq, detail_seq, result } => {
+                if self.state.active_task_id.as_deref() != Some(&task_id)
+                    || !self.state.expanded_tools.contains(&seq)
+                    || !self.state.transcript_blocks.iter().any(|block| matches!(block,
+                        TranscriptBlock::Tool { seq: id, detail_seq: Some(source), .. }
+                            if *id == seq && *source == detail_seq))
+                    || !self.state.pending_tool_details.remove(&seq)
+                {
+                    return Task::none();
+                }
+                match result {
+                    Ok(text) => { self.state.tool_details.insert(seq, text); }
+                    Err(err) => return self.notify_toast(format!("加载完整工具输出失败: {err}"), true),
                 }
                 Task::none()
             }
@@ -1129,7 +1165,7 @@ impl QuickAgentApp {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let revision = self.state.events_fingerprint;
+        let revision = self.state.events.fingerprint();
         for item in self.state.cached_visuals.iter().rev() {
             if self.state.pending_visual_downloads.len() >= 4 {
                 break;
