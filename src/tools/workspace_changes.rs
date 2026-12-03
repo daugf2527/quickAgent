@@ -1330,7 +1330,7 @@ fn restore(path: &Path, bytes: &Option<Vec<u8>>) -> Result<()> {
             if let Some(permissions) = permissions {
                 fs::set_permissions(&tmp, permissions)?;
             }
-            fs::rename(&tmp, path)?;
+            crate::tools::file_edit::rename_with_retry(&tmp, path)?;
             Ok(())
         })();
         if write.is_err() && created {

@@ -1296,8 +1296,12 @@ REPL / SCRIPT ACTIONS (JSON):
 mod tests {
     use super::*;
 
+    // Headless sessions share the process-wide text selection and clipboard mirror.
+    static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn ssh_ai_terminal_drags_and_copies_colored_output_across_lines() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let mut session = HeadlessSession::new(
@@ -1306,6 +1310,20 @@ mod tests {
             session.exec_action(HeadlessAction::State { name: "ssh_ai_terminal".into() }).await.unwrap();
             let nodes = session.collect_tree();
             assert!(nodes.iter().any(|n| n.text.as_deref() == Some("➜ prod-gpu-201 /srv/rag-go git:(main) ✗ ❯")));
+            let script = nodes.iter().find(|n| {
+                n.text.as_deref().is_some_and(|s| s.starts_with("target=notes.txt\nif"))
+            }).unwrap();
+            session.exec_action(HeadlessAction::Drag {
+                from_x: script.x + 18.0,
+                from_y: script.y + script.height - 8.0,
+                to_x: script.x + 0.5,
+                to_y: script.y + 8.0,
+            }).await.unwrap();
+            session.exec_action(HeadlessAction::Key {
+                key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+                shift: false, alt: false,
+            }).await.unwrap();
+            assert_eq!(crate::widgets::recent_internal_clipboard_copy().as_deref(), script.text.as_deref(), "{script:?}");
             let output = nodes.iter().find(|n| {
                 n.text.as_deref().is_some_and(|s| s.starts_with("M src/main.rs"))
             }).unwrap();
@@ -1400,6 +1418,7 @@ mod tests {
 
     #[test]
     fn disclosure_preserves_the_reading_offset_and_only_upward_scroll_loads_history() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let mut session = HeadlessSession::new(
@@ -1457,6 +1476,7 @@ mod tests {
 
     #[test]
     fn follow_up_is_appended_before_the_network_task_runs() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             use crate::state::{PermissionTarget, TranscriptBlock};
@@ -1503,6 +1523,7 @@ mod tests {
 
     #[test]
     fn headless_offscreen_render_produces_valid_png_and_widget_tree() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -218,7 +218,7 @@ pub fn commit(path: &Path, original: Option<&[u8]>, content: &[u8]) -> Result<bo
                 }
             })?;
         } else {
-            fs::rename(&tmp, path)?;
+            rename_with_retry(&tmp, path)?;
         }
         Ok(())
     })();
@@ -234,6 +234,51 @@ pub fn commit(path: &Path, original: Option<&[u8]>, content: &[u8]) -> Result<bo
     outcome?;
     crate::index::source_read::invalidate(path);
     Ok(true)
+}
+
+/// Rename with a short backoff for Windows file locks, preserving `fs::rename` semantics.
+pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        retry_rename(|| fs::rename(from, to), is_transient_rename_error, std::thread::sleep)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+#[cfg(windows)]
+fn is_transient_rename_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
+
+    matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy)
+        || matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        )
+}
+
+#[cfg(any(windows, test))]
+fn retry_rename(
+    mut attempt: impl FnMut() -> std::io::Result<()>,
+    is_transient: impl Fn(&std::io::Error) -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> std::io::Result<()> {
+    let mut delay_ms = 20;
+    for _ in 0..7 {
+        match attempt() {
+            Err(error) if is_transient(&error) => {
+                sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms * 2).min(200);
+            }
+            result => return result,
+        }
+    }
+    attempt()
 }
 
 #[cfg(windows)]
@@ -254,10 +299,16 @@ fn publish_new(tmp: &Path, path: &Path) -> std::io::Result<()> {
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
     // No REPLACE_EXISTING flag: an external creator must cause a conflict.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    retry_rename(
+        || {
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 8) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        },
+        is_transient_rename_error,
+        std::thread::sleep,
+    )
 }
 #[cfg(not(windows))]
 fn publish_new(tmp: &Path, path: &Path) -> std::io::Result<()> {
@@ -593,6 +644,59 @@ pub fn text_edits(source: &str, edits: &[crate::tools::TextEdit]) -> Result<Stri
 /// Apply text edits and return byte spans of their replacements in the updated file.
 pub fn text_edits_with_ranges(source: &str, edits: &[crate::tools::TextEdit]) -> Result<(String, Vec<(usize, usize)>)> {
     text_edits_with_ranges_replace_all(source, edits, false)
+}
+
+// Normalize only the typography variants accepted by the last-resort anchor matcher.
+fn normalize_typography(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut normalized = String::with_capacity(text.len());
+    let mut offsets = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let mut end = start + ch.len_utf8();
+        let folded = match ch {
+            '\r' => {
+                if chars.peek().is_some_and(|&(_, next)| next == '\n') {
+                    chars.next();
+                    end += 1;
+                }
+                '\n'
+            }
+            '\u{2018}'..='\u{201b}' => '\'',
+            '\u{201c}'..='\u{201f}' => '"',
+            '\u{2010}'..='\u{2014}' | '\u{2212}' => '-',
+            '\u{00a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => ' ',
+            _ => ch,
+        };
+        normalized.push(folded);
+        if end - start != folded.len_utf8() {
+            // At the boundary after a contraction, record the cumulative bytes removed.
+            // Other character boundaries map with the same delta as the last entry.
+            offsets.push((normalized.len(), end - normalized.len()));
+        }
+    }
+    (normalized, offsets)
+}
+
+fn find_typography_spans(source: &str, old_text: &str, replace_all: bool) -> Vec<(usize, usize)> {
+    let (needle, _) = normalize_typography(old_text);
+    let Some(first) = needle.chars().next() else {
+        return Vec::new();
+    };
+    let (normalized, offsets) = normalize_typography(source);
+    let source_offset = |offset| {
+        let index = offsets.partition_point(|&(boundary, _)| boundary <= offset);
+        offset + if index == 0 { 0 } else { offsets[index - 1].1 }
+    };
+    // Like exact matching, count overlaps for ambiguity, but replace leftmost non-overlapping spans.
+    let stride = if replace_all { needle.len() } else { first.len_utf8() };
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(found) = normalized[from..].find(&needle) {
+        let start = from + found;
+        spans.push((source_offset(start), source_offset(start + needle.len())));
+        from = start + stride;
+    }
+    spans
 }
 
 fn find_trailing_ws_spans(source: &str, old_text: &str) -> Vec<(usize, usize)> {
@@ -1134,7 +1238,8 @@ pub fn text_edits_with_ranges_replace_all(
         // Model excerpts commonly use LF for a CRLF file. Match exact bytes first,
         // then newline-normalized bytes, then trailing-whitespace-normalized full lines,
         // then uniform leading-indentation-shifted full lines (auto-reindenting new_text),
-        // then a unique whole-line core with verified unchanged edge context.
+        // then a unique whole-line core with verified unchanged edge context,
+        // and finally a conservative Unicode typography normalization.
         let normalized = normalize(&edit.old_text).replace('\n', ending);
         let replacement = normalize(&edit.new_text).replace('\n', ending);
         let old_preview = old_text_preview(&edit.old_text);
@@ -1184,12 +1289,26 @@ pub fn text_edits_with_ranges_replace_all(
             } else {
                 let (old_base, indent_matches) = find_indent_shifted_spans(&output, &edit.old_text);
                 if indent_matches.is_empty() {
-                    if replace_all || edit.replace_all {
-                        return Err(not_found_error(&output));
+                    let all = replace_all || edit.replace_all;
+                    let trimmed_context = if all {
+                        None
+                    } else {
+                        find_trimmed_context_span(&output, &edit.old_text, &edit.new_text, edit.line_hint)
+                    };
+                    if let Some(fallback) = trimmed_context {
+                        vec![fallback]
+                    } else {
+                        let spans = find_typography_spans(&output, &edit.old_text, all);
+                        if spans.is_empty() {
+                            return Err(not_found_error(&output));
+                        }
+                        if all {
+                            spans.into_iter().map(|(s, e)| (s, e, replacement.clone())).collect()
+                        } else {
+                            let (s, e) = select_span(&output, &spans, edit.line_hint).map_err(invalid)?;
+                            vec![(s, e, replacement.clone())]
+                        }
                     }
-                    let fallback = find_trimmed_context_span(&output, &edit.old_text, &edit.new_text, edit.line_hint)
-                        .ok_or_else(|| not_found_error(&output))?;
-                    vec![fallback]
                 } else {
                     let selected_matches: Vec<IndentMatch> = if replace_all || edit.replace_all {
                         let mut filtered = Vec::new();
@@ -1246,6 +1365,183 @@ mod tests {
 
     fn error(source: &str, old_text: &str) -> String {
         text_edits(source, &[edit(old_text)]).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn rename_retry_recovers_from_transient_errors() {
+        use std::{io::ErrorKind, time::Duration};
+
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        retry_rename(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    return Err(ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            },
+            |error| error.kind() == ErrorKind::PermissionDenied,
+            |delay| delays.push(delay),
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert_eq!(delays, [20, 40].map(Duration::from_millis));
+    }
+
+    #[test]
+    fn rename_retry_returns_non_transient_errors_immediately() {
+        use std::io::ErrorKind;
+
+        for kind in [ErrorKind::NotFound, ErrorKind::AlreadyExists, ErrorKind::IsADirectory] {
+            let mut attempts = 0;
+            let error = retry_rename(
+                || {
+                    attempts += 1;
+                    Err(kind.into())
+                },
+                |error| error.kind() == ErrorKind::PermissionDenied,
+                |_| panic!("non-transient error should not sleep"),
+            )
+            .unwrap_err();
+            assert_eq!(attempts, 1);
+            assert_eq!(error.kind(), kind);
+        }
+    }
+
+    #[test]
+    fn rename_retry_caps_backoff_and_returns_the_last_error() {
+        use std::{io::{Error, ErrorKind}, time::Duration};
+
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let error = retry_rename(
+            || {
+                attempts += 1;
+                Err(Error::new(ErrorKind::PermissionDenied, attempts.to_string()))
+            },
+            |error| error.kind() == ErrorKind::PermissionDenied,
+            |delay| delays.push(delay),
+        )
+        .unwrap_err();
+        assert_eq!(attempts, 8);
+        assert_eq!(error.to_string(), "8");
+        assert_eq!(delays, [20, 40, 80, 160, 200, 200, 200].map(Duration::from_millis));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rename_retry_classifies_sharing_errors_but_not_conflicts() {
+        use std::io::{Error, ErrorKind};
+
+        for code in [5, 32, 33] {
+            assert!(is_transient_rename_error(&Error::from_raw_os_error(code)));
+        }
+        assert!(is_transient_rename_error(&ErrorKind::PermissionDenied.into()));
+        assert!(!is_transient_rename_error(&ErrorKind::NotFound.into()));
+        assert!(!is_transient_rename_error(&ErrorKind::AlreadyExists.into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publish_new_does_not_replace_a_verbatim_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let staged = root.join("staged.txt");
+        let dest = root.join("destination.txt");
+        fs::write(&staged, b"staged").unwrap();
+        fs::write(&dest, b"existing").unwrap();
+
+        assert_eq!(publish_new(&staged, &dest).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+        rename_with_retry(&staged, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"staged");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn unicode_fallback_replaces_source_byte_span_and_preserves_replacement_typography() {
+        let prefix = "前缀";
+        let source = "前缀“hello”\r\n中文 a — b\u{00a0}“尾声\r\n";
+        let mut change = edit("\"hello\"\n中文 a - b \"");
+        change.new_text = "“新”\u{202f}—\n下一行".into();
+        let inserted = "“新”\u{202f}—\r\n下一行";
+        let (updated, ranges) = text_edits_with_ranges(source, &[change]).unwrap();
+        assert_eq!(updated, format!("{prefix}{inserted}尾声\r\n"));
+        assert_eq!(ranges, vec![(prefix.len(), prefix.len() + inserted.len())]);
+
+        // Normalize both sides, including a lone CR, without consuming neighboring text.
+        assert_eq!(
+            text_edits("始\"中\"\r尾末", &[edit("“中”\n尾")]).unwrap(),
+            "始changed末"
+        );
+    }
+
+    #[test]
+    fn unicode_fallback_uses_line_hint_or_replaces_all() {
+        let source = "甲 ‘hello’ — x\r\n中间\r\n乙 ‚hello‛ − x\r\n";
+        let mut change = edit("'hello' - x");
+        for hint in [None, Some(2)] {
+            change.line_hint = hint;
+            let message = text_edits(source, std::slice::from_ref(&change)).unwrap_err().to_string();
+            assert!(message.contains("ambiguous") && message.contains("lines 1, 3"), "{message}");
+        }
+        change.line_hint = Some(3);
+        assert_eq!(text_edits(source, std::slice::from_ref(&change)).unwrap(),
+                   "甲 ‘hello’ — x\r\n中间\r\n乙 changed\r\n");
+        change.line_hint = None;
+        let expected = "甲 changed\r\n中间\r\n乙 changed\r\n";
+        let (updated, ranges) =
+            text_edits_with_ranges_replace_all(source, std::slice::from_ref(&change), true).unwrap();
+        assert_eq!(updated, expected);
+        assert_eq!(ranges.len(), 2);
+        for (start, end) in ranges {
+            assert_eq!(&updated[start..end], "changed");
+        }
+        change.replace_all = true;
+        assert_eq!(text_edits(source, &[change]).unwrap(), expected);
+    }
+
+    #[test]
+    fn unicode_fallback_counts_overlaps_but_replace_all_skips_them() {
+        let source = "中———尾";
+        let mut change = edit("--");
+        change.line_hint = Some(1);
+        let message = text_edits(source, std::slice::from_ref(&change)).unwrap_err().to_string();
+        assert!(message.contains("ambiguous"), "{message}");
+        change.replace_all = true;
+        assert_eq!(text_edits(source, &[change]).unwrap(), "中changed—尾");
+    }
+
+    #[test]
+    fn unicode_fallback_keeps_chinese_punctuation_distinct() {
+        for (source, anchor) in [("甲，乙", "甲,乙"), ("甲：乙", "甲:乙")] {
+            let message = error(source, anchor);
+            assert!(message.contains("not found"), "{message}");
+        }
+    }
+
+    #[test]
+    fn unicode_fallback_never_overrides_an_exact_match() {
+        let source = "甲 “hello” — x\n乙 \"hello\" - x\n";
+        let mut change = edit("\"hello\" - x");
+        change.line_hint = Some(1);
+        let expected = "甲 “hello” — x\n乙 changed\n";
+        assert_eq!(text_edits(source, std::slice::from_ref(&change)).unwrap(), expected);
+        change.replace_all = true;
+        assert_eq!(text_edits(source, &[change]).unwrap(), expected);
+    }
+
+    #[test]
+    fn unicode_fallback_does_not_override_trimmed_context() {
+        let source = "let previous_value = 1;\ncontext — one\n";
+        let mut change = edit("let previous_value = 1;\ncontext - one\n");
+        change.new_text = "let next_value = 2;\ncontext - one\n".into();
+        assert_eq!(text_edits(source, std::slice::from_ref(&change)).unwrap(),
+                   "let next_value = 2;\ncontext — one\n");
+        change.replace_all = true;
+        assert_eq!(text_edits(source, &[change]).unwrap(),
+                   "let next_value = 2;\ncontext - one\n");
     }
 
     #[test]

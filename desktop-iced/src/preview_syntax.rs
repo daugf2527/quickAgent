@@ -1,13 +1,11 @@
-//! Syntax colors for the numbered editor.
+//! Syntax colors for the numbered editor and SSH command history.
 
-use iced::Font;
-use iced::advanced::text::highlighter::Format;
-use iced_highlighter::{Highlight, Settings, Theme};
+use crate::widgets::OwnedTextSpan;
+use iced::{Color, Font};
+use iced::advanced::text::highlighter::{Format, Highlighter as _};
+use iced_highlighter::{Highlight, Highlighter, Settings, Theme};
 #[cfg(test)]
-use {
-    iced::Color, iced::advanced::text::highlighter::Highlighter as _,
-    iced_highlighter::Highlighter, std::ops::Range,
-};
+use std::ops::Range;
 
 #[cfg(test)]
 type Colors = Vec<(Range<usize>, Color)>;
@@ -40,6 +38,36 @@ impl PreviewSyntax {
     pub(crate) fn clear(&mut self) {
         self.cached = None;
     }
+}
+
+/// Highlight a Shell command without changing any of the source text used for copying.
+pub(crate) fn shell_spans(
+    source: &str,
+    dark: bool,
+    foreground: Color,
+    font: Font,
+) -> Vec<OwnedTextSpan> {
+    let mut highlighter = Highlighter::new(&settings("command.sh", dark));
+    let mut spans = Vec::new();
+    for chunk in source.split_inclusive('\n') {
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut end = 0;
+        for (range, highlight) in highlighter.highlight_line(line) {
+            let Some(token) = line.get(range.clone()).filter(|_| range.start >= end) else {
+                continue;
+            };
+            if end < range.start {
+                spans.push(OwnedTextSpan::new(&line[end..range.start], foreground, font));
+            }
+            spans.push(OwnedTextSpan::new(token, highlight.color().unwrap_or(foreground), font));
+            end = range.end;
+        }
+        if end < chunk.len() {
+            spans.push(OwnedTextSpan::new(&chunk[end..], foreground, font));
+        }
+    }
+    spans
 }
 
 pub(crate) fn settings(path: &str, dark: bool) -> Settings {
@@ -90,6 +118,27 @@ mod tests {
         assert_eq!(settings("/project/main.tsx", false).token, "tsx");
         assert_eq!(settings("Dockerfile", false).token, "dockerfile");
         assert!(settings("notes", false).token.is_empty());
+    }
+
+    #[test]
+    fn shell_keywords_variables_and_strings_use_distinct_colors_in_both_themes() {
+        let source = "# 路径\r\nif [ -n \"$target\" ]; then\r\n  printf '%s' \"${target}\"\r\nfi\r\n";
+        for dark in [false, true] {
+            let spans = shell_spans(source, dark, Color::BLACK, Font::MONOSPACE);
+            assert_eq!(spans.iter().map(|span| span.text.as_str()).collect::<String>(), source);
+            let color_at = |token: &str| {
+                let pos = source.find(token).unwrap();
+                let mut end = 0;
+                spans.iter().find(|span| {
+                    end += span.text.len();
+                    pos < end
+                }).unwrap().color
+            };
+            let colors = [color_at("if"), color_at("target"), color_at("%s"), color_at("路径")];
+            for (index, color) in colors.iter().enumerate() {
+                assert!(!colors[..index].contains(color), "duplicate colors in dark={dark}: {colors:?}");
+            }
+        }
     }
 
     #[test]

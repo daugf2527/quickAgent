@@ -1216,7 +1216,7 @@ impl QuickAgentApp {
                                 seq: 1, is_ai: true, tool_name: "ssh__exec".into(), server_id: server.into(),
                                 host_label: "prod-gpu-201".into(), cwd: "/srv/rag-go".into(),
                                 git_branch: Some("main".into()), git_dirty: true,
-                                command: "git status --short".into(),
+                                command: "target=notes.txt\nif [ -n \"$target\" ]; then\n    printf '%s\\n' \"$target\" # Print path\nfi".into(),
                                 output_ansi: "\x1b[32m M src/main.rs\x1b[0m\n\n\x1b[36m?? notes.txt\x1b[0m\n".into(),
                                 stderr_ansi: "warning: sample output\n".into(),
                                 running: false, exit_code: Some(0), elapsed_ms: None,

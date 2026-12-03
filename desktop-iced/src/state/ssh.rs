@@ -33,6 +33,10 @@ pub struct SshServerModalState {
     pub saving: bool,
 }
 
+pub(crate) fn is_ssh_exec_tool(name: &str) -> bool {
+    matches!(name, "ssh__exec" | "ssh_exec" | "ssh_run" | "ssh_command")
+}
+
 #[derive(Debug, Clone)]
 pub struct SshCommandCard {
     pub seq: i64,
@@ -387,10 +391,7 @@ impl SshUiState {
                 continue;
             };
             max_seen_seq = max_seen_seq.max(*seq);
-            let is_exec = matches!(
-                name.as_str(),
-                "ssh__exec" | "ssh_exec" | "ssh_run" | "ssh_command"
-            );
+            let is_exec = is_ssh_exec_tool(name);
             let is_sftp_op = matches!(
                 name.as_str(),
                 "ssh__list_dir"

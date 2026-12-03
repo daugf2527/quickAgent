@@ -7,6 +7,7 @@ use crate::icons::{
     DockIcon, UiIcon, dock_icon, material_file_icon, material_folder_icon, ui_icon,
 };
 use crate::kernel::{join_remote_posix, parent_remote_posix};
+use crate::preview_syntax::shell_spans;
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TextTone, TitleLevel};
@@ -96,7 +97,7 @@ fn view_omz_prompt_spans<'a>(
     git_dirty: bool,
     omz_active: bool,
     tp: TerminalPalette,
-    trailing_cmd: Option<&str>,
+    trailing_cmd: Option<Vec<OwnedTextSpan>>,
 ) -> Element<'a, Message> {
     let mut spans = Vec::new();
     let bold_mono = iced::Font {
@@ -122,7 +123,8 @@ fn view_omz_prompt_spans<'a>(
         spans.push(OwnedTextSpan::new(format!("{host_label}:{cwd}$"), tp.foreground, mono_font()));
     }
     if let Some(cmd) = trailing_cmd {
-        spans.push(OwnedTextSpan::new(format!(" {cmd}"), tp.foreground, mono_font()));
+        spans.push(OwnedTextSpan::new(" ", tp.foreground, mono_font()));
+        spans.extend(cmd);
     }
     terminal_text(spans, tp, 12.0)
 }
@@ -151,7 +153,15 @@ fn view_ai_terminal_exchange<'a>(
             &card.host_label, &card.cwd, card.git_branch.as_deref(), card.git_dirty,
             omz_active, tp, None,
         ),
-        terminal_text(vec![OwnedTextSpan::new(&card.command, tp.foreground, mono_font())], tp, 12.0),
+        terminal_text(
+            if is_ssh_exec_tool(&card.tool_name) {
+                shell_spans(&card.command, is_dark, tp.foreground, mono_font())
+            } else {
+                vec![OwnedTextSpan::new(&card.command, tp.foreground, mono_font())]
+            },
+            tp,
+            12.0,
+        ),
     ].spacing(4))
         .width(Length::FillPortion(9))
         .padding([7, 10])
@@ -207,7 +217,7 @@ fn view_ssh_command_card<'a>(
         card.git_dirty,
         omz_active,
         tp,
-        Some(&card.command),
+        Some(shell_spans(&card.command, is_dark, tp.foreground, mono_font())),
     )]
     .spacing(4)
     .width(Length::Fill);
@@ -1018,7 +1028,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                 false,
                                 app.ssh.omz_active,
                                 tp,
-                                Some(rhs),
+                                Some(shell_spans(rhs, is_dark, tp.foreground, mono_font())),
                             ));
                         } else {
                             out_col = out_col.push(terminal_text(
@@ -1052,7 +1062,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         git_dirty,
                         app.ssh.omz_active,
                         tp,
-                        Some("ls -la  # 已启用 Oh My Zsh 彩色提示符与彩色 ls/grep"),
+                        Some(shell_spans("ls -la", is_dark, tp.foreground, mono_font())),
                     ),
                     text("输入远程命令并回车执行（支持 cd 持久切换目录、Git 分支状态、ANSI 彩色高亮与历史命令）；\n右侧 AI 操作远端主机时，将按「跟随 AI 操作」自动切主机、同步 SFTP 并在 AI 实时终端标签展示卡片流。")
                         .size(11.5)
