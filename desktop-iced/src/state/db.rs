@@ -411,6 +411,7 @@ pub struct DbStudioState {
     pub workspace: String,
     pub selected_schema: String,
     pub schemas: Vec<String>,
+    pub schema_menu_open: bool,
     pub tables: Vec<String>,
     pub search: String,
     pub tabs: Vec<DbTab>,
@@ -471,6 +472,7 @@ pub enum DbMessage {
     ConnectionsLoaded(Result<Value, String>),
     Target(DbTarget),
     Schema(String),
+    ToggleSchemaMenu,
     Catalog,
     CatalogLoaded(
         DbTarget,

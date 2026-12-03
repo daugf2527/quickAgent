@@ -3,7 +3,7 @@
 //! `ProjectNotes`, `ConfirmDialog`, and floating `Toasts`) in Pure-Paper Flat Poster style.
 
 use crate::icons::{
-    DockIcon, UiIcon, dock_icon, ui_icon,
+    SettingsIcon, UiIcon, settings_icon, ui_icon,
 };
 use crate::state::*;
 use crate::theme::*;
@@ -24,21 +24,23 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
-            let nav_item = |tab: SettingsTab, label: &'static str, icon: Element<'a, Message>| {
+            let nav_item = |tab: SettingsTab, label: &'static str, icon: Element<'a, Message>, alert_dot: bool| {
                 let active = app.settings_tab == tab;
-                button(
-                    row![
-                        icon,
-                        text(label)
-                            .size(13.0)
-                            .font(if active { semibold_font() } else { ui_font() })
-                            .shaping(text::Shaping::Advanced)
-                            .color(if active { ink1 } else { ink2 }),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                )
+                let mut content = row![
+                    icon,
+                    text(label)
+                        .size(13.0)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { ink1 } else { ink2 }),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+                if alert_dot {
+                    content = content.push(space::horizontal()).push(leaf_dot(6.0, coral));
+                }
+                button(content)
                 .width(Length::Fill)
                 .padding(Padding::from([9, 12]))
                 .style(flat_button(
@@ -57,53 +59,32 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         nav_item(
                             SettingsTab::General,
                             "通用",
-                            dock_icon(
-                                DockIcon::Settings,
-                                16.0,
-                                if app.settings_tab == SettingsTab::General { brand } else { ink3 },
-                            ),
+                            settings_icon(SettingsIcon::General, 18.0),
+                            false,
                         ),
                         nav_item(
                             SettingsTab::Models,
                             "模型与提供商",
-                            ui_icon(
-                                UiIcon::Doc,
-                                16.0,
-                                if app.settings_tab == SettingsTab::Models { brand } else { ink3 },
-                            ),
+                            settings_icon(SettingsIcon::Models, 18.0),
+                            false,
                         ),
                         nav_item(
                             SettingsTab::SpecialModels,
                             "专用模型",
-                            ui_icon(
-                                UiIcon::Code,
-                                16.0,
-                                if app.settings_tab == SettingsTab::SpecialModels { brand } else { ink3 },
-                            ),
+                            settings_icon(SettingsIcon::SpecialModels, 18.0),
+                            false,
                         ),
                         nav_item(
                             SettingsTab::PluginsAndMcp,
                             "插件状态",
-                            dock_icon(
-                                DockIcon::Plugins,
-                                16.0,
-                                if app.settings_tab == SettingsTab::PluginsAndMcp { brand } else { ink3 },
-                            ),
+                            settings_icon(SettingsIcon::Plugins, 18.0),
+                            false,
                         ),
                         nav_item(
                             SettingsTab::Diagnostics,
                             "内存诊断",
-                            ui_icon(
-                                UiIcon::Bolt,
-                                16.0,
-                                if app.settings_tab == SettingsTab::Diagnostics {
-                                    if app.memory_diag.alert { coral } else { brand }
-                                } else if app.memory_diag.alert {
-                                    coral
-                                } else {
-                                    ink3
-                                },
-                            ),
+                            settings_icon(SettingsIcon::Diagnostics, 18.0),
+                            app.memory_diag.alert,
                         ),
                     ]
                     .spacing(4),

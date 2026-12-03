@@ -542,3 +542,116 @@
         let _ = server.await;
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn incremental_events_cursor_preview_sse_and_delta_cleanup() {
+        use axum::{Router, routing::get};
+        let root = std::env::temp_dir().join(format!("events-cursor-{}", uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = open_db(&root).unwrap();
+        conn.execute(
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES('t1','hi','m','running',0,0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        emit(&root, "t1", "user/message", json!({"turn":1,"text":"hi"})).await.unwrap();
+        emit(&root, "t1", "debug/context_request", json!({"id":1})).await.unwrap();
+        emit(&root, "t1", "assistant/delta", json!({"turn":1,"step":1,"text":"hel"})).await.unwrap();
+        emit(&root, "t1", "assistant/message", json!({"turn":1,"step":1,"message":{"content":"hello"}})).await.unwrap();
+
+        let state = test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}/agent/tasks", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/agent/tasks/{task_id}/events", get(super::get_events))
+            .route("/agent/tasks/{task_id}/stream", get(super::stream_events))
+            .with_state(state.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Default full history skips internal debug events and superseded deltas.
+        let initial: Value = client.get(format!("{base}/t1/events")).send().await.unwrap().json().await.unwrap();
+        let kinds: Vec<&str> = initial["events"].as_array().unwrap().iter().filter_map(|e| e["type"].as_str()).collect();
+        assert_eq!(kinds, vec!["user/message", "assistant/message"]);
+        let hw = initial["high_water"].as_i64().unwrap();
+
+        // 2. Cursor poll at current high_water returns empty delta (zero payload overhead).
+        let empty: Value = client
+            .get(format!("{base}/t1/events?after_seq={hw}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(empty["events"].as_array().unwrap().is_empty());
+        assert!(empty.get("reset").is_none());
+
+        // 3. New events arrive: cursor returns ONLY incremental events (still skipping debug).
+        emit(&root, "t1", "debug/context_end", json!({"id":1})).await.unwrap();
+        emit(&root, "t1", "turn/end", json!({"turn":1})).await.unwrap();
+        let inc: Value = client
+            .get(format!("{base}/t1/events?after_seq={hw}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let inc_kinds: Vec<&str> = inc["events"].as_array().unwrap().iter().filter_map(|e| e["type"].as_str()).collect();
+        assert_eq!(inc_kinds, vec!["turn/end"]);
+        let hw2 = inc["high_water"].as_i64().unwrap();
+        assert!(hw2 > hw);
+
+        // 4. Rewind (after_seq > current max_seq) triggers `reset: true` + fresh snapshot.
+        let rewound: Value = client
+            .get(format!("{base}/t1/events?after_seq={}", hw2 + 10))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rewound["reset"], true);
+        assert_eq!(rewound["events"].as_array().unwrap().len(), 3);
+
+        // 5. Preview SSE stream wakes up via Notify and skips debug events.
+        let stream_req = client.get(format!("{base}/t1/stream?since={hw2}&preview=true")).send().await.unwrap();
+        let root2 = root.clone();
+        let state2 = state.clone();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            emit(&root2, "t1", "debug/context_request", json!({"id":2})).await.unwrap();
+            emit(&root2, "t1", "assistant/message", json!({"turn":2,"message":{"content":"fast"}})).await.unwrap();
+            finish(&state2, "t1", "completed").await.unwrap();
+        });
+        let sse_body = tokio::time::timeout(Duration::from_secs(3), stream_req.text()).await.unwrap().unwrap();
+        writer.await.unwrap();
+        assert!(sse_body.contains("\"fast\""), "{sse_body}");
+        assert!(!sse_body.contains("debug/context_request"), "{sse_body}");
+
+        // 6. Terminal cleanup purges stale assistant/delta while keeping durable audit & messages.
+        let mut conn = open_db(&root).unwrap();
+        cleanup_terminal_task_data(&mut conn, Some("t1"), false).unwrap();
+        let delta_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM agent_task_events WHERE task_id='t1' AND kind='assistant/delta'", [], |r| r.get(0))
+            .unwrap();
+        let msg_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM agent_task_events WHERE task_id='t1' AND kind='assistant/message'", [], |r| r.get(0))
+            .unwrap();
+        let debug_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM agent_task_events WHERE task_id='t1' AND kind='debug/context_request'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(delta_left, 0, "stale assistant/delta must be purged on completion");
+        assert_eq!(msg_left, 2, "durable assistant messages must remain");
+        assert_eq!(debug_left, 2, "durable audit debug records must remain in SQLite");
+
+        server.abort();
+        let _ = server.await;
+        drop(conn);
+        drop(state);
+        drop(client);
+        let _ = std::fs::remove_dir_all(root);
+    }

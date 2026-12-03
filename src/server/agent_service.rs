@@ -259,10 +259,20 @@ pub struct ListTasksQuery {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct GetEventsQuery {
+    #[serde(default)]
+    pub after_seq: Option<i64>,
+    #[serde(default)]
+    pub include_debug: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct StreamEventsQuery {
     #[serde(default)]
     pub since: Option<i64>,
+    #[serde(default)]
+    pub preview: bool,
 }
 
 #[derive(Deserialize)]

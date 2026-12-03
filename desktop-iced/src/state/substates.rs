@@ -65,11 +65,13 @@ pub struct BlueprintUiState {
 #[derive(Default)]
 pub struct GitUiState {
     pub tab: Option<GitTab>,
+    pub workspace: String,
     pub snapshot: Option<GitSnapshot>,
     pub repo_files: Vec<String>,
     pub filter: String,
     pub commit_message: String,
     pub selected_commit: Option<GitCommitDetail>,
+    pub selection_revision: u64,
     pub active_diff_title: String,
     pub active_diff_text: String,
     pub active_file_path: String,
@@ -81,6 +83,14 @@ pub struct GitUiState {
     pub active_file_image: Option<std::path::PathBuf>,
     pub active_file_is_svg: bool,
     pub loading: bool,
+}
+
+impl GitUiState {
+    pub fn close_diff(&mut self) {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        self.active_diff_title.clear();
+        self.active_diff_text.clear();
+    }
 }
 
 #[derive(Default)]
@@ -183,6 +193,14 @@ impl EditableProvider {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialPickerSlot {
+    VisualProvider,
+    VisualModel,
+    DelegateProvider,
+    DelegateModel,
+}
+
 #[derive(Default)]
 pub struct SettingsDraftState {
     pub dirty: bool,
@@ -194,6 +212,8 @@ pub struct SettingsDraftState {
     pub visual_model: String,
     pub delegate_provider: String,
     pub delegate_model: String,
+    pub special_picker_open: Option<SpecialPickerSlot>,
+    pub special_picker_filter: String,
     pub providers: Vec<EditableProvider>,
     pub editing_provider_idx: Option<usize>,
     pub model_request_id: u64,
@@ -210,6 +230,8 @@ impl SettingsDraftState {
         self.visual_model = fs.visual_model.clone();
         self.delegate_provider = fs.delegate_provider.clone();
         self.delegate_model = fs.delegate_model.clone();
+        self.special_picker_open = None;
+        self.special_picker_filter.clear();
         self.providers = fs
             .providers
             .iter()
@@ -310,6 +332,43 @@ impl CodeChatDockState {
         super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &events[from..]);
         self.cached_context = extract_context_usage(&events);
         self.events = next;
+        true
+    }
+
+    pub fn apply_events_delta(
+        &mut self,
+        events: Vec<AgentEventItem>,
+        reset: bool,
+        high_water: Option<i64>,
+    ) -> bool {
+        if reset {
+            self.reset_history();
+            let changed = self.apply_events(events);
+            self.events.note_high_water(high_water);
+            return changed || high_water.is_some();
+        }
+        let cur_tail = self.events.tail.unwrap_or(-1);
+        // Legacy kernel fallback ONLY: older kernels ignore `?after_seq=` and return a full
+        // history slice starting at/before `self.events.head` without `high_water` metadata.
+        let is_legacy_full_snapshot = high_water.is_none()
+            && events
+                .first()
+                .is_some_and(|e| self.events.head.is_some_and(|h| e.seq <= h));
+        if is_legacy_full_snapshot {
+            let changed = self.apply_events(events);
+            self.events.note_high_water(high_water);
+            return changed;
+        }
+        let fresh: Vec<AgentEventItem> = events.into_iter().filter(|e| e.seq > cur_tail).collect();
+        self.events.note_high_water(high_water);
+        if fresh.is_empty() {
+            return false;
+        }
+        super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &fresh);
+        self.events.extend(&fresh, high_water);
+        if let Some(delta_ctx) = extract_context_usage(&fresh) {
+            self.cached_context = Some(merge_context_usage(self.cached_context, delta_ctx));
+        }
         true
     }
 }

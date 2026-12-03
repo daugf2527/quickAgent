@@ -25,6 +25,50 @@ use iced::widget::text_editor;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+pub fn merge_context_usage(
+    prev: Option<ContextUsageSummary>,
+    delta: ContextUsageSummary,
+) -> ContextUsageSummary {
+    let Some(base) = prev else {
+        return delta;
+    };
+    let (used, budget, percent) = if delta.budget > 0 {
+        (delta.used, delta.budget, delta.percent)
+    } else {
+        (base.used, base.budget, base.percent)
+    };
+    let input_tokens = base.input_tokens.saturating_add(delta.input_tokens);
+    let output_tokens = base.output_tokens.saturating_add(delta.output_tokens);
+    let cache_read_tokens = base.cache_read_tokens.saturating_add(delta.cache_read_tokens);
+    let cache_write_tokens = base
+        .cache_write_tokens
+        .saturating_add(delta.cache_write_tokens);
+    let total_input_context = input_tokens.saturating_add(cache_read_tokens);
+    let cache_hit_rate = if total_input_context > 0 && cache_read_tokens > 0 {
+        Some(
+            ((cache_read_tokens as f64 / total_input_context as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8,
+        )
+    } else {
+        base.cache_hit_rate.or(delta.cache_hit_rate)
+    };
+    ContextUsageSummary {
+        used,
+        budget,
+        percent,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cache_hit_rate,
+        cost_cny: base.cost_cny + delta.cost_cny,
+        cost_usd: base.cost_usd + delta.cost_usd,
+        latest_cost: delta.latest_cost.or(base.latest_cost),
+        turns_counted: base.turns_counted.saturating_add(delta.turns_counted),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PanelSplits {
     pub flow_right_width: f32,
@@ -191,6 +235,7 @@ pub struct AppRuntime {
     pub hero_mode: bool,
     pub loading_task: bool,
     pub events: EventIndex,
+    pub main_stream_cursor: Arc<std::sync::atomic::AtomicI64>,
     pub transcript_cursor: TranscriptCursor,
     pub transcript_blocks: Vec<TranscriptBlock>,
     pub cached_changes: Vec<TurnChangeSummary>,
@@ -250,6 +295,7 @@ pub struct AppRuntime {
     pub editor_changes_open: bool,
     pub editor_collapsed_folders: std::collections::BTreeSet<String>,
     pub editor_stack: iced::widget::pane_grid::State<bool>,
+    pub git_changes_stack: iced::widget::pane_grid::State<bool>,
     pub inspector_changes_stack: iced::widget::pane_grid::State<bool>,
 
 
@@ -742,14 +788,17 @@ impl AppRuntime {
 
     pub fn is_active_running(&self) -> bool {
         self.active_task()
-            .map(|t| matches!(t.status.as_str(), "running" | "queued" | "in_progress"))
+            .map(|t| matches!(t.status.as_str(), "running" | "queued" | "in_progress" | "cancelling"))
             .unwrap_or(false)
     }
 
     pub fn reset_chat_history(&mut self) {
         self.events = EventIndex::default();
+        self.main_stream_cursor
+            .store(-1, std::sync::atomic::Ordering::Relaxed);
         self.transcript_cursor = TranscriptCursor::default();
         self.transcript_blocks = Vec::new();
+        self.chat_history_start = None;
         self.expanded_tools = HashSet::new();
         self.tool_details = HashMap::new();
         self.pending_tool_details = HashSet::new();
@@ -758,6 +807,13 @@ impl AppRuntime {
         self.select_mode = false;
         self.select_editor = text_editor::Content::new();
         self.refresh_derived_event_caches(&[]);
+    }
+
+    pub fn sync_main_stream_cursor(&self) {
+        self.main_stream_cursor.store(
+            self.events.cursor().unwrap_or(-1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Reuse projected blocks on append. A server compaction or replacement
@@ -773,7 +829,53 @@ impl AppRuntime {
         }
         extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &events[from..]);
         self.events = next;
+        self.sync_main_stream_cursor();
         self.refresh_derived_event_caches(&events);
+        true
+    }
+
+    /// Apply an incremental delta slice (`?after_seq=` or SSE) without re-hashing
+    /// or re-projecting already cached history. Falls back to full `apply_chat_events`
+    /// on server `reset` (e.g. after Rewind) or legacy kernels that ignore `after_seq`.
+    pub fn apply_chat_events_delta(
+        &mut self,
+        events: Vec<AgentEventItem>,
+        reset: bool,
+        high_water: Option<i64>,
+    ) -> bool {
+        if reset {
+            self.reset_chat_history();
+            let changed = self.apply_chat_events(events);
+            self.events.note_high_water(high_water);
+            self.sync_main_stream_cursor();
+            return changed || high_water.is_some();
+        }
+        let cur_tail = self.events.tail.unwrap_or(-1);
+        // Legacy kernel fallback ONLY: older kernels ignore `?after_seq=` and return a full
+        // history slice starting at/before `self.events.head` without `high_water` metadata.
+        // Modern incremental deltas (`high_water.is_some()` or partial slices starting after
+        // `head`) may overlap `cur_tail` when SSE and fallback polling race; filter duplicates
+        // cleanly without ever wiping prior transcript history.
+        let is_legacy_full_snapshot = high_water.is_none()
+            && events
+                .first()
+                .is_some_and(|e| self.events.head.is_some_and(|h| e.seq <= h));
+        if is_legacy_full_snapshot {
+            let changed = self.apply_chat_events(events);
+            self.events.note_high_water(high_water);
+            self.sync_main_stream_cursor();
+            return changed;
+        }
+        let fresh: Vec<AgentEventItem> = events.into_iter().filter(|e| e.seq > cur_tail).collect();
+        self.events.note_high_water(high_water);
+        if fresh.is_empty() {
+            self.sync_main_stream_cursor();
+            return false;
+        }
+        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &fresh);
+        self.events.extend(&fresh, high_water);
+        self.sync_main_stream_cursor();
+        self.merge_derived_event_caches(&fresh);
         true
     }
 
@@ -785,6 +887,123 @@ impl AppRuntime {
         self.cached_context = extract_context_usage(events);
         let tid = self.active_task_id.as_deref().unwrap_or("");
         self.cached_visuals = extract_visual_evidence(events, tid);
+        if self.select_mode {
+            self.sync_select_editor();
+        }
+    }
+
+    fn merge_derived_event_caches(&mut self, delta: &[AgentEventItem]) {
+        // 1. Per-turn file changes
+        let has_changes = delta.iter().any(|ev| {
+            matches!(
+                ev.event_type.as_str(),
+                "workspace/changes" | "changes/updated" | "turn/changes"
+            )
+        });
+        if has_changes {
+            let mut by_turn: std::collections::BTreeMap<usize, TurnChangeSummary> = self
+                .cached_changes
+                .drain(..)
+                .map(|c| (c.turn, c))
+                .collect();
+            let mut current_turn = self.transcript_cursor.turn.max(1);
+            for ev in delta {
+                if ev.event_type == "turn/start" || ev.event_type == "user/message" {
+                    if let Some(t) = ev.data["turn"].as_u64() {
+                        current_turn = (t as usize).max(1);
+                    }
+                }
+                if matches!(
+                    ev.event_type.as_str(),
+                    "workspace/changes" | "changes/updated" | "turn/changes"
+                ) {
+                    let turn = ev.data["turn"]
+                        .as_u64()
+                        .map(|v| (v as usize).max(1))
+                        .unwrap_or(current_turn);
+                    if let Some(arr) = ev.data["files"].as_array() {
+                        let files: Vec<_> = arr
+                            .iter()
+                            .filter_map(|file| {
+                                let path = file["path"].as_str()?;
+                                recorded_change_is_visible(path).then(|| FileChangeEntry {
+                                    path: path.to_owned(),
+                                    added: file["added"].as_u64().unwrap_or(0) as usize,
+                                    deleted: file["deleted"].as_u64().unwrap_or(0) as usize,
+                                    reverted: file["reverted"].as_bool().unwrap_or(false),
+                                })
+                            })
+                            .collect();
+                        if files.is_empty() {
+                            by_turn.remove(&turn);
+                        } else {
+                            let undo_available = ev.data["undo_available"].as_bool().unwrap_or(false);
+                            by_turn.insert(
+                                turn,
+                                TurnChangeSummary {
+                                    turn,
+                                    files,
+                                    undo_available,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            self.cached_changes = by_turn.into_values().collect();
+        }
+
+        // 2. Pending approvals
+        let decided: HashSet<&str> = delta
+            .iter()
+            .filter(|e| e.event_type == "approval/decision")
+            .filter_map(|e| e.data["call_id"].as_str())
+            .collect();
+        if !decided.is_empty() {
+            self.cached_approvals
+                .retain(|a| !decided.contains(a.call_id.as_str()));
+        }
+        for req in extract_pending_approvals(delta) {
+            if !self
+                .cached_approvals
+                .iter()
+                .any(|a| a.call_id == req.call_id)
+            {
+                self.cached_approvals.push(req);
+            }
+        }
+
+        // 3. Plan steps (latest non-empty wins)
+        let plan = extract_latest_plan(delta);
+        if !plan.is_empty() {
+            self.cached_plan = plan;
+        }
+
+        // 4. Project note proposals
+        for note in extract_note_proposals(delta) {
+            if !self.cached_notes.iter().any(|n| n.call_id == note.call_id) {
+                self.cached_notes.push(note);
+            }
+        }
+
+        // 5. Context usage & cost accumulation
+        if let Some(delta_ctx) = extract_context_usage(delta) {
+            self.cached_context = Some(merge_context_usage(self.cached_context, delta_ctx));
+        }
+
+        // 6. Visual evidence thumbnails
+        let tid = self.active_task_id.as_deref().unwrap_or("");
+        for item in extract_visual_evidence(delta, tid) {
+            let exists = self.cached_visuals.iter().any(|v| {
+                v.task_id == item.task_id
+                    && v.artifact_id == item.artifact_id
+                    && v.call_id == item.call_id
+            });
+            if !exists {
+                self.cached_visuals.push(item);
+            }
+        }
+
         if self.select_mode {
             self.sync_select_editor();
         }

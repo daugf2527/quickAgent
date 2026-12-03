@@ -426,7 +426,16 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
         .unwrap_or("");
     let turn_start_t = app.events.turn_start_time;
     let last_t = app.events.last_time;
-    let delta_ms = match (turn_start_t, last_t) {
+    let end_t = if is_running && app.client.is_some() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        Some(last_t.map_or(now_ms, |t| t.max(now_ms)))
+    } else {
+        last_t
+    };
+    let delta_ms = match (turn_start_t, end_t) {
         (Some(t0), Some(t1)) if t1 > t0 => t1 - t0,
         _ => 0,
     };

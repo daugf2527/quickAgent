@@ -556,6 +556,147 @@ mod chat_continuation_tests {
         assert!(!app.state.cached_changes[0].undo_available);
         assert!(app.state.cached_changes[0].files[0].reverted);
     }
+
+    #[test]
+    fn aborted_turn_and_task_polled_without_events_still_clear_running_state() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 820.0), 1.0);
+        let task_id = "task-abort-sync".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        app.state.tasks = vec![TaskItem {
+            task_id: task_id.clone(),
+            status: "running".into(),
+            ..Default::default()
+        }];
+        assert!(app.state.is_active_running());
+
+        let _ = app.update(Message::TaskPolled {
+            task_id: task_id.clone(),
+            task: Some(TaskItem {
+                task_id: task_id.clone(),
+                status: "cancelled".into(),
+                ..Default::default()
+            }),
+            events: None,
+        });
+        assert!(
+            !app.state.is_active_running(),
+            "terminal task status must still apply when events payload is None"
+        );
+
+        let aborted_events = vec![
+            event(1, "user/message", json!({"text": "run check"})),
+            event(2, "turn/end", json!({"turn": 1, "reason": {"kind": "aborted"}})),
+        ];
+        assert!(app.state.apply_chat_events(aborted_events));
+        assert!(app.state.transcript_blocks.iter().any(|b| matches!(
+            b,
+            TranscriptBlock::TurnError { message, interrupted: true, .. } if message == "本轮对话已停止"
+        )));
+    }
+
+    #[test]
+    fn incremental_task_events_delta_appends_updates_caches_and_recovers_on_reset() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 820.0), 1.0);
+        let task_id = "task-inc-delta".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        app.state.tasks = vec![TaskItem {
+            task_id: task_id.clone(),
+            status: "running".into(),
+            ..Default::default()
+        }];
+
+        // Initial load
+        let _ = app.update(Message::TaskEventsLoaded {
+            task_id: task_id.clone(),
+            events: vec![
+                event(1, "user/message", json!({"turn": 1, "text": "hello"})),
+                event(2, "plan/updated", json!({"turn": 1, "steps": [{"id": "s1", "title": "Step 1", "status": "in_progress"}]})),
+            ],
+        });
+        assert_eq!(app.state.events.cursor(), Some(2));
+        assert_eq!(app.state.cached_plan.len(), 1);
+        assert_eq!(app.state.cached_plan[0].status, "in_progress");
+
+        // Lock chat_history_start as dispatch_composer does on follow-up send.
+        app.state.chat_history_start = Some(0);
+        let initial_blocks = app.state.transcript_blocks.len();
+        assert!(initial_blocks >= 1);
+
+        // Incremental delta arrives
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: task_id.clone(),
+            task: None,
+            events: vec![
+                event(3, "assistant/delta", json!({"turn": 1, "step": 1, "text": "working..."})),
+                event(4, "plan/updated", json!({"turn": 1, "steps": [{"id": "s1", "title": "Step 1", "status": "done"}]})),
+                event(5, "workspace/changes", json!({"turn": 1, "undo_available": true, "files": [{"path": "src/main.rs", "added": 3, "deleted": 1}]})),
+            ],
+            reset: false,
+            high_water: Some(6),
+        });
+        assert_eq!(app.state.events.tail, Some(5));
+        assert_eq!(app.state.events.cursor(), Some(6));
+        assert_eq!(app.state.cached_plan[0].status, "done");
+        assert_eq!(app.state.cached_changes.len(), 1);
+        assert_eq!(app.state.cached_changes[0].files[0].path, "src/main.rs");
+        let blocks_after_first_delta = app.state.transcript_blocks.len();
+        assert!(blocks_after_first_delta >= 2);
+
+        // Overlapping SSE + fallback poll race: an in-flight poll returns events starting at seq=3
+        // (`<= cur_tail=5`) with `high_water`. Must NEVER wipe prior history (`seq=1` user message)!
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: task_id.clone(),
+            task: None,
+            events: vec![
+                event(3, "assistant/delta", json!({"turn": 1, "step": 1, "text": "working..."})),
+                event(4, "plan/updated", json!({"turn": 1, "steps": [{"id": "s1", "title": "Step 1", "status": "done"}]})),
+            ],
+            reset: false,
+            high_water: Some(4),
+        });
+        assert_eq!(app.state.events.tail, Some(5));
+        assert_eq!(app.state.transcript_blocks.len(), blocks_after_first_delta);
+        assert!(matches!(
+            app.state.transcript_blocks.first(),
+            Some(TranscriptBlock::User { text, .. }) if text == "hello"
+        ));
+
+        // Partially overlapping delta (`seq=4..=7`) appends only strictly newer `seq=7` without wiping history.
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: task_id.clone(),
+            task: None,
+            events: vec![
+                event(4, "plan/updated", json!({"turn": 1, "steps": [{"id": "s1", "title": "Step 1", "status": "done"}]})),
+                event(7, "user/message", json!({"turn": 2, "text": "follow up"})),
+            ],
+            reset: false,
+            high_water: Some(7),
+        });
+        assert_eq!(app.state.events.tail, Some(7));
+        assert!(matches!(
+            app.state.transcript_blocks.first(),
+            Some(TranscriptBlock::User { text, .. }) if text == "hello"
+        ));
+        assert!(app.state.transcript_blocks.iter().any(|b| matches!(
+            b,
+            TranscriptBlock::User { text, .. } if text == "follow up"
+        )));
+
+        // Server-triggered reset (e.g. after Rewind) rebuilds cleanly and clears chat_history_start.
+        app.state.chat_history_start = Some(2);
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: task_id.clone(),
+            task: None,
+            events: vec![event(1, "user/message", json!({"turn": 1, "text": "hello"}))],
+            reset: true,
+            high_water: Some(1),
+        });
+        assert_eq!(app.state.events.tail, Some(1));
+        assert_eq!(app.state.events.cursor(), Some(1));
+        assert_eq!(app.state.chat_history_start, None);
+        assert!(app.state.cached_changes.is_empty());
+        assert!(app.state.cached_plan.is_empty());
+    }
 }
 
 #[cfg(test)]

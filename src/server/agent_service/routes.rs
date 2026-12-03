@@ -2,7 +2,7 @@
 
 use super::{
     ActiveTask, AgentProviderRoute, AgentServiceState, ContinueTaskRequest,
-    CreateTaskRequest, DraftSessionInput, FileQuery, ListTasksQuery, PermissionMode,
+    CreateTaskRequest, DraftSessionInput, FileQuery, GetEventsQuery, ListTasksQuery, PermissionMode,
     StreamEventsQuery, UpdateTaskRequest, db::cleanup_finished_task_data, emit, finish, now,
     open_db, save_permission_mode, uuid_like,
 };
@@ -624,12 +624,22 @@ fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn history_events(conn: &rusqlite::Connection, task_id: &str) -> anyhow::Result<Vec<HttpEvent>> {
+fn is_internal_debug_event(kind: &str) -> bool {
+    matches!(kind, "debug/context_request" | "debug/context_end")
+}
+
+fn history_events(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    include_debug: bool,
+) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>)> {
     use std::collections::HashSet;
     let mut ended = HashSet::new();
     let mut delivered = HashSet::new();
     let mut snapshots = HashSet::new();
+    let mut plans = HashSet::new();
     let mut output = Vec::new();
+    let mut high_water: Option<i64> = None;
     // Work backwards: only a later event can supersede a delta or snapshot.
     let mut statement = conn.prepare(
         "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
@@ -644,7 +654,16 @@ fn history_events(conn: &rusqlite::Connection, task_id: &str) -> anyhow::Result<
             raw: row.get(3)?,
             surface_op: row.get(4)?,
         };
-        if matches!(event.kind.as_str(), "turn/end" | "assistant/message" | "assistant/delta" | "workspace/changes") {
+        if high_water.is_none() {
+            high_water = Some(event.seq);
+        }
+        if !include_debug && is_internal_debug_event(&event.kind) {
+            continue;
+        }
+        if matches!(
+            event.kind.as_str(),
+            "turn/end" | "assistant/message" | "assistant/delta" | "workspace/changes" | "plan/updated"
+        ) {
             #[derive(serde::Deserialize)]
             struct Coordinates<'a> {
                 turn: Option<u64>,
@@ -659,6 +678,7 @@ fn history_events(conn: &rusqlite::Connection, task_id: &str) -> anyhow::Result<
                     "assistant/message" => { delivered.insert(slot); }
                     "assistant/delta" if ended.contains(&turn) || delivered.contains(&slot) => continue,
                     "workspace/changes" if !snapshots.insert(turn) => continue,
+                    "plan/updated" if !plans.insert(turn) => continue,
                     _ => {}
                 }
             }
@@ -669,19 +689,87 @@ fn history_events(conn: &rusqlite::Connection, task_id: &str) -> anyhow::Result<
         output.push(event.try_into()?);
     }
     output.reverse();
-    Ok(output)
+    Ok((output, high_water))
+}
+
+fn incremental_events(
+    conn: &mut rusqlite::Connection,
+    task_id: &str,
+    after_seq: i64,
+    include_debug: bool,
+) -> anyhow::Result<(Vec<HttpEvent>, bool, Option<i64>)> {
+    let tx = conn.transaction()?;
+    let max_seq: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(seq) FROM agent_task_events WHERE task_id=?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if max_seq.map_or(after_seq >= 0, |m| m < after_seq) {
+        let (events, hw) = history_events(&tx, task_id, include_debug)?;
+        return Ok((events, true, hw));
+    }
+    if max_seq == Some(after_seq) {
+        return Ok((Vec::new(), false, max_seq));
+    }
+    let mut statement = tx.prepare(
+        "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
+         WHERE task_id=?1 AND seq>?2 ORDER BY seq ASC",
+    )?;
+    let mut rows = statement.query(rusqlite::params![task_id, after_seq])?;
+    let mut output = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut event = StoredEvent {
+            seq: row.get(0)?,
+            time: row.get(1)?,
+            kind: row.get(2)?,
+            raw: row.get(3)?,
+            surface_op: row.get(4)?,
+        };
+        if !include_debug && is_internal_debug_event(&event.kind) {
+            continue;
+        }
+        if event.kind == "tool/result" && event.raw.len() > RESULT_THRESHOLD {
+            tool_preview(&mut event)?;
+        }
+        output.push(event.try_into()?);
+    }
+    Ok((output, false, max_seq))
 }
 
 pub async fn get_events(
     State(state): State<AgentServiceState>,
     Path(task_id): Path<String>,
+    Query(query): Query<GetEventsQuery>,
 ) -> impl IntoResponse {
     #[derive(serde::Serialize)]
-    struct Events { events: Vec<HttpEvent> }
+    struct Events {
+        events: Vec<HttpEvent>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        high_water: Option<i64>,
+    }
     let root = state.workspace.root().to_path_buf();
-    let result = tokio::task::spawn_blocking(move || history_events(&open_db(&root)?, &task_id)).await;
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<HttpEvent>, bool, Option<i64>)> {
+        let mut conn = open_db(&root)?;
+        if let Some(after_seq) = query.after_seq {
+            incremental_events(&mut conn, &task_id, after_seq, query.include_debug)
+        } else {
+            let (events, high_water) = history_events(&conn, &task_id, query.include_debug)?;
+            Ok((events, false, high_water))
+        }
+    })
+    .await;
     match result {
-        Ok(Ok(events)) => Json(Events { events }).into_response(),
+        Ok(Ok((events, reset, high_water))) => Json(Events {
+            events,
+            reset,
+            high_water,
+        })
+        .into_response(),
         _ => event_read_error(),
     }
 }
@@ -719,17 +807,32 @@ pub async fn stream_events(
         .filter(|seq| *seq >= 0)
         .unwrap_or(-1)
         .max(query.since.unwrap_or(-1));
+    let preview = query.preview;
+    let notifier = super::db::subscribe_task_events(&task_id);
     let events = stream::unfold(
-        (state, task_id, last_event_id, std::collections::VecDeque::<HttpEvent>::new()),
-        |(state, task_id, mut last_seq, mut pending)| async move {
+        (
+            state,
+            task_id,
+            last_event_id,
+            preview,
+            notifier,
+            std::collections::VecDeque::<HttpEvent>::new(),
+        ),
+        |(state, task_id, mut last_seq, preview, notifier, mut pending)| async move {
             loop {
                 if let Some(event) = pending.pop_front() {
                     last_seq = event.seq;
                     let id = event.seq.to_string();
                     let payload = serde_json::to_string(&event).ok()?;
                     let sse = Event::default().event("session/event").id(id).data(payload);
-                    return Some((Ok::<Event, std::convert::Infallible>(sse), (state, task_id, last_seq, pending)));
+                    return Some((
+                        Ok::<Event, std::convert::Infallible>(sse),
+                        (state, task_id, last_seq, preview, notifier, pending),
+                    ));
                 }
+                // Arm notifier before opening the read snapshot so no emit/finish wakeup is missed.
+                let notified = notifier.notified();
+                tokio::pin!(notified);
                 let root = state.workspace.root().to_path_buf();
                 let read_id = task_id.clone();
                 let read = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -737,19 +840,55 @@ pub async fn stream_events(
                     // Status and events must come from the same snapshot; otherwise a
                     // concurrent finish could close the stream before its final event.
                     let tx = conn.transaction()?;
-                    let events = load_events(&tx, &read_id, &EventQuery {
-                        after: Some(last_seq), oldest: Some(32), ..Default::default()
-                    })?.into_iter().map(HttpEvent::try_from).collect::<Result<_, _>>()?;
-                    let status: Option<String> = tx.query_row(
-                        "SELECT status FROM agent_tasks WHERE id=?1", [read_id], |row| row.get(0),
-                    ).optional()?;
-                    Ok((events, status))
-                }).await;
-                let (events, status) = read.ok()?.ok()?;
+                    let raw_events = load_events(
+                        &tx,
+                        &read_id,
+                        &EventQuery {
+                            after: Some(last_seq),
+                            oldest: Some(32),
+                            ..Default::default()
+                        },
+                    )?;
+                    let scanned_tail = raw_events.last().map(|ev| ev.seq);
+                    let mut out = std::collections::VecDeque::with_capacity(raw_events.len());
+                    for mut ev in raw_events {
+                        if preview {
+                            if is_internal_debug_event(&ev.kind) {
+                                continue;
+                            }
+                            if ev.kind == "tool/result" && ev.raw.len() > RESULT_THRESHOLD {
+                                tool_preview(&mut ev)?;
+                            }
+                        }
+                        out.push_back(HttpEvent::try_from(ev)?);
+                    }
+                    let status: Option<String> = tx
+                        .query_row(
+                            "SELECT status FROM agent_tasks WHERE id=?1",
+                            [read_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    Ok((out, scanned_tail, status))
+                })
+                .await;
+                let (events, scanned_tail, status) = read.ok()?.ok()?;
                 pending = events;
                 if pending.is_empty() {
-                    if status.as_deref() != Some("running") { return None; }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if let Some(tail) = scanned_tail
+                        && tail > last_seq
+                    {
+                        // Advance past filtered internal debug events and continue reading.
+                        last_seq = tail;
+                        continue;
+                    }
+                    if !matches!(status.as_deref(), Some("running" | "cancelling")) {
+                        return None;
+                    }
+                    tokio::select! {
+                        _ = &mut notified => {}
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
                 }
             }
         },

@@ -18,7 +18,8 @@ use crate::widgets::leaf_dot;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::widget::{
-    button, column, container, image as iced_image, row, space, svg, text, text_editor, text_input,
+    button, column, container, image as iced_image, pane_grid, row, space, svg, text, text_editor,
+    text_input, tooltip,
 };
 use iced::{
     Alignment, Color, ContentFit, Element, Length, Padding, Point, Rectangle,
@@ -165,13 +166,16 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         let active = tab == GitTab::Files && app.git.active_file_path == *f;
         let code_opt = changed_map.get(f.as_str()).copied();
         let mut r = row![
-            material_file_icon(f, 16.0),
-            text(f.clone())
-                .size(11.5)
-                .font(if active { semibold_font() } else { mono_font() })
-                .wrapping(text::Wrapping::None)
-                .color(if active { ink1 } else { ink2 }),
-            space::horizontal(),
+            material_file_icon(f, 15.5),
+            container(
+                text(f.clone())
+                    .size(11.5)
+                    .font(if active { semibold_font() } else { mono_font() })
+                    .wrapping(text::Wrapping::None)
+                    .color(if active { ink1 } else { ink2 }),
+            )
+            .width(Length::Fill)
+            .clip(true),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -186,17 +190,21 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 ochre
             };
             r = r.push(
-                text(code.trim().to_string())
-                    .size(10.0)
-                    .font(mono_font())
-                    .color(c),
+                container(
+                    text(code.trim().to_string())
+                        .size(9.5)
+                        .font(mono_font())
+                        .color(c),
+                )
+                .padding([1, 4])
+                .style(move |_| flat_surface(p.bg_paper, 4.0.into())),
             );
         }
 
         tree_col = tree_col.push(
             button(r)
                 .width(Length::Fill)
-                .padding([4, 8])
+                .padding([5, 8])
                 .style(flat_button(
                     if active { p.bg_paper } else { Color::TRANSPARENT },
                     p.bg_tint_hover,
@@ -384,130 +392,169 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     // 3. Body Content per Tab
     let body: Element<'a, Message> = match tab {
         GitTab::ChangesAndCommits => {
-            let mut left_col = column![].spacing(12);
-
-            if let Some(snap) = &app.git.snapshot {
-                // Working tree changes + single-line Commit bar
-                let mut status_col = column![
-                    row![
-                        typo::title(format!("工作区变更 ({})", snap.status.len()), TitleLevel::H5, p),
-                        space::horizontal(),
-                        button(
-                            text("全部暂存")
-                                .size(11.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .padding([3, 9])
-                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 7.0.into()))
-                        .on_press(Message::GitStageAll),
+            let left: Element<'a, Message> = if let Some(snap) = &app.git.snapshot {
+                let working = || -> Element<'a, Message> {
+                    // Working tree changes + single-line Commit bar
+                    let mut status_col = column![
+                        row![
+                            typo::title(format!("工作区变更 ({})", snap.status.len()), TitleLevel::H5, p),
+                            space::horizontal(),
+                            button(
+                                text("全部暂存")
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            )
+                            .padding([3, 9])
+                            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 7.0.into()))
+                            .on_press(Message::GitStageAll),
+                        ]
+                        .align_y(Alignment::Center),
                     ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6);
+                    .spacing(6);
 
-                if snap.status.is_empty() {
-                    status_col = status_col.push(typo::caption("工作区干净，暂无未提交变更。", p));
-                } else {
-                    let mut st_rows = column![].spacing(3);
-                    for st in snap.status.iter().take(40) {
-                        let c = if st.staged {
-                            brand_deep
-                        } else if st.code.contains('D') {
-                            coral
-                        } else {
-                            ochre
-                        };
-                        let bg = if st.staged { p.brand_soft } else { p.bg_paper };
+                    let mut st_rows = column![].spacing(2);
+                    if snap.status.is_empty() {
                         st_rows = st_rows.push(
-                            row![
+                            container(typo::caption("工作区干净，暂无未提交变更。", p))
+                                .padding([8, 6]),
+                        );
+                    } else {
+                        for st in &snap.status {
+                            let is_active_diff = app.git.active_diff_title == st.path
+                                || app.git.active_diff_title.ends_with(&format!(" · {}", st.path));
+                            let c = if st.staged {
+                                brand_deep
+                            } else if st.code.contains('D') {
+                                coral
+                            } else if st.code.contains('?') || st.code.contains('A') {
+                                brand_deep
+                            } else {
+                                ochre
+                            };
+                            let badge_bg = if st.staged {
+                                p.brand_soft
+                            } else if st.code.contains('D') {
+                                p.coral_soft
+                            } else {
+                                p.bg_tint_solid
+                            };
+                            let row_bg = if is_active_diff {
+                                p.bg_paper
+                            } else {
+                                Color::TRANSPARENT
+                            };
+                            st_rows = st_rows.push(
                                 container(
-                                    text(st.code.trim().to_string())
-                                        .size(10.0)
-                                        .font(mono_font())
-                                        .color(c),
-                                )
-                                .padding([2, 6])
-                                .style(move |_| flat_surface(bg, 6.0.into())),
-                                container(
-                                    button(
-                                        text(st.path.clone())
-                                            .size(11.5)
-                                            .font(mono_font())
-                                            .wrapping(text::Wrapping::None)
-                                            .color(ink1),
-                                    )
-                                    .width(Length::Fill)
-                                    .padding([3, 4])
-                                    .style(ghost_button(ink1, brand))
-                                    .on_press(Message::GitSelectWorkingDiff(st.path.clone(), st.staged)),
+                                    row![
+                                        container(
+                                            text(st.code.trim().to_string())
+                                                .size(10.0)
+                                                .font(mono_font())
+                                                .color(c),
+                                        )
+                                        .width(Length::Fixed(24.0))
+                                        .padding([2, 0])
+                                        .align_x(Alignment::Center)
+                                        .style(move |_| flat_surface(badge_bg, 5.0.into())),
+                                        material_file_icon(&st.path, 15.0),
+                                        container(
+                                            button(
+                                                text(st.path.clone())
+                                                    .size(11.5)
+                                                    .font(if is_active_diff {
+                                                        semibold_font()
+                                                    } else {
+                                                        mono_font()
+                                                    })
+                                                    .wrapping(text::Wrapping::None)
+                                                    .color(if is_active_diff { ink1 } else { ink2 }),
+                                            )
+                                            .width(Length::Fill)
+                                            .padding([4, 4])
+                                            .style(ghost_button(ink1, brand))
+                                            .on_press(Message::GitSelectWorkingDiff(
+                                                st.path.clone(),
+                                                st.staged,
+                                            )),
+                                        )
+                                        .width(Length::Fill)
+                                        .clip(true),
+                                        button(
+                                            text(if st.staged { "取消" } else { "暂存" })
+                                                .size(10.5)
+                                                .font(if st.staged { semibold_font() } else { ui_font() })
+                                                .wrapping(text::Wrapping::None)
+                                                .shaping(text::Shaping::Advanced)
+                                                .color(if st.staged { brand_deep } else { ink2 }),
+                                        )
+                                        .padding([3, 9])
+                                        .style(flat_button(
+                                            if st.staged { p.brand_soft } else { p.bg_paper },
+                                            p.bg_tint_hover,
+                                            ink1,
+                                            6.0.into(),
+                                        ))
+                                        .on_press(if st.staged {
+                                            Message::GitUnstageFile(st.path.clone())
+                                        } else {
+                                            Message::GitStageFile(st.path.clone())
+                                        }),
+                                    ]
+                                    .spacing(7)
+                                    .align_y(Alignment::Center),
                                 )
                                 .width(Length::Fill)
-                                .clip(true),
-                                button(
-                                    text(if st.staged { "取消" } else { "暂存" })
-                                        .size(10.5)
-                                        .wrapping(text::Wrapping::None)
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink2),
-                                )
-                                .padding([3, 8])
-                                .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 6.0.into()))
-                                .on_press(if st.staged {
-                                    Message::GitUnstageFile(st.path.clone())
-                                } else {
-                                    Message::GitStageFile(st.path.clone())
-                                }),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        );
+                                .padding([2, 6])
+                                .style(move |_| flat_surface(row_bg, 8.0.into())),
+                            );
+                        }
                     }
-                    status_col = status_col.push(
-                        container(paper_scroll(st_rows, p)).max_height(150.0),
-                    );
-                }
+                    status_col = status_col.push(paper_scroll(st_rows, p).height(Length::Fill));
 
-                let commit_bar = container(
-                    row![
-                        text_input("输入 Commit 提交说明…", &app.git.commit_message)
-                            .on_input(Message::GitCommitMsgChanged)
-                            .on_submit(Message::GitCommitSubmit)
-                            .size(12.5)
-                            .padding([4, 0])
-                            .style(borderless_input(p)),
-                        leaf_primary_btn("提交", p, Message::GitCommitSubmit),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 12])
-                .style(move |_| flat_surface(p.bg_paper, composer_radius()));
+                    let commit_bar = container(
+                        row![
+                            text_input("输入 Commit 提交说明…", &app.git.commit_message)
+                                .on_input(Message::GitCommitMsgChanged)
+                                .on_submit(Message::GitCommitSubmit)
+                                .size(12.5)
+                                .padding([4, 0])
+                                .style(borderless_input(p)),
+                            leaf_primary_btn("提交", p, Message::GitCommitSubmit),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 12])
+                    .style(move |_| flat_surface(p.bg_paper, composer_radius()));
 
-                left_col = left_col.push(
                     container(column![status_col, commit_bar].spacing(8))
+                        .id(iced::widget::Id::new("git-working-changes"))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
                         .padding(12)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                );
+                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                        .into()
+                };
 
-                // Commit Graph list with multi-color lanes + search filter
-                let q = app.git.filter.trim().to_lowercase();
-                let filtered_commits: Vec<_> = snap
-                    .commits
-                    .iter()
-                    .filter(|c| {
-                        q.is_empty()
-                            || c.subject.to_lowercase().contains(&q)
-                            || c.author.to_lowercase().contains(&q)
-                            || c.hash.to_lowercase().contains(&q)
-                    })
-                    .cloned()
-                    .collect();
-                let graph_rows = layout_git_graph(&filtered_commits);
+                let history = || -> Element<'a, Message> {
+                    // Commit Graph list with multi-color lanes + search filter
+                    let q = app.git.filter.trim().to_lowercase();
+                    let filtered_commits: Vec<_> = snap
+                        .commits
+                        .iter()
+                        .filter(|c| {
+                            q.is_empty()
+                                || c.subject.to_lowercase().contains(&q)
+                                || c.author.to_lowercase().contains(&q)
+                                || c.hash.to_lowercase().contains(&q)
+                        })
+                        .cloned()
+                        .collect();
+                    let graph_rows = layout_git_graph(&filtered_commits);
 
-                let mut gcol = column![
-                    row![
+                    let graph_header = row![
                         typo::title(format!("提交图谱 ({})", filtered_commits.len()), TitleLevel::H5, p),
                         space::horizontal(),
                         container(
@@ -516,69 +563,58 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                 text_input("筛选作者或提交…", &app.git.filter)
                                     .on_input(Message::GitFilterChanged)
                                     .size(12.0)
-                                    .width(Length::Fixed(145.0))
+                                    .width(Length::Fill)
                                     .style(borderless_input(p)),
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
                         )
+                        .width(Length::Fill)
+                        .max_width(175.0)
                         .padding([3, 9])
                         .style(move |_| flat_surface(p.bg_paper, capsule_cut_radius())),
-                    ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(4);
+                    ].spacing(8).align_y(Alignment::Center);
+                    let mut gcol = column![].width(Length::Fill);
 
-                let sel_hash = app
-                    .git
-                    .selected_commit
-                    .as_ref()
-                    .map(|d| d.hash.as_str());
+                    let sel_hash = app
+                        .git
+                        .selected_commit
+                        .as_ref()
+                        .map(|d| d.hash.as_str());
 
-                for (c, grow) in filtered_commits.iter().zip(graph_rows.iter()).take(50) {
-                    let is_sel = sel_hash == Some(c.hash.as_str());
-                    let lane_w = ((grow.width.max(1) as f32) * 14.0 + 12.0).min(88.0);
-                    let lane: Element<'a, Message> = Canvas::new(GitLaneCell {
-                        column: grow.column,
-                        top: grow.top.clone(),
-                        bottom: grow.bottom.clone(),
-                        center_bg: if is_sel { p.brand_soft } else { p.bg_tint_panel },
-                    })
-                    .width(Length::Fixed(lane_w))
-                    .height(Length::Fixed(30.0))
-                    .into();
+                    for (c, grow) in filtered_commits.iter().zip(graph_rows.iter()).take(50) {
+                        let is_sel = sel_hash == Some(c.full_hash.as_str());
+                        let lane_w = ((grow.width.max(1) as f32) * 14.0 + 12.0).min(88.0);
+                        let lane: Element<'a, Message> = Canvas::new(GitLaneCell {
+                            column: grow.column,
+                            top: grow.top.clone(),
+                            bottom: grow.bottom.clone(),
+                            center_bg: if is_sel { p.brand_soft } else { p.bg_tint_panel },
+                        })
+                        .width(Length::Fixed(lane_w))
+                        .height(Length::Fixed(32.0))
+                        .into();
 
-                    let max_subj_units = if app.code_chat.open { 18 } else { 34 };
-                    let subj_short: String = {
-                        let mut units = 0usize;
-                        let mut out = String::new();
-                        for ch in c.subject.chars() {
-                            let w = if ch.is_ascii() { 1 } else { 2 };
-                            if units + w > max_subj_units {
-                                out.push('…');
-                                break;
-                            }
-                            units += w;
-                            out.push(ch);
-                        }
-                        out
-                    };
-
-                    gcol = gcol.push(
-                        button(
+                        let cloud: Element<'a, Message> = if c.on_upstream {
+                            ui_icon(UiIcon::CloudCheck, 15.0, brand_deep)
+                        } else {
+                            space::horizontal().width(15.0).into()
+                        };
+                        let hash_bg = if is_sel { p.bg_paper } else { p.brand_soft };
+                        let commit_row = button(
                             row![
                                 lane,
                                 container(
                                     text(c.hash.clone())
-                                        .size(10.5)
+                                        .size(10.0)
                                         .font(mono_font())
                                         .wrapping(text::Wrapping::None)
                                         .color(brand_deep),
                                 )
-                                .padding([1, 6])
-                                .style(move |_| flat_surface(p.bg_paper, 5.0.into())),
+                                .padding([2, 6])
+                                .style(move |_| flat_surface(hash_bg, 5.0.into())),
                                 container(
-                                    text(subj_short)
+                                    text(c.subject.clone())
                                         .size(12.0)
                                         .font(if is_sel { semibold_font() } else { ui_font() })
                                         .wrapping(text::Wrapping::None)
@@ -586,157 +622,241 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                         .color(ink1),
                                 )
                                 .width(Length::Fill)
+                                .padding(Padding { right: 6.0, ..Padding::ZERO })
                                 .clip(true),
                                 text(c.relative_time.clone())
                                     .size(10.5)
                                     .wrapping(text::Wrapping::None)
                                     .shaping(text::Shaping::Advanced)
                                     .color(ink3),
+                                cloud,
                             ]
-                            .spacing(7)
+                            .spacing(8)
                             .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
-                        .padding([1, 6])
+                        .padding([0, 6])
                         .style(flat_button(
                             if is_sel { p.brand_soft } else { Color::TRANSPARENT },
                             p.bg_tint_hover,
                             ink1,
                             8.0.into(),
                         ))
-                        .on_press(Message::GitSelectCommit(c.full_hash.clone())),
-                    );
-                }
+                        .on_press(Message::GitSelectCommit(c.full_hash.clone()));
 
-                left_col = left_col.push(
-                    container(paper_scroll(gcol, p))
-                        .padding(12)
-                        .height(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                );
-            }
+                        let sync = if c.on_upstream { "提交已在上游远程分支" } else { "未确认提交在上游远程分支" };
+                        let message = if c.message.is_empty() { &c.subject } else { &c.message };
+                        let info = container(column![
+                            typo::body(message.clone(), p).wrapping(text::Wrapping::Glyph),
+                            typo::caption(format!("{} · {} · {sync}", c.author, c.relative_time), p)
+                                .wrapping(text::Wrapping::Glyph),
+                            typo::caption(c.full_hash.clone(), p).wrapping(text::Wrapping::Glyph),
+                        ].spacing(6)).max_width(520.0).padding(12);
+                        gcol = gcol.push(tooltip(commit_row, info, tooltip::Position::Top)
+                            .gap(6)
+                            .style(move |_| flat_surface(p.bg_paper, 10.0.into())));
 
-            // Right Diff / Commit Detail pane with colored unified diff lines
-            let mut right_col = column![
-                row![
-                    ui_icon(UiIcon::Doc, 14.5, brand_deep),
-                    typo::title(
-                        if app.git.active_diff_title.is_empty() {
-                            "选择左侧文件或提交查看 Diff"
-                        } else {
-                            app.git.active_diff_title.as_str()
-                        },
-                        TitleLevel::H4,
-                        p,
-                    ),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10)
-            .height(Length::Fill);
-
-            if let Some(detail) = &app.git.selected_commit {
-                right_col = right_col.push(
-                    text(format!("{} · {} · {}", detail.hash, detail.author, detail.date))
-                        .size(11.0)
-                        .font(mono_font())
-                        .color(brand_deep),
-                );
-                if !detail.files.is_empty() {
-                    let mut frow = column![].spacing(3);
-                    for (path, add, del) in detail.files.iter().take(15) {
-                        frow = frow.push(
-                            row![
-                                text(path.clone())
-                                    .size(11.0)
-                                    .font(mono_font())
-                                    .color(ink2)
-                                    .width(Length::Fill),
-                                text(format!("+{add}")).size(10.5).font(mono_font()).color(brand),
-                                text(format!("-{del}")).size(10.5).font(mono_font()).color(coral),
-                            ]
-                            .spacing(6),
-                        );
+                        if let Some(detail) = app.git.selected_commit.as_ref().filter(|_| is_sel) {
+                            let mut files = column![typo::caption("提交文件 · 点击查看 Diff", p)].spacing(3);
+                            if detail.files.is_empty() {
+                                files = files.push(typo::caption("此提交没有可显示的文件变更。", p));
+                            }
+                            for (path, add, del) in &detail.files {
+                                let file_active = app.git.active_diff_title.ends_with(&format!(" · {path}"))
+                                    || app.git.active_diff_title == *path;
+                                files = files.push(
+                                    button(
+                                        row![
+                                            material_file_icon(path, 14.5),
+                                            container(
+                                                text(path.clone())
+                                                    .size(11.0)
+                                                    .font(if file_active { semibold_font() } else { mono_font() })
+                                                    .wrapping(text::Wrapping::None)
+                                                    .color(if file_active { ink1 } else { ink2 }),
+                                            )
+                                            .width(Length::Fill)
+                                            .clip(true),
+                                            text(format!("+{add}")).size(10.5).font(mono_font()).color(brand),
+                                            text(format!("-{del}")).size(10.5).font(mono_font()).color(coral),
+                                        ]
+                                        .spacing(6)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .width(Length::Fill)
+                                    .padding([4, 8])
+                                    .style(flat_button(
+                                        if file_active { p.brand_soft } else { p.bg_paper },
+                                        p.bg_tint_hover,
+                                        ink1,
+                                        6.0.into(),
+                                    ))
+                                    .on_press(Message::GitSelectCommitFile(path.clone())),
+                                );
+                            }
+                            gcol = gcol.push(
+                                container(files)
+                                    .padding([8, 12])
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+                            );
+                        }
                     }
-                    right_col = right_col.push(
-                        container(paper_scroll(frow, p))
-                            .padding(8)
-                            .width(Length::Fill)
-                            .max_height(104.0)
-                            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
-                    );
-                }
-            }
+                    gcol = gcol.push(space::vertical().height(48.0));
 
-            let diff_body: Element<'a, Message> = if app.git.active_diff_text.trim().is_empty() {
-                container(
-                    column![
-                        ui_icon(UiIcon::Doc, 22.0, ink3),
-                        typo::secondary("点击左侧工作区变更文件或提交节点查看彩色 Diff", p),
-                    ]
-                    .spacing(8)
-                    .align_x(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                    container(column![graph_header, paper_scroll(gcol, p).height(Length::Fill)].spacing(6))
+                        .id(iced::widget::Id::new("git-commit-history"))
+                        .padding(12)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                        .into()
+                };
+                pane_grid(&app.git_changes_stack, |_, top, _| {
+                    pane_grid::Content::new(if *top { working() } else { history() })
+                })
+                .width(Length::Fill).height(Length::Fill).spacing(9).min_size(110)
+                .on_resize(5, Message::GitResizeChanges)
+                .style(move |theme| {
+                    let mut style = <Theme as pane_grid::Catalog>::style(
+                        theme, &<Theme as pane_grid::Catalog>::default(),
+                    );
+                    style.hovered_split = pane_grid::Line { color: brand, width: 2.0 };
+                    style.picked_split = style.hovered_split;
+                    style
+                })
                 .into()
             } else {
-                let mut dcol = column![].spacing(1);
-                for line in app.git.active_diff_text.lines().take(360) {
-                    let (fg, bg) = if line.starts_with("+++") || line.starts_with("---") {
-                        (ink3, None)
+                container(typo::caption(if app.git.loading { "正在读取 Git 仓库…" } else { "暂无 Git 仓库数据" }, p))
+                    .padding(12).width(Length::Fill).height(Length::Fill).into()
+            };
+
+            if app.git.active_diff_title.is_empty() {
+                left
+            } else {
+                let diff_path = app
+                    .git
+                    .active_diff_title
+                    .rsplit(" · ")
+                    .next()
+                    .unwrap_or(app.git.active_diff_title.as_str());
+                let (add_cnt, del_cnt) = app.git.active_diff_text.lines().fold((0usize, 0usize), |(a, d), line| {
+                    if line.starts_with("+++") || line.starts_with("---") {
+                        (a, d)
                     } else if line.starts_with('+') {
-                        (brand_deep, Some(p.brand_mist))
+                        (a + 1, d)
                     } else if line.starts_with('-') {
-                        (coral, Some(p.coral_soft))
-                    } else if line.starts_with("@@") {
-                        (brand, Some(p.brand_soft))
+                        (a, d + 1)
                     } else {
-                        (ink2, None)
-                    };
-                    let t = text(line.to_string())
-                        .size(11.0)
-                        .font(mono_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(fg);
-                    if let Some(bg_c) = bg {
+                        (a, d)
+                    }
+                });
+                let mut diff_header = row![
+                    material_file_icon(diff_path, 16.0),
+                    container(
+                        typo::title(app.git.active_diff_title.as_str(), TitleLevel::H5, p)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center);
+                if add_cnt > 0 || del_cnt > 0 {
+                    diff_header = diff_header.push(
+                        container(
+                            row![
+                                text(format!("+{add_cnt}")).size(10.5).font(mono_font()).color(brand_deep),
+                                text(format!("-{del_cnt}")).size(10.5).font(mono_font()).color(coral),
+                            ]
+                            .spacing(6),
+                        )
+                        .padding([2, 8])
+                        .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                    );
+                }
+                diff_header = diff_header.push(
+                    container(
+                        button(ui_icon(UiIcon::Close, 14.0, ink2))
+                            .padding(5)
+                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 7.0.into()))
+                            .on_press(Message::GitCloseDiff),
+                    )
+                    .id(iced::widget::Id::new("git-close-diff")),
+                );
+                let mut right_col = column![diff_header].spacing(10).height(Length::Fill);
+
+                let diff_body: Element<'a, Message> = if app.git.active_diff_text.trim().is_empty() {
+                    container(
+                        column![
+                            ui_icon(UiIcon::Doc, 22.0, ink3),
+                            typo::secondary("正在加载 Diff…", p),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                    .into()
+                } else {
+                    let mut dcol = column![].spacing(1);
+                    for line in app.git.active_diff_text.lines().take(360) {
+                        let (fg, bg) = if line.starts_with("diff --git")
+                            || line.starts_with("index ")
+                            || line.starts_with("+++")
+                            || line.starts_with("---")
+                        {
+                            (ink3, None)
+                        } else if line.starts_with('+') {
+                            (brand_deep, Some(p.brand_mist))
+                        } else if line.starts_with('-') {
+                            (coral, Some(p.coral_soft))
+                        } else if line.starts_with("@@") {
+                            (brand, Some(p.brand_soft))
+                        } else {
+                            (ink2, None)
+                        };
+                        let t = text(line.to_string())
+                            .size(11.0)
+                            .font(mono_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(fg);
+                        let line_bg = bg.unwrap_or(Color::TRANSPARENT);
                         dcol = dcol.push(
                             container(t)
                                 .width(Length::Fill)
-                                .padding([1, 5])
-                                .style(move |_| flat_surface(bg_c, 3.0.into())),
+                                .padding([2, 8])
+                                .style(move |_| flat_surface(line_bg, 4.0.into())),
                         );
-                    } else {
-                        dcol = dcol.push(t);
                     }
-                }
-                container(paper_scroll(dcol, p))
-                    .padding(12)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
-                    .into()
-            };
+                    dcol = dcol.push(space::vertical().height(48.0));
+                    container(paper_scroll(dcol, p))
+                        .padding(10)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
+                        .into()
+                };
 
-            right_col = right_col.push(diff_body);
+                right_col = right_col.push(diff_body);
 
-            let (left_p, right_p) = split_portions(app.splits.git_inner_ratio);
-            row![
-                container(left_col).width(Length::FillPortion(left_p)).height(Length::Fill),
-                panel_resizer(app, ResizeSide::GitInnerSplit, p),
-                container(right_col)
-                    .width(Length::FillPortion(right_p))
-                    .height(Length::Fill)
-                    .padding(12)
-                    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-            ]
-            .spacing(2)
-            .height(Length::Fill)
-            .into()
+                let (left_p, right_p) = split_portions(app.splits.git_inner_ratio);
+                row![
+                    container(left).width(Length::FillPortion(left_p)).height(Length::Fill),
+                    panel_resizer(app, ResizeSide::GitInnerSplit, p),
+                    container(right_col)
+                        .width(Length::FillPortion(right_p))
+                        .height(Length::Fill)
+                        .padding(12)
+                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                ]
+                .spacing(2)
+                .height(Length::Fill)
+                .into()
+            }
         }
         GitTab::Files => {
             let active_path = app.git.active_file_path.as_str();

@@ -423,7 +423,7 @@ pub fn build_transcript_blocks(events: &[AgentEventItem]) -> Vec<TranscriptBlock
 #[derive(Clone, Default)]
 pub struct TranscriptCursor {
     tool_indices: HashMap<String, usize>,
-    turn: usize,
+    pub(crate) turn: usize,
 }
 
 fn format_tool_progress_bytes(bytes: u64) -> String {
@@ -865,19 +865,25 @@ pub(super) fn extend_transcript(
                     .or_else(|| ev.data.get("message"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let reason_kind = ev
+                    .data
+                    .get("reason")
+                    .and_then(|v| v.as_str().or_else(|| v.get("kind").and_then(|k| k.as_str())));
                 let interrupted = ev
                     .data
                     .get("interrupted")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
-                    || ev.data.get("reason").and_then(|v| v.as_str()) == Some("interrupted");
+                    || matches!(reason_kind, Some("interrupted" | "aborted"));
                 if !err.is_empty() || interrupted {
                     blocks.push(TranscriptBlock::TurnError {
                         seq: ev.seq,
-                        message: if err.is_empty() {
-                            "本轮对话已中断".into()
-                        } else {
+                        message: if !err.is_empty() {
                             err.to_string()
+                        } else if reason_kind == Some("aborted") {
+                            "本轮对话已停止".into()
+                        } else {
+                            "本轮对话已中断".into()
                         },
                         interrupted,
                     });

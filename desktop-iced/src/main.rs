@@ -25,7 +25,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Element, Event, Length, Padding, Size, Subscription, Task, Theme,
-    event, time, window,
+    event, stream, time, window,
 };
 use kernel::*;
 use state::*;
@@ -224,6 +224,7 @@ impl QuickAgentApp {
             hero_mode: true,
             loading_task: false,
             events: EventIndex::default(),
+            main_stream_cursor: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             transcript_cursor: TranscriptCursor::default(),
             transcript_blocks: Vec::new(),
             cached_changes: Vec::new(),
@@ -280,6 +281,7 @@ impl QuickAgentApp {
             editor_changes_open: false,
             editor_collapsed_folders: Default::default(),
             editor_stack: vertical_split(0.70),
+            git_changes_stack: vertical_split(0.36),
             inspector_changes_stack: vertical_split(0.61),
 
             workbench_mode: WorkbenchMode::Blueprint,
@@ -437,6 +439,19 @@ impl QuickAgentApp {
         let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
         let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
+        if self.state.is_active_running()
+            && !self.state.loading_task
+            && let (Some(client), Some(task_id)) = (
+                self.state.client.clone(),
+                self.state.active_task_id.clone(),
+            )
+        {
+            subscriptions.push(task_sse_subscription(
+                client,
+                task_id,
+                Arc::clone(&self.state.main_stream_cursor),
+            ));
+        }
         if self.state.active_dock == ActiveDock::Database {
             subscriptions.push(event::listen_with(|ev, _status, _id| Self::db_window_event(&ev)));
         }
@@ -654,4 +669,130 @@ impl QuickAgentApp {
             }
         }
     }
+}
+
+struct SseSubKey {
+    base_url: String,
+    task_id: String,
+    client: Arc<KernelClient>,
+    cursor: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl std::hash::Hash for SseSubKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.base_url.hash(state);
+        self.task_id.hash(state);
+    }
+}
+
+struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn task_sse_subscription(
+    client: Arc<KernelClient>,
+    task_id: String,
+    cursor: Arc<std::sync::atomic::AtomicI64>,
+) -> Subscription<Message> {
+    let key = SseSubKey {
+        base_url: client.base_url.clone(),
+        task_id,
+        client,
+        cursor,
+    };
+    Subscription::run_with(key, |k| {
+        let client = Arc::clone(&k.client);
+        let task_id = k.task_id.clone();
+        let cursor = Arc::clone(&k.cursor);
+        stream::channel(
+            64,
+            move |mut output: iced_runtime::futures::futures::channel::mpsc::Sender<Message>| async move {
+            use iced_runtime::futures::futures::SinkExt as _;
+            use std::sync::atomic::{AtomicBool, Ordering};
+
+            loop {
+                let since = cursor.load(Ordering::Relaxed);
+                let stop = Arc::new(AtomicBool::new(false));
+                let _guard = StopOnDrop(Arc::clone(&stop));
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEventItem>(128);
+                let c = Arc::clone(&client);
+                let tid = task_id.clone();
+                let stop_worker = Arc::clone(&stop);
+                let worker = tokio::task::spawn_blocking(move || {
+                    c.stream_task_events(&tid, since, &stop_worker, |ev| {
+                        let _ = tx.blocking_send(ev);
+                    })
+                });
+
+                let mut batch: Vec<AgentEventItem> = Vec::new();
+                loop {
+                    if batch.is_empty() {
+                        match rx.recv().await {
+                            Some(ev) => batch.push(ev),
+                            None => break,
+                        }
+                    } else {
+                        // Coalesce burst streaming deltas over 35ms (up to 64 events) for smooth 30fps updates.
+                        match tokio::time::timeout(Duration::from_millis(35), rx.recv()).await {
+                            Ok(Some(ev)) => {
+                                batch.push(ev);
+                                if batch.len() < 64 {
+                                    continue;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => {}
+                        }
+                    }
+                    let hw = batch.last().map(|e| e.seq);
+                    if let Some(seq) = hw {
+                        cursor.fetch_max(seq, Ordering::Relaxed);
+                    }
+                    let events = std::mem::take(&mut batch);
+                    if output
+                        .send(Message::TaskEventsDelta {
+                            task_id: task_id.clone(),
+                            task: None,
+                            events,
+                            reset: false,
+                            high_water: hw,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if !batch.is_empty() {
+                    let hw = batch.last().map(|e| e.seq);
+                    if let Some(seq) = hw {
+                        cursor.fetch_max(seq, Ordering::Relaxed);
+                    }
+                    let _ = output
+                        .send(Message::TaskEventsDelta {
+                            task_id: task_id.clone(),
+                            task: None,
+                            events: batch,
+                            reset: false,
+                            high_water: hw,
+                        })
+                        .await;
+                }
+
+                match worker.await {
+                    Ok(Ok(())) => {
+                        let _ = output.send(Message::TaskStreamEnded(task_id.clone())).await;
+                        std::future::pending::<()>().await;
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                }
+            }
+        })
+    })
 }

@@ -261,7 +261,7 @@ pub(super) fn cleanup_terminal_task_data(
     }
     let sql = format!(
         "DELETE FROM agent_task_events WHERE task_id IN ({task_selector}) AND (
-            kind IN ('scheduler/state','worker/work_state',
+            kind IN ('assistant/delta','scheduler/state','worker/work_state',
                      'worker/source_working_set','execution/tick',
                      'organizer/request_metrics')
             OR kind LIKE 'execution/%'
@@ -392,6 +392,44 @@ where
     anyhow::bail!("{action} failed after retries: {error}")
 }
 
+fn task_event_notifiers()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Notify>>>
+{
+    static REGISTRY: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Notify>>>,
+    > = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Subscribe to instant wakeups whenever a new event is appended or a task finishes.
+/// Uses `Weak` entries so completed/closed streams never leak memory.
+pub(crate) fn subscribe_task_events(task_id: &str) -> Arc<tokio::sync::Notify> {
+    let mut map = task_event_notifiers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() > 64 {
+        map.retain(|_, weak| weak.strong_count() > 0);
+    }
+    if let Some(existing) = map.get(task_id).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    let notify = Arc::new(tokio::sync::Notify::new());
+    map.insert(task_id.to_owned(), Arc::downgrade(&notify));
+    notify
+}
+
+pub(crate) fn notify_task_events(task_id: &str) {
+    let target = {
+        let map = task_event_notifiers()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.get(task_id).and_then(std::sync::Weak::upgrade)
+    };
+    if let Some(notify) = target {
+        notify.notify_waiters();
+    }
+}
+
 pub(crate) async fn emit(
     root: &std::path::Path,
     task_id: &str,
@@ -409,12 +447,16 @@ async fn emit_surface(
     surface_op: Option<&'static str>,
 ) -> anyhow::Result<()> {
     let root = root.to_path_buf();
-    let task_id = task_id.to_owned();
+    let task_id_owned = task_id.to_owned();
     let kind = kind.to_owned();
-    write_db_retry("append task event", move || {
-        append_event(&root, &task_id, &kind, data.clone(), surface_op)
+    let result = write_db_retry("append task event", move || {
+        append_event(&root, &task_id_owned, &kind, data.clone(), surface_op)
     })
-    .await
+    .await;
+    if result.is_ok() {
+        notify_task_events(task_id);
+    }
+    result
 }
 
 pub(crate) async fn finish(
@@ -454,7 +496,8 @@ pub(crate) async fn finish(
     let root = state.workspace.root().to_path_buf();
     let id = task_id.to_owned();
     let status = status.to_owned();
-    write_db_retry("finish task", move || {
+    let notify_id = task_id.to_owned();
+    let result = write_db_retry("finish task", move || {
         let conn = open_db(&root)?;
         let changed = conn.execute(
             "UPDATE agent_tasks SET status=?2,updated_at=?3 WHERE id=?1",
@@ -463,5 +506,9 @@ pub(crate) async fn finish(
         anyhow::ensure!(changed == 1, "task no longer exists");
         Ok(())
     })
-    .await
+    .await;
+    if result.is_ok() {
+        notify_task_events(&notify_id);
+    }
+    result
 }

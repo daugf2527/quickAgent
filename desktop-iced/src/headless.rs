@@ -1380,6 +1380,65 @@ mod tests {
     }
 
     #[test]
+    fn git_workbench_resizes_and_opens_diff_only_for_a_file() {
+        use crate::kernel::{GitCommitDetail, GitCommitEntry, GitSnapshot};
+
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(
+                Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+            ).await.unwrap();
+            let state = &mut session.app.state;
+            state.active_dock = ActiveDock::Git;
+            state.git.workspace = state.active_workspace();
+            state.git.snapshot = Some(GitSnapshot {
+                branch: "main".into(),
+                commits: vec![GitCommitEntry {
+                    full_hash: "abc123456".into(),
+                    hash: "abc1234".into(),
+                    subject: "提交标题".into(),
+                    message: "提交标题\n\n完整提交说明".into(),
+                    on_upstream: true,
+                    ..GitCommitEntry::default()
+                }],
+                ..GitSnapshot::default()
+            });
+            fn node(session: &mut HeadlessSession, id: &str) -> Option<TreeNode> {
+                session.collect_tree().into_iter().find(|n| n.id.as_deref().is_some_and(|actual| actual.contains(id)))
+            }
+            assert!(node(&mut session, "git-close-diff").is_none());
+            let working = node(&mut session, "git-working-changes").unwrap();
+            let history = node(&mut session, "git-commit-history").unwrap();
+            let grip_y = (working.y + working.height + history.y) / 2.0;
+            session.exec_action(HeadlessAction::Drag {
+                from_x: working.cx, from_y: grip_y, to_x: working.cx, to_y: grip_y + 60.0,
+            }).await.unwrap();
+            assert!(node(&mut session, "git-working-changes").unwrap().height > working.height + 40.0);
+            assert!(node(&mut session, "git-commit-history").unwrap().height < history.height - 40.0);
+
+            let revision = session.app.state.git.selection_revision;
+            let ws = session.app.state.active_workspace();
+            let _ = session.app.update(Message::GitCommitDetailLoaded(revision, ws.clone(), Ok(GitCommitDetail {
+                hash: "abc123456".into(),
+                files: vec![("changed.txt".into(), 1, 0)],
+                ..GitCommitDetail::default()
+            })));
+            assert!(node(&mut session, "git-close-diff").is_none());
+            assert!(session.app.state.git.selected_commit.is_some());
+            session.exec_action(HeadlessAction::ClickText {
+                text: "changed.txt".into(), index: 0, exact: true,
+            }).await.unwrap();
+            let close = node(&mut session, "git-close-diff").unwrap();
+            let revision = session.app.state.git.selection_revision;
+            session.exec_action(HeadlessAction::Click { x: close.cx, y: close.cy, button: None }).await.unwrap();
+            let _ = session.app.update(Message::GitDiffLoaded(revision, ws, "+stale result".into()));
+            assert!(node(&mut session, "git-close-diff").is_none());
+            assert!(session.app.state.git.active_diff_text.is_empty());
+        });
+    }
+
+    #[test]
     fn db_studio_drags_selects_copies_and_previews() {
         let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

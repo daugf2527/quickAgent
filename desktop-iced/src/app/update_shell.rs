@@ -17,7 +17,6 @@ impl QuickAgentApp {
             Message::KernelConnected(Ok(client)) => {
                 self.state.client = Some(client.clone());
                 self.state.connect_error = None;
-                let ws = self.state.active_workspace();
                 let bootstrap = Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -43,18 +42,7 @@ impl QuickAgentApp {
                         }
                     },
                 );
-                let git_load = Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let snap = read_git_snapshot(&ws);
-                            let files = list_repo_files(&ws, 5000);
-                            (snap, files)
-                        })
-                        .await
-                        .unwrap_or_else(|_| (GitSnapshot::default(), Vec::new()))
-                    },
-                    |(s, f)| Message::GitLoaded(s, f),
-                );
+                let git_load = self.update(Message::LoadGit);
                 let mem_load = self.update(Message::RefreshMemoryDiagnostics);
                 Task::batch([bootstrap, git_load, mem_load])
             }
@@ -254,6 +242,7 @@ impl QuickAgentApp {
             }
             Message::TasksRefreshed(mut tasks) => {
                 let was_running = self.state.is_active_running();
+                let was_code_running = self.state.code_chat_is_running();
                 let had_approval = self
                     .state
                     .active_task()
@@ -273,20 +262,44 @@ impl QuickAgentApp {
                     self.state.tasks = tasks;
                 }
                 let now_running = self.state.is_active_running();
+                let now_code_running = self.state.code_chat_is_running();
                 let now_approval = self
                     .state
                     .active_task()
                     .map(|t| t.awaiting_approval)
                     .unwrap_or(false);
+                let mut follow_up = vec![
+                    self.dispatch_queued(PermissionTarget::Main, 0, false),
+                    self.dispatch_queued(PermissionTarget::CodeChat, 0, false),
+                ];
                 if was_running && !now_running {
-                    send_desktop_notification("QuickAgent", "当前对话任务已完成");
+                    let status = self
+                        .state
+                        .active_task()
+                        .map(|t| t.status.as_str())
+                        .unwrap_or("completed");
+                    let notice = match status {
+                        "cancelled" => "当前对话任务已停止",
+                        "interrupted" => "当前对话任务已中断",
+                        "failed" | "error" => "当前对话任务执行失败",
+                        _ => "当前对话任务已完成",
+                    };
+                    send_desktop_notification("QuickAgent", notice);
+                    // Trigger one final event poll so the terminal reply / `turn/end`
+                    // is never lost when `TasksRefreshed` arrives before `TaskPolled`.
+                    if let Some(tid) = self.state.active_task_id.clone() {
+                        follow_up.push(self.poll_main_chat(tid));
+                    }
                 } else if !had_approval && now_approval {
                     send_desktop_notification("QuickAgent", "有工具操作等待您的审批");
                 }
-                Task::batch([
-                    self.dispatch_queued(PermissionTarget::Main, 0, false),
-                    self.dispatch_queued(PermissionTarget::CodeChat, 0, false),
-                ])
+                if was_code_running && !now_code_running
+                    && self.state.code_chat.open
+                    && let Some(tid) = self.state.code_chat.task_id.clone()
+                {
+                    follow_up.push(self.poll_code_chat(tid));
+                }
+                Task::batch(follow_up)
             }
             Message::ProjectsRefreshed(projects) => {
                 self.state.projects = projects;
@@ -609,7 +622,7 @@ impl QuickAgentApp {
                             Task::none()
                         }
                     }
-                    ActiveDock::Git if self.state.git.snapshot.is_none() => {
+                    ActiveDock::Git if self.state.git.workspace != self.state.active_workspace() || self.state.git.snapshot.is_none() => {
                         self.update(Message::LoadGit)
                     }
                     ActiveDock::Ssh if self.state.ssh.servers.is_empty() => {
@@ -743,6 +756,8 @@ impl QuickAgentApp {
             }
             Message::CloseModal => {
                 self.state.active_modal = None;
+                self.state.settings_draft.special_picker_open = None;
+                self.state.settings_draft.special_picker_filter.clear();
                 Task::none()
             }
             Message::RequestConfirm(dlg) => {
@@ -921,7 +936,47 @@ impl QuickAgentApp {
                 let toast = self.notify_toast(toast_msg, false);
                 Task::batch([copy, toast])
             }
+            Message::OpenVisualLoaded { task, key, result } => {
+                if self.state.active_task_id.as_deref() != Some(&task)
+                    && self.state.code_chat.task_id.as_deref() != Some(&task) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(path) => {
+                        self.state.visual_cache_paths.insert(key, path.clone());
+                        self.update(Message::OpenLightbox { items: vec![LightboxItem {
+                            title: "图片预览".into(), subtitle: "生成的图片".into(), path, task_id: Some(task),
+                        }], index: 0 })
+                    }
+                    Err(error) => self.notify_toast(format!("图片加载失败：{error}"), true),
+                }
+            }
             Message::OpenLink(href) => {
+                if let Some((task, artifact)) = crate::markdown_view::visual_artifact_route(&href) {
+                    if self.state.active_task_id.as_deref() != Some(task)
+                        && self.state.code_chat.task_id.as_deref() != Some(task) {
+                        return self.notify_toast("无法打开其他会话的图片", true);
+                    }
+                    let key = format!("{task}/{artifact}");
+                    if let Some(path) = self.state.visual_cache_paths.get(&key).filter(|p| p.is_file()).cloned() {
+                        return self.update(Message::OpenLightbox { items: vec![LightboxItem {
+                            title: "图片预览".into(), subtitle: href.clone(), path, task_id: Some(task.to_owned()),
+                        }], index: 0 });
+                    }
+                    let Some(client) = self.state.client.clone() else {
+                        return self.notify_toast("图片加载失败：未连接服务", true);
+                    };
+                    let task = task.to_owned();
+                    let artifact = artifact.to_owned();
+                    return Task::perform(async move {
+                        let task_for_download = task.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            client.download_visual_artifact_to_cache(&task_for_download, &artifact)
+                                .map_err(|e| format!("{e:#}"))
+                        }).await.unwrap_or_else(|e| Err(format!("{e}")));
+                        (task, key, result)
+                    }, |(task, key, result)| Message::OpenVisualLoaded { task, key, result });
+                }
                 let ws = self.state.active_workspace();
                 if let Some(parsed) = parse_local_file_link(&href, &ws) {
                     return self.update(Message::PreviewFileAt {

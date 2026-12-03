@@ -69,7 +69,7 @@ pub(crate) fn view_user_text<'a>(
     }
     if !message.trim().is_empty() {
         content = content.push(crate::markdown_view::render_user_message(
-            &message, width, p, cache, MarkdownMedia { workspace: workspace, document: None },
+            &message, width, p, cache, MarkdownMedia { workspace: workspace, document: None, visual_cache: None, task_id: None },
             |code| Message::CopyToClipboard(code, "已复制代码块".into()), Message::OpenLink,
         ));
     }

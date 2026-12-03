@@ -325,7 +325,7 @@ pub(super) fn view_observer_body<'a>(
                         content_w,
                         p,
                         cache,
-                        MarkdownMedia { workspace: &app.active_workspace(), document: None },
+                        MarkdownMedia { workspace: &app.active_workspace(), document: None, visual_cache: None, task_id: None },
                         |code| Message::CopyToClipboard(code, "已复制代码".into()),
                         Message::OpenLink,
                     ));

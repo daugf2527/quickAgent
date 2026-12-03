@@ -386,6 +386,8 @@ impl QuickAgentApp {
             // Modals: Settings / History / Memory / Notes
             Message::SelectSettingsTab(t) => {
                 self.state.settings_tab = t;
+                self.state.settings_draft.special_picker_open = None;
+                self.state.settings_draft.special_picker_filter.clear();
                 if t == SettingsTab::Diagnostics {
                     return self.update(Message::RefreshMemoryDiagnostics);
                 }
@@ -619,6 +621,47 @@ impl QuickAgentApp {
                 if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
                     self.state.reconcile_pending(&task_id, &events);
                     if !self.state.code_chat.apply_events(events) {
+                        return Task::none();
+                    }
+                    let blocks_snapshot = self.state.code_chat.blocks.clone();
+                    let ssh_act = self
+                        .state
+                        .mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                    let mut batch = self.fetch_user_images(&task_id, true);
+                    if ssh_act.changed && self.state.active_dock == ActiveDock::Ssh {
+                        if self.state.ssh.follow_ai {
+                            if let Some((_, dir)) = ssh_act.follow_sftp_dir {
+                                batch.push(self.update(Message::SshSftpList(dir)));
+                            }
+                        }
+                        if let Some(client) = self.state.client.clone() {
+                            batch.push(Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let servers = client.list_ssh_servers().unwrap_or_default();
+                                        let streams = client.list_ssh_ai_streams().unwrap_or_default();
+                                        (servers, streams)
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                |(s, a)| Message::SshLoaded(s, a),
+                            ));
+                        }
+                    }
+                    return Task::batch(batch);
+                }
+                Task::none()
+            }
+            Message::CodeChatEventsDelta {
+                task_id,
+                events,
+                reset,
+                high_water,
+            } => {
+                if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
+                    self.state.reconcile_pending(&task_id, &events);
+                    if !self.state.code_chat.apply_events_delta(events, reset, high_water) {
                         return Task::none();
                     }
                     let blocks_snapshot = self.state.code_chat.blocks.clone();
@@ -1062,7 +1105,22 @@ impl QuickAgentApp {
                         self.state.settings_draft.delegate_model = model;
                     }
                 }
+                self.state.settings_draft.special_picker_open = None;
+                self.state.settings_draft.special_picker_filter.clear();
                 self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsToggleSpecialPicker(slot) => {
+                if self.state.settings_draft.special_picker_open == Some(slot) {
+                    self.state.settings_draft.special_picker_open = None;
+                } else {
+                    self.state.settings_draft.special_picker_open = Some(slot);
+                }
+                self.state.settings_draft.special_picker_filter.clear();
+                Task::none()
+            }
+            Message::SettingsSpecialPickerFilter(filter) => {
+                self.state.settings_draft.special_picker_filter = filter;
                 Task::none()
             }
             Message::SettingsSetWebSearch(prov) => {

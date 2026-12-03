@@ -731,6 +731,7 @@
                 subject: "Merge branch feat".into(),
                 relative_time: "1m".into(),
                 author: "dev".into(),
+                ..GitCommitEntry::default()
             },
             GitCommitEntry {
                 full_hash: "b1".into(),
@@ -740,6 +741,7 @@
                 subject: "Feature commit".into(),
                 relative_time: "2m".into(),
                 author: "dev".into(),
+                ..GitCommitEntry::default()
             },
             GitCommitEntry {
                 full_hash: "c2".into(),
@@ -749,6 +751,7 @@
                 subject: "Main commit".into(),
                 relative_time: "3m".into(),
                 author: "dev".into(),
+                ..GitCommitEntry::default()
             },
             GitCommitEntry {
                 full_hash: "c1".into(),
@@ -758,6 +761,7 @@
                 subject: "Initial".into(),
                 relative_time: "4m".into(),
                 author: "dev".into(),
+                ..GitCommitEntry::default()
             },
         ];
         let rows = layout_git_graph(&commits);

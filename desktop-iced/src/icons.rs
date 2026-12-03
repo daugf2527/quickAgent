@@ -50,6 +50,16 @@ pub enum DockIcon {
     Moon,
 }
 
+/// Settings modal left-rail navigation icons (HD colorful flat-clay transparent PNGs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsIcon {
+    General,
+    Models,
+    SpecialModels,
+    Plugins,
+    Diagnostics,
+}
+
 /// Crisp UI icons for React-aligned Sidebar & Header chrome (baked-color native AA SVGs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiIcon {
@@ -79,7 +89,11 @@ pub enum UiIcon {
     Rewind,
     ChevronDown,
     Paperclip,
+    CloudCheck,
     Check,
+    Database,
+    Table,
+    Layers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +159,12 @@ const DOCK_GIT_PNG: &[u8] = include_bytes!("../assets/dock-icons/git.png");
 const DOCK_SSH_PNG: &[u8] = include_bytes!("../assets/dock-icons/ssh.png");
 const DOCK_OFFICE_PNG: &[u8] = include_bytes!("../assets/dock-icons/office.png");
 const DOCK_PLUGINS_PNG: &[u8] = include_bytes!("../assets/dock-icons/plugins.png");
+
+const SETTINGS_GENERAL_PNG: &[u8] = include_bytes!("../assets/settings-icons/general.png");
+const SETTINGS_MODELS_PNG: &[u8] = include_bytes!("../assets/settings-icons/models.png");
+const SETTINGS_SPECIAL_MODELS_PNG: &[u8] =
+    include_bytes!("../assets/settings-icons/special-models.png");
+const SETTINGS_DIAGNOSTICS_PNG: &[u8] = include_bytes!("../assets/settings-icons/diagnostics.png");
 
 static STUDIO_PPT_PNG: &[u8] = include_bytes!("../assets/studio-icons/ppt.png");
 static STUDIO_WORD_PNG: &[u8] = include_bytes!("../assets/studio-icons/word.png");
@@ -334,6 +354,23 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
         .into()
 }
 
+/// Settings modal sidebar icons: all 5 tabs render matching HD colorful flat-clay transparent PNGs.
+pub fn settings_icon<'a, M: 'a>(kind: SettingsIcon, size: f32) -> Element<'a, M> {
+    let png_bytes = match kind {
+        SettingsIcon::General => SETTINGS_GENERAL_PNG,
+        SettingsIcon::Models => SETTINGS_MODELS_PNG,
+        SettingsIcon::SpecialModels => SETTINGS_SPECIAL_MODELS_PNG,
+        SettingsIcon::Plugins => DOCK_PLUGINS_PNG,
+        SettingsIcon::Diagnostics => SETTINGS_DIAGNOSTICS_PNG,
+    };
+    let handle = cached_dock_png_handle(png_bytes, size);
+    iced::widget::image(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .filter_method(iced::widget::image::FilterMethod::Linear)
+        .into()
+}
+
 /// Crisp Sidebar & Header chrome icons with baked hex colors (zero `svg::Style::color` edge artifacts).
 fn ui_icon_svg(kind: UiIcon, color: Color) -> String {
     let hex = color_to_hex(color);
@@ -465,10 +502,30 @@ fn ui_icon_svg(kind: UiIcon, color: Color) -> String {
             "1.85",
             r##"<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>"##,
         ),
+        UiIcon::CloudCheck => (
+            "0 0 24 24",
+            "1.8",
+            r##"<path d="M6 19a4 4 0 0 1-1-7.9A6 6 0 0 1 16.5 9a5 5 0 0 1 .5 10H6z"/><path d="m9 14 2 2 4-4"/>"##,
+        ),
         UiIcon::Check => (
             "0 0 24 24",
             "2.4",
             r##"<polyline points="20 6 9 17 4 12"/>"##,
+        ),
+        UiIcon::Database => (
+            "0 0 24 24",
+            "1.85",
+            r##"<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>"##,
+        ),
+        UiIcon::Table => (
+            "0 0 24 24",
+            "1.85",
+            r##"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 10h18"/><path d="M9 10v10"/>"##,
+        ),
+        UiIcon::Layers => (
+            "0 0 24 24",
+            "1.85",
+            r##"<polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 18 12 22 21 18"/>"##,
         ),
     };
     let opacity_attr = if color.a < 0.999 {
@@ -1503,6 +1560,27 @@ mod tests {
             let opaque = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
             assert!(opaque > 400, "expected substantial opaque icon area, got {opaque}");
         }
+    }
+
+    #[test]
+    fn hd_settings_png_icons_decode_with_transparent_corners_and_opaque_body() {
+        for bytes in [
+            SETTINGS_GENERAL_PNG,
+            SETTINGS_MODELS_PNG,
+            SETTINGS_SPECIAL_MODELS_PNG,
+            DOCK_PLUGINS_PNG,
+            SETTINGS_DIAGNOSTICS_PNG,
+        ] {
+            let rgba = decode_crisp_dock_png(bytes, 48).expect("settings png should decode");
+            assert_eq!(rgba.len(), 48 * 48 * 4);
+            assert_eq!(rgba[3], 0, "top-left corner should have alpha == 0");
+            let opaque = rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+            assert!(opaque > 350, "expected substantial opaque icon area, got {opaque}");
+        }
+        // General gear icon center hole must also remain transparent on dark themes.
+        let general = decode_crisp_dock_png(SETTINGS_GENERAL_PNG, 48).unwrap();
+        let center_idx = (24 * 48 + 24) * 4;
+        assert_eq!(general[center_idx + 3], 0, "gear center hole should be transparent");
     }
 
     #[test]

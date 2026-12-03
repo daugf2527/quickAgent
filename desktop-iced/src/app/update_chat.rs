@@ -134,12 +134,6 @@ impl QuickAgentApp {
                 if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
                     return Task::none();
                 }
-                let Some(events) = events else { return Task::none(); };
-                let old_tail = self.state.events.tail;
-                let new_tail = events.last().map(|event| event.seq);
-                if new_tail < old_tail {
-                    return Task::none();
-                }
                 if let Some(mut t) = task {
                     self.state.retain_newer_generation(&mut t);
                     if let Some(slot) = self.state.tasks.iter_mut().find(|x| x.task_id == task_id) {
@@ -147,6 +141,12 @@ impl QuickAgentApp {
                     } else {
                         self.state.tasks.push(t);
                     }
+                }
+                let Some(events) = events else { return Task::none(); };
+                let old_tail = self.state.events.tail;
+                let new_tail = events.last().map(|event| event.seq);
+                if new_tail < old_tail {
+                    return Task::none();
                 }
                 self.state.reconcile_pending(&task_id, &events);
                 if !self.state.apply_chat_events(events) {
@@ -172,6 +172,73 @@ impl QuickAgentApp {
                     batch.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
                 }
                 Task::batch(batch)
+            }
+            Message::TaskEventsDelta {
+                task_id,
+                task,
+                events,
+                reset,
+                high_water,
+            } => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                if let Some(mut t) = task {
+                    self.state.retain_newer_generation(&mut t);
+                    if let Some(slot) = self.state.tasks.iter_mut().find(|x| x.task_id == task_id) {
+                        *slot = t;
+                    } else {
+                        self.state.tasks.push(t);
+                    }
+                }
+                let old_tail = self.state.events.tail;
+                self.state.reconcile_pending(&task_id, &events);
+                if !self.state.apply_chat_events_delta(events, reset, high_water) {
+                    return Task::none();
+                }
+                let new_tail = self.state.events.tail;
+                self.state
+                    .ssh
+                    .record_history_baseline(&task_id, old_tail.unwrap_or(-1));
+                let blocks_snapshot = self.state.transcript_blocks.clone();
+                let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                if self.state.code_chat.open
+                    && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
+                {
+                    self.state.code_chat.events = self.state.events.clone();
+                    self.state.code_chat.transcript_cursor = self.state.transcript_cursor.clone();
+                    self.state.code_chat.blocks = blocks_snapshot;
+                    self.state.code_chat.cached_context = self.state.cached_context.clone();
+                }
+                let mut batch = self.fetch_missing_visual_artifacts();
+                batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+                batch.extend(self.fetch_user_images(&task_id, false));
+                if new_tail > old_tail && !self.state.chat_scrolled_away {
+                    batch.push(operation::snap_to(
+                        views::chat::chat_scroll_id(),
+                        scrollable::RelativeOffset::START,
+                    ));
+                }
+                Task::batch(batch)
+            }
+            Message::TaskStreamEnded(task_id) => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let refresh_tasks = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_tasks(120).unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::TasksRefreshed,
+                );
+                Task::batch([self.poll_main_chat(task_id), refresh_tasks])
             }
             Message::PinTask(tid, pinned) => {
                 let Some(client) = self.state.client.clone() else {
@@ -1368,27 +1435,69 @@ impl QuickAgentApp {
 
     pub(super) fn poll_main_chat(&self, task_id: String) -> Task<Message> {
         let Some(client) = self.state.client.clone() else { return Task::none(); };
+        let after_seq = if self.state.active_task_id.as_deref() == Some(task_id.as_str()) {
+            self.state.events.cursor()
+        } else {
+            None
+        };
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let task = client.get_task(&task_id).ok();
-                    let events = client.get_task_events(&task_id).ok();
-                    (task_id, task, events)
+                    let page = client.get_task_events_after(&task_id, after_seq).ok();
+                    (task_id, task, page)
                 }).await.unwrap_or_default()
             },
-            |(task_id, task, events)| Message::TaskPolled { task_id, task, events },
+            |(task_id, task, page)| match page {
+                Some(page) => Message::TaskEventsDelta {
+                    task_id,
+                    task,
+                    events: page.events,
+                    reset: page.reset,
+                    high_water: page.high_water,
+                },
+                None => Message::TaskPolled {
+                    task_id,
+                    task,
+                    events: None,
+                },
+            },
         )
     }
 
     pub(super) fn poll_code_chat(&self, task_id: String) -> Task<Message> {
         let Some(client) = self.state.client.clone() else { return Task::none(); };
+        let after_seq = if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
+            self.state.code_chat.events.cursor()
+        } else {
+            None
+        };
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    client.get_task_events(&task_id).ok().map(|events| (task_id, events))
-                }).await.ok().flatten().unwrap_or_default()
+                    client
+                        .get_task_events_after(&task_id, after_seq)
+                        .ok()
+                        .map(|page| (task_id, page))
+                })
+                .await
+                .ok()
+                .flatten()
             },
-            |(task_id, events)| Message::CodeChatEventsLoaded { task_id, events },
+            |res| match res {
+                Some((task_id, page)) => Message::CodeChatEventsDelta {
+                    task_id,
+                    events: page.events,
+                    reset: page.reset,
+                    high_water: page.high_water,
+                },
+                None => Message::CodeChatEventsDelta {
+                    task_id: String::new(),
+                    events: Vec::new(),
+                    reset: false,
+                    high_water: None,
+                },
+            },
         )
     }
 

@@ -21,6 +21,8 @@ pub struct GitCommitEntry {
     pub refs: Vec<String>,
     pub subject: String,
     pub relative_time: String,
+    pub message: String,
+    pub on_upstream: bool,
     pub author: String,
 }
 
@@ -313,6 +315,27 @@ pub fn read_git_file_diff_scoped(workspace: &str, rel_path: &str, staged: bool) 
     }
 }
 
+fn parse_git_commit_log(output: &str) -> Vec<GitCommitEntry> {
+    let mut commits = Vec::new();
+    let mut fields = output.split_terminator('\0');
+    while let Some(full_hash) = fields.next() {
+        let [Some(hash), Some(parents), Some(refs), Some(subject), Some(relative_time),
+            Some(author), Some(message)] = std::array::from_fn(|_| fields.next()) else { break };
+        commits.push(GitCommitEntry {
+            full_hash: full_hash.to_owned(),
+            hash: hash.to_owned(),
+            parents: parents.split_whitespace().map(str::to_owned).collect(),
+            refs: refs.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(),
+            subject: subject.to_owned(),
+            relative_time: relative_time.to_owned(),
+            author: author.to_owned(),
+            message: message.trim_end().to_owned(),
+            on_upstream: false,
+        });
+    }
+    commits
+}
+
 pub fn read_git_snapshot(workspace: &str) -> GitSnapshot {
     let branch = run_git_text(workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|s| s.trim().to_owned())
@@ -361,50 +384,31 @@ pub fn read_git_snapshot(workspace: &str) -> GitSnapshot {
         })
         .unwrap_or_default();
 
-    let commits = run_git_text(
+    let mut commits = run_git_text(
         workspace,
         &[
-            "log",
-            "-n",
-            "40",
-            "--topo-order",
-            "--pretty=format:%H\t%h\t%P\t%D\t%s\t%cr\t%an",
+            "log", "-n", "40", "--topo-order", "-z",
+            "--format=%H%x00%h%x00%P%x00%D%x00%s%x00%cr%x00%an%x00%B",
         ],
     )
-    .map(|out| {
-        out.lines()
-            .filter_map(|line| {
-                let mut cols = line.split('\t');
-                let full_hash = cols.next()?.to_owned();
-                let hash = cols.next()?.to_owned();
-                let parents = cols
-                    .next()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                let refs = cols
-                    .next()
-                    .unwrap_or("")
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                Some(GitCommitEntry {
-                    full_hash,
-                    hash,
-                    parents,
-                    refs,
-                    subject: cols.next()?.to_owned(),
-                    relative_time: cols.next().unwrap_or("").to_owned(),
-                    author: cols.next().unwrap_or("").to_owned(),
-                })
-            })
-            .collect()
-    })
+    .map(|out| parse_git_commit_log(&out))
     .unwrap_or_default();
+
+    // Only show a cloud if the commit is reachable from the locally known remote upstream.
+    if !commits.is_empty()
+        && let Some(upstream) = run_git_text(workspace, &[
+            "rev-parse", "--symbolic-full-name", "@{upstream}",
+        ])
+        && upstream.trim().starts_with("refs/remotes/")
+        && let Some(local_only) = run_git_text(workspace, &[
+            "rev-list", "HEAD", "--not", upstream.trim(), "--",
+        ])
+    {
+        let local_only: std::collections::HashSet<_> = local_only.lines().collect();
+        for commit in &mut commits {
+            commit.on_upstream = !local_only.contains(commit.full_hash.as_str());
+        }
+    }
 
     GitSnapshot {
         branch,
@@ -422,4 +426,43 @@ pub fn read_git_file_diff(workspace: &str, rel_path: &str) -> String {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| run_git_text(workspace, &["diff", "--cached", "--", rel_path]))
         .unwrap_or_else(|| "(无工作区 diff 或为未跟踪新文件)".to_owned())
+}
+
+#[cfg(test)]
+mod workbench_tests {
+    use super::*;
+
+    #[test]
+    fn git_workbench_preserves_message_and_marks_only_upstream_commits() {
+        struct Repo(std::path::PathBuf);
+        impl Drop for Repo {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let repo = Repo(std::env::temp_dir().join(format!("qa-iced-git-{}-{id}", std::process::id())));
+        std::fs::create_dir(&repo.0).unwrap();
+        let ws = repo.0.to_str().unwrap();
+        let run = |args: &[&str]| run_git_result(ws, args).unwrap();
+        run(&["init", "-b", "main"]);
+        let commit = |subject: &str, body: &str| run(&[
+            "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+            "commit", "--allow-empty", "-m", subject, "-m", body,
+        ]);
+        commit("远端提交", "完整说明\n第二行\t有制表符");
+        run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+        run(&["config", "branch.main.remote", "origin"]);
+        run(&["config", "branch.main.merge", "refs/heads/main"]);
+        commit("本地提交", "还未推送");
+
+        let history = read_git_snapshot(ws).commits;
+        assert_eq!(history.len(), 2);
+        assert!(!history[0].on_upstream);
+        assert!(history[1].on_upstream);
+        assert_eq!(history[1].message, "远端提交\n\n完整说明\n第二行\t有制表符");
+        run(&["branch", "--unset-upstream"]);
+        assert!(read_git_snapshot(ws).commits.iter().all(|c| !c.on_upstream));
+    }
 }

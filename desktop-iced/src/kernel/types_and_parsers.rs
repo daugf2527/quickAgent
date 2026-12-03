@@ -20,6 +20,16 @@ pub(super) struct ProjectsEnvelope {
     pub(super) projects: Vec<ProjectItem>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EventsPage {
+    #[serde(default)]
+    pub events: Vec<AgentEventItem>,
+    #[serde(default)]
+    pub reset: bool,
+    #[serde(default)]
+    pub high_water: Option<i64>,
+}
+
 #[derive(Deserialize)]
 pub(super) struct EventsEnvelope {
     #[serde(default)]
@@ -358,7 +368,7 @@ pub fn show_finished_task_changes(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled" | "interrupted" | "max_steps")
 }
 
-pub(super) fn recorded_change_is_visible(path: &str) -> bool {
+pub fn recorded_change_is_visible(path: &str) -> bool {
     // Historical events predate server-side filtering of generated paths.
     !path.is_empty() && !path.split(['/', '\\']).any(|part| {
         matches!(part, ".git" | ".codex-workspace-mcp" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__")

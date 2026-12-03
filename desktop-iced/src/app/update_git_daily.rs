@@ -16,7 +16,16 @@ impl QuickAgentApp {
             }
             Message::LoadGit => {
                 let ws = self.state.active_workspace();
-                self.state.git.loading = true;
+                let git = &mut self.state.git;
+                if git.workspace != ws {
+                    git.workspace.clone_from(&ws);
+                    git.snapshot = None;
+                    git.repo_files.clear();
+                    git.close_diff();
+                    git.selected_commit = None;
+                }
+                git.loading = true;
+                let source = ws.clone();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -27,10 +36,13 @@ impl QuickAgentApp {
                         .await
                         .unwrap_or_else(|_| (GitSnapshot::default(), Vec::new()))
                     },
-                    |(s, f)| Message::GitLoaded(s, f),
+                    move |(snap, files)| Message::GitLoaded(source.clone(), snap, files),
                 )
             }
-            Message::GitLoaded(snap, files) => {
+            Message::GitLoaded(ws, snap, files) => {
+                if self.state.git.workspace != ws || self.state.active_workspace() != ws {
+                    return Task::none();
+                }
                 self.state.git.loading = false;
                 self.state.git.snapshot = Some(snap);
                 self.state.git.repo_files = files;
@@ -129,8 +141,20 @@ impl QuickAgentApp {
             Message::GitStashApply(r) => self.run_git_op(move |ws| git_stash_apply(&ws, &r)),
             Message::GitStashPop(r) => self.run_git_op(move |ws| git_stash_pop(&ws, &r)),
             Message::GitStashDrop(r) => self.run_git_op(move |ws| git_stash_drop(&ws, &r)),
+            Message::GitResizeChanges(event) => {
+                self.state.git_changes_stack.resize(event.split, event.ratio);
+                Task::none()
+            }
+            Message::GitCloseDiff => {
+                self.state.git.close_diff();
+                Task::none()
+            }
             Message::GitSelectCommit(hash) => {
+                self.state.git.close_diff();
+                self.state.git.selected_commit = None;
+                let revision = self.state.git.selection_revision;
                 let ws = self.state.active_workspace();
+                let source = ws.clone();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -139,49 +163,36 @@ impl QuickAgentApp {
                         .await
                         .unwrap_or_else(|e| Err(format!("{e}")))
                     },
-                    Message::GitCommitDetailLoaded,
+                    move |result| Message::GitCommitDetailLoaded(revision, source.clone(), result),
                 )
             }
-            Message::GitCommitDetailLoaded(Ok(detail)) => {
-                self.state.git.active_diff_title = format!("Commit {}", detail.hash);
-                let hash = detail.hash.clone();
-                let first_file = detail.files.first().map(|(f, _, _)| f.clone());
-                self.state.git.selected_commit = Some(detail);
-                if let Some(rel) = first_file {
-                    let ws = self.state.active_workspace();
-                    return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                let d = read_git_commit_file_diff(&ws, &hash, &rel);
-                                (format!("{hash} · {rel}"), d)
-                            })
-                            .await
-                            .unwrap_or_default()
-                        },
-                        |(t, d)| Message::GitDiffLoaded(t, d),
-                    );
+            Message::GitCommitDetailLoaded(revision, ws, result) => {
+                if revision != self.state.git.selection_revision || ws != self.state.active_workspace() {
+                    return Task::none();
                 }
-                Task::none()
+                match result {
+                    Ok(detail) => {
+                        self.state.git.selected_commit = Some(detail);
+                        Task::none()
+                    }
+                    Err(error) => self.notify_toast(error, true),
+                }
             }
-            Message::GitCommitDetailLoaded(Err(e)) => self.notify_toast(e, true),
             Message::GitSelectWorkingDiff(path, staged) => {
                 self.state.git.selected_commit = None;
-                let ws = self.state.active_workspace();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let d = read_git_file_diff_scoped(&ws, &path, staged);
-                            (path, d)
-                        })
-                        .await
-                        .unwrap_or_default()
-                    },
-                    |(t, d)| Message::GitDiffLoaded(t, d),
-                )
+                self.load_git_diff(path, move |ws, path| read_git_file_diff_scoped(ws, path, staged))
             }
-            Message::GitDiffLoaded(title, diff) => {
-                self.state.git.active_diff_title = title;
-                self.state.git.active_diff_text = diff;
+            Message::GitSelectCommitFile(path) => {
+                let Some(detail) = &self.state.git.selected_commit else {
+                    return Task::none();
+                };
+                let hash = detail.hash.clone();
+                self.load_git_diff(path, move |ws, path| read_git_commit_file_diff(ws, &hash, path))
+            }
+            Message::GitDiffLoaded(revision, ws, diff) => {
+                if revision == self.state.git.selection_revision && ws == self.state.active_workspace() {
+                    self.state.git.active_diff_text = diff;
+                }
                 Task::none()
             }
             Message::GitSelectRepoFile(path) => {
@@ -657,6 +668,28 @@ impl QuickAgentApp {
             // SSH Workbench
             _ => unreachable!("message routed to wrong domain handler"),
         }
+    }
+
+    fn load_git_diff(
+        &mut self,
+        path: String,
+        read: impl FnOnce(&str, &str) -> String + Send + 'static,
+    ) -> Task<Message> {
+        let git = &mut self.state.git;
+        git.selection_revision = git.selection_revision.wrapping_add(1);
+        git.active_diff_title.clone_from(&path);
+        git.active_diff_text.clear();
+        let revision = git.selection_revision;
+        let ws = self.state.active_workspace();
+        let source = ws.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || read(&ws, &path))
+                    .await
+                    .unwrap_or_else(|error| format!("无法读取 Diff：{error}"))
+            },
+            move |diff| Message::GitDiffLoaded(revision, source.clone(), diff),
+        )
     }
 
     pub(super) fn run_git_op(

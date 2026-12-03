@@ -507,7 +507,7 @@ pub(super) fn view_conversation<'a>(
                     acol = acol.push(
                         container(render_reasoning(
                             reasoning, (content_w - 28.0).max(160.0), p, cache,
-                            MarkdownMedia { workspace: &markdown_workspace, document: None },
+                            MarkdownMedia { workspace: &markdown_workspace, document: None, visual_cache: Some(&app.visual_cache_paths), task_id: app.active_task_id.as_deref() },
                         ))
                         .padding(Padding { left: 20.0, ..Padding::ZERO }),
                     );
@@ -538,7 +538,7 @@ pub(super) fn view_conversation<'a>(
                         (content_w - 8.0).max(240.0),
                         p,
                         cache,
-                        MarkdownMedia { workspace: &markdown_workspace, document: None },
+                        MarkdownMedia { workspace: &markdown_workspace, document: None, visual_cache: Some(&app.visual_cache_paths), task_id: app.active_task_id.as_deref() },
                         |code| Message::CopyToClipboard(code, "已复制代码块".into()),
                         Message::OpenLink,
                     ));

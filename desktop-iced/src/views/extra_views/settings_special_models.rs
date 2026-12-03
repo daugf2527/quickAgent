@@ -1,17 +1,19 @@
 //! Redesigned `专用模型` (Special Models & Web Search) settings tab.
 //!
-//! Replaces the old truncated horizontal pill strip (`take(12)`) and hardcoded
-//! unsupported web-search chips with:
-//! - Clear two-mode toggle (`跟随主模型（默认）` vs `指定专用模型`)
-//! - Cascading `服务提供商` + `模型` dropdowns showing *all* configured providers & models
-//! - Real official DeepSeek (`https://api.deepseek.com`) credential picker matching
+//! Pure-Paper custom selectors replacing raw native `pick_list` borders/triangles:
+//! - Calm recessed segmented control (`跟随主模型（默认）` vs `指定专用模型`)
+//! - Custom cascading `服务提供商` + `模型` Pure-Paper trigger cards with inline searchable
+//!   selector drawers showing *all* configured providers & models (no truncation)
+//! - Clean DeepSeek official web-search credential selector cards matching
 //!   `src/server/ai_proxy.rs::web_provider_route`, plus clear missing-key guidance.
 
+use crate::icons::{UiIcon, ui_icon};
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TitleLevel};
-use crate::views::{bold_font, mono_font, semibold_font};
-use iced::widget::{button, column, container, pick_list, row, text};
+use crate::views::{mono_font, semibold_font, ui_font};
+use crate::widgets::leaf_dot;
+use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 use std::fmt;
 
@@ -116,62 +118,143 @@ fn provider_display_label(providers: &[EditableProvider], provider_id: &str) -> 
         .unwrap_or_else(|| provider_id.to_owned())
 }
 
-fn dropdown_style(
-    p: Palette,
-) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style {
-    move |_, status| pick_list::Style {
-        background: match status {
-            pick_list::Status::Hovered | pick_list::Status::Opened { .. } => p.bg_tint_hover,
-            pick_list::Status::Active => p.bg_paper,
-        }
-        .into(),
-        border: Border {
-            color: match status {
-                pick_list::Status::Opened { .. } => rgba(p.brand),
-                pick_list::Status::Hovered => rgba(p.ink_3),
-                pick_list::Status::Active => rgba(p.ink_4),
-            },
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        text_color: rgba(p.ink_1),
-        placeholder_color: rgba(p.ink_3),
-        handle_color: rgba(p.ink_2),
-    }
-}
-
-fn dropdown_menu_style(p: Palette) -> impl Fn(&iced::Theme) -> iced::overlay::menu::Style {
-    move |_| iced::overlay::menu::Style {
-        background: p.bg_paper.into(),
-        border: Border {
-            color: rgba(p.ink_4),
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        text_color: rgba(p.ink_1),
-        selected_text_color: rgba(p.brand_deep),
-        selected_background: p.brand_soft.into(),
-        shadow: iced::Shadow::default(),
-    }
-}
-
-fn status_badge<'a>(label: String, fg: Color, bg: Color) -> Element<'a, Message> {
+fn status_badge<'a>(label: String, dot: Color, fg: Color, bg: Color) -> Element<'a, Message> {
     container(
-        text(label)
-            .size(11.0)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(fg),
+        row![
+            leaf_dot(5.5, dot),
+            text(label)
+                .size(11.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
-    .padding([3, 10])
+    .padding([4, 10])
     .style(move |_| flat_surface(bg, 999.0.into()))
     .into()
+}
+
+fn picker_trigger<'a>(
+    eyebrow: &'static str,
+    value: String,
+    meta: Option<String>,
+    lead: Element<'a, Message>,
+    mono_value: bool,
+    is_open: bool,
+    is_placeholder: bool,
+    on_press: Message,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+
+    let mut value_row = row![
+        lead,
+        text(value)
+            .size(12.5)
+            .font(if mono_value {
+                mono_font()
+            } else {
+                semibold_font()
+            })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(if is_placeholder { ink3 } else { ink1 }),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if let Some(m) = meta {
+        value_row = value_row.push(
+            text(m)
+                .size(10.5)
+                .font(mono_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        );
+    }
+
+    let inner = row![
+        column![
+            text(eyebrow)
+                .size(10.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(if is_open { brand } else { ink3 }),
+            value_row,
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+        container(ui_icon(
+            UiIcon::ChevronDown,
+            11.5,
+            if is_open { brand } else { ink3 },
+        ))
+        .width(Length::Fixed(22.0))
+        .height(Length::Fixed(22.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| {
+            flat_surface(
+                if is_open {
+                    p.brand_soft
+                } else {
+                    p.bg_tint_solid
+                },
+                7.0.into(),
+            )
+        }),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    button(inner)
+        .width(Length::Fill)
+        .padding([9, 12])
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(
+                    if is_open {
+                        p.brand_mist
+                    } else if hovered {
+                        p.bg_tint_hover
+                    } else {
+                        p.bg_paper
+                    }
+                    .into(),
+                ),
+                text_color: ink1,
+                border: Border {
+                    color: if is_open {
+                        brand
+                    } else if hovered {
+                        p.bg_tint_hover
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if is_open { 1.25 } else { 0.0 },
+                    radius: 11.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(on_press)
+        .into()
 }
 
 pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
+    let ink4 = rgba(p.ink_4);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
@@ -200,73 +283,91 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
 
     let providers = &app.settings_draft.providers;
     let fallback_pair = first_available_pair(providers);
+    let open_slot = app.settings_draft.special_picker_open;
+    let picker_filter = &app.settings_draft.special_picker_filter;
+    let main_orch = app
+        .full_settings
+        .as_ref()
+        .map(|s| (s.orchestrator_provider.as_str(), s.orchestrator_model.as_str()));
 
     let render_role_card = |title: &'static str,
                             desc: &'static str,
                             tip: &'static str,
                             role: SpecialModelRole,
+                            prov_slot: SpecialPickerSlot,
+                            model_slot: SpecialPickerSlot,
                             cur_prov: &str,
                             cur_model: &str|
      -> Element<'a, Message> {
         let is_follow = cur_model.trim().is_empty();
         let pill = if is_follow {
-            status_badge("跟随主模型".into(), ink3, p.bg_paper)
+            status_badge("跟随主模型".into(), ink4, ink3, p.bg_paper)
         } else {
             let prov_label = provider_display_label(providers, cur_prov);
             status_badge(
-                format!("已指定 · {prov_label} / {cur_model}"),
+                format!("{prov_label} / {cur_model}"),
+                brand,
                 brand_deep,
                 p.brand_soft,
             )
         };
 
-        let follow_btn = button(
-            text("跟随主模型（默认）")
-                .size(11.5)
-                .font(if is_follow { bold_font() } else { semibold_font() })
-                .shaping(text::Shaping::Advanced)
-                .color(if is_follow { p.brand_ink } else { ink2 }),
-        )
-        .padding([6, 12])
-        .style(flat_button(
-            if is_follow { brand } else { p.bg_paper },
-            if is_follow { brand } else { p.bg_tint_hover },
-            ink1,
-            8.0.into(),
-        ))
-        .on_press(Message::SettingsSetSpecialModel(
-            role,
-            String::new(),
-            String::new(),
-        ));
-
-        let custom_btn = {
-            let btn = button(
-                text("指定专用模型")
-                    .size(11.5)
-                    .font(if !is_follow { bold_font() } else { semibold_font() })
-                    .shaping(text::Shaping::Advanced)
-                    .color(if !is_follow { p.brand_ink } else { ink2 }),
-            )
-            .padding([6, 12])
-            .style(flat_button(
-                if !is_follow { brand } else { p.bg_paper },
-                if !is_follow { brand } else { p.bg_tint_hover },
-                ink1,
-                8.0.into(),
-            ));
-            if !is_follow {
-                btn
-            } else if let Some((fp, fm)) = fallback_pair.clone() {
-                btn.on_press(Message::SettingsSetSpecialModel(role, fp, fm))
-            } else {
-                btn
+        // Recessed segmented control (calm Pure-Paper pill track, zero screaming solid green blocks)
+        let seg_btn = |label: &'static str, active: bool, on_press: Option<Message>| {
+            let mut inner = row![].spacing(6).align_y(Alignment::Center);
+            if active {
+                inner = inner.push(leaf_dot(5.5, brand));
             }
+            inner = inner.push(
+                text(label)
+                    .size(11.5)
+                    .font(if active { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if active { ink1 } else { ink2 }),
+            );
+            let mut btn = button(inner)
+                .padding([6, 12])
+                .style(flat_button(
+                    if active { p.bg_paper } else { Color::TRANSPARENT },
+                    if active { p.bg_paper } else { p.bg_tint_solid },
+                    ink1,
+                    8.0.into(),
+                ));
+            if let Some(msg) = on_press {
+                btn = btn.on_press(msg);
+            }
+            btn
         };
 
-        let mode_row = row![follow_btn, custom_btn]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        let follow_btn = seg_btn(
+            "跟随主模型（默认）",
+            is_follow,
+            Some(Message::SettingsSetSpecialModel(
+                role,
+                String::new(),
+                String::new(),
+            )),
+        );
+        let custom_btn = seg_btn(
+            "指定专用模型",
+            !is_follow,
+            if !is_follow {
+                None
+            } else {
+                fallback_pair
+                    .clone()
+                    .map(|(fp, fm)| Message::SettingsSetSpecialModel(role, fp, fm))
+            },
+        );
+
+        let mode_seg = container(
+            row![follow_btn, custom_btn]
+                .spacing(3)
+                .align_y(Alignment::Center),
+        )
+        .padding(3)
+        .style(move |_| flat_surface(p.bg_tint_hover, 10.5.into()));
 
         let mut card = column![
             row![
@@ -280,71 +381,349 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            mode_row,
+            mode_seg,
         ]
-        .spacing(10);
+        .spacing(11);
 
         if !is_follow {
-            let p_choices = provider_choices(providers, cur_prov);
-            let selected_p = p_choices.iter().find(|c| c.id == cur_prov).cloned();
-            let first_models: Vec<(String, String)> = providers
-                .iter()
-                .map(|pr| (pr.id.clone(), pr.models.first().cloned().unwrap_or_default()))
-                .collect();
-            let prov_picker = pick_list(p_choices, selected_p, move |choice: ProviderChoice| {
-                let next_model = first_models
-                    .iter()
-                    .find(|(id, _)| id == &choice.id)
-                    .map(|(_, m)| m.clone())
-                    .unwrap_or_default();
-                Message::SettingsSetSpecialModel(role, choice.id, next_model)
-            })
-            .placeholder("选择提供商…")
-            .text_size(12.0)
-            .padding([7, 10])
-            .width(Length::Fill)
-            .style(dropdown_style(p))
-            .menu_style(dropdown_menu_style(p));
+            let prov_open = open_slot == Some(prov_slot);
+            let model_open = open_slot == Some(model_slot);
 
+            let p_choices = provider_choices(providers, cur_prov);
             let m_choices = models_for_provider(providers, cur_prov, cur_model);
-            let selected_m = (!cur_model.is_empty()).then(|| cur_model.to_owned());
-            let cur_prov_owned = cur_prov.to_owned();
-            let model_picker = pick_list(m_choices, selected_m, move |model: String| {
-                Message::SettingsSetSpecialModel(role, cur_prov_owned.clone(), model)
-            })
-            .placeholder("选择模型…")
-            .text_size(12.0)
-            .padding([7, 10])
-            .width(Length::Fill)
-            .style(dropdown_style(p))
-            .menu_style(dropdown_menu_style(p));
+
+            let cur_prov_entry = providers.iter().find(|pr| pr.id == cur_prov);
+            let prov_key_ready = cur_prov_entry
+                .is_some_and(|pr| pr.has_api_key || !pr.api_key_input.trim().is_empty());
+            let prov_label = if cur_prov.is_empty() {
+                "选择提供商…".to_owned()
+            } else {
+                provider_display_label(providers, cur_prov)
+            };
+            let prov_meta = cur_prov_entry.map(|pr| format!("{} 个模型", pr.models.len()));
+
+            let prov_trigger = picker_trigger(
+                "1. 服务提供商",
+                prov_label,
+                prov_meta,
+                leaf_dot(
+                    6.5,
+                    if cur_prov.is_empty() {
+                        ink4
+                    } else if prov_key_ready {
+                        brand
+                    } else {
+                        coral
+                    },
+                )
+                .into(),
+                false,
+                prov_open,
+                cur_prov.is_empty(),
+                Message::SettingsToggleSpecialPicker(prov_slot),
+                p,
+            );
+
+            let model_label = if cur_model.is_empty() {
+                "选择模型…".to_owned()
+            } else {
+                cur_model.to_owned()
+            };
+            let model_trigger = picker_trigger(
+                "2. 模型",
+                model_label,
+                None,
+                ui_icon(
+                    UiIcon::Code,
+                    13.5,
+                    if cur_model.is_empty() { ink4 } else { brand },
+                ),
+                true,
+                model_open,
+                cur_model.is_empty(),
+                Message::SettingsToggleSpecialPicker(model_slot),
+                p,
+            );
 
             let selectors = row![
-                column![
-                    text("1. 服务提供商")
-                        .size(11.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
-                    prov_picker,
-                ]
-                .spacing(5)
-                .width(Length::FillPortion(4)),
-                column![
-                    text("2. 模型")
-                        .size(11.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
-                    model_picker,
-                ]
-                .spacing(5)
-                .width(Length::FillPortion(6)),
+                container(prov_trigger).width(Length::FillPortion(4)),
+                container(model_trigger).width(Length::FillPortion(6)),
             ]
-            .spacing(12)
+            .spacing(10)
             .width(Length::Fill);
 
             card = card.push(selectors);
+
+            // Inline Pure-Paper Custom Dropdown Panel (replaces ugly native pick_list overlay)
+            if prov_open {
+                let mut rows = column![].spacing(3).width(Length::Fill);
+                for choice in &p_choices {
+                    let is_cur = choice.id == cur_prov;
+                    let pr_opt = providers.iter().find(|pr| pr.id == choice.id);
+                    let key_ready = pr_opt
+                        .is_some_and(|pr| pr.has_api_key || !pr.api_key_input.trim().is_empty());
+                    let next_model = pr_opt
+                        .and_then(|pr| pr.models.first().cloned())
+                        .unwrap_or_default();
+                    let count_str = pr_opt
+                        .map(|pr| format!("{} 个模型", pr.models.len()))
+                        .unwrap_or_else(|| "未在列表".into());
+
+                    let mut r = row![
+                        leaf_dot(6.0, if key_ready { brand } else { coral }),
+                        text(choice.label.clone())
+                            .size(12.5)
+                            .font(if is_cur { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_cur { brand_deep } else { ink1 }),
+                        space::horizontal(),
+                        container(
+                            text(count_str)
+                                .size(10.5)
+                                .font(mono_font())
+                                .color(if is_cur { brand_deep } else { ink3 }),
+                        )
+                        .padding([2, 7])
+                        .style(move |_| {
+                            flat_surface(
+                                if is_cur {
+                                    p.bg_paper
+                                } else {
+                                    p.bg_tint_solid
+                                },
+                                999.0.into(),
+                            )
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+
+                    if is_cur {
+                        r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+                    }
+
+                    rows = rows.push(
+                        button(r)
+                            .width(Length::Fill)
+                            .padding([8, 10])
+                            .style(flat_button(
+                                if is_cur {
+                                    p.brand_soft
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                p.bg_tint_hover,
+                                ink1,
+                                9.0.into(),
+                            ))
+                            .on_press(Message::SettingsSetSpecialModel(
+                                role,
+                                choice.id.clone(),
+                                next_model,
+                            )),
+                    );
+                }
+
+                let panel = column![
+                    row![
+                        text("选择服务提供商")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        text(format!("共 {} 家", p_choices.len()))
+                            .size(11.0)
+                            .font(mono_font())
+                            .color(ink3),
+                        space::horizontal(),
+                        button(ui_icon(UiIcon::Close, 12.5, ink3))
+                            .padding(2)
+                            .style(ghost_button(ink3, ink1))
+                            .on_press(Message::SettingsToggleSpecialPicker(prov_slot)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    container(paper_scroll(rows, p))
+                        .max_height(210.0)
+                        .width(Length::Fill),
+                ]
+                .spacing(8);
+
+                card = card.push(
+                    container(panel)
+                        .width(Length::Fill)
+                        .padding(Padding::from([10, 12]))
+                        .style(move |_| {
+                            flat_surface(p.bg_paper, 12.0.into()).border(Border {
+                                color: p.bg_tint_hover,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            })
+                        }),
+                );
+            } else if model_open {
+                let needle = picker_filter.trim().to_lowercase();
+                let filtered: Vec<&String> = m_choices
+                    .iter()
+                    .filter(|m| needle.is_empty() || m.to_lowercase().contains(&needle))
+                    .collect();
+
+                let mut panel = column![
+                    row![
+                        text(format!(
+                            "选择模型 · {}",
+                            provider_display_label(providers, cur_prov)
+                        ))
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                        text(format!("共 {} 个", filtered.len()))
+                            .size(11.0)
+                            .font(mono_font())
+                            .color(ink3),
+                        space::horizontal(),
+                        button(ui_icon(UiIcon::Close, 12.5, ink3))
+                            .padding(2)
+                            .style(ghost_button(ink3, ink1))
+                            .on_press(Message::SettingsToggleSpecialPicker(model_slot)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(8);
+
+                if m_choices.len() > 5 {
+                    let mut srow = row![
+                        ui_icon(UiIcon::Search, 13.0, ink3),
+                        text_input("按关键词筛选模型…", picker_filter)
+                            .size(12.0)
+                            .padding([5, 2])
+                            .width(Length::Fill)
+                            .style(borderless_input(p))
+                            .on_input(Message::SettingsSpecialPickerFilter),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                    if !picker_filter.is_empty() {
+                        srow = srow.push(
+                            button(ui_icon(UiIcon::Close, 11.5, ink3))
+                                .padding([2, 4])
+                                .style(ghost_button(ink3, ink1))
+                                .on_press(Message::SettingsSpecialPickerFilter(String::new())),
+                        );
+                    }
+                    panel = panel.push(
+                        container(srow)
+                            .width(Length::Fill)
+                            .padding([2, 10])
+                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
+                    );
+                }
+
+                let mut rows = column![].spacing(2).width(Length::Fill);
+                if filtered.is_empty() {
+                    rows = rows.push(
+                        container(
+                            text("没有匹配的模型")
+                                .size(12.0)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        )
+                        .padding([10, 8]),
+                    );
+                } else {
+                    for model in filtered {
+                        let is_cur = model == cur_model;
+                        let is_main = main_orch == Some((cur_prov, model.as_str()));
+                        let unlisted = cur_prov_entry
+                            .is_some_and(|pr| !pr.models.iter().any(|m| m == model));
+                        let mut r = row![
+                            text(model.clone())
+                                .size(12.0)
+                                .font(mono_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(if is_cur { brand_deep } else { ink1 }),
+                            space::horizontal(),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill);
+
+                        if is_main {
+                            r = r.push(
+                                container(
+                                    text("当前主模型")
+                                        .size(10.0)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(ink3),
+                                )
+                                .padding([2, 7])
+                                .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+                            );
+                        } else if unlisted {
+                            r = r.push(
+                                container(
+                                    text("未在列表")
+                                        .size(10.0)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(rgba(p.ochre)),
+                                )
+                                .padding([2, 7])
+                                .style(move |_| flat_surface(p.ochre_soft, 999.0.into())),
+                            );
+                        }
+                        if is_cur {
+                            r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+                        }
+
+                        rows = rows.push(
+                            button(r)
+                                .width(Length::Fill)
+                                .padding([7, 10])
+                                .style(flat_button(
+                                    if is_cur {
+                                        p.brand_soft
+                                    } else {
+                                        Color::TRANSPARENT
+                                    },
+                                    p.bg_tint_hover,
+                                    ink1,
+                                    8.0.into(),
+                                ))
+                                .on_press(Message::SettingsSetSpecialModel(
+                                    role,
+                                    cur_prov.to_owned(),
+                                    model.clone(),
+                                )),
+                        );
+                    }
+                }
+
+                panel = panel.push(
+                    container(paper_scroll(rows, p))
+                        .max_height(210.0)
+                        .width(Length::Fill),
+                );
+
+                card = card.push(
+                    container(panel)
+                        .width(Length::Fill)
+                        .padding(Padding::from([10, 12]))
+                        .style(move |_| {
+                            flat_surface(p.bg_paper, 12.0.into()).border(Border {
+                                color: p.bg_tint_hover,
+                                width: 1.0,
+                                radius: 12.0.into(),
+                            })
+                        }),
+                );
+            }
         } else if fallback_pair.is_none() {
             card = card.push(
                 text("尚未配置可用提供商模型，请先在「模型与提供商」中添加。")
@@ -374,6 +753,8 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             "Agent 分析截图、UI 渲染图与图片附件时调用",
             "提示：建议选择支持图片输入的多模态模型（如 GPT / Claude / Gemini / VL）；主对话即使选纯文本模型也能正常看图。",
             SpecialModelRole::Visual,
+            SpecialPickerSlot::VisualProvider,
+            SpecialPickerSlot::VisualModel,
             &app.settings_draft.visual_provider,
             &app.settings_draft.visual_model,
         ))
@@ -382,6 +763,8 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             "主 Agent 通过 host.delegate / @virtual 并发派发子任务时调用",
             "提示：想兼顾速度与成本可指定轻量快模型（如 Flash 系列），实现「强主模型编排 + 快模型并发探路」。",
             SpecialModelRole::Delegate,
+            SpecialPickerSlot::DelegateProvider,
+            SpecialPickerSlot::DelegateModel,
             &app.settings_draft.delegate_provider,
             &app.settings_draft.delegate_model,
         ));
@@ -396,12 +779,13 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     let has_invalid_saved_ws = !cur_ws.is_empty() && matched_ds.is_none();
 
     let ws_pill = if cur_ws.is_empty() {
-        status_badge("已关闭".into(), ink3, p.bg_paper)
+        status_badge("已关闭".into(), ink4, ink3, p.bg_paper)
     } else if let Some(pr) = matched_ds {
         let key_ready = pr.has_api_key || !pr.api_key_input.trim().is_empty();
         if key_ready {
             status_badge(
                 format!("已启用 · {}", provider_display_label(providers, &pr.id)),
+                brand,
                 brand_deep,
                 p.brand_soft,
             )
@@ -409,65 +793,120 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             status_badge(
                 format!("缺少 API Key · {}", pr.id),
                 coral,
+                coral,
                 p.coral_soft,
             )
         }
     } else {
-        status_badge(format!("配置无效 · {cur_ws}"), coral, p.coral_soft)
+        status_badge(format!("配置无效 · {cur_ws}"), coral, coral, p.coral_soft)
     };
 
-    let mut ws_options = row![
-        button(
-            text("关闭联网搜索")
-                .size(11.5)
-                .font(if cur_ws.is_empty() { bold_font() } else { semibold_font() })
-                .shaping(text::Shaping::Advanced)
-                .color(if cur_ws.is_empty() { p.brand_ink } else { ink2 }),
-        )
-        .padding([6, 12])
-        .style(flat_button(
-            if cur_ws.is_empty() { brand } else { p.bg_paper },
-            if cur_ws.is_empty() { brand } else { p.bg_tint_hover },
-            ink1,
-            8.0.into(),
-        ))
-        .on_press(Message::SettingsSetWebSearch(String::new())),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let ws_option_card = |active: bool,
+                          dot: Color,
+                          title_str: String,
+                          sub_str: String,
+                          mono_sub: bool,
+                          badge_opt: Option<(&'static str, Color, Color)>,
+                          msg: Message|
+     -> Element<'a, Message> {
+        let mut r = row![
+            leaf_dot(6.5, dot),
+            column![
+                text(title_str)
+                    .size(12.5)
+                    .font(if active { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if active { brand_deep } else { ink1 }),
+                text(sub_str)
+                    .size(if mono_sub { 10.8 } else { 11.2 })
+                    .font(if mono_sub { mono_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        if let Some((b_text, b_fg, b_bg)) = badge_opt {
+            r = r.push(
+                container(
+                    text(b_text)
+                        .size(10.0)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(b_fg),
+                )
+                .padding([2, 8])
+                .style(move |_| flat_surface(b_bg, 999.0.into())),
+            );
+        }
+        if active {
+            r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+        }
+
+        button(r)
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(
+                        if active {
+                            p.brand_soft
+                        } else if hovered {
+                            p.bg_tint_hover
+                        } else {
+                            p.bg_paper
+                        }
+                        .into(),
+                    ),
+                    text_color: ink1,
+                    border: Border {
+                        color: if active { brand } else { Color::TRANSPARENT },
+                        width: if active { 1.0 } else { 0.0 },
+                        radius: 11.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .on_press(msg)
+            .into()
+    };
+
+    let mut ws_options = column![ws_option_card(
+        cur_ws.is_empty(),
+        if cur_ws.is_empty() { brand } else { ink4 },
+        "关闭联网搜索".into(),
+        "仅使用本地工作区与工具，不访问实时网页".into(),
+        false,
+        None,
+        Message::SettingsSetWebSearch(String::new()),
+    )]
+    .spacing(6)
+    .width(Length::Fill);
 
     for pr in &eligible_ds {
         let active = cur_ws == pr.id;
         let key_ready = pr.has_api_key || !pr.api_key_input.trim().is_empty();
-        let label = format!(
-            "{} ({}) · {}",
+        ws_options = ws_options.push(ws_option_card(
+            active,
+            if key_ready { brand } else { coral },
             provider_display_label(providers, &pr.id),
-            pr.id,
-            if key_ready { "已配 Key" } else { "未填 Key" }
-        );
-        ws_options = ws_options.push(
-            button(
-                text(label)
-                    .size(11.5)
-                    .font(if active { bold_font() } else { mono_font() })
-                    .shaping(text::Shaping::Advanced)
-                    .color(if active {
-                        p.brand_ink
-                    } else if key_ready {
-                        ink1
-                    } else {
-                        coral
-                    }),
-            )
-            .padding([6, 12])
-            .style(flat_button(
-                if active { brand } else { p.bg_paper },
-                if active { brand } else { p.bg_tint_hover },
-                ink1,
-                8.0.into(),
-            ))
-            .on_press(Message::SettingsSetWebSearch(pr.id.clone())),
-        );
+            format!("{} · {}", pr.id, pr.url.trim()),
+            true,
+            Some(if key_ready {
+                ("已配 Key", brand_deep, if active { p.bg_paper } else { p.brand_soft })
+            } else {
+                ("未填 Key", coral, p.coral_soft)
+            }),
+            Message::SettingsSetWebSearch(pr.id.clone()),
+        ));
     }
 
     let mut ws_card = column![
@@ -485,9 +924,9 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         ]
         .spacing(10)
         .align_y(Alignment::Center),
-        paper_scroll_x(ws_options, p),
+        ws_options,
     ]
-    .spacing(10);
+    .spacing(11);
 
     if has_invalid_saved_ws {
         ws_card = ws_card.push(
@@ -522,7 +961,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                         .shaping(text::Shaping::Advanced)
                         .color(brand_deep),
                 )
-                .padding([4, 10])
+                .padding([5, 11])
                 .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into()))
                 .on_press(Message::SelectSettingsTab(SettingsTab::Models)),
             ]

@@ -10,7 +10,7 @@ use crate::text_cache::MacTextCache;
 use crate::theme::{Palette, flat_button, flat_surface, ghost_button, rgba};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
-use iced::widget::{Id, button, column, container, image, row, space, svg, text, tooltip};
+use iced::widget::{Id, button, column, container, image, row, space, svg, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 use std::path::{Path, PathBuf};
 
@@ -494,10 +494,31 @@ fn local_image_path(workspace: &str, document: Option<&str>, destination: &str) 
     (meta.is_file() && meta.len() <= 20 * 1024 * 1024).then_some(candidate)
 }
 
+/// Recognize only the host's task-scoped visual route, never arbitrary URLs or paths.
+pub(crate) fn visual_artifact_route(destination: &str) -> Option<(&str, &str)> {
+    let mut parts = destination.strip_prefix("/agent/tasks/")?.split('/');
+    let task = parts.next()?;
+    if parts.next()? != "visual-artifacts" { return None; }
+    let artifact = parts.next()?;
+    if parts.next()? != "image" || parts.next().is_some() { return None; }
+    let safe = |s: &str| !s.is_empty() && s.len() < 160
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (safe(task) && safe(artifact) && artifact.starts_with("visual-")).then_some((task, artifact))
+}
+
 #[derive(Clone, Copy)]
 pub struct MarkdownMedia<'a> {
     pub workspace: &'a str,
     pub document: Option<&'a str>,
+    pub visual_cache: Option<&'a std::collections::HashMap<String, PathBuf>>,
+    pub task_id: Option<&'a str>,
+}
+
+fn cached_visual_path(media: MarkdownMedia<'_>, destination: &str) -> Option<PathBuf> {
+    let (task, artifact) = visual_artifact_route(destination)?;
+    if media.task_id != Some(task) { return None; }
+    media.visual_cache?.get(&format!("{task}/{artifact}"))
+        .filter(|path| path.is_file()).cloned()
 }
 
 fn has_user_markup(blocks: &[MdBlock]) -> bool {
@@ -1143,7 +1164,8 @@ fn render_media_inline<'a>(
         }
         start = reference.end;
         let caption = if reference.alt.is_empty() { "图片" } else { reference.alt };
-        if let Some(path) = local_image_path(media.workspace, media.document, reference.destination) {
+        if let Some(path) = cached_visual_path(media, reference.destination)
+            .or_else(|| local_image_path(media.workspace, media.document, reference.destination)) {
             let is_svg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
             let visual: Element<'a, Message> = if is_svg {
                 svg(svg::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
@@ -1160,10 +1182,11 @@ fn render_media_inline<'a>(
             let preview = button(picture).padding(0)
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
                 .on_press(Message::OpenLightbox { items: vec![item], index: 0 });
-            parts = parts.push(tooltip(
-                preview, text(caption.to_owned()).size(12).shaping(text::Shaping::Advanced),
-                tooltip::Position::Top,
-            ));
+            parts = parts.push(preview);
+        } else if visual_artifact_route(reference.destination).is_some_and(|(task, _)| media.task_id == Some(task)) {
+            parts = parts.push(button(text(format!("加载图片：{caption}")).size(12).shaping(text::Shaping::Advanced))
+                .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
+                .on_press(Message::OpenLink(reference.destination.to_owned())));
         } else if reqwest::Url::parse(reference.destination).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
             parts = parts.push(button(text(format!("↗ {caption}")).size(12).shaping(text::Shaping::Advanced))
                 .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
@@ -1238,6 +1261,29 @@ mod tests {
         assert!(local_image_path(root, None, "//network/share/file.png").is_none());
         assert!(local_image_path(root, None, "https://example.invalid/test.png").is_none());
         assert!(local_image_path(root, None, "desktop/icons/missing.png").is_none());
+    }
+
+    #[test]
+    fn visual_routes_are_task_scoped_and_reject_other_paths() {
+        let route = "/agent/tasks/task_123/visual-artifacts/visual-123/image";
+        assert_eq!(visual_artifact_route(route), Some(("task_123", "visual-123")));
+        assert!(visual_artifact_route("https://evil/agent/tasks/task_123/visual-artifacts/visual-123/image").is_none());
+        assert!(visual_artifact_route("/agent/tasks/task_123/visual-artifacts/../image").is_none());
+        assert!(visual_artifact_route("/agent/tasks/task_123/visual-artifacts/visual-123/image?x=1").is_none());
+        assert!(visual_artifact_route("/agent/tasks/task_123/visual-artifacts/visual-123/image/extra").is_none());
+    }
+
+    #[test]
+    fn visual_cache_is_used_only_for_the_current_task() {
+        let route = "/agent/tasks/task_123/visual-artifacts/visual-123/image";
+        let mut cache = std::collections::HashMap::new();
+        let path = std::env::current_exe().unwrap();
+        cache.insert("task_123/visual-123".to_owned(), path.clone());
+        let media = MarkdownMedia { workspace: "", document: None, visual_cache: Some(&cache), task_id: Some("task_123") };
+        assert_eq!(cached_visual_path(media, route), Some(path));
+        let other = MarkdownMedia { task_id: Some("task_other"), ..media };
+        assert_eq!(cached_visual_path(other, route), None);
+        assert_eq!(cached_visual_path(media, "/agent/tasks/task_123/visual-artifacts/visual-missing/image"), None);
     }
 
     #[test]

@@ -200,12 +200,17 @@ impl QuickAgentApp {
                     db.selected_schema.clear();
                 }
                 db.target = Some(target);
+                db.schema_menu_open = false;
                 return self.update_db(Catalog);
             }
             Schema(schema) => {
                 self.state.db.selected_schema = schema;
+                self.state.db.schema_menu_open = false;
                 self.state.db.tables.clear();
                 return self.update_db(Catalog);
+            }
+            ToggleSchemaMenu => {
+                self.state.db.schema_menu_open = !self.state.db.schema_menu_open;
             }
             Catalog => {
                 let db = &mut self.state.db;
@@ -262,6 +267,7 @@ impl QuickAgentApp {
             Search(value) => self.state.db.search = value,
             Drawer(open) => {
                 if !self.state.db.connection_busy {
+                    self.state.db.schema_menu_open = false;
                     self.state.db.drawer = open.then(|| DbConnectionDraft {
                         driver: "sqlite".into(),
                         env: "dev".into(),

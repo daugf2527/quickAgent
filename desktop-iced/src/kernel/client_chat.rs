@@ -176,6 +176,17 @@ impl KernelClient {
         Ok(res.events)
     }
 
+    pub fn get_task_events_after(&self, task_id: &str, after_seq: Option<i64>) -> Result<EventsPage> {
+        let id = urlencoding::encode(task_id);
+        let url = match after_seq {
+            Some(seq) if seq >= 0 => format!("{}/agent/tasks/{id}/events?after_seq={seq}", self.base_url),
+            _ => format!("{}/agent/tasks/{id}/events", self.base_url),
+        };
+        let response = self.http.get(url).send()?;
+        let page: EventsPage = serde_json::from_reader(BufReader::new(response.error_for_status()?))?;
+        Ok(page)
+    }
+
     pub fn get_task_event(&self, task_id: &str, seq: i64) -> Result<AgentEventItem> {
         let id = urlencoding::encode(task_id);
         let url = format!("{}/agent/tasks/{id}/events/{seq}", self.base_url);
@@ -301,7 +312,10 @@ impl KernelClient {
         mut on_event: impl FnMut(AgentEventItem),
     ) -> Result<()> {
         let id = urlencoding::encode(task_id);
-        let url = format!("{}/agent/tasks/{id}/stream?since={since_seq}", self.base_url);
+        let url = format!(
+            "{}/agent/tasks/{id}/stream?since={since_seq}&preview=true",
+            self.base_url
+        );
         let stream_client = Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))

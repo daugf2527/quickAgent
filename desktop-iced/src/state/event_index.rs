@@ -6,25 +6,30 @@ use crate::kernel::AgentEventItem;
 #[derive(Clone, Default)]
 pub struct EventIndex {
     fingerprints: Vec<u64>,
+    pub head: Option<i64>,
     pub tail: Option<i64>,
+    pub high_water: Option<i64>,
     pub turn_start_time: Option<i64>,
     pub last_time: Option<i64>,
 }
 
+fn hash_event(event: &AgentEventItem) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    event.hash(&mut h);
+    h.finish()
+}
+
 impl EventIndex {
     pub fn new(events: &[AgentEventItem]) -> Self {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let fingerprints = events
-            .iter()
-            .map(|event| {
-                let mut h = DefaultHasher::new();
-                event.hash(&mut h);
-                h.finish()
-            })
-            .collect();
+        let fingerprints = events.iter().map(hash_event).collect();
+        let head = events.first().map(|event| event.seq);
+        let tail = events.last().map(|event| event.seq);
         Self {
             fingerprints,
-            tail: events.last().map(|event| event.seq),
+            head,
+            tail,
+            high_water: tail,
             turn_start_time: events
                 .iter()
                 .rev()
@@ -32,6 +37,39 @@ impl EventIndex {
                 .or_else(|| events.first())
                 .map(|event| event.time),
             last_time: events.last().map(|event| event.time),
+        }
+    }
+
+    /// Best known server sequence cursor for incremental `?after_seq=` / SSE `since=` sync.
+    pub fn cursor(&self) -> Option<i64> {
+        match (self.tail, self.high_water) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub fn note_high_water(&mut self, high_water: Option<i64>) {
+        if let Some(hw) = high_water {
+            self.high_water = Some(self.high_water.map_or(hw, |cur| cur.max(hw)));
+        }
+    }
+
+    /// Incrementally append strictly newer events without re-hashing existing history.
+    pub fn extend(&mut self, delta: &[AgentEventItem], high_water: Option<i64>) {
+        self.note_high_water(high_water);
+        for event in delta {
+            self.fingerprints.push(hash_event(event));
+            if self.head.is_none() {
+                self.head = Some(event.seq);
+            }
+            self.tail = Some(self.tail.map_or(event.seq, |cur| cur.max(event.seq)));
+            self.high_water = Some(self.high_water.map_or(event.seq, |cur| cur.max(event.seq)));
+            if matches!(event.event_type.as_str(), "turn/start" | "user/message")
+                || self.turn_start_time.is_none()
+            {
+                self.turn_start_time = Some(event.time);
+            }
+            self.last_time = Some(event.time);
         }
     }
 

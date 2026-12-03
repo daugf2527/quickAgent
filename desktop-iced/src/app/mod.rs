@@ -214,6 +214,7 @@ impl QuickAgentApp {
                 | Message::CopyToClipboard(..)
             | Message::CopyCompactText(..)
                 | Message::OpenLink(..)
+                | Message::OpenVisualLoaded { .. }
                 | Message::SidebarSearchChanged(..)
                 | Message::SidebarSearchResults(..)
                 | Message::ToggleArchivedSessions
@@ -231,6 +232,8 @@ impl QuickAgentApp {
                 Message::SelectTask(..)
                 | Message::TaskEventsLoaded { .. }
                 | Message::TaskPolled { .. }
+                | Message::TaskEventsDelta { .. }
+                | Message::TaskStreamEnded(..)
                 | Message::PinTask(..)
                 | Message::ArchiveTask(..)
                 | Message::NewProjectPathChanged(..)
@@ -390,6 +393,9 @@ impl QuickAgentApp {
                 | Message::GitSelectCommit(..)
                 | Message::GitCommitDetailLoaded(..)
                 | Message::GitSelectWorkingDiff(..)
+                | Message::GitSelectCommitFile(..)
+                | Message::GitCloseDiff
+                | Message::GitResizeChanges(..)
                 | Message::GitDiffLoaded(..)
                 | Message::GitSelectRepoFile(..)
                 | Message::GitRepoFileLoaded(..)
@@ -506,6 +512,7 @@ impl QuickAgentApp {
                 | Message::CodeChatNewSession
                 | Message::CodeChatSelectTask(..)
                 | Message::CodeChatEventsLoaded { .. }
+                | Message::CodeChatEventsDelta { .. }
                 | Message::CodeChatEditorAction(..)
                 | Message::CodeChatTogglePermMenu
                 | Message::CodeChatPickAttachment
@@ -543,6 +550,8 @@ impl QuickAgentApp {
                 | Message::SettingsAddManualModel(..)
                 | Message::SettingsToggleModel(..)
                 | Message::SettingsSetSpecialModel(..)
+                | Message::SettingsToggleSpecialPicker(..)
+                | Message::SettingsSpecialPickerFilter(..)
                 | Message::SettingsSetWebSearch(..)
                 | Message::SettingsShellPathChanged(..)
                 | Message::SettingsDiscard

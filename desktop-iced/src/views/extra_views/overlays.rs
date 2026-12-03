@@ -140,73 +140,56 @@ pub fn view_image_lightbox_overlay<'a>(
     let img_w = (760.0 * lb.zoom).clamp(320.0, (app.window_width - 140.0).max(360.0));
     let img_h = (520.0 * lb.zoom).clamp(240.0, (app.window_height - 170.0).max(280.0));
 
-    let mut top_bar = row![
+    // Keep long artifact URLs and titles away from the controls and close button.
+    let header_width = (app.window_width - 32.0).clamp(300.0, 780.0);
+    let text_limit = ((header_width - 50.0) / 12.0).max(12.0) as usize;
+    let shorten = |value: &str| {
+        let mut chars = value.chars();
+        let mut result: String = chars.by_ref().take(text_limit).collect();
+        if chars.next().is_some() { result.push('…'); }
+        result
+    };
+    let subtitle = if item.subtitle.is_empty() {
+        format!("第 {} / {} 张", lb.index + 1, total)
+    } else {
+        format!("第 {} / {} 张 · {}", lb.index + 1, total, item.subtitle)
+    };
+    let title_row = row![
         column![
-            typo::title(item.title.clone(), TitleLevel::H4, p),
-            typo::caption(
-                if item.subtitle.is_empty() {
-                    format!("第 {} / {} 张", lb.index + 1, total)
-                } else {
-                    format!("第 {} / {} 张 · {}", lb.index + 1, total, item.subtitle)
-                },
-                p,
-            ),
-        ]
-        .spacing(2),
-        space::horizontal(),
+            typo::title(shorten(&item.title), TitleLevel::H4, p).wrapping(text::Wrapping::None),
+            typo::caption(shorten(&subtitle), p).wrapping(text::Wrapping::None),
+        ].spacing(2).width(Length::Fill).clip(true),
+        button(container(ui_icon(UiIcon::Close, 15.0, ink2))
+            .width(Length::Fill).height(Length::Fill)
+            .align_x(Alignment::Center).align_y(Alignment::Center))
+            .width(Length::Fixed(30.0)).height(Length::Fixed(30.0)).padding(0)
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::CloseLightbox),
+    ].spacing(8).align_y(Alignment::Center);
+
+    let mut controls = row![
         button(text("−").size(14.0).font(bold_font()).color(ink2))
             .padding([4, 10])
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
             .on_press(Message::LightboxZoom((lb.zoom - 0.25).clamp(0.5, 2.5))),
-        button(
-            text(format!("{zoom_pct}%"))
-                .size(11.5)
-                .font(mono_font())
-                .color(ink1),
-        )
-        .padding([4, 10])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
-        .on_press(Message::LightboxZoom(1.0)),
+        button(text(format!("{zoom_pct}%")).size(11.5).font(mono_font()).color(ink1))
+            .padding([4, 10])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::LightboxZoom(1.0)),
         button(text("+").size(14.0).font(bold_font()).color(ink2))
             .padding([4, 10])
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
             .on_press(Message::LightboxZoom((lb.zoom + 0.25).clamp(0.5, 2.5))),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
+    ].spacing(8).align_y(Alignment::Center);
     if let Some(tid) = &item.task_id {
-        top_bar = top_bar.push(
-            button(
-                text("跳转会话 ↗")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-            )
+        controls = controls.push(button(text("跳转会话 ↗").size(11.5).font(semibold_font())
+            .shaping(text::Shaping::Advanced).color(brand_deep))
             .padding([5, 11])
             .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
-            .on_press(Message::JumpToHistoryTask(tid.clone())),
-        );
+            .on_press(Message::JumpToHistoryTask(tid.clone())));
     }
-
-    top_bar = top_bar.push(
-        button(
-            container(ui_icon(UiIcon::Close, 15.0, ink2))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(30.0))
-        .height(Length::Fixed(30.0))
-        .padding(0)
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
-        .on_press(Message::CloseLightbox),
-    );
-
-    let header = container(top_bar)
-        .width(Length::Fixed(780.0))
+    let header = container(column![title_row, controls].spacing(8))
+        .width(Length::Fixed(header_width))
         .padding(Padding::from([10, 16]))
         .style(move |_| flat_surface(p.bg_paper, 16.0.into()));
 
@@ -283,16 +266,21 @@ pub fn view_image_lightbox_overlay<'a>(
         );
     }
 
-    let overlay = container(
-        column![header, stage_row]
-            .spacing(16)
-            .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center)
-    .style(|_| flat_surface(Color::from_rgba8(10, 18, 16, 0.80), 0.0.into()));
+    let backdrop = iced::widget::mouse_area(
+        container(space())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| flat_surface(Color::from_rgba8(10, 18, 16, 0.80), 0.0.into())),
+    ).on_press(Message::CloseLightbox);
+    // Only the centered content captures clicks: the rest belongs to the backdrop.
+    let content = iced::widget::opaque(column![header, stage_row]
+        .spacing(16)
+        .align_x(Alignment::Center));
+    let positioned = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
 
-    Some(overlay.into())
+    Some(iced::widget::stack![backdrop, positioned].into())
 }

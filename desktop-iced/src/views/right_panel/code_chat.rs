@@ -627,7 +627,7 @@ pub fn view_code_chat_dock<'a>(
                         content_w,
                         p,
                         cache,
-                        MarkdownMedia { workspace: &ws, document: None },
+                        MarkdownMedia { workspace: &ws, document: None, visual_cache: Some(&app.visual_cache_paths), task_id: app.code_chat.task_id.as_deref() },
                         |code| Message::CopyToClipboard(code, "已复制代码".into()),
                         Message::OpenLink,
                     ));

@@ -666,7 +666,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     (panel_width - 54.0).max(180.0),
                     p,
                     cache,
-                    MarkdownMedia { workspace: &app.active_workspace(), document: Some(&tab.path) },
+                    MarkdownMedia { workspace: &app.active_workspace(), document: Some(&tab.path), visual_cache: None, task_id: None },
                     |code| Message::CopyToClipboard(code, "已复制代码".into()),
                     Message::OpenLink,
                 );
