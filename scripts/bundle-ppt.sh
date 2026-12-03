@@ -108,7 +108,7 @@ html = html.replace("<body>", "<body>\n" + boot_body, 1)
 path.write_text(html, encoding="utf-8")
 PY
 
-echo "==> 3/4 Building bundled ppt-font-server (Rust fontdb)..."
+echo "==> 3/5 Building bundled ppt-font-server (Rust fontdb)..."
 rm -rf "$FONT_BUILD_ROOT"
 mkdir -p "$FONT_BUILD_ROOT/src"
 cp "$PPT_SRC/rust-backend/Cargo.toml" "$FONT_BUILD_ROOT/Cargo.toml"
@@ -118,9 +118,8 @@ import pathlib, sys
 src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 old = 'let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")'
 new = 'let bind_addr = std::env::var("BIND").unwrap_or_else(|_| format!("127.0.0.1:{}", std::env::var("PORT").unwrap_or_else(|_| "8080".to_string())));\n    let listener = tokio::net::TcpListener::bind(&bind_addr)'
-if old not in src:
-    raise SystemExit("Unexpected bind statement in rust-backend/src/main.rs")
-src = src.replace(old, new, 1)
+if old in src:
+    src = src.replace(old, new, 1)
 pathlib.Path(sys.argv[2]).write_text(src, encoding="utf-8")
 PY
 
@@ -129,7 +128,11 @@ cp "$FONT_BUILD_ROOT/target/release/rust-backend" "$OUT_DIR/bin/ppt-font-server"
 chmod +x "$OUT_DIR/bin/ppt-font-server"
 rm -rf "$FONT_BUILD_ROOT"
 
-echo "==> 4/4 Writing plugin.json and SKILL.md..."
+echo "==> 4/5 Building bundled ppt-iced native Iced studio..."
+CARGO_TARGET_DIR="$PPT_SRC/rust-iced/target" cargo build --release --locked --manifest-path "$PPT_SRC/rust-iced/Cargo.toml" --bin ppt-iced
+install -m 0755 "$PPT_SRC/rust-iced/target/release/ppt-iced" "$OUT_DIR/bin/ppt-iced"
+
+echo "==> 5/5 Writing plugin.json and SKILL.md..."
 cat > "$OUT_DIR/plugin.json" <<'JSON'
 {
   "version": 1,
@@ -144,6 +147,12 @@ cat > "$OUT_DIR/plugin.json" <<'JSON'
       "title": "PPT 编辑器",
       "entry": "page/index.html",
       "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "PPT 编辑器（原生）",
+      "entry": "bin/ppt-iced",
+      "renderer": "iced"
     }
   ],
   "local_service": {

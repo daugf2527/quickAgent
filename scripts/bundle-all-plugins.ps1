@@ -72,6 +72,9 @@ function Copy-DirContents([string]$Src, [string]$Dst, [string[]]$ExcludeExts = @
 # =========================================================================
 if (Should-Build @('word','markdown')) {
 $DocxRepo = Join-Path $ProjectsRoot 'docx-editer-engine'
+if (-not (Test-Path $DocxRepo)) {
+  $DocxRepo = Join-Path $ProjectsRoot 'docx-editor-engine'
+}
 if (-not (Test-Path (Join-Path $DocxRepo 'node_modules'))) {
   Invoke-Checked 'docx-editer-engine: npm ci' $DocxRepo { npm ci --no-audit --no-fund }
 }
@@ -80,8 +83,10 @@ Invoke-Checked 'docx-editer-engine: build word & markdown frontends' $DocxRepo {
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm run build:md
 }
-Invoke-Checked 'docx-editer-engine: build rust-docx release' $DocxRepo {
+Invoke-Checked 'docx-editer-engine: build rust-docx & rust-iced release' $DocxRepo {
   cargo build --release --locked --manifest-path rust-docx/Cargo.toml --bin rust-docx
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  cargo build --release --locked --manifest-path rust-iced/Cargo.toml --bin word-iced --bin markdown-iced
 }
 
 # Assemble word
@@ -90,33 +95,29 @@ Reset-Dir $WordOut
 New-Item -ItemType Directory -Force -Path (Join-Path $WordOut 'page'), (Join-Path $WordOut 'bin') | Out-Null
 Copy-DirContents (Join-Path $DocxRepo 'packages\word-editor\dist') (Join-Path $WordOut 'page')
 Copy-Item -Force (Join-Path $DocxRepo 'rust-docx\target\release\rust-docx.exe') (Join-Path $WordOut 'bin\word-server.exe')
+Copy-Item -Force (Join-Path $DocxRepo 'rust-iced\target\release\word-iced.exe') (Join-Path $WordOut 'bin\word-iced.exe')
 Copy-Item -Force (Join-Path $DocxRepo 'scripts\quickagent\SKILL.md') (Join-Path $WordOut 'SKILL.md')
-# Generate word plugin.json using docx repo's manifest schema (with Windows .exe probe)
+# Generate word plugin.json using docx repo's manifest schema
 Invoke-Checked 'word: validate binary & generate plugin.json' $DocxRepo {
-  $manifestScript = Get-Content -Raw 'scripts\quickagent\manifest.mjs'
-  $patched = $manifestScript.Replace("const binary = join(root, program)", "const binary = join(root, process.platform === 'win32' ? program + '.exe' : program)")
-  $tmpScript = Join-Path $env:TEMP "word-manifest-$PID.mjs"
-  Set-Content -Path $tmpScript -Value $patched -Encoding UTF8
-  try {
-    node $tmpScript $WordOut
-  } finally {
-    Remove-Item -Force $tmpScript -ErrorAction SilentlyContinue
-  }
+  node 'scripts\quickagent\manifest.mjs' $WordOut
 }
 
 # Assemble markdown
 $MdOut = Join-Path $BundledRoot 'markdown'
 Reset-Dir $MdOut
-New-Item -ItemType Directory -Force -Path (Join-Path $MdOut 'page') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $MdOut 'page'), (Join-Path $MdOut 'bin') | Out-Null
 Copy-DirContents (Join-Path $DocxRepo 'packages\markdown-editor\dist') (Join-Path $MdOut 'page')
+Copy-Item -Force (Join-Path $DocxRepo 'rust-iced\target\release\markdown-iced.exe') (Join-Path $MdOut 'bin\markdown-iced.exe')
 Copy-Item -Force (Join-Path $DocxRepo 'scripts\quickagent\markdown-SKILL.md') (Join-Path $MdOut 'SKILL.md')
 Invoke-Checked 'markdown: validate & generate plugin.json' $DocxRepo {
   node 'scripts\quickagent\markdown-manifest.mjs' $MdOut
 }
 
 if (-not $KeepExternalTargets) {
-  $t = Join-Path $DocxRepo 'rust-docx\target'
-  if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  foreach ($sub in @('rust-docx\target', 'rust-iced\target')) {
+    $t = Join-Path $DocxRepo $sub
+    if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  }
 }
 }
 
@@ -133,10 +134,12 @@ Invoke-Checked 'excel-editor-engine: build excel-studio & db-studio frontends' $
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm run build --workspace db-studio
 }
-Invoke-Checked 'excel-editor-engine: build rust-excel & rust-db release' $ExcelRepo {
+Invoke-Checked 'excel-editor-engine: build rust-excel, rust-db & rust-iced release' $ExcelRepo {
   cargo build --release --locked --manifest-path rust-excel/Cargo.toml --bin excel-server
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   cargo build --release --locked --manifest-path rust-db/Cargo.toml --bin db-server
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  cargo build --release --locked --manifest-path rust-iced/Cargo.toml --bin excel-iced --bin db-iced
 }
 
 # Assemble excel
@@ -145,6 +148,7 @@ Reset-Dir $ExcelOut
 New-Item -ItemType Directory -Force -Path (Join-Path $ExcelOut 'page'), (Join-Path $ExcelOut 'bin') | Out-Null
 Copy-DirContents (Join-Path $ExcelRepo 'packages\excel-studio\dist') (Join-Path $ExcelOut 'page')
 Copy-Item -Force (Join-Path $ExcelRepo 'rust-excel\target\release\excel-server.exe') (Join-Path $ExcelOut 'bin\excel-server.exe')
+Copy-Item -Force (Join-Path $ExcelRepo 'rust-iced\target\release\excel-iced.exe') (Join-Path $ExcelOut 'bin\excel-iced.exe')
 Copy-Item -Force (Join-Path $ExcelRepo 'scripts\quickagent\SKILL.md') (Join-Path $ExcelOut 'SKILL.md')
 Invoke-Checked 'excel: generate plugin.json' $ExcelRepo {
   node 'scripts\quickagent\manifest.mjs' (Join-Path $ExcelOut 'plugin.json')
@@ -156,13 +160,14 @@ Reset-Dir $DbOut
 New-Item -ItemType Directory -Force -Path (Join-Path $DbOut 'page'), (Join-Path $DbOut 'bin') | Out-Null
 Copy-DirContents (Join-Path $ExcelRepo 'packages\db-studio\dist') (Join-Path $DbOut 'page')
 Copy-Item -Force (Join-Path $ExcelRepo 'rust-db\target\release\db-server.exe') (Join-Path $DbOut 'bin\db-server.exe')
+Copy-Item -Force (Join-Path $ExcelRepo 'rust-iced\target\release\db-iced.exe') (Join-Path $DbOut 'bin\db-iced.exe')
 Copy-Item -Force (Join-Path $ExcelRepo 'scripts\quickagent-db\SKILL.md') (Join-Path $DbOut 'SKILL.md')
 Invoke-Checked 'db: generate plugin.json' $ExcelRepo {
   node 'scripts\quickagent-db\manifest.mjs' (Join-Path $DbOut 'plugin.json')
 }
 
 if (-not $KeepExternalTargets) {
-  foreach ($sub in @('rust-excel\target', 'rust-db\target')) {
+  foreach ($sub in @('rust-excel\target', 'rust-db\target', 'rust-iced\target')) {
     $t = Join-Path $ExcelRepo $sub
     if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
   }
@@ -186,8 +191,10 @@ if (-not (Test-Path (Join-Path $PdfRepo 'node_modules\@rollup\rollup-win32-x64-m
 Invoke-Checked 'pdf-editor-engine: build pdf-studio frontend' $PdfRepo {
   npm run build -w pdf-studio
 }
-Invoke-Checked 'pdf-editor-engine: build rust-pdf release' $PdfRepo {
+Invoke-Checked 'pdf-editor-engine: build rust-pdf & rust-iced release' $PdfRepo {
   cargo build --locked --release --manifest-path rust-pdf/Cargo.toml
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  cargo build --locked --release --manifest-path rust-iced/Cargo.toml --bin pdf-iced
 }
 
 $PdfOut = Join-Path $BundledRoot 'pdf'
@@ -195,14 +202,17 @@ Reset-Dir $PdfOut
 New-Item -ItemType Directory -Force -Path (Join-Path $PdfOut 'page'), (Join-Path $PdfOut 'bin') | Out-Null
 Copy-DirContents (Join-Path $PdfRepo 'packages\pdf-studio\dist') (Join-Path $PdfOut 'page')
 Copy-Item -Force (Join-Path $PdfRepo 'rust-pdf\target\release\pdf-server.exe') (Join-Path $PdfOut 'bin\pdf-server.exe')
+Copy-Item -Force (Join-Path $PdfRepo 'rust-iced\target\release\pdf-iced.exe') (Join-Path $PdfOut 'bin\pdf-iced.exe')
 Copy-Item -Force (Join-Path $PdfRepo 'scripts\quickagent\SKILL.md') (Join-Path $PdfOut 'SKILL.md')
 Invoke-Checked 'pdf: generate plugin.json' $PdfRepo {
   node 'scripts\quickagent\manifest.mjs' (Join-Path $PdfOut 'plugin.json')
 }
 
 if (-not $KeepExternalTargets) {
-  $t = Join-Path $PdfRepo 'rust-pdf\target'
-  if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  foreach ($sub in @('rust-pdf\target', 'rust-iced\target')) {
+    $t = Join-Path $PdfRepo $sub
+    if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  }
 }
 }
 
@@ -323,8 +333,10 @@ Copy-Item -Force (Join-Path $PptRepo 'rust-backend\Cargo.lock') (Join-Path $Font
 $fontSrc = Get-Content -Raw (Join-Path $PptRepo 'rust-backend\src\main.rs')
 $oldBind = 'let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")'
 $newBind = 'let bind_addr = std::env::var("BIND").unwrap_or_else(|_| format!("127.0.0.1:{}", std::env::var("PORT").unwrap_or_else(|_| "8080".to_string())));' + "`n    " + 'let listener = tokio::net::TcpListener::bind(&bind_addr)'
-if (-not $fontSrc.Contains($oldBind)) { throw 'Unexpected bind statement in pptx-editor-engine/rust-backend/src/main.rs' }
-Set-Content -Path (Join-Path $FontBuild 'src\main.rs') -Value $fontSrc.Replace($oldBind, $newBind) -Encoding UTF8
+if ($fontSrc.Contains($oldBind)) {
+  $fontSrc = $fontSrc.Replace($oldBind, $newBind)
+}
+Set-Content -Path (Join-Path $FontBuild 'src\main.rs') -Value $fontSrc -Encoding UTF8
 
 Invoke-Checked 'pptx-editor-engine: build ppt-font-server release' $FontBuild {
   $env:CARGO_TARGET_DIR = Join-Path $FontBuild 'target'
@@ -332,9 +344,17 @@ Invoke-Checked 'pptx-editor-engine: build ppt-font-server release' $FontBuild {
 }
 Copy-Item -Force (Join-Path $FontBuild 'target\release\rust-backend.exe') (Join-Path $PptOut 'bin\ppt-font-server.exe')
 cmd /c rmdir /s /q "`"$FontBuild`"" 2>$null
+
+Invoke-Checked 'pptx-editor-engine: build ppt-iced release' $PptRepo {
+  cargo build --release --locked --manifest-path rust-iced/Cargo.toml --bin ppt-iced
+}
+Copy-Item -Force (Join-Path $PptRepo 'rust-iced\target\release\ppt-iced.exe') (Join-Path $PptOut 'bin\ppt-iced.exe')
+
 if (-not $KeepExternalTargets) {
-  $t = Join-Path $PptRepo 'rust-engine\target'
-  if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  foreach ($sub in @('rust-engine\target', 'rust-iced\target')) {
+    $t = Join-Path $PptRepo $sub
+    if (Test-Path $t) { cmd /c rmdir /s /q "`"$t`"" 2>$null }
+  }
 }
 
 Set-Content -Path (Join-Path $PptOut 'plugin.json') -Encoding UTF8 -Value @'
@@ -351,6 +371,12 @@ Set-Content -Path (Join-Path $PptOut 'plugin.json') -Encoding UTF8 -Value @'
       "title": "PPT 编辑器",
       "entry": "page/index.html",
       "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "PPT 编辑器（原生）",
+      "entry": "bin/ppt-iced",
+      "renderer": "iced"
     }
   ],
   "local_service": {
