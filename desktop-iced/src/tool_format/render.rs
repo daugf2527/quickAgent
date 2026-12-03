@@ -25,10 +25,12 @@ pub fn view_tool_block<'a>(
     full_args: &'a str,
     full_result: &'a str,
     expanded: bool,
+    visual_evidence: Option<Element<'a, Message>>,
     toggled_json_paths: &'a HashSet<String>,
     content_w: f32,
     p: Palette,
     is_dark: bool,
+    has_visual_evidence: bool,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -42,7 +44,7 @@ pub fn view_tool_block<'a>(
     let is_running = status == "running";
 
     let formatted = format_tool_result(name, args_val, result_val, full_result);
-    let can_expand = has_expandable_detail(&formatted);
+    let can_expand = has_visual_evidence || has_expandable_detail(&formatted);
 
     // Collapsed disclosure header: [Leaf-Stamp Icon] [Title] · [Smart Summary] [Badges] [Chevron]
     let mut header_row = row![
@@ -191,6 +193,9 @@ pub fn view_tool_block<'a>(
 
     // Expanded formatted Pure-Paper card
     let mut detail = column![].spacing(10).width(Length::Fill);
+    if let Some(evidence) = visual_evidence {
+        detail = detail.push(evidence);
+    }
 
     // Parameter badges bar (zero raw JSON clutter)
     let badges = extract_param_badges(args_val);

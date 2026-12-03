@@ -49,6 +49,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "tool_json_and_table",
     "chat_process_tool",
     "chat_process_reasoning",
+    "chat_visual_reasoning",
     "chat_user_question",
     "chat_markdown_image",
     "right_markdown_image",
@@ -87,6 +88,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "ssh_ai_terminal",
     "ssh_server_modal",
     "office",
+    "db_studio",
     "interrupted",
     "office_g12",
     "warm_cotton",
@@ -834,6 +836,11 @@ impl HeadlessSession {
         }
         // The headless runner does not install the native window event subscription.
         for event in events {
+            if self.app.state.active_dock == ActiveDock::Database
+                && let Some(message) = QuickAgentApp::db_window_event(event)
+            {
+                tasks.push(self.app.update(message));
+            }
             if self.app.state.resizing_side.is_some()
                 && let Some(message) = QuickAgentApp::panel_drag_event(event)
             {
@@ -1108,6 +1115,7 @@ fn parse_dock(raw: &str) -> Result<ActiveDock> {
         "ssh" | "terminal" => Ok(ActiveDock::Ssh),
         "office" | "studio" => Ok(ActiveDock::Office),
         "plugins" | "skills" => Ok(ActiveDock::Plugins),
+        "db" | "database" => Ok(ActiveDock::Database),
         other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins)"),
     }
 }
@@ -1295,6 +1303,107 @@ REPL / SCRIPT ACTIONS (JSON):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+
+    #[test]
+    fn db_studio_drags_selects_copies_and_previews() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            use crate::state::{DbSelection, DbTabKind};
+
+            let mut session = HeadlessSession::new(
+                Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+            ).await.unwrap();
+            session.exec_action(HeadlessAction::State { name: "db_studio".into() }).await.unwrap();
+            fn node(session: &mut HeadlessSession, id: &str) -> TreeNode {
+                session.collect_tree().into_iter().find(|n| n.id.as_deref()
+                    .is_some_and(|actual| actual.contains(id))).unwrap_or_else(|| panic!("missing {id}"))
+            }
+            async fn click(session: &mut HeadlessSession, text: &str, index: usize) {
+                session.exec_action(HeadlessAction::ClickText { text: text.into(), index, exact: true }).await.unwrap();
+            }
+            async fn drag(session: &mut HeadlessSession, x: f32, y: f32, dx: f32, dy: f32) {
+                session.exec_action(HeadlessAction::Drag {
+                    from_x: x, from_y: y, to_x: x + dx, to_y: y + dy,
+                }).await.unwrap();
+            }
+            let grip = node(&mut session, "db-col-handle-1");
+            let before = session.app.state.db.tab().unwrap().grid.col_widths[1];
+            drag(&mut session, grip.cx, grip.cy, 55.0, 0.0).await;
+            assert_eq!(session.app.state.db.tab().unwrap().grid.col_widths[1], before + 55.0);
+            let grip = node(&mut session, "db-row-handle-0");
+            drag(&mut session, grip.cx, grip.cy, 0.0, 18.0).await;
+            assert_eq!(session.app.state.db.tab().unwrap().grid.row_height, 50.0);
+            click(&mut session, "宽松 48", 0).await;
+            assert_eq!(session.app.state.db.tab().unwrap().grid.row_height, 48.0);
+
+            let label = session.find_text_nodes("QuickAgent", true).into_iter().next().unwrap();
+            // The ASCII sample has ten glyphs; stop at the fifth glyph boundary.
+            drag(&mut session, label.x + 0.5, label.cy, label.width * 0.49, 0.0).await;
+            session.exec_action(HeadlessAction::Key {
+                key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+                shift: false, alt: false,
+            }).await.unwrap();
+            assert_eq!(crate::widgets::recent_internal_clipboard_copy().as_deref(), Some("Quick"));
+            assert_eq!(session.app.state.db.tab().unwrap().grid.selection, Some(DbSelection::Cell(1, 2)));
+
+            let header = node(&mut session, "db-col-handle-1");
+            let body = node(&mut session, "db-vertical-1");
+            session.exec_action(HeadlessAction::Scroll {
+                x: body.x + 50.0, y: body.y + 50.0, dx: 0.0, dy: -210.0,
+            }).await.unwrap();
+            assert!(node(&mut session, "db-vertical-1").scroll_y.unwrap() > 0.0);
+            assert_eq!(node(&mut session, "db-col-handle-1").y, header.y);
+
+            click(&mut session, "SQL 查询", 0).await;
+            assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Sql);
+            assert!(session.app.state.db.tab().unwrap().sql.text().contains("ORDER BY config_id"));
+            click(&mut session, "sys_config · 结构", 0).await;
+            assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Structure);
+            assert!(!session.find_text_nodes("建表 DDL", true).is_empty());
+            click(&mut session, "sys_config", 1).await;
+            assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Table);
+            click(&mut session, "编辑值", 0).await;
+            assert!(session.app.state.db.tab().unwrap().grid.editing.is_some());
+            click(&mut session, "设为 NULL", 0).await;
+            click(&mut session, "提交更改 (1)", 0).await;
+            assert!(!session.find_text_nodes("SQL 预览", true).is_empty());
+            let commit = session.app.state.db.commit.as_ref().unwrap();
+            assert!(commit.prod && !commit.confirmed);
+            assert!(commit.statements[0].contains("WHERE \"config_id\" = 2"));
+        });
+    }
+
+    #[test]
+    fn visual_reasoning_renders_markdown_and_opens_one_thumbnail() {
+        let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(
+                Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+            ).await.unwrap();
+            session.exec_action(HeadlessAction::State { name: "chat_visual_reasoning".into() })
+                .await.unwrap();
+            let nodes = session.collect_tree();
+            let find = |label| nodes.iter().find(|node| node.text.as_deref() == Some(label)).unwrap();
+            assert!(find("Inspecting UI API content").y < find("Searching response handlers").y);
+            assert!(!nodes.iter().any(|node| node.text.as_deref() == Some("加载图片…")));
+            let thumbnail = |node: &&TreeNode| node.id.as_deref()
+                .is_some_and(|id| id.contains("visual-evidence-thumbnail"));
+            let thumbs: Vec<_> = nodes.iter().filter(thumbnail).collect();
+            assert_eq!(thumbs.len(), 1);
+            assert!(thumbs[0].y > find("分析了图片").y);
+            session.exec_action(HeadlessAction::Click {
+                x: thumbs[0].cx, y: thumbs[0].cy, button: None,
+            }).await.unwrap();
+            let lightbox = session.app.state.lightbox.take().expect("thumbnail opens lightbox");
+            assert_eq!(lightbox.items[0].title, "preview.png");
+            let _ = session.app.update(Message::ToggleProcessExpand(2));
+            assert_eq!(session.collect_tree().iter().filter(thumbnail).count(), 1);
+        });
+    }
 
     // Headless sessions share the process-wide text selection and clipboard mirror.
     static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

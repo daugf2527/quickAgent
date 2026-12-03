@@ -6,6 +6,93 @@ use crate::tool_format::{ToolDisplayMeta, classify_tool};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Split adjacent strong-emphasis titles without changing literal Markdown code.
+pub(crate) fn normalize_reasoning(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains("****") {
+        return raw.into();
+    }
+
+    let mut fence: Option<(char, usize)> = None;
+    let mut inline_ticks = 0;
+    let mut splits = Vec::new();
+    let mut offset = 0;
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = marker.map_or(0, |c| trimmed.bytes().take_while(|&b| b == c as u8).count());
+        if let Some((c, len)) = fence {
+            if marker == Some(c) && run >= len && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+        } else if inline_ticks == 0 && run >= 3 {
+            fence = marker.map(|c| (c, run));
+        } else if inline_ticks != 0 || (!line.starts_with("    ") && !line.starts_with('\t')) {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            let mut strong_start = None;
+            let mut pending = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                match c {
+                    b'\\' if inline_ticks == 0 => i += 2,
+                    b'`' => {
+                        let count = bytes[i..].iter().take_while(|&&b| b == c).count();
+                        if inline_ticks == 0 {
+                            inline_ticks = count;
+                        } else if inline_ticks == count {
+                            inline_ticks = 0;
+                        }
+                        i += count;
+                    }
+                    b'*' if inline_ticks == 0 => {
+                        let count = bytes[i..].iter().take_while(|&&b| b == c).count();
+                        let has_title = strong_start.is_some_and(|start| {
+                            let title: &str = &line[start..i];
+                            !title.is_empty() && title.trim() == title
+                        });
+                        match (count, has_title) {
+                            (2 | 4, true) => {
+                                if let Some(split) = pending.take() {
+                                    splits.push(offset + split);
+                                }
+                                pending = (count == 4).then_some(i + 2);
+                                strong_start = (count == 4).then_some(i + 4);
+                            }
+                            (2, false) if strong_start.is_none() => strong_start = Some(i + 2),
+                            _ => {
+                                pending = None;
+                                strong_start = None;
+                            }
+                        }
+                        i += count;
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+        offset += line.len();
+    }
+    if splits.is_empty() {
+        return raw.into();
+    }
+    let mut normalized = String::with_capacity(raw.len() + splits.len() * 2);
+    let mut start = 0;
+    for split in splits {
+        normalized.push_str(&raw[start..split]);
+        normalized.push_str("\n\n");
+        start = split;
+    }
+    normalized.push_str(&raw[start..]);
+    normalized.into()
+}
+
+fn append_reasoning_delta(buf: &mut String, delta: &str) {
+    buf.push_str(delta);
+    if let std::borrow::Cow::Owned(normalized) = normalize_reasoning(buf) {
+        *buf = normalized;
+    }
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum TranscriptBlock {
@@ -91,6 +178,41 @@ mod chat_history_tests {
         assert!(matches!(blocks[start], TranscriptBlock::User { turn: 23, .. }));
         assert!(matches!(blocks[earlier], TranscriptBlock::User { turn: 15, .. }));
         assert_eq!(earlier_chat_start(&blocks, 24, 0), 0);
+    }
+
+    #[test]
+    fn reasoning_titles_split_across_deltas_and_in_history() {
+        let first = "**Checking apiTail**";
+        let second = "**Searching response handlers**";
+        let expected = format!("{first}\n\n{second}");
+        let event = |seq, event_type: &str, data| AgentEventItem {
+            seq, time: 0, event_type: event_type.into(), data,
+        };
+        let deltas = [
+            event(1, "assistant/delta", serde_json::json!({"reasoning":first})),
+            event(2, "assistant/delta", serde_json::json!({"reasoning":"**Searching response"})),
+            event(3, "assistant/delta", serde_json::json!({"reasoning":" handlers**"})),
+        ];
+        let history = [event(1, "assistant/message", serde_json::json!({
+            "message":{"content":[{"type":"reasoning","text":first},{"type":"thinking","text":second}]}
+        }))];
+        let glued_history = [event(1, "assistant", serde_json::json!({"reasoning":format!("{first}{second}")}))];
+        for events in [&deltas[..], &history[..], &glued_history[..]] {
+            let blocks = build_transcript_blocks(events);
+            assert!(matches!(&blocks[..], [TranscriptBlock::Assistant { reasoning, .. }] if reasoning == &expected));
+        }
+    }
+
+    #[test]
+    fn reasoning_normalization_preserves_code_rules_and_unpaired_markers() {
+        for raw in [
+            "```js\n**A****B**\n```", "~~~~\n**A****B**\n~~~~",
+            "    **A****B**", "`**A****B**`", "****\n***\n---", "**A****B", "**A**** B**",
+            r"\**A****B**",
+        ] {
+            assert_eq!(normalize_reasoning(raw), raw);
+        }
+        assert_eq!(normalize_reasoning("**A****B****C**"), "**A**\n\n**B**\n\n**C**");
     }
 
     #[test]
@@ -370,7 +492,7 @@ pub(super) fn extend_transcript(
                 {
                     if *streaming {
                         if !reasoning_delta.is_empty() {
-                            reasoning.push_str(reasoning_delta);
+                            append_reasoning_delta(reasoning, reasoning_delta);
                         }
                         if !text_delta.is_empty() {
                             text.push_str(text_delta);
@@ -387,7 +509,7 @@ pub(super) fn extend_transcript(
                     seq: ev.seq,
                     turn,
                     text: text_delta.to_string(),
-                    reasoning: reasoning_delta.to_string(),
+                    reasoning: normalize_reasoning(reasoning_delta).into_owned(),
                     streaming: true,
                     tool_progress: progress_label,
                     question: None,
@@ -401,9 +523,9 @@ pub(super) fn extend_transcript(
                 if let Some(parts) = ev.data["message"]["content"].as_array() {
                     for part in parts {
                         if matches!(part["type"].as_str(), Some("reasoning" | "thinking")) {
-                            if let Some(r) = part["text"].as_str() {
-                                if !reason.is_empty() {
-                                    reason.push('\n');
+                            if let Some(r) = part["text"].as_str().filter(|r| !r.trim().is_empty()) {
+                                if !reason.is_empty() && !reason.ends_with("\n\n") && !r.starts_with("\n\n") {
+                                    reason.push_str(if reason.ends_with('\n') || r.starts_with('\n') { "\n" } else { "\n\n" });
                                 }
                                 reason.push_str(r);
                             }
@@ -419,6 +541,9 @@ pub(super) fn extend_transcript(
                     {
                         reason = r.to_string();
                     }
+                }
+                if let std::borrow::Cow::Owned(normalized) = normalize_reasoning(&reason) {
+                    reason = normalized;
                 }
                 // Replace preceding streaming bubble if present
                 if let Some(TranscriptBlock::Assistant {

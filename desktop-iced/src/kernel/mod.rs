@@ -21,6 +21,7 @@ use std::{
 
 mod client_chat;
 mod client_workbenches;
+mod db;
 mod extractors;
 mod git;
 mod links_and_diff;
@@ -30,6 +31,7 @@ mod types_and_parsers;
 #[cfg(test)]
 mod tests;
 
+pub use db::*;
 pub use extractors::*;
 pub use git::*;
 pub use links_and_diff::*;
@@ -360,19 +362,11 @@ impl KernelClient {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
-            #[cfg(target_os = "linux")]
-            {
-                let parent_pid = unsafe { libc::getpid() };
-                unsafe {
-                    cmd.pre_exec(move || {
-                        let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                        if libc::getppid() != parent_pid {
-                            libc::_exit(1);
-                        }
-                        Ok(())
-                    });
-                }
-            }
+            // Note: Do NOT set Linux `PR_SET_PDEATHSIG` here! `connect_or_spawn()` runs inside a
+            // Tokio `spawn_blocking` worker thread whose idle timeout (~10s) exits the thread and
+            // would spuriously SIGTERM the live backend while `quickagent-iced` is still running.
+            // Process-level orphan cleanup is handled cleanly via the piped `stdin` EOF watcher in
+            // `codex-workspace-mcp --desktop-agent` (OS closes all FDs even on SIGKILL/crash).
         }
 
         let mut child = cmd

@@ -405,7 +405,8 @@ impl Default for SelectableTextState {
 /// Native GPU-crisp (`cryoglyph` `Paragraph`) rich-text widget with 1:1 mouse drag selection,
 /// double-click word/CJK selection, triple-click block selection, cross-block drag,
 /// and `Ctrl+C` / `Cmd+C` (plus right-click) clipboard copy.
-struct SelectableRichText {
+struct SelectableRichText<Message> {
+    on_press: Option<Message>,
     spans: Vec<OwnedTextSpan>,
     font_size: f32,
     line_height: f32,
@@ -416,7 +417,7 @@ struct SelectableRichText {
     content_hash: u64,
 }
 
-pub fn selectable_rich_text<'a, M: 'a>(
+pub fn selectable_rich_text<'a, M: Clone + 'a>(
     spans: Vec<OwnedTextSpan>,
     font_size: f32,
     line_height: f32,
@@ -424,6 +425,14 @@ pub fn selectable_rich_text<'a, M: 'a>(
     base_font: Font,
     default_color: Color,
     selection_color: Color,
+) -> Element<'a, M> {
+    selectable_rich_text_on_press(spans, font_size, line_height, max_width, base_font, default_color, selection_color, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn selectable_rich_text_on_press<'a, M: Clone + 'a>(
+    spans: Vec<OwnedTextSpan>, font_size: f32, line_height: f32, max_width: f32,
+    base_font: Font, default_color: Color, selection_color: Color, on_press: Option<M>,
 ) -> Element<'a, M> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for s in &spans {
@@ -436,6 +445,7 @@ pub fn selectable_rich_text<'a, M: 'a>(
     let content_hash = h.finish();
 
     Element::new(SelectableRichText {
+        on_press,
         spans,
         font_size,
         line_height,
@@ -447,7 +457,7 @@ pub fn selectable_rich_text<'a, M: 'a>(
     })
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
+impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SelectableTextState>()
     }
@@ -523,6 +533,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position() {
                     if over {
+                        if let Some(message) = &self.on_press { shell.publish(message.clone()); }
                         let now = Instant::now();
                         let rapid = state.last_click_time.is_some_and(|t| {
                             now.duration_since(t).as_millis() <= 380

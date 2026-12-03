@@ -9,6 +9,7 @@ pub enum ActiveDock {
     Ssh,
     Office,
     Plugins,
+    Database,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

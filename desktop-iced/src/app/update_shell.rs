@@ -115,6 +115,14 @@ impl QuickAgentApp {
                     return Task::none();
                 };
                 let mut batch = Vec::new();
+                if !self.state.db.action_polling {
+                    self.state.db.action_polling = true;
+                    let action_client = client.clone();
+                    let after = self.state.db.action_seq;
+                    batch.push(Task::perform(async move {
+                        tokio::task::spawn_blocking(move || action_client.db_studio_actions(after).map_err(|e|e.to_string())).await.unwrap_or_else(|e|Err(e.to_string()))
+                    }, |result| Message::Db(DbMessage::ActionPoll(result))));
+                }
                 if let Some(tid) = self.state.active_task_id.clone() {
                     if self.state.is_active_running() || self.state.visible_pending(PermissionTarget::Main).any(|p| p.receipt.is_some()) {
                         batch.push(self.poll_main_chat(tid));
@@ -609,6 +617,8 @@ impl QuickAgentApp {
                     }
                     ActiveDock::Office => self.update(Message::LoadOfficeRecents),
                     ActiveDock::Plugins => self.update(Message::LoadPluginsInventory),
+                    ActiveDock::Database if self.state.db.connections.is_empty() => self.update(Message::Db(DbMessage::Connections)),
+                    ActiveDock::Database => Task::none(),
                     _ => Task::none(),
                 }
             }
@@ -986,6 +996,12 @@ impl QuickAgentApp {
             }
             Message::KeyShortcut(key) => match key {
                 ShortcutKey::Escape => {
+                    if self.state.active_dock == ActiveDock::Database
+                        && (self.state.db.commit.is_some() || self.state.db.export_path.is_some()
+                            || self.state.db.tab().is_some_and(|t| t.grid.editing.is_some()))
+                    {
+                        return self.update(Message::Db(DbMessage::CancelDialog));
+                    }
                     if self.state.model_picker.target.is_some() {
                         return self.update(Message::CloseModelPicker);
                     }

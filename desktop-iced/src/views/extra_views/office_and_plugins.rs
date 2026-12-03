@@ -318,10 +318,10 @@ pub fn view_office_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                             Color::WHITE,
                             capsule_cut_radius(),
                         ))
-                        .on_press(Message::OpenPluginNativeUi {
-                            owner: owner.clone(),
-                            page: native_page,
-                            file: None,
+                        .on_press(if card.slot_id == "database" || card.accent == "database" {
+                            Message::Db(crate::state::DbMessage::Enter(None))
+                        } else {
+                            Message::OpenPluginNativeUi { owner: owner.clone(), page: native_page, file: None }
                         }),
                     );
                     if let Some(web_page) = card.page.clone() {

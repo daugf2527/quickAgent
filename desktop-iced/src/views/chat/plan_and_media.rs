@@ -509,7 +509,7 @@ pub(super) fn view_visual_evidence_strip<'a>(
         .collect();
 
     let mut strip = row![].spacing(10).align_y(Alignment::Center);
-    for (idx, it) in items.iter().take(8).enumerate() {
+    for it in items.iter().take(8) {
         let key = format!("{}/{}", it.task_id, it.artifact_id);
         let local_path = app
             .visual_cache_paths
@@ -536,7 +536,9 @@ pub(super) fn view_visual_evidence_strip<'a>(
             .into()
         } else {
             container(
-                text("加载图片…")
+                text(if app.failed_visual_downloads.contains_key(&key)
+                    && !app.pending_visual_downloads.contains(&key)
+                { "图片不可用" } else { "加载图片…" })
                     .size(10.5)
                     .shaping(text::Shaping::Advanced)
                     .color(ink3),
@@ -570,12 +572,15 @@ pub(super) fn view_visual_evidence_strip<'a>(
         .spacing(5)
         .align_y(Alignment::Center);
 
-        let card_content = column![thumb_body, badge_row].spacing(6);
+        let card_content = column![
+            container(thumb_body).id(iced::widget::Id::new("visual-evidence-thumbnail")),
+            badge_row,
+        ].spacing(6);
 
-        let lb_idx = local_path
-            .as_ref()
-            .and_then(|pth| gallery.iter().position(|g| &g.path == pth))
-            .unwrap_or(idx.min(gallery.len().saturating_sub(1)));
+        let lb_idx = local_path.as_ref().and_then(|pth| gallery.iter().position(|g| {
+            &g.path == pth && g.title == workspace_basename(&it.artifact_id)
+                && g.task_id.as_deref() == Some(it.task_id.as_str())
+        }));
 
         let mut card_btn = button(card_content)
             .padding(8)
@@ -585,10 +590,10 @@ pub(super) fn view_visual_evidence_strip<'a>(
                 ink1,
                 14.0.into(),
             ));
-        if !gallery.is_empty() {
+        if let Some(index) = lb_idx {
             card_btn = card_btn.on_press(Message::OpenLightbox {
                 items: gallery.clone(),
-                index: lb_idx,
+                index,
             });
         }
 

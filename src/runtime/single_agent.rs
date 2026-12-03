@@ -183,12 +183,14 @@ impl AgentTurnRunner<'_> {
                 .await?
             {
                 NextAction::Rejected {
+                    buffers,
                     code,
-                    message,
+                    mut message,
                     raw_preview,
                     assistant_msg,
                     call_id,
                 } => {
+                    model_call::retain_rejected_buffers(w.program.as_mut(), buffers, &mut message);
                     append_event(
                         s,
                         "program/source_invalid",

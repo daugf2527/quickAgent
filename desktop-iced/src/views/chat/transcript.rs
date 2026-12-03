@@ -4,13 +4,12 @@ use crate::icons::{
 use crate::kernel::{
     FileOpenKind, classify_file_open_kind, workspace_basename,
 };
-use crate::markdown_view::{MarkdownMedia, render_markdown};
+use crate::markdown_view::{MarkdownMedia, render_markdown, render_reasoning};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::leaf_dot;
-use cosmic_text::Weight as CosmicWeight;
 use iced::widget::{
     Id, button, column, container, image, row, space, stack, svg, text, text_editor,
     tooltip,
@@ -78,9 +77,7 @@ pub(super) fn process_summary(items: &[TranscriptBlock], live: bool) -> (String,
     let tool_label = |meta: &crate::tool_format::ToolDisplayMeta| {
         if meta.summary.is_empty() { meta.title.clone() } else { format!("{} · {}", meta.title, meta.summary) }
     };
-    let reasoning_line = |s: &str| {
-        s.lines().rev().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
-    };
+    let reasoning_line = crate::markdown_view::reasoning_summary;
     if live {
         for item in items.iter().rev() {
             match item {
@@ -459,10 +456,20 @@ pub(super) fn view_conversation<'a>(
     // directly without checking `tree.tag`, panicking with "Downcast on stateless state"
     // whenever keys shift or conversations switch between stateless/stateful rows.
     let mut history = column![].spacing(18).width(Length::Fill);
-    for entry in transcript_rows(
+    let rows = transcript_rows(
         &app.transcript_blocks[start_idx..], &app.expanded_process,
         app.is_active_running() && app.visible_pending(PermissionTarget::Main).next().is_none(),
-    ) {
+    );
+    let open_calls: std::collections::HashSet<_> = rows.iter().filter_map(|entry| match entry {
+        TranscriptRow::Detail { block: TranscriptBlock::Tool { seq, call_id, .. }, .. }
+            if app.expanded_tools.contains(seq) => Some(call_id.as_str()),
+        _ => None,
+    }).collect();
+    // When a picture is visible inside an open detail card, omit it from the outside strips.
+    let mut outside_visuals: std::collections::HashSet<_> = app.cached_visuals.iter()
+        .filter(|v| v.call_id.as_deref().is_some_and(|id| open_calls.contains(id)))
+        .map(|v| (&v.task_id, &v.artifact_id)).collect();
+    for entry in rows {
         let mut rendered: Option<Element<'a, Message>> = None;
         let (blk, detail, show_body, evidence_only) = match entry {
             TranscriptRow::Process { key, items, live } => {
@@ -498,9 +505,9 @@ pub(super) fn view_conversation<'a>(
                 let mut acol = column![].spacing(10);
                 if detail && !reasoning.trim().is_empty() {
                     acol = acol.push(
-                        container(cache.render_selectable_text(
-                            reasoning, 12.5, 20.5, (content_w - 28.0).max(160.0),
-                            p.ink_2, CosmicWeight::NORMAL, false,
+                        container(render_reasoning(
+                            reasoning, (content_w - 28.0).max(160.0), p, cache,
+                            MarkdownMedia { workspace: &markdown_workspace, document: None },
                         ))
                         .padding(Padding { left: 20.0, ..Padding::ZERO }),
                     );
@@ -586,40 +593,22 @@ pub(super) fn view_conversation<'a>(
                 full_result,
                 ..
             } => {
-                if !evidence_only {
-                    let open = app.expanded_tools.contains(seq);
+                let open = !evidence_only && app.expanded_tools.contains(seq);
+                let mut evidence = (!call_id.is_empty() && (open || evidence_only)).then(|| {
+                    app.cached_visuals.iter().filter(|v| v.call_id.as_deref() == Some(call_id.as_str()))
+                        .filter(|v| !evidence_only || outside_visuals.insert((&v.task_id, &v.artifact_id)))
+                        .collect::<Vec<_>>()
+                }).filter(|items| !items.is_empty()).map(|items| {
+                    view_visual_evidence_strip(app, &items, if open { content_w - 28.0 } else { content_w }, p)
+                });
+                if evidence_only {
+                    rendered = evidence;
+                } else {
                     rendered = Some(crate::tool_format::view_tool_block(
-                        *seq,
-                        name,
-                        meta,
-                        status,
-                        args_val,
-                        result_val,
-                        full_args,
-                        full_result,
-                        open,
-                        &app.toggled_json_paths,
-                        content_w,
-                        p,
-                        app.tone.is_dark(),
+                        *seq, name, meta, status, args_val, result_val, full_args, full_result,
+                        open, evidence.take(), &app.toggled_json_paths, content_w, p, app.tone.is_dark(),
+                        app.cached_visuals.iter().any(|v| v.call_id.as_deref() == Some(call_id.as_str())),
                     ));
-                }
-
-                // G09 · VisualEvidenceStrip rendered outside the collapsible tool detail
-                if evidence_only && !call_id.is_empty() {
-                    let matched: Vec<&crate::kernel::VisualEvidenceItem> = app
-                        .cached_visuals
-                        .iter()
-                        .filter(|v| v.call_id.as_deref() == Some(call_id.as_str()))
-                        .collect();
-                    if !matched.is_empty() {
-                        rendered = Some(view_visual_evidence_strip(
-                            app,
-                            &matched,
-                            content_w,
-                            p,
-                        ));
-                    }
                 }
             }
             TranscriptBlock::Subagent {

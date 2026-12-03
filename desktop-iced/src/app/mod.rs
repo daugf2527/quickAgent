@@ -3,6 +3,7 @@
 mod demo_presets;
 mod update_blueprint;
 mod update_chat;
+mod update_db;
 mod update_git_daily;
 mod update_plugins_settings;
 mod update_preview;
@@ -166,6 +167,7 @@ impl QuickAgentApp {
 
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
+            Message::Db(message) => self.update_db(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::BootstrapLoaded { .. }
@@ -237,7 +239,7 @@ impl QuickAgentApp {
                 | Message::ToggleJsonNode(..)
                 | Message::OpenUserAttachment { .. }
                 | Message::UserAttachmentLoaded { .. }
-                | Message::VisualArtifactCached(..)
+                | Message::VisualArtifactCached { .. }
                 | Message::ToggleProcessExpand(..)
                 | Message::TogglePlanExpand
                 | Message::SelectEditorAction(..)

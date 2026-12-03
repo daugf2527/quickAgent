@@ -297,9 +297,15 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::VisualArtifactCached(key, path) => {
-                self.state.visual_cache_paths.insert(key, path);
-                Task::none()
+            Message::VisualArtifactCached { key, revision, path } => {
+                self.state.pending_visual_downloads.remove(&key);
+                if let Some(path) = path {
+                    self.state.failed_visual_downloads.remove(&key);
+                    self.state.visual_cache_paths.insert(key, path);
+                } else {
+                    self.state.failed_visual_downloads.insert(key, revision);
+                }
+                Task::batch(self.fetch_missing_visual_artifacts())
             }
             Message::ToggleProcessExpand(seq) => {
                 self.state.chat_disclosure_revision = self.state.chat_disclosure_revision.wrapping_add(1);
@@ -1118,36 +1124,35 @@ impl QuickAgentApp {
         pending.into_iter().map(|attachment| self.user_attachment_task(task_id.to_owned(), attachment, false)).collect()
     }
 
-    pub(super) fn fetch_missing_visual_artifacts(&self) -> Vec<Task<Message>> {
+    pub(super) fn fetch_missing_visual_artifacts(&mut self) -> Vec<Task<Message>> {
         let Some(client) = self.state.client.clone() else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for it in self.state.cached_visuals.iter().take(16) {
-            let key = format!("{}/{}", it.task_id, it.artifact_id);
-            if self.state.visual_cache_paths.contains_key(&key) {
+        let revision = self.state.events_fingerprint;
+        for item in self.state.cached_visuals.iter().rev() {
+            if self.state.pending_visual_downloads.len() >= 4 {
+                break;
+            }
+            let key = format!("{}/{}", item.task_id, item.artifact_id);
+            if self.state.visual_cache_paths.contains_key(&key)
+                || self.state.failed_visual_downloads.get(&key) == Some(&revision)
+                || std::path::Path::new(&item.artifact_id).is_file()
+                || !self.state.pending_visual_downloads.insert(key.clone())
+            {
                 continue;
             }
-            if std::path::Path::new(&it.artifact_id).is_file() {
-                continue;
-            }
-            let c = client.clone();
-            let tid = it.task_id.clone();
-            let aid = it.artifact_id.clone();
+            let client = client.clone();
+            let task = item.task_id.clone();
+            let artifact = item.artifact_id.clone();
             out.push(Task::perform(
                 async move {
-                    let res = tokio::task::spawn_blocking(move || {
-                        c.download_visual_artifact_to_cache(&tid, &aid).ok()
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    (key, res)
+                    let path = tokio::task::spawn_blocking(move || {
+                        client.download_visual_artifact_to_cache(&task, &artifact).ok()
+                    }).await.ok().flatten();
+                    (key, revision, path)
                 },
-                |(k, opt)| match opt {
-                    Some(p) => Message::VisualArtifactCached(k, p),
-                    None => Message::DismissToast(0),
-                },
+                |(key, revision, path)| Message::VisualArtifactCached { key, revision, path },
             ));
         }
         out

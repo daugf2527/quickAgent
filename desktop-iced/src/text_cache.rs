@@ -59,7 +59,7 @@ impl MacTextCache {
 
     /// Render crisp native GPU text with 1:1 mouse drag-to-select, double/triple click,
     /// cross-block selection, and `Ctrl+C` / `Cmd+C` (plus right-click) copy.
-    pub fn render_selectable_text<'a, M: 'a>(
+    pub fn render_selectable_text<'a, M: Clone + 'a>(
         &self,
         content: &str,
         font_size: f32,
@@ -85,7 +85,7 @@ impl MacTextCache {
 
     /// Render crisp native GPU rich-styled spans (bold, italic, inline code, links) with
     /// 1:1 mouse drag-to-select & copy.
-    pub fn render_selectable_spans<'a, M: 'a>(
+    pub fn render_selectable_spans<'a, M: Clone + 'a>(
         &self,
         spans: &[TextSpan<'_>],
         font_size: f32,

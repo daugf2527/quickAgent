@@ -537,7 +537,7 @@ impl AgentEventItem {
             if let Some(arr) = content.as_array() {
                 return arr
                     .iter()
-                    .filter(|p| p["type"].as_str() != Some("reasoning"))
+                    .filter(|p| !matches!(p["type"].as_str(), Some("reasoning" | "thinking")))
                     .filter_map(|p| p["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("");

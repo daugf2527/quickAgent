@@ -59,7 +59,8 @@ pub fn parse_markdown_blocks(raw: &str) -> Vec<MdBlock> {
         }
 
         // Horizontal rule
-        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+        if trimmed == "---" || trimmed == "___"
+            || (trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'*')) {
             blocks.push(MdBlock::Rule);
             i += 1;
             continue;
@@ -518,7 +519,7 @@ pub fn render_user_message<'a>(
 ) -> Element<'a, Message> {
     let blocks = parse_markdown_blocks(raw);
     if has_user_markup(&blocks) {
-        render_blocks(raw, blocks, max_width, p, cache, media, on_copy, on_link)
+        render_blocks(raw, blocks, max_width, p, cache, false, media, on_copy, on_link)
     } else {
         cache.render_selectable_text(raw, 14.0, 23.0, max_width, p.ink_1, CosmicWeight::MEDIUM, false)
     }
@@ -533,7 +534,27 @@ pub fn render_markdown<'a>(
     on_copy: impl Fn(String) -> Message + 'a,
     on_link: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    render_blocks(raw, parse_markdown_blocks(raw), max_width, p, cache, media, on_copy, on_link)
+    render_blocks(raw, parse_markdown_blocks(raw), max_width, p, cache, false, media, on_copy, on_link)
+}
+
+pub(crate) fn reasoning_summary(raw: &str) -> Option<String> {
+    let raw = crate::state::normalize_reasoning(raw);
+    let line = raw.lines().rev().map(str::trim).find(|line| !line.is_empty())?;
+    Some(parse_inline_runs(line).into_iter().map(|run| run.text).collect())
+}
+
+pub(crate) fn render_reasoning<'a>(
+    raw: &str,
+    max_width: f32,
+    p: Palette,
+    cache: &MacTextCache,
+    media: MarkdownMedia<'_>,
+) -> Element<'a, Message> {
+    let raw = crate::state::normalize_reasoning(raw);
+    render_blocks(
+        &raw, parse_markdown_blocks(&raw), max_width, p, cache, true, media,
+        |code| Message::CopyToClipboard(code, "已复制代码块".into()), Message::OpenLink,
+    )
 }
 
 fn render_blocks<'a>(
@@ -542,11 +563,17 @@ fn render_blocks<'a>(
     max_width: f32,
     p: Palette,
     cache: &MacTextCache,
+    compact: bool,
     media: MarkdownMedia<'_>,
     on_copy: impl Fn(String) -> Message + 'a,
     on_link: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let mut col = column![].spacing(10);
+    let mut col = column![].spacing(if compact { 6 } else { 10 });
+    let (body_size, body_height, body_ink) = if compact {
+        (12.5, 20.5, p.ink_2)
+    } else {
+        (14.0, 22.5, p.ink_1)
+    };
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
@@ -556,6 +583,7 @@ fn render_blocks<'a>(
             MdBlock::Heading { level, text: h } => {
                 // Ant Design natural heading scale + Gestalt proximity top margin
                 let (sz, lh, top_pad) = match level {
+                    _ if compact => (body_size, body_height, 0.0),
                     1 => (22.0, 30.0, if block_idx > 0 { 10.0 } else { 0.0 }),
                     2 => (18.0, 26.0, if block_idx > 0 { 8.0 } else { 0.0 }),
                     3 => (16.0, 24.0, if block_idx > 0 { 6.0 } else { 0.0 }),
@@ -566,7 +594,7 @@ fn render_blocks<'a>(
                     sz,
                     lh,
                     max_width,
-                    p.ink_1,
+                    body_ink,
                     CosmicWeight::SEMIBOLD,
                     false,
                 );
@@ -580,7 +608,7 @@ fn render_blocks<'a>(
                 }
             }
             MdBlock::Paragraph(body) => {
-                col = col.push(render_media_inline(&body, 14.0, 22.5, max_width, p.ink_1, p, cache, media));
+                col = col.push(render_media_inline(&body, body_size, body_height, max_width, body_ink, p, cache, media));
             }
             MdBlock::Quote(q) => {
                 let bar = container(space())
@@ -674,10 +702,10 @@ fn render_blocks<'a>(
                             bullet,
                             render_media_inline(
                                 &item,
-                                14.0,
-                                22.5,
+                                body_size,
+                                body_height,
                                 (max_width - 24.0).max(120.0),
-                                p.ink_1,
+                                body_ink,
                                 p,
                                 cache,
                                 media,
@@ -1151,7 +1179,7 @@ fn render_media_inline<'a>(
     parts.into()
 }
 
-fn render_rich_inline<'a, M: 'a>(
+fn render_rich_inline<'a, M: Clone + 'a>(
     input: &str,
     font_size: f32,
     line_height: f32,

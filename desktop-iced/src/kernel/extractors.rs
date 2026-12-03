@@ -896,84 +896,117 @@ pub fn extract_visual_evidence(events: &[AgentEventItem], default_task_id: &str)
 }
 
 fn extract_visual_evidence_uncached(events: &[AgentEventItem], default_task_id: &str) -> Vec<VisualEvidenceItem> {
-    let mut names_by_call: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    for ev in events {
-        if ev.event_type == "tool/call"
-            && let Some(cid) = ev.data["callId"].as_str().or_else(|| ev.data["call_id"].as_str())
+    fn call_id(data: &Value) -> Option<&str> {
+        let message = &data["message"];
+        [&message["source"]["callId"], &message["source"]["call_id"],
+         &message["toolCallId"], &message["tool_call_id"],
+         &data["callId"], &data["call_id"], &data["id"]]
+            .into_iter().find_map(nonblank)
+    }
+
+    fn nonblank(value: &Value) -> Option<&str> {
+        value.as_str().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn with_payload(value: &Value, mut visit: impl FnMut(&Value)) {
+        if let Some(text) = value.as_str() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                visit(&parsed);
+            }
+        } else if value.is_object() {
+            visit(value);
+        }
+    }
+
+    fn artifact(value: &Value, owner: Option<&str>, emit: &mut impl FnMut(&str, Option<&str>)) {
+        if let Some(id) = nonblank(value).or_else(|| nonblank(&value["artifact_id"]))
+            .or_else(|| nonblank(&value["id"]))
         {
-            names_by_call.insert(cid, ev.data["name"].as_str().unwrap_or("tool"));
+            emit(id, nonblank(&value["task_id"]).or(owner));
         }
     }
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut push_val = |v: &Value, tool: &str, call_id: Option<&str>| {
-        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            let key = format!("{default_task_id}/{s}");
-            if !default_task_id.is_empty() && seen.insert(key) {
-                out.push(VisualEvidenceItem {
-                    task_id: default_task_id.to_owned(),
-                    artifact_id: s.to_owned(),
-                    tool: tool.to_owned(),
-                    call_id: call_id.filter(|c| !c.is_empty()).map(str::to_owned),
-                });
-            }
-        } else if let Some(obj) = v.as_object() {
-            let aid = obj
-                .get("artifact_id")
-                .or_else(|| obj.get("id"))
-                .and_then(|x| x.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if let Some(id) = aid {
-                let owner = obj
-                    .get("task_id")
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(default_task_id);
-                let key = format!("{owner}/{id}");
-                if !owner.is_empty() && seen.insert(key) {
-                    out.push(VisualEvidenceItem {
-                        task_id: owner.to_owned(),
-                        artifact_id: id.to_owned(),
-                        tool: tool.to_owned(),
-                        call_id: call_id.filter(|c| !c.is_empty()).map(str::to_owned),
-                    });
+
+    fn fields(payload: &Value, result: bool, emit: &mut impl FnMut(&str, Option<&str>)) {
+        let owner = nonblank(&payload["task_id"]);
+        if result {
+            let visual = &payload["visual_artifact"];
+            artifact(visual, owner, emit);
+            let owner = nonblank(&visual["task_id"]).or(owner);
+            artifact(&payload["image_artifact_id"], owner, emit);
+            artifact(&payload["artifact_id"], owner, emit);
+        } else {
+            artifact(&payload["artifact_id"], owner, emit);
+        }
+        let arrays: &[_] = if result { &["artifact_ids", "images", "artifacts"] } else { &["artifact_ids"] };
+        for key in arrays {
+            if let Some(items) = payload[key].as_array() {
+                for item in items {
+                    if result {
+                        artifact(&item["visual_artifact"], nonblank(&item["task_id"]).or(owner), emit);
+                    }
+                    artifact(item, nonblank(&item["visual_artifact"]["task_id"]).or(owner), emit);
                 }
             }
         }
-    };
+    }
+
+    let is_call = |ev: &AgentEventItem| matches!(ev.event_type.as_str(), "tool/call" | "tool_call" | "call/start");
+    let names_by_call: std::collections::HashMap<_, _> = events.iter().filter(|ev| is_call(ev))
+        .filter_map(|ev| Some((call_id(&ev.data)?, nonblank(&ev.data["name"]).or_else(|| nonblank(&ev.data["tool"]))?)))
+        .collect();
+    let mut candidates = Vec::new();
+    let mut owners = std::collections::HashMap::<String, std::collections::HashSet<String>>::new();
     for ev in events {
-        if ev.event_type != "tool/result" {
-            continue;
-        }
-        let cid = ev.data["callId"]
-            .as_str()
-            .or_else(|| ev.data["call_id"].as_str())
-            .unwrap_or("");
-        let tool = names_by_call.get(cid).copied().unwrap_or("visual");
-        let raw_text = ev.data["content"]
-            .as_str()
-            .or_else(|| ev.data["output"].as_str())
-            .or_else(|| ev.data["result"].as_str())
-            .unwrap_or("");
-        let parsed = serde_json::from_str::<Value>(raw_text)
-            .ok()
-            .or_else(|| ev.data["result"].is_object().then(|| ev.data["result"].clone()));
-        if let Some(payload) = parsed {
-            if let Some(v) = payload.get("visual_artifact") {
-                push_val(v, tool, Some(cid));
+        let data = &ev.data;
+        let cid = call_id(data);
+        let tool = cid.and_then(|cid| names_by_call.get(cid).copied())
+            .or_else(|| nonblank(&data["name"]).or_else(|| nonblank(&data["tool"])))
+            .unwrap_or("visual");
+        let mut emit = |id: &str, owner: Option<&str>| {
+            if let Some(owner) = owner {
+                owners.entry(id.into()).or_default().insert(owner.into());
             }
-            if let Some(v) = payload.get("image_artifact_id") {
-                push_val(v, tool, Some(cid));
+            candidates.push((cid, tool, id.to_owned(), owner.map(str::to_owned)));
+        };
+        if is_call(ev) {
+            if !matches!(tool, "analyze_images" | "view_image" | "vision.analyze_images" | "vision.view_image" | "vision__analyze_images" | "vision__view_image") {
+                continue;
             }
-            if let Some(arr) = payload.get("artifact_ids").and_then(|x| x.as_array()) {
-                for item in arr {
-                    push_val(item, tool, Some(cid));
+            for input in [&data["input"], &data["arguments"], &data["args"]] {
+                with_payload(input, |payload| fields(payload, false, &mut emit));
+            }
+        } else if matches!(ev.event_type.as_str(), "tool/result" | "tool_result" | "call/end") {
+            let mut read = |payload: &Value| {
+                fields(payload, true, &mut emit);
+                if let Some(results) = payload["results"].as_array() {
+                    for item in results {
+                        fields(item, true, &mut emit);
+                        fields(&item["result"], true, &mut emit);
+                    }
                 }
+            };
+            read(data);
+            let structured = &data["meta"]["result"];
+            for result in [structured, &data["output"], &data["result"], &data["content"]] {
+                with_payload(result, &mut read);
+            }
+            if !structured.is_object() {
+                with_payload(&Value::String(ev.message_text()), read);
             }
         }
     }
-    out
+
+    let mut seen = std::collections::HashSet::new();
+    candidates.into_iter().filter_map(|(call_id, tool, artifact_id, explicit_owner)| {
+        let task_id = explicit_owner.or_else(|| {
+            let matches = owners.get(&artifact_id)?;
+            (matches.len() == 1).then(|| matches.iter().next().unwrap().clone())
+        }).unwrap_or_else(|| default_task_id.to_owned());
+        if task_id.is_empty() || !seen.insert((call_id, task_id.clone(), artifact_id.clone())) {
+            return None;
+        }
+        Some(VisualEvidenceItem { task_id, artifact_id, tool: tool.to_owned(), call_id: call_id.map(str::to_owned) })
+    }).collect()
 }
 
 impl UserAttachmentInfo {

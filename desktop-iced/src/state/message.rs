@@ -31,6 +31,7 @@ pub enum Message {
         plugins: Option<PluginsInventory>,
     },
     RefreshTick,
+    Db(DbMessage),
     TasksRefreshed(Vec<TaskItem>),
     ProjectsRefreshed(Vec<ProjectItem>),
 
@@ -105,7 +106,11 @@ pub enum Message {
     // Chat Transcript interactions
     ToggleToolExpand(i64),
     ToggleJsonNode(String),
-    VisualArtifactCached(String, std::path::PathBuf),
+    VisualArtifactCached {
+        key: String,
+        revision: (usize, i64),
+        path: Option<std::path::PathBuf>,
+    },
     OpenUserAttachment { task_id: String, attachment: UserAttachmentInfo },
     UserAttachmentLoaded {
         key: String,

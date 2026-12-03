@@ -231,6 +231,8 @@ impl QuickAgentApp {
             cached_context: None,
             cached_visuals: Vec::new(),
             visual_cache_paths: HashMap::new(),
+            pending_visual_downloads: HashSet::new(),
+            failed_visual_downloads: HashMap::new(),
             user_attachment_paths: HashMap::new(),
             dismissed_notes: HashSet::new(),
             expanded_tools: HashSet::new(),
@@ -292,6 +294,7 @@ impl QuickAgentApp {
                 sftp_dir: "/".into(),
                 ..SshUiState::default()
             },
+            db: DbStudioState::default(),
             skill_install_path: String::new(),
             active_plugin_page: None,
             history_query: String::new(),
@@ -375,6 +378,18 @@ impl QuickAgentApp {
         }
     }
 
+    pub(crate) fn db_window_event(event: &Event) -> Option<Message> {
+        let message = match event {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => DbMessage::Pointer(position.x, position.y),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Window(window::Event::Unfocused) => DbMessage::EndResize,
+            Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter), modifiers, .. })
+                if modifiers.command() => DbMessage::Shortcut,
+            _ => return None,
+        };
+        Some(Message::Db(message))
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let win_and_keys = event::listen_with(|ev, _status, _id| match ev {
             Event::Window(window::Event::Rescaled(scale)) => Some(Message::WindowRescaled(scale)),
@@ -417,12 +432,15 @@ impl QuickAgentApp {
         let ticker = time::every(poll_interval).map(|_| Message::RefreshTick);
         let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
+        let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
+        if self.state.active_dock == ActiveDock::Database {
+            subscriptions.push(event::listen_with(|ev, _status, _id| Self::db_window_event(&ev)));
+        }
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));
-            Subscription::batch([win_and_keys, ticker, mem_ticker, drag_sub])
-        } else {
-            Subscription::batch([win_and_keys, ticker, mem_ticker])
+            subscriptions.push(drag_sub);
         }
+        Subscription::batch(subscriptions)
     }
 
 
@@ -449,6 +467,7 @@ impl QuickAgentApp {
             ActiveDock::Ssh => views::ssh::view_ssh(&self.state, p),
             ActiveDock::Office => views::extra_views::view_office_studio(&self.state, p),
             ActiveDock::Plugins => views::extra_views::view_skills(&self.state, p),
+            ActiveDock::Database => views::db::view_db(&self.state, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);

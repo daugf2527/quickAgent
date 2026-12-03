@@ -20,6 +20,7 @@ pub(super) enum NextAction {
     },
     FinalReply(String),
     Rejected {
+        buffers: BTreeMap<String, String>,
         code: &'static str,
         message: String,
         raw_preview: String,
@@ -97,6 +98,7 @@ impl<'s, 'a> ModelGateway<'s, 'a> {
             },
             RunSubmission::Reply { markdown } => NextAction::FinalReply(markdown),
             RunSubmission::Rejected { code, message } => NextAction::Rejected {
+                buffers,
                 code,
                 message,
                 raw_preview: reply.content.chars().take(600).collect(),

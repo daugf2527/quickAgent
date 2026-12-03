@@ -1,11 +1,13 @@
 //! Central Elm-architecture state, `Message` definitions, and runtime orchestration.
 
+mod db;
 mod message;
 mod ssh;
 mod substates;
 mod transcript;
 mod types;
 
+pub use db::*;
 pub use message::*;
 pub use ssh::*;
 pub use substates::*;
@@ -195,6 +197,8 @@ pub struct AppRuntime {
     pub cached_context: Option<ContextUsageSummary>,
     pub cached_visuals: Vec<VisualEvidenceItem>,
     pub visual_cache_paths: HashMap<String, std::path::PathBuf>,
+    pub pending_visual_downloads: HashSet<String>,
+    pub failed_visual_downloads: HashMap<String, (usize, i64)>,
     pub user_attachment_paths: HashMap<String, Option<std::path::PathBuf>>,
     pub dismissed_notes: HashSet<String>,
     pub expanded_tools: HashSet<i64>,
@@ -254,6 +258,7 @@ pub struct AppRuntime {
     pub git: GitUiState,
     pub daily: DailyReportUiState,
     pub ssh: SshUiState,
+    pub db: DbStudioState,
     pub skill_install_path: String,
     pub active_plugin_page: Option<String>,
     pub history_query: String,
@@ -327,7 +332,7 @@ impl AppRuntime {
     pub fn supports_code_chat_dock(&self) -> bool {
         matches!(
             self.active_dock,
-            ActiveDock::Git | ActiveDock::Ssh | ActiveDock::Office | ActiveDock::Plugins
+            ActiveDock::Git | ActiveDock::Ssh | ActiveDock::Office | ActiveDock::Plugins | ActiveDock::Database
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }

@@ -50,6 +50,9 @@ impl QuickAgentApp {
                             .replace('\\', "/")
                     }
                 };
+                if slot_id == "database" {
+                    return self.update(Message::Db(DbMessage::Enter(Some(abs_path))));
+                }
                 let Some(client) = self.state.client.as_ref() else {
                     // Offline fallback: still open via OS default app if file exists locally
                     if Path::new(&abs_path).is_file() {

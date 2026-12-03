@@ -432,6 +432,40 @@
     }
 
     #[test]
+    fn visual_evidence_keeps_each_call_and_reads_kernel_event_shapes() {
+        let event = |seq, kind: &str, data| AgentEventItem {
+            seq, time: 0, event_type: kind.into(), data,
+        };
+        let events = vec![
+            event(1, "tool/call", json!({"callId":"reg","name":"register_image"})),
+            event(2, "tool/result", json!({"message":{"toolCallId":"reg"},"meta":{"result":{"artifact_id":"one"}}})),
+            event(3, "tool/call", json!({"callId":"batch","name":"headless_ui__act"})),
+            event(4, "tool/result", json!({"call_id":"batch","results":[
+                {"artifact_id":"two"},
+                {"result":{"visual_artifact":{"artifact_id":"three","task_id":"child"}}},
+                {"artifact_id":"two"}
+            ]})),
+            event(5, "tool/call", json!({"callId":"analysis","name":"analyze_images",
+                "arguments":json!({"artifact_ids":["one","two","three"]}).to_string()})),
+            event(6, "tool/result", json!({"message":{"toolCallId":"analysis","content":[
+                {"type":"text","text":json!({"artifact_ids":["one","two","three"]}).to_string()}
+            ]}})),
+            event(7, "tool/call", json!({"call_id":"view","name":"vision.view_image","input":{"artifact_id":"three"}})),
+            event(8, "tool/result", json!({"call_id":"legacy","output":{
+                "image_artifact_id":"four","images":[{"id":"five"}],"artifacts":["six"]
+            }})),
+        ];
+        let evidence = extract_visual_evidence(&events, "main");
+        let by_call = |call| evidence.iter().filter(|item| item.call_id.as_deref() == Some(call))
+            .map(|item| (item.task_id.as_str(), item.artifact_id.as_str())).collect::<Vec<_>>();
+        assert_eq!(by_call("reg"), [("main", "one")]);
+        assert_eq!(by_call("batch"), [("main", "two"), ("child", "three")]);
+        assert_eq!(by_call("analysis"), [("main", "one"), ("main", "two"), ("child", "three")]);
+        assert_eq!(by_call("view"), [("child", "three")]);
+        assert_eq!(by_call("legacy"), [("main", "four"), ("main", "five"), ("main", "six")]);
+    }
+
+    #[test]
     fn visual_evidence_and_shell_status_parsing_work() {
         let events = vec![
             AgentEventItem {

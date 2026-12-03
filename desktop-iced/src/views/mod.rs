@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod db;
 mod chat_viewport;
 pub mod extra_views;
 pub(crate) mod horizontal_viewport;

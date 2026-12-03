@@ -1,0 +1,150 @@
+use super::{control, grid, selected};
+use crate::state::{DbMessage, DbStudioState, DbTab, Message, value_text};
+use crate::theme::{Palette, flat_surface, paper_scroll, rgba};
+use crate::views::semibold_font;
+use iced::widget::{checkbox, column, container, row, text, text_input};
+use iced::{Element, Length};
+
+pub(super) fn structure(tab: &DbTab, p: Palette) -> Element<'_, Message> {
+    let Some(meta) = &tab.structure else {
+        return text(if tab.busy {
+            "正在读取表结构…"
+        } else {
+            "无结构信息"
+        })
+        .size(12)
+        .shaping(text::Shaping::Advanced)
+        .into();
+    };
+    let heading = |label| {
+        text(label)
+            .size(13)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+    };
+    let mut items = column![heading("字段 · 类型 · 可空 · 默认值 · 主键")].spacing(7);
+    for c in &meta.columns {
+        let flags = format!(
+            "{}{}{}",
+            if c.nullable { "NULL" } else { "NOT NULL" },
+            if c.primary_key { " · PK" } else { "" },
+            if c.generated { " · GENERATED" } else { "" }
+        );
+        let default = c.default.as_ref().map_or_else(|| "—".into(), value_text);
+        items = items.push(grid::rich(
+            format!(
+                "{}   ·   {}   ·   {}   ·   {}",
+                c.name, c.data_type, flags, default
+            ),
+            1600.0,
+            p,
+            true,
+        ));
+    }
+    items = items.push(heading("索引"));
+    if meta.indexes.is_empty() {
+        items = items.push(text("无索引").size(12).shaping(text::Shaping::Advanced));
+    }
+    for index in &meta.indexes {
+        items = items.push(grid::rich(
+            serde_json::to_string_pretty(index).unwrap_or_default(),
+            1600.0,
+            p,
+            true,
+        ));
+    }
+    items = items.push(heading("建表 DDL")).push(grid::rich(
+        meta.ddl
+            .clone()
+            .unwrap_or_else(|| "服务端未返回 DDL".into()),
+        1600.0,
+        p,
+        true,
+    ));
+    paper_scroll(items, p)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
+}
+
+pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Message>> {
+    use DbMessage::*;
+    let mut contents = column![].spacing(10);
+    if let Some(commit) = &db.commit {
+        let t = db.tabs.iter().find(|t| t.id == commit.tab)?;
+        let source = t.target.as_ref().map_or("未绑定", |target| target.label());
+        contents = contents
+            .push(
+                text("SQL 预览")
+                    .size(18)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced),
+            )
+            .push(
+                text(format!(
+                    "{source} · {} · {} 条语句（逐条执行）",
+                    t.title,
+                    commit.statements.len()
+                ))
+                .size(12)
+                .shaping(text::Shaping::Advanced),
+            )
+            .push(
+                paper_scroll(
+                    grid::rich(
+                        format!("{};", commit.statements.join(";\n\n")),
+                        590.0,
+                        p,
+                        true,
+                    ),
+                    p,
+                )
+                .height(Length::Fixed(185.0)),
+            );
+        if commit.prod {
+            contents = contents.push(
+                checkbox(commit.confirmed)
+                    .label("确认写入 PROD 生产环境")
+                    .on_toggle(|b| Message::Db(ConfirmProd(b))),
+            );
+        }
+        contents = contents.push(
+            row![
+                control("取消", Some(CancelDialog), p),
+                selected("确认提交", Commit, p).on_press_maybe(
+                    (!commit.prod || commit.confirmed).then_some(Message::Db(Commit))
+                )
+            ]
+            .spacing(8),
+        );
+    } else if let Some(path) = &db.export_path {
+        contents = contents
+            .push(text("导出 .xlsx").size(17).shaping(text::Shaping::Advanced))
+            .push(text_input("工作区相对路径", path).on_input(|path| Message::Db(ExportPath(path))))
+            .push(
+                row![
+                    control("取消", Some(CancelDialog), p),
+                    selected("导出", Export, p)
+                ]
+                .spacing(8),
+            );
+    } else {
+        return None;
+    }
+    if let Some(error) = &db.error {
+        contents = contents.push(
+            text(error)
+                .size(12)
+                .color(rgba(p.coral))
+                .shaping(text::Shaping::Advanced),
+        );
+    }
+    Some(
+        container(contents)
+            .width(Length::Fill)
+            .max_width(620.0)
+            .padding(18)
+            .style(move |_| flat_surface(p.bg_paper, 8.0.into()))
+            .into(),
+    )
+}

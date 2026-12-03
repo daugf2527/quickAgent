@@ -353,7 +353,8 @@ async fn run_virtual_loop(
                 );
                 continue;
             }
-            crate::model::model_stream::RunSubmission::Rejected { code, message } => {
+            crate::model::model_stream::RunSubmission::Rejected { code, mut message } => {
+                model_call::retain_rejected_buffers(Some(&mut runtime), buffers, &mut message);
                 doc.record_rejection(assistant_msg, call_id, code, &message);
                 continue;
             }

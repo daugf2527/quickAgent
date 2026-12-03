@@ -95,6 +95,7 @@ Each response MUST be **one** of the two actions below:
 - **Lazy Resource Handles & Programmatic JS**: `io.read(...)` returns a live `ResourceHandle` (`Ref#N`) with zero-I/O methods: `f.slice(startLine, endLine)` (1-based inclusive, or multi-range `f.slice([[1, 10], [60, 75]])`), `f.grep(pattern, contextLines?)`, `f.outline()`, `f.head(n)`, `f.tail(n)`. Bind batch-read handles by name (e.g. `const [a, b] = await Promise.all([...])` or `const H = Object.fromEntries(paths.map((p, i) => [p, files[i]]))`) so you can reuse `a.slice(...)` / `H[path].grep(...)` across steps without re-reading unchanged files. Use JS loops, regexes, sets, and maps to diff, verify, or extract across multiple files in a single step.
 
 ## EDITING AND BUILDING
+- When writing or editing source files, keep normal multiline indentation. Do not compress several statements onto one long line; that makes later `io.edit` anchors hard to match precisely.
 - For large multi-line file writes or code replacements (especially when editing multiple files/regions or text containing quotes, backticks, `${...}`, or backslashes), pass the raw payloads in `run_js({ code, buffers: { id: "..." } })` and pass `buf.read("id")` to `io.edit` / `io.apply_edits` / `io.replace` / `io.write` (you can also use `start_line` / `end_line` on `io.edit` and `io.apply_edits` entries instead of copying large `old_text` blocks). Mounted buffers persist in `buf.*` for the entire turn even if a step fails to compile or edit, so retries can reuse `buf.read("id")` without re-sending the payload. For smaller inline multi-line strings, `"""..."""` or raw `r"""..."""` remain available. Keep each `io.apply_edits` batch focused (typically 1–4 related files; `io.edit` applies its `edits` atomically).
 - Successful `io.edit` and `io.replace` responses include a line-numbered `preview` of the changed area. Once it confirms the edit, continue without an extra whole-file `io.read`.
 - **Start with the minimum-cost path & batch shell/deploy chains**:
@@ -330,6 +331,21 @@ pub(super) fn format_mounted_buffers_receipt(mounted: &[(String, usize, usize)])
     Some(format!(
         "// [buf mounted: {summary} — persisted in buf.* for this turn]"
     ))
+}
+
+pub(super) fn retain_rejected_buffers(
+    runtime: Option<&mut crate::runtime::agent_program::Runtime>,
+    buffers: BTreeMap<String, String>,
+    message: &mut String,
+) {
+    if let Some(runtime) = runtime.filter(|_| !buffers.is_empty()) {
+        let mounted = runtime.mount_buffers(buffers);
+        if let Some(receipt) = format_mounted_buffers_receipt(&mounted) {
+            message.push_str("\n\n");
+            message.push_str(&receipt);
+            message.push_str("\nUse buf.read(...) in the next run_js call; do not resend these buffers.");
+        }
+    }
 }
 
 fn extract_tool_js(reply: &ModelReply) -> RunSubmission {
@@ -1398,6 +1414,52 @@ mod tests {
 
         runtime.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn named_buffers_survive_rejected_run_js_and_are_readable_on_retry() {
+        use crate::runtime::agent_program::{Runtime, State};
+
+        let libs = Libraries::new();
+        let mut runtime = Runtime::new_repl(libs.clone()).unwrap();
+        let body = "fn main() {\n    println!(\"你好\");\n}\n".repeat(400);
+        for (arguments, expected) in [
+            (json!({"buffers": {"a": &body}}), "MISSING_CODE_FIELD"),
+            (json!({"code": "  ", "buffers": {"a": &body}}), "EMPTY_CODE"),
+            (json!({"buffers": {"a": &body, "bad": 42}}), "INVALID_BUFFERS"),
+        ] {
+            let reply = ModelReply {
+                content: String::new(),
+                tool_calls: vec![ToolCall {
+                    call_id: "rejected".into(),
+                    name: RUN_JS_TOOL_NAME.into(),
+                    arguments: arguments.to_string(),
+                }],
+                finish_reason: Some("tool_calls".into()),
+                assistant_message: json!({}),
+            };
+            let RunSubmission::Rejected { code, mut message } = parse_main_submission(&reply)
+            else {
+                panic!("expected rejection");
+            };
+            assert_eq!(code, expected);
+            assert!(matches!(parse_virtual_submission(&reply), RunSubmission::Rejected { code, .. } if code == expected));
+            let buffers = extract_tool_buffers(&reply);
+            if expected == "INVALID_BUFFERS" {
+                assert!(buffers.is_err());
+                retain_rejected_buffers(Some(&mut runtime), buffers.unwrap_or_default(), &mut message);
+                assert!(!message.contains("buf mounted"));
+                continue;
+            }
+            assert_eq!(buffers.as_ref().unwrap().get("a"), Some(&body));
+            retain_rejected_buffers(Some(&mut runtime), buffers.unwrap(), &mut message);
+            assert!(message.contains("buf mounted: a"));
+            assert!(message.contains("do not resend these buffers"));
+        }
+        runtime = serde_json::from_value(serde_json::to_value(runtime).unwrap()).unwrap();
+        runtime.install_static_libraries(&libs).unwrap();
+        runtime.prepare_segment(r#"return buf.read("a");"#, libs, false).unwrap();
+        assert!(matches!(runtime.next(), State::Returned(value) if value == json!(body)));
     }
 
     #[test]

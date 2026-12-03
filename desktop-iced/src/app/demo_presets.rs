@@ -236,7 +236,7 @@ impl QuickAgentApp {
                         for turn in 1..=21 {
                             events.push(json!({"type":"user/message","data":{"text":format!("历史问题 {turn:02}")}}));
                             if turn == 10 {
-                                let details = (1..=32).map(|i| format!("第 {i} 项长过程明细\n\n")).collect::<String>();
+                                let details = (1..=48).map(|i| format!("第 {i} 项长过程明细\n\n")).collect::<String>();
                                 events.push(json!({"type":"assistant/reasoning","data":{"delta":details}}));
                             }
                             events.push(json!({"type":"assistant/message","data":{"text":format!("历史答复 {turn:02}")}}));
@@ -361,6 +361,35 @@ impl QuickAgentApp {
                             serde_json::from_value(event).expect("headless event fixture")
                         }).collect::<Vec<AgentEventItem>>();
                         self.state.transcript_blocks = build_transcript_blocks(&events);
+                    }
+                    Some("chat_visual_reasoning") => {
+                        const TASK: &str = "demo-visual-reasoning";
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some(TASK.into());
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.transcript_blocks.clear();
+                        self.state.transcript_cursor = Default::default();
+                        self.state.events.clear();
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"text":"请检查图片预览。"})),
+                            event(2, "assistant/delta", json!({"reasoning":"**Inspecting UI API content**"})),
+                            event(3, "assistant/delta", json!({"reasoning":"**Searching response handlers**\n- 核对 `artifact_id` 与调用记录。"})),
+                            event(4, "tool/call", json!({"callId":"register","name":"register_image"})),
+                            event(5, "tool/result", json!({"message":{"toolCallId":"register"},"meta":{"result":{"artifact_id":"preview.png"}}})),
+                            event(6, "tool/call", json!({"callId":"analyze","name":"analyze_images","input":{"artifact_ids":["preview.png"]}})),
+                            event(7, "tool/result", json!({"message":{"toolCallId":"analyze"},"meta":{"result":{"analysis":"图标清晰。"}}})),
+                            event(8, "assistant/message", json!({"text":"已检查图片预览。"})),
+                        ]);
+                        self.state.expanded_process.clear();
+                        self.state.expanded_tools.clear();
+                        self.state.expanded_process.insert(2);
+                        self.state.expanded_tools.insert(6);
+                        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/icons/icon.png");
+                        self.state.visual_cache_paths.insert(format!("{TASK}/preview.png"), path);
+                        tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
                     }
                     Some("tool_json_and_table") => {
                         self.state.hero_mode = false;
@@ -1322,6 +1351,65 @@ impl QuickAgentApp {
                                 file_url: String::new(),
                             },
                         ];
+                    }
+                    Some("db_studio") => {
+                        self.state.active_dock = ActiveDock::Database;
+                        self.state.code_chat.open = false;
+                        let db = &mut self.state.db;
+                        *db = DbStudioState::default();
+                        db.connections = vec![
+                            DbConnection {
+                                id: "demo-prod".into(), name: "报表生产库".into(), driver: "postgres".into(),
+                                env: "prod".into(), read_only: false, database: "report_system".into(),
+                            },
+                            DbConnection {
+                                id: "demo-archive".into(), name: "归档数据库".into(), driver: "sqlite".into(),
+                                env: "dev".into(), read_only: true, database: String::new(),
+                            },
+                        ];
+                        db.target = Some(DbTarget::Saved("demo-prod".into()));
+                        db.selected_schema = "report_system".into();
+                        db.schemas = vec!["report_system".into(), "archive".into()];
+                        db.tables = ["sys_config", "sys_user", "audit_log"].map(str::to_owned).into();
+                        let columns: Vec<DbColumn> = serde_json::from_value(json!([
+                            {"name":"config_id","type":"bigint","primary_key":true},
+                            {"name":"config_name","type":"varchar"},
+                            {"name":"config_value","type":"text","nullable":true},
+                            {"name":"remark","type":"jsonb","nullable":true}
+                        ])).unwrap();
+                        let structure = DbStructure {
+                            columns: columns.clone(),
+                            ddl: Some(concat!(
+                                "CREATE TABLE report_system.sys_config (\n",
+                                "    config_id bigint PRIMARY KEY,\n    config_name varchar NOT NULL,\n",
+                                "    config_value text,\n    remark jsonb\n);"
+                            ).into()),
+                            indexes: vec![json!({"name":"sys_config_pkey","columns":["config_id"],"unique":true})],
+                        };
+                        let table = db.open(DbTabKind::Table, "sys_config".into(), db.selected_schema.clone(), "sys_config".into());
+                        db.open(DbTabKind::Sql, "SQL 查询".into(), String::new(), String::new());
+                        db.tab_mut().unwrap().sql = text_editor::Content::with_text(
+                            "SELECT config_name, config_value\nFROM report_system.sys_config\nORDER BY config_id;",
+                        );
+                        db.open(DbTabKind::Structure, "sys_config · 结构".into(), db.selected_schema.clone(), "sys_config".into());
+                        db.tab_mut().unwrap().structure = Some(structure.clone());
+                        db.active_tab = Some(table);
+                        let tab = db.tab_mut().unwrap();
+                        tab.structure = Some(structure);
+                        let mut rows = vec![
+                            vec![json!(1), json!("主框架页-默认皮肤样式名称"), json!("清爽绿 — 默认主题配置"),
+                                json!({"theme":"green","description":"中文与 JSON 示例"})],
+                            vec![json!(2), json!("登录标题"), json!("QuickAgent"), json!({"locale":"zh-CN","active":true})],
+                            vec![json!(3), json!("归档策略"), serde_json::Value::Null, json!({"retention_days":90})],
+                            vec![json!(4), json!("通知文字"), json!("第一行：例行检查\n第二行：完成后发送通知"), serde_json::Value::Null],
+                        ];
+                        for n in 5..=16 {
+                            rows.push(vec![json!(n), json!(format!("配置项 {n}")), json!("默认值"), serde_json::Value::Null]);
+                        }
+                        let total = Some(rows.len());
+                        tab.grid.load(DbApiPage { columns, rows, next_offset: None, total }, None);
+                        tab.grid.read_only_reason = None;
+                        tab.grid.selection = Some(DbSelection::Cell(0, 3));
                     }
                     Some("plugins") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));
