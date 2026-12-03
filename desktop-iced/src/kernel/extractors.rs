@@ -1,0 +1,1342 @@
+//! Event extractors (approvals, plans, visual evidence, notes, context usage) and domain DTOs.
+
+use super::*;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug)]
+pub struct PendingApproval {
+    pub call_id: String,
+    pub tool: String,
+    pub summary: String,
+    pub allow_project: bool,
+    pub once_only: bool,
+    pub workdir: String,
+    pub shell: String,
+    pub unsandboxed: bool,
+    pub outside_paths: Vec<String>,
+    pub outside_write: bool,
+    pub review_reason: String,
+}
+
+pub fn extract_pending_approvals(events: &[AgentEventItem]) -> Vec<PendingApproval> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Vec<PendingApproval>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(key) = events_cache_key(events) {
+        if let Some(hit) = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        }) {
+            return hit;
+        }
+        let val = extract_pending_approvals_uncached(events);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
+        return val;
+    }
+    extract_pending_approvals_uncached(events)
+}
+
+fn extract_pending_approvals_uncached(events: &[AgentEventItem]) -> Vec<PendingApproval> {
+    let decided: std::collections::HashSet<&str> = events
+        .iter()
+        .filter(|e| e.event_type == "approval/decision")
+        .filter_map(|e| e.data["call_id"].as_str())
+        .collect();
+
+    events
+        .iter()
+        .filter(|e| e.event_type == "approval/request")
+        .filter_map(|e| {
+            let call_id = e.data["call_id"].as_str()?.to_owned();
+            if decided.contains(call_id.as_str()) {
+                return None;
+            }
+            let tool = e.data["tool"].as_str().unwrap_or("tool").to_owned();
+            let raw_args = e.data["arguments"].as_str().unwrap_or("");
+            let parsed_args = serde_json::from_str::<Value>(raw_args)
+                .ok()
+                .or_else(|| e.data["full_arguments"].is_object().then(|| e.data["full_arguments"].clone()))
+                .unwrap_or(Value::Null);
+            let summary = parsed_args["cmd"]
+                .as_str()
+                .or_else(|| parsed_args["command"].as_str())
+                .or_else(|| parsed_args["program"].as_str())
+                .or_else(|| parsed_args["path"].as_str())
+                .or_else(|| parsed_args["url"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| raw_args.chars().take(240).collect());
+            let workdir = parsed_args["workdir"]
+                .as_str()
+                .or_else(|| parsed_args["cwd"].as_str())
+                .or_else(|| parsed_args["workspace_root"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            let outside_paths = e.data["outside_paths"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            Some(PendingApproval {
+                call_id,
+                tool,
+                summary,
+                allow_project: e.data["project"].is_string(),
+                once_only: e.data["once_only"].as_bool().unwrap_or(false),
+                workdir,
+                shell: e.data["shell"].as_str().unwrap_or("").to_owned(),
+                unsandboxed: e.data["unsandboxed"].as_bool().unwrap_or(false),
+                outside_paths,
+                outside_write: e.data["outside_write"].as_bool().unwrap_or(false),
+                review_reason: e.data["review_reason"].as_str().unwrap_or("").to_owned(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanStepItem {
+    pub title: String,
+    pub status: String,
+    pub note: Option<String>,
+    pub substeps: Vec<PlanStepItem>,
+}
+
+fn parse_plan_steps_array(arr: &[Value]) -> Vec<PlanStepItem> {
+    let mut top: Vec<(String, PlanStepItem)> = Vec::new();
+    let mut children: Vec<(String, PlanStepItem)> = Vec::new();
+
+    for (idx, s) in arr.iter().enumerate() {
+        let Some(title) = s["title"]
+            .as_str()
+            .or_else(|| s["step"].as_str())
+            .or_else(|| s["label"].as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+        let id = s["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("s{}", idx + 1));
+        let status = s["status"].as_str().unwrap_or("pending").to_owned();
+        let note = s["note"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        let substeps = s["substeps"]
+            .as_array()
+            .or_else(|| s["children"].as_array())
+            .or_else(|| s["items"].as_array())
+            .map(|sub| parse_plan_steps_array(sub))
+            .unwrap_or_default();
+        let item = PlanStepItem {
+            title: title.to_owned(),
+            status,
+            note,
+            substeps,
+        };
+        if let Some(pid) = s["parent_id"]
+            .as_str()
+            .or_else(|| s["parentId"].as_str())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            children.push((pid.to_owned(), item));
+        } else {
+            top.push((id, item));
+        }
+    }
+
+    for (pid, child) in children {
+        if let Some((_, parent)) = top.iter_mut().find(|(id, _)| id == &pid) {
+            parent.substeps.push(child);
+        } else {
+            top.push((String::new(), child));
+        }
+    }
+
+    top.into_iter().map(|(_, item)| item).collect()
+}
+
+pub fn extract_latest_plan(events: &[AgentEventItem]) -> Vec<PlanStepItem> {
+    for ev in events.iter().rev() {
+        if ev.event_type == "plan/updated" || ev.event_type == "task/plan" {
+            let steps_arr = ev.data["steps"]
+                .as_array()
+                .or_else(|| ev.data["plan"]["steps"].as_array());
+            if let Some(arr) = steps_arr {
+                let items = parse_plan_steps_array(arr);
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct UserAttachmentInfo {
+    pub name: String,
+    pub attachment_id: String,
+    pub is_image: bool,
+    pub local_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MemoryEntry {
+    pub kind: String,
+    pub id: i64,
+    pub title: String,
+    pub summary: String,
+    pub details: String,
+    pub time: i64,
+}
+
+pub(super) fn parse_memories_value(raw: &Value) -> Vec<MemoryEntry> {
+    let mut rows = Vec::new();
+    if let Some(arr) = raw["work"].as_array() {
+        for item in arr {
+            let mut details = Vec::new();
+            if let Some(ap) = item["applies_to"].as_str().filter(|s| !s.is_empty()) {
+                details.push(format!("适用：{ap}"));
+            }
+            if let Some(rk) = item["risks"].as_str().filter(|s| !s.is_empty()) {
+                details.push(format!("风险：{rk}"));
+            }
+            if let Some(files) = item["files"].as_array()
+                && !files.is_empty()
+            {
+                let names: Vec<_> = files.iter().filter_map(|v| v.as_str()).collect();
+                if !names.is_empty() {
+                    details.push(format!("文件：{}", names.join("、")));
+                }
+            }
+            rows.push(MemoryEntry {
+                kind: "work".into(),
+                id: item["id"].as_i64().unwrap_or(0),
+                title: if item["kind"].as_str() == Some("observer") {
+                    "复盘经验".into()
+                } else {
+                    "工作记录".into()
+                },
+                summary: item["summary"].as_str().unwrap_or("").to_owned(),
+                details: details.join(" · "),
+                time: item["time"].as_i64().unwrap_or(0),
+            });
+        }
+    }
+    if let Some(arr) = raw["architecture"].as_array() {
+        for item in arr {
+            let mut details = Vec::new();
+            if let Some(bd) = item["boundaries"].as_str().filter(|s| !s.is_empty()) {
+                details.push(format!("边界：{bd}"));
+            }
+            if let Some(rk) = item["risks"].as_str().filter(|s| !s.is_empty()) {
+                details.push(format!("风险：{rk}"));
+            }
+            rows.push(MemoryEntry {
+                kind: "architecture".into(),
+                id: item["id"].as_i64().unwrap_or(0),
+                title: format!("架构 · {}", item["area"].as_str().unwrap_or("")),
+                summary: item["summary"].as_str().unwrap_or("").to_owned(),
+                details: details.join(" · "),
+                time: item["time"].as_i64().unwrap_or(0),
+            });
+        }
+    }
+    rows.sort_by(|a, b| b.time.cmp(&a.time));
+    rows
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct HistoryMessageItem {
+    pub task_id: String,
+    pub task_title: String,
+    pub role: String,
+    pub seq: i64,
+    pub text: String,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HistoryCalendarData {
+    pub month: String,
+    pub months: Vec<String>,
+    pub days: Vec<(String, usize)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CalendarCell {
+    pub date: String,
+    pub day: u32,
+    pub count: usize,
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Sakamoto's algorithm: returns 0 = Monday .. 6 = Sunday (matching `ChatHistoryModal.tsx`).
+fn monday_first_weekday(year: i32, month: u32, day: u32) -> usize {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if month < 3 { year - 1 } else { year };
+    let m = (month.clamp(1, 12) - 1) as usize;
+    let sun0 = (y + y / 4 - y / 100 + y / 400 + T[m] + day as i32).rem_euclid(7) as usize;
+    (sun0 + 6) % 7
+}
+
+pub fn shift_calendar_month(month_str: &str, delta: i32) -> String {
+    let mut parts = month_str.split('-');
+    let year = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(2026);
+    let month = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(11);
+    let total = year * 12 + (month - 1) + delta;
+    let ny = total.div_euclid(12);
+    let nm = total.rem_euclid(12) + 1;
+    format!("{ny:04}-{nm:02}")
+}
+
+pub fn build_calendar_month_cells(
+    month_str: &str,
+    days: &[(String, usize)],
+) -> Vec<CalendarCell> {
+    let mut parts = month_str.split('-');
+    let Some(year) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
+        return Vec::new();
+    };
+    let Some(month) = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&m| (1..=12).contains(&m))
+    else {
+        return Vec::new();
+    };
+    let counts: std::collections::HashMap<&str, usize> =
+        days.iter().map(|(d, c)| (d.as_str(), *c)).collect();
+    let lead = monday_first_weekday(year, month, 1);
+    let total = days_in_month(year, month);
+    let mut cells = Vec::with_capacity(lead + total as usize);
+    for _ in 0..lead {
+        cells.push(CalendarCell {
+            date: String::new(),
+            day: 0,
+            count: 0,
+        });
+    }
+    for d in 1..=total {
+        let date = format!("{year:04}-{month:02}-{d:02}");
+        let count = counts.get(date.as_str()).copied().unwrap_or(0);
+        cells.push(CalendarCell {
+            date,
+            day: d,
+            count,
+        });
+    }
+    cells
+}
+
+/// Case-insensitive UTF-8 safe byte ranges matching `needle` inside `haystack`.
+pub fn find_highlight_ranges(haystack: &str, needle: &str) -> Vec<std::ops::Range<usize>> {
+    let terms: Vec<String> = needle
+        .split_whitespace()
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() || haystack.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    let lower_chars: Vec<char> = chars
+        .iter()
+        .map(|(_, c)| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for term in &terms {
+        let t_chars: Vec<char> = term.chars().collect();
+        if t_chars.is_empty() || t_chars.len() > lower_chars.len() {
+            continue;
+        }
+        let mut i = 0;
+        while i + t_chars.len() <= lower_chars.len() {
+            if lower_chars[i..i + t_chars.len()] == t_chars[..] {
+                let start = chars[i].0;
+                let end = if i + t_chars.len() < chars.len() {
+                    chars[i + t_chars.len()].0
+                } else {
+                    haystack.len()
+                };
+                ranges.push(start..end);
+                i += t_chars.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    ranges.sort_by_key(|r| (r.start, r.end));
+    // Merge overlapping/adjacent ranges so StyledText highlights stay strictly non-overlapping & sorted
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if let Some(last) = merged.last_mut()
+            && r.start <= last.end
+        {
+            last.end = last.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct OfficeRecentDoc {
+    pub path: String,
+    pub name: String,
+    pub slot_id: String,
+    pub file_url: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SshServerItem {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_type: String,
+    pub env_tier: String,
+    #[serde(default)]
+    pub require_approval: bool,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub default_dir: Option<String>,
+    #[serde(default)]
+    pub host_key_fingerprint: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SshUsageItem {
+    pub action: String,
+    pub summary: String,
+    pub remote_path: Option<String>,
+    pub task_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SshAiStreamItem {
+    pub task_id: String,
+    pub server_id: String,
+    pub touched: u64,
+    pub buffered_bytes: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SshSftpEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BlueprintPlaybookSummary {
+    pub id: String,
+    pub title: String,
+    pub trigger: String,
+    pub summary: String,
+    pub anchor_count: usize,
+    pub pinned: bool,
+    pub steps_count: usize,
+    pub steps: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BlueprintInboxItem {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub trigger: String,
+    pub status: String,
+    pub summary: String,
+    pub anchor_files: Vec<String>,
+    pub source_task_id: Option<String>,
+    pub source_task_title: String,
+    pub created_at: String,
+    pub merged_playbook_id: Option<String>,
+    pub environment: Vec<String>,
+    pub pitfalls: Vec<String>,
+    pub verify_commands: Vec<String>,
+    pub modules_count: usize,
+    pub relations_count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BlueprintStateSummary {
+    pub graphs: Vec<(String, String)>,
+    pub drifted_playbooks: usize,
+    pub drifted_ports: usize,
+    pub playbooks: Vec<BlueprintPlaybookSummary>,
+    pub inbox: Vec<BlueprintInboxItem>,
+}
+
+/// Topological layered auto-layout for Blueprint Knowledge Graph nodes.
+pub fn auto_layout_blueprint_nodes(
+    nodes: &[KgNode],
+    edges: &[KgEdge],
+) -> std::collections::HashMap<String, (f32, f32)> {
+    use std::collections::{HashMap, VecDeque};
+    let mut name_to_id: HashMap<String, String> = HashMap::new();
+    for n in nodes {
+        name_to_id.insert(n.id.clone(), n.id.clone());
+        name_to_id.insert(format!("{}.{}", n.namespace, n.name), n.id.clone());
+        name_to_id.insert(n.name.clone(), n.id.clone());
+    }
+    let mut indeg: HashMap<String, usize> = nodes.iter().map(|n| (n.id.clone(), 0)).collect();
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    for e in edges {
+        let src_s = e.source_entity.rsplit('.').next().unwrap_or(&e.source_entity);
+        let dst_s = e.target_entity.rsplit('.').next().unwrap_or(&e.target_entity);
+        let src = name_to_id
+            .get(&e.source_entity)
+            .or_else(|| name_to_id.get(src_s))
+            .cloned();
+        let dst = name_to_id
+            .get(&e.target_entity)
+            .or_else(|| name_to_id.get(dst_s))
+            .cloned();
+        if let (Some(u), Some(v)) = (src, dst)
+            && u != v
+        {
+            adj.entry(u).or_default().push(v.clone());
+            *indeg.entry(v).or_insert(0) += 1;
+        }
+    }
+    let mut layer: HashMap<String, usize> = HashMap::new();
+    let mut q: VecDeque<String> = VecDeque::new();
+    for n in nodes {
+        if indeg.get(&n.id).copied().unwrap_or(0) == 0 {
+            layer.insert(n.id.clone(), 0);
+            q.push_back(n.id.clone());
+        }
+    }
+    while let Some(u) = q.pop_front() {
+        let lu = layer.get(&u).copied().unwrap_or(0);
+        if let Some(nexts) = adj.get(&u) {
+            for v in nexts {
+                let lv = layer.entry(v.clone()).or_insert(0);
+                if lu + 1 > *lv {
+                    *lv = lu + 1;
+                }
+                if let Some(d) = indeg.get_mut(v) {
+                    *d = d.saturating_sub(1);
+                    if *d == 0 {
+                        q.push_back(v.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut buckets: std::collections::BTreeMap<usize, Vec<String>> = std::collections::BTreeMap::new();
+    for n in nodes {
+        let l = layer.get(&n.id).copied().unwrap_or(0);
+        buckets.entry(l).or_default().push(n.id.clone());
+    }
+    let mut out = HashMap::new();
+    let card_w = 270.0_f32;
+    let card_h = 128.0_f32;
+    let gap_x = 52.0_f32;
+    let gap_y = 56.0_f32;
+    for (row, ids) in buckets {
+        for (col, id) in ids.into_iter().enumerate() {
+            out.insert(
+                id,
+                (
+                    28.0 + (col as f32) * (card_w + gap_x),
+                    28.0 + (row as f32) * (card_h + gap_y),
+                ),
+            );
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct WorkflowDraftItem {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub source_task: String,
+    pub chat_task: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WorkflowDraftFile {
+    pub path: String,
+    pub status: String,
+    pub original: Option<String>,
+    pub current: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RequestContextMeta {
+    pub id: i64,
+    pub model: String,
+    pub message_count: usize,
+    pub estimated_tokens: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShellEnvStatus {
+    pub available: bool,
+    pub os: String,
+    pub executable: String,
+    pub version: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShellInstallState {
+    pub running: bool,
+    pub status: String,
+    pub progress: u8,
+    pub message: String,
+    pub command: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+}
+
+pub fn parse_shell_install_state(raw: &Value) -> ShellInstallState {
+    let status = raw["status"]
+        .as_str()
+        .or_else(|| raw["state"].as_str())
+        .unwrap_or("idle")
+        .to_owned();
+    let running = raw["running"].as_bool().unwrap_or_else(|| {
+        matches!(
+            status.as_str(),
+            "running" | "downloading" | "installing" | "pending" | "starting" | "cancelling"
+        )
+    });
+    let command = raw["command"].as_str().unwrap_or("").to_owned();
+    let stdout = raw["stdout"].as_str().unwrap_or("").to_owned();
+    let stderr = raw["stderr"].as_str().unwrap_or("").to_owned();
+    let exit_code = raw["exit_code"].as_i64().map(|v| v as i32);
+    let error = raw["error"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let progress = raw["progress"]
+        .as_u64()
+        .or_else(|| raw["percent"].as_u64())
+        .unwrap_or(match status.as_str() {
+            "done" | "completed" | "installed" | "succeeded" | "ok" => 100,
+            "running" | "downloading" | "installing" | "starting" | "cancelling" => 50,
+            _ => 0,
+        })
+        .min(100) as u8;
+    let last_log_line = stderr
+        .lines()
+        .rev()
+        .chain(stdout.lines().rev())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let message = raw["message"]
+        .as_str()
+        .or_else(|| raw["step"].as_str())
+        .or(error.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(if !last_log_line.is_empty() {
+            last_log_line
+        } else {
+            command.as_str()
+        })
+        .to_owned();
+    ShellInstallState {
+        running,
+        status,
+        progress,
+        message,
+        command,
+        stdout,
+        stderr,
+        exit_code,
+        error,
+    }
+}
+
+pub(super) fn parse_shell_status(raw: &Value) -> ShellEnvStatus {
+    ShellEnvStatus {
+        available: raw["available"].as_bool().unwrap_or(false),
+        os: raw["platform"]["os"].as_str().unwrap_or("").to_owned(),
+        executable: raw["executable"].as_str().unwrap_or("").to_owned(),
+        version: raw["version"].as_str().unwrap_or("").to_owned(),
+        error: raw["error"].as_str().unwrap_or("").to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DailyReportProjectOption {
+    pub id: Option<i64>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DailyReportHistoryRow {
+    pub id: String,
+    pub report_date: String,
+    pub projects: Vec<(Option<i64>, String, String)>,
+    pub problems: String,
+    pub remark: String,
+    pub overtime_hours: u32,
+    pub leave_hours: u32,
+    pub reimbursement: f64,
+    pub reimbursement_reason: String,
+    pub summary: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct DailyReportSnapshot {
+    pub logged_in: bool,
+    pub nick_name: String,
+    pub base_url: String,
+    pub draft_date: String,
+    pub draft_project: String,
+    pub draft_work: String,
+    pub draft_problems: String,
+    pub draft_remark: String,
+    pub draft_reimbursement: f64,
+    pub draft_reimbursement_reason: String,
+    pub draft_action: String,
+    pub draft_report_id: Option<String>,
+    pub overtime_hours: u32,
+    pub leave_hours: u32,
+    pub sessions_count: usize,
+    pub files_count: usize,
+    pub commits_count: usize,
+    pub today_items: Vec<String>,
+    pub history_rows: Vec<(String, String)>,
+    pub reports: Vec<DailyReportHistoryRow>,
+    pub projects_catalog: Vec<DailyReportProjectOption>,
+    pub guide_content: String,
+    pub guide_path: String,
+}
+
+pub fn format_structured_work_item(task: &str, done: &str, progress_pct: u8) -> String {
+    let pct = progress_pct.min(100);
+    format!(
+        "1. 具体任务或功能：{}\n2. 今日完成工作：{}\n3. 进度：{}%",
+        task.trim(),
+        done.trim(),
+        pct
+    )
+}
+
+/// Unified file-click classification matching React `filePreview.ts`:
+/// - Images -> display inline image / lightbox (raster or SVG)
+/// - Office / PDF / SQLite -> launch matching Studio plugin
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct HistoryMediaItem {
+    pub task_id: String,
+    pub seq: i64,
+    pub name: String,
+    pub url: String,
+    pub thumb_url: String,
+    pub path: Option<String>,
+    pub source: String,
+    pub added: Option<usize>,
+    pub deleted: Option<usize>,
+    pub bytes: u64,
+    pub local_thumb_path: Option<PathBuf>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct ProviderEntry {
+    pub id: String,
+    pub display_name: String,
+    pub url: String,
+    pub api_type: String,
+    pub models: Vec<String>,
+    pub has_api_key: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct FullSettingsData {
+    pub revision: String,
+    pub providers: Vec<ProviderEntry>,
+    pub orchestrator_provider: String,
+    pub orchestrator_model: String,
+    pub reasoning_effort: String,
+    pub fast_mode: bool,
+    pub bash_path: String,
+    pub pwsh_path: String,
+    pub web_search_provider: String,
+    pub visual_provider: String,
+    pub visual_model: String,
+    pub delegate_provider: String,
+    pub delegate_model: String,
+    pub raw: Value,
+}
+
+pub(super) fn parse_full_settings(raw: Value) -> FullSettingsData {
+    let providers = raw["providers"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|p| ProviderEntry {
+                    id: p["id"].as_str().unwrap_or("").to_owned(),
+                    display_name: p["display_name"]
+                        .as_str()
+                        .or_else(|| p["name"].as_str())
+                        .or_else(|| p["id"].as_str())
+                        .unwrap_or("")
+                        .to_owned(),
+                    url: p["url"].as_str().unwrap_or("").to_owned(),
+                    api_type: p["api_type"].as_str().unwrap_or("openai_compatible").to_owned(),
+                    models: p["models"]
+                        .as_array()
+                        .map(|ms| {
+                            ms.iter()
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .or_else(|| v["id"].as_str())
+                                        .map(str::to_owned)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    has_api_key: p["has_api_key"].as_bool().unwrap_or(false)
+                        || p["api_key_set"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    FullSettingsData {
+        revision: raw["revision"].as_str().unwrap_or("").to_owned(),
+        providers,
+        orchestrator_provider: raw["orchestrator_provider"].as_str().unwrap_or("").to_owned(),
+        orchestrator_model: raw["orchestrator_model"].as_str().unwrap_or("").to_owned(),
+        reasoning_effort: raw["reasoning_effort"].as_str().unwrap_or("").to_owned(),
+        fast_mode: raw["fast_mode"].as_bool().unwrap_or(false),
+        bash_path: raw["bash_path"].as_str().unwrap_or("").to_owned(),
+        pwsh_path: raw["pwsh_path"].as_str().unwrap_or("").to_owned(),
+        web_search_provider: raw["web_search_provider"].as_str().unwrap_or("").to_owned(),
+        visual_provider: raw["visual_tool"]["provider"].as_str().unwrap_or("").to_owned(),
+        visual_model: raw["visual_tool"]["model"].as_str().unwrap_or("").to_owned(),
+        delegate_provider: raw["delegate_agent"]["provider"].as_str().unwrap_or("").to_owned(),
+        delegate_model: raw["delegate_agent"]["model"].as_str().unwrap_or("").to_owned(),
+        raw,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VisualEvidenceItem {
+    pub task_id: String,
+    pub artifact_id: String,
+    pub tool: String,
+    pub call_id: Option<String>,
+}
+
+/// 1:1 port of `visualEvidenceOf` from `frontend/src/visual.ts`.
+pub fn extract_visual_evidence(events: &[AgentEventItem], default_task_id: &str) -> Vec<VisualEvidenceItem> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, String, Vec<VisualEvidenceItem>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(key) = events_cache_key(events) {
+        if let Some(hit) = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(k, tid, _)| *k == key && tid == default_task_id)
+                .map(|(_, _, v)| v.clone())
+        }) {
+            return hit;
+        }
+        let val = extract_visual_evidence_uncached(events, default_task_id);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, default_task_id.to_owned(), val.clone())));
+        return val;
+    }
+    extract_visual_evidence_uncached(events, default_task_id)
+}
+
+fn extract_visual_evidence_uncached(events: &[AgentEventItem], default_task_id: &str) -> Vec<VisualEvidenceItem> {
+    let mut names_by_call: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for ev in events {
+        if ev.event_type == "tool/call"
+            && let Some(cid) = ev.data["callId"].as_str().or_else(|| ev.data["call_id"].as_str())
+        {
+            names_by_call.insert(cid, ev.data["name"].as_str().unwrap_or("tool"));
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_val = |v: &Value, tool: &str, call_id: Option<&str>| {
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let key = format!("{default_task_id}/{s}");
+            if !default_task_id.is_empty() && seen.insert(key) {
+                out.push(VisualEvidenceItem {
+                    task_id: default_task_id.to_owned(),
+                    artifact_id: s.to_owned(),
+                    tool: tool.to_owned(),
+                    call_id: call_id.filter(|c| !c.is_empty()).map(str::to_owned),
+                });
+            }
+        } else if let Some(obj) = v.as_object() {
+            let aid = obj
+                .get("artifact_id")
+                .or_else(|| obj.get("id"))
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(id) = aid {
+                let owner = obj
+                    .get("task_id")
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_task_id);
+                let key = format!("{owner}/{id}");
+                if !owner.is_empty() && seen.insert(key) {
+                    out.push(VisualEvidenceItem {
+                        task_id: owner.to_owned(),
+                        artifact_id: id.to_owned(),
+                        tool: tool.to_owned(),
+                        call_id: call_id.filter(|c| !c.is_empty()).map(str::to_owned),
+                    });
+                }
+            }
+        }
+    };
+    for ev in events {
+        if ev.event_type != "tool/result" {
+            continue;
+        }
+        let cid = ev.data["callId"]
+            .as_str()
+            .or_else(|| ev.data["call_id"].as_str())
+            .unwrap_or("");
+        let tool = names_by_call.get(cid).copied().unwrap_or("visual");
+        let raw_text = ev.data["content"]
+            .as_str()
+            .or_else(|| ev.data["output"].as_str())
+            .or_else(|| ev.data["result"].as_str())
+            .unwrap_or("");
+        let parsed = serde_json::from_str::<Value>(raw_text)
+            .ok()
+            .or_else(|| ev.data["result"].is_object().then(|| ev.data["result"].clone()));
+        if let Some(payload) = parsed {
+            if let Some(v) = payload.get("visual_artifact") {
+                push_val(v, tool, Some(cid));
+            }
+            if let Some(v) = payload.get("image_artifact_id") {
+                push_val(v, tool, Some(cid));
+            }
+            if let Some(arr) = payload.get("artifact_ids").and_then(|x| x.as_array()) {
+                for item in arr {
+                    push_val(item, tool, Some(cid));
+                }
+            }
+        }
+    }
+    out
+}
+
+impl UserAttachmentInfo {
+    pub fn download_url(&self, task: &str) -> Option<String> {
+        let id = self.attachment_id.as_str();
+        if task.is_empty() || id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_')) {
+            return None;
+        }
+        Some(format!("/agent/tasks/{}/attachments/{}", urlencoding::encode(task), urlencoding::encode(id)))
+    }
+}
+
+/// Old desktop builds appended a final line of absolute `@` paths instead of uploading.
+/// Keep ordinary @ mentions and unresolved references as text.
+pub fn split_legacy_user_attachments(body: String) -> (String, Vec<UserAttachmentInfo>) {
+    let (text, tail) = body.trim_end().rsplit_once('\n').unwrap_or(("", body.trim_end()));
+    let Some(tail) = tail.strip_prefix('@') else { return (body, Vec::new()); };
+    let mut attachments = Vec::new();
+    for path in tail.split(" @") {
+        let normalized = strip_verbatim_prefix(path);
+        if !Path::new(&normalized).is_absolute() || !Path::new(&normalized).is_file() {
+            return (body, Vec::new());
+        }
+        attachments.push(UserAttachmentInfo {
+            name: workspace_basename(&normalized),
+            is_image: is_image_path(&normalized),
+            attachment_id: String::new(),
+            local_path: Some(PathBuf::from(normalized)),
+        });
+    }
+    (text.to_owned(), attachments)
+}
+
+pub fn extract_user_attachments(ev: &AgentEventItem) -> Vec<UserAttachmentInfo> {
+    let mut out = Vec::new();
+    let Some(parts) = ev.data["message"]["content"].as_array() else {
+        return out;
+    };
+    for part in parts {
+        let ptype = part["type"].as_str().unwrap_or("");
+        if ptype == "image" || ptype == "file" {
+            let att = &part["attachment"];
+            let name = att["name"]
+                .as_str()
+                .or_else(|| part["name"].as_str())
+                .unwrap_or("附件")
+                .to_owned();
+            let attachment_id = att["attachmentId"]
+                .as_str()
+                .or_else(|| att["attachment_id"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            out.push(UserAttachmentInfo {
+                is_image: ptype == "image" || is_image_path(&name),
+                name,
+                attachment_id,
+                local_path: None,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct NoteProposalItem {
+    pub call_id: String,
+    pub note: String,
+    pub reason: String,
+}
+
+pub fn extract_note_proposals(events: &[AgentEventItem]) -> Vec<NoteProposalItem> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Vec<NoteProposalItem>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(key) = events_cache_key(events) {
+        if let Some(hit) = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        }) {
+            return hit;
+        }
+        let val = extract_note_proposals_uncached(events);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
+        return val;
+    }
+    extract_note_proposals_uncached(events)
+}
+
+fn extract_note_proposals_uncached(events: &[AgentEventItem]) -> Vec<NoteProposalItem> {
+    let mut out = Vec::new();
+    for ev in events {
+        if ev.event_type != "tool/call" {
+            continue;
+        }
+        if ev.data["name"].as_str() != Some("propose_project_note") {
+            continue;
+        }
+        let call_id = ev.data["callId"]
+            .as_str()
+            .or_else(|| ev.data["call_id"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        if call_id.is_empty() {
+            continue;
+        }
+        let parsed = if let Some(s) = ev.data["arguments"].as_str() {
+            serde_json::from_str::<Value>(s).ok()
+        } else if ev.data["arguments"].is_object() {
+            Some(ev.data["arguments"].clone())
+        } else {
+            None
+        };
+        if let Some(v) = parsed
+            && let Some(note) = v["note"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        {
+            out.push(NoteProposalItem {
+                call_id,
+                note: note.to_owned(),
+                reason: v["reason"].as_str().unwrap_or("").to_owned(),
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContextUsageSummary {
+    pub used: u64,
+    pub budget: u64,
+    pub percent: u8,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_hit_rate: Option<u8>,
+    pub cost_cny: f64,
+    pub cost_usd: f64,
+    pub latest_cost: Option<(&'static str, f64)>,
+    pub turns_counted: usize,
+}
+
+pub fn format_usage_cost(currency: &str, amount: f64) -> String {
+    let symbol = if currency.eq_ignore_ascii_case("CNY") {
+        "¥"
+    } else {
+        "$"
+    };
+    if amount < 0.1 {
+        format!("{symbol}{amount:.4}")
+    } else {
+        format!("{symbol}{amount:.2}")
+    }
+}
+
+impl ContextUsageSummary {
+    pub fn formatted_session_cost(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.cost_cny > 0.0 {
+            parts.push(format_usage_cost("CNY", self.cost_cny));
+        }
+        if self.cost_usd > 0.0 {
+            parts.push(format_usage_cost("USD", self.cost_usd));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" / "))
+        }
+    }
+
+    pub fn formatted_latest_cost(&self) -> Option<String> {
+        self.latest_cost
+            .as_ref()
+            .filter(|(_, amt)| *amt > 0.0)
+            .map(|(cur, amt)| format_usage_cost(cur, *amt))
+    }
+}
+
+pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(EventsCacheKey, Option<ContextUsageSummary>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(key) = events_cache_key(events) {
+        if let Some(hit) = CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        }) {
+            return hit;
+        }
+        let val = extract_context_usage_uncached(events);
+        CACHE.with(|c| *c.borrow_mut() = Some((key, val.clone())));
+        return val;
+    }
+    extract_context_usage_uncached(events)
+}
+
+fn extract_context_usage_uncached(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
+    let mut actual: Option<(u64, u64)> = None;
+    let mut estimate: Option<(u64, u64)> = None;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut cache_read_tokens = 0u64;
+    let mut cache_write_tokens = 0u64;
+    let mut cost_cny = 0.0_f64;
+    let mut cost_usd = 0.0_f64;
+    let mut latest_cost: Option<(&'static str, f64)> = None;
+    let mut turns_counted = 0usize;
+
+    for ev in events {
+        match ev.event_type.as_str() {
+            "context/usage" => {
+                let actor_ok =
+                    ev.data["actor"].is_null() || ev.data["actor"].as_str() == Some("agent");
+                let used = ev.data["estimated_input_tokens"]
+                    .as_u64()
+                    .or_else(|| ev.data["input_tokens"].as_u64());
+                let budget = ev.data["input_budget"]
+                    .as_u64()
+                    .or_else(|| ev.data["context_window"].as_u64());
+                if actor_ok
+                    && let (Some(u), Some(b)) = (used, budget)
+                    && b > 0
+                {
+                    if ev.data["source"].as_str() == Some("provider_usage") {
+                        actual = Some((u, b));
+                    } else {
+                        estimate = Some((u, b));
+                    }
+                }
+                if let Some(u) = ev.data.get("usage").filter(|v| v.is_object()) {
+                    input_tokens += u["input_tokens"]
+                        .as_u64()
+                        .or_else(|| u["prompt_tokens"].as_u64())
+                        .unwrap_or(0);
+                    output_tokens += u["output_tokens"]
+                        .as_u64()
+                        .or_else(|| u["completion_tokens"].as_u64())
+                        .unwrap_or(0);
+                    cache_read_tokens += u["cache_read_input_tokens"]
+                        .as_u64()
+                        .or_else(|| u["cached_tokens"].as_u64())
+                        .or_else(|| u["cache_read_tokens"].as_u64())
+                        .unwrap_or(0);
+                    cache_write_tokens += u["cache_creation_input_tokens"]
+                        .as_u64()
+                        .or_else(|| u["cache_write_tokens"].as_u64())
+                        .unwrap_or(0);
+                } else if ev.data["source"].as_str() == Some("provider_usage") {
+                    input_tokens += ev.data["input_tokens"]
+                        .as_u64()
+                        .or_else(|| ev.data["uncached_input_tokens"].as_u64())
+                        .unwrap_or(0);
+                    output_tokens += ev.data["output_tokens"].as_u64().unwrap_or(0);
+                    cache_read_tokens += ev.data["cache_read_tokens"]
+                        .as_u64()
+                        .or_else(|| ev.data["cached_tokens"].as_u64())
+                        .unwrap_or(0);
+                    cache_write_tokens += ev.data["cache_write_tokens"].as_u64().unwrap_or(0);
+                }
+                // Match React `contextUsage.ts`: prefer `cost_currency` + `cost_amount`, with legacy `cost_usd` fallback.
+                if let (Some(cur), Some(amt)) = (
+                    ev.data["cost_currency"].as_str(),
+                    ev.data["cost_amount"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                ) {
+                    if cur.eq_ignore_ascii_case("CNY") {
+                        cost_cny += amt;
+                        latest_cost = Some(("CNY", amt));
+                    } else if cur.eq_ignore_ascii_case("USD") {
+                        cost_usd += amt;
+                        latest_cost = Some(("USD", amt));
+                    }
+                } else if let Some(c) = ev.data["cost_usd"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
+                    cost_usd += c;
+                    latest_cost = Some(("USD", c));
+                }
+            }
+            "turn/end" => {
+                turns_counted += 1;
+                if let Some(u) = ev.data.get("usage").filter(|v| v.is_object()) {
+                    if input_tokens == 0 {
+                        input_tokens += u["input_tokens"]
+                            .as_u64()
+                            .or_else(|| u["prompt_tokens"].as_u64())
+                            .unwrap_or(0);
+                        output_tokens += u["output_tokens"]
+                            .as_u64()
+                            .or_else(|| u["completion_tokens"].as_u64())
+                            .unwrap_or(0);
+                        cache_read_tokens += u["cache_read_input_tokens"]
+                            .as_u64()
+                            .or_else(|| u["cached_tokens"].as_u64())
+                            .unwrap_or(0);
+                    }
+                    if let Some(c) = u["cost_usd"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                    {
+                        cost_usd += c;
+                        latest_cost = Some(("USD", c));
+                    }
+                }
+                if let (Some(cur), Some(amt)) = (
+                    ev.data["cost_currency"].as_str(),
+                    ev.data["cost_amount"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                ) {
+                    if cur.eq_ignore_ascii_case("CNY") {
+                        cost_cny += amt;
+                        latest_cost = Some(("CNY", amt));
+                    } else if cur.eq_ignore_ascii_case("USD") {
+                        cost_usd += amt;
+                        latest_cost = Some(("USD", amt));
+                    }
+                } else if let Some(c) = ev.data["cost_usd"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                {
+                    cost_usd += c;
+                    latest_cost = Some(("USD", c));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (used, budget) = actual.or(estimate)?;
+    let pct = ((used.saturating_mul(100)) / budget).min(100) as u8;
+    let total_in = input_tokens.max(used) + cache_read_tokens;
+    let cache_hit_rate = if cache_read_tokens > 0 && total_in > 0 {
+        Some(((cache_read_tokens.saturating_mul(100)) / total_in).min(100) as u8)
+    } else {
+        None
+    };
+    Some(ContextUsageSummary {
+        used,
+        budget,
+        percent: pct,
+        input_tokens: if input_tokens > 0 { input_tokens } else { used },
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cache_hit_rate,
+        cost_cny,
+        cost_usd,
+        latest_cost,
+        turns_counted,
+    })
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ObserverStateResponse {
+    pub config: ObserverConfig,
+    pub link: ObserverLink,
+}
+

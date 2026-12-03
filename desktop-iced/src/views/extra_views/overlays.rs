@@ -1,0 +1,298 @@
+//! SSH Workbench, Office Studio Hub, Skills & Plugins Workbench,
+//! plus all Modal overlays (`Settings`, `ChatHistory`, `Workspace`, `Memory`,
+//! `ProjectNotes`, `ConfirmDialog`, and floating `Toasts`) in Pure-Paper Flat Poster style.
+
+use crate::icons::{
+    UiIcon, ui_icon,
+};
+use crate::state::*;
+use crate::theme::*;
+use crate::views::typography::{self as typo, TitleLevel};
+use crate::views::{
+    bold_font, mono_font, semibold_font,
+};
+use crate::widgets::leaf_dot;
+use iced::widget::{button, column, container, image as iced_image, row, space, text};
+use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
+
+
+pub fn view_confirm_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
+    let dlg = app.confirm_dialog.as_ref()?;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let coral = rgba(p.coral);
+
+    let card = container(
+        column![
+            row![
+                typo::title(dlg.title.clone(), TitleLevel::H3, p),
+                space::horizontal(),
+                button(ui_icon(UiIcon::Close, 15.0, ink3))
+                    .padding(4)
+                    .style(ghost_button(ink3, ink1))
+                    .on_press(Message::CancelConfirm),
+            ]
+            .align_y(Alignment::Center),
+            typo::body(dlg.body.clone(), p),
+            row![
+                space::horizontal(),
+                button(
+                    text("取消")
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                )
+                .padding([8, 16])
+                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                .on_press(Message::CancelConfirm),
+                button(
+                    text(dlg.confirm_label.clone())
+                        .size(12.5)
+                        .font(bold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(Color::WHITE),
+                )
+                .padding([8, 18])
+                .style(flat_button(coral, ink1, Color::WHITE, leaf_dual_radius()))
+                .on_press(Message::ExecuteConfirm),
+            ]
+            .spacing(10),
+        ]
+        .spacing(14),
+    )
+    .width(Length::Fixed(420.0))
+    .padding(Padding::from([20, 24]))
+    .style(move |_| flat_surface(p.bg_paper, 22.0.into()));
+
+    Some(
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_| flat_surface(Color::from_rgba8(14, 24, 21, 0.36), 0.0.into()))
+            .into(),
+    )
+}
+
+pub fn view_toasts<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
+    if app.toasts.is_empty() {
+        return None;
+    }
+    let mut col = column![].spacing(8).align_x(Alignment::End);
+    for t in &app.toasts {
+        let bg = if t.is_error { p.coral_soft } else { p.brand_soft };
+        let fg = if t.is_error {
+            rgba(p.coral)
+        } else {
+            rgba(p.brand_deep)
+        };
+        col = col.push(
+            button(
+                row![
+                    leaf_dot(6.0, fg),
+                    text(t.text.clone())
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(fg),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 15])
+            .style(flat_button(bg, p.bg_tint_hover, fg, leaf_dual_radius()))
+            .on_press(Message::DismissToast(t.id)),
+        );
+    }
+
+    Some(
+        container(col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                bottom: 24.0,
+                right: 24.0,
+                ..Padding::ZERO
+            })
+            .align_x(Alignment::End)
+            .align_y(Alignment::End)
+            .into(),
+    )
+}
+
+/// G06 · Full-screen shared `ImageLightbox` overlay (zoom / prev / next / jump-to-task / Esc close).
+pub fn view_image_lightbox_overlay<'a>(
+    app: &'a AppRuntime,
+    p: Palette,
+) -> Option<Element<'a, Message>> {
+    let lb = app.lightbox.as_ref()?;
+    let item = lb.items.get(lb.index)?;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+
+    let total = lb.items.len();
+    let zoom_pct = (lb.zoom * 100.0).round() as i32;
+    let img_w = (760.0 * lb.zoom).clamp(320.0, (app.window_width - 140.0).max(360.0));
+    let img_h = (520.0 * lb.zoom).clamp(240.0, (app.window_height - 170.0).max(280.0));
+
+    let mut top_bar = row![
+        column![
+            typo::title(item.title.clone(), TitleLevel::H4, p),
+            typo::caption(
+                if item.subtitle.is_empty() {
+                    format!("第 {} / {} 张", lb.index + 1, total)
+                } else {
+                    format!("第 {} / {} 张 · {}", lb.index + 1, total, item.subtitle)
+                },
+                p,
+            ),
+        ]
+        .spacing(2),
+        space::horizontal(),
+        button(text("−").size(14.0).font(bold_font()).color(ink2))
+            .padding([4, 10])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::LightboxZoom((lb.zoom - 0.25).clamp(0.5, 2.5))),
+        button(
+            text(format!("{zoom_pct}%"))
+                .size(11.5)
+                .font(mono_font())
+                .color(ink1),
+        )
+        .padding([4, 10])
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+        .on_press(Message::LightboxZoom(1.0)),
+        button(text("+").size(14.0).font(bold_font()).color(ink2))
+            .padding([4, 10])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::LightboxZoom((lb.zoom + 0.25).clamp(0.5, 2.5))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if let Some(tid) = &item.task_id {
+        top_bar = top_bar.push(
+            button(
+                text("跳转会话 ↗")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([5, 11])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
+            .on_press(Message::JumpToHistoryTask(tid.clone())),
+        );
+    }
+
+    top_bar = top_bar.push(
+        button(
+            container(ui_icon(UiIcon::Close, 15.0, ink2))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(30.0))
+        .height(Length::Fixed(30.0))
+        .padding(0)
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
+        .on_press(Message::CloseLightbox),
+    );
+
+    let header = container(top_bar)
+        .width(Length::Fixed(780.0))
+        .padding(Padding::from([10, 16]))
+        .style(move |_| flat_surface(p.bg_paper, 16.0.into()));
+
+    let stage_img: Element<'a, Message> = if item.path.exists() {
+        let is_svg = item
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let visual: Element<'a, Message> = if is_svg {
+            iced::widget::svg(iced::widget::svg::Handle::from_path(&item.path))
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fixed(img_w))
+                .height(Length::Fixed(img_h))
+                .into()
+        } else {
+            iced_image(iced_image::Handle::from_path(&item.path))
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fixed(img_w))
+                .height(Length::Fixed(img_h))
+                .into()
+        };
+        container(visual)
+            .padding(12)
+            .style(move |_| flat_surface(p.bg_paper, 18.0.into()))
+            .into()
+    } else {
+        container(
+            text("本地图片文件不可用")
+                .size(13.0)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .width(Length::Fixed(420.0))
+        .height(Length::Fixed(260.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(p.bg_paper, 18.0.into()))
+        .into()
+    };
+
+    let mut stage_row = row![].spacing(18).align_y(Alignment::Center);
+    if total > 1 {
+        stage_row = stage_row.push(
+            button(
+                container(text("‹").size(22.0).font(bold_font()).color(ink1))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .padding(0)
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::LightboxStep(-1)),
+        );
+    }
+    stage_row = stage_row.push(stage_img);
+    if total > 1 {
+        stage_row = stage_row.push(
+            button(
+                container(text("›").size(22.0).font(bold_font()).color(ink1))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .padding(0)
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 999.0.into()))
+            .on_press(Message::LightboxStep(1)),
+        );
+    }
+
+    let overlay = container(
+        column![header, stage_row]
+            .spacing(16)
+            .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .style(|_| flat_surface(Color::from_rgba8(10, 18, 16, 0.80), 0.0.into()));
+
+    Some(overlay.into())
+}

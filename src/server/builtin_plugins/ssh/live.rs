@@ -148,6 +148,30 @@ pub(crate) fn tail_lines_for_task(
     })
 }
 
+/// Read the latest raw ANSI bytes (up to `max_bytes`) for a `(task_id, server_id)` AI stream.
+pub(super) fn raw_replay_tail(
+    task_id: &str,
+    server_id: &str,
+    max_bytes: usize,
+) -> Option<(i64, String)> {
+    if task_id.trim().is_empty() || server_id.trim().is_empty() || max_bytes == 0 {
+        return None;
+    }
+    let hub = hub().lock().unwrap();
+    let channel = hub
+        .channels
+        .get(&(task_id.to_owned(), server_id.to_owned()))?;
+    if channel.replay.is_empty() {
+        return None;
+    }
+    let start = channel.replay.len().saturating_sub(max_bytes);
+    let bytes: Vec<u8> = channel.replay.iter().skip(start).copied().collect();
+    Some((
+        channel.last_output_at_ms,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
+}
+
 pub(crate) fn strip_ansi_csi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();

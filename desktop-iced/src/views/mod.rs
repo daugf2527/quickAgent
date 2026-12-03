@@ -5,7 +5,9 @@ pub(crate) mod horizontal_viewport;
 pub mod right_panel;
 pub(crate) mod preview_editor;
 pub mod sidebar;
+pub mod ssh;
 pub mod typography;
+pub mod ui;
 pub mod workbenches;
 
 use crate::state::{AppRuntime, Message, ResizeSide};

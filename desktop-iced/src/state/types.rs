@@ -1,0 +1,276 @@
+//! UI mode enums, dialog states, and lightweight state types.
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveDock {
+    Home,
+    Workbench,
+    Git,
+    Ssh,
+    Office,
+    Plugins,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarMode {
+    Code,
+    Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowMenuTarget {
+    Session(String),
+    Project(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameTarget {
+    Session(String),
+    Project(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct RenameDialogState {
+    pub target: RenameTarget,
+    pub title: String,
+    pub draft: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatSubView {
+    Transcript,
+    Flow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Preview,
+    Changes,
+    Observer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PermissionTarget {
+    Main,
+    CodeChat,
+}
+
+pub const DEFAULT_PERMISSION_MODE: &str = "ask";
+
+pub fn known_permission_mode(mode: &str) -> bool {
+    matches!(mode, "ask" | "read_only" | "workspace_write" | "auto_review" | "full_access")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelPickerTarget {
+    Main,
+    CodeChat,
+    Observer,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModelPickerPopoverState {
+    pub target: Option<ModelPickerTarget>,
+    /// Currently focused `(provider_id, model_id)` in the floating picker so its
+    /// exact supported reasoning effort levels render in the attached right sub-card.
+    pub focused_model: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtIntensity {
+    Subtle,
+    Balanced,
+    Vivid,
+}
+
+impl ArtIntensity {
+    pub fn next(self) -> Self {
+        match self {
+            ArtIntensity::Subtle => ArtIntensity::Balanced,
+            ArtIntensity::Balanced => ArtIntensity::Vivid,
+            ArtIntensity::Vivid => ArtIntensity::Subtle,
+        }
+    }
+
+    pub fn opacity(self, dark: bool) -> f32 {
+        match (self, dark) {
+            (ArtIntensity::Subtle, false) => 0.06,
+            (ArtIntensity::Balanced, false) => 0.11,
+            (ArtIntensity::Vivid, false) => 0.19,
+            (ArtIntensity::Subtle, true) => 0.06,
+            (ArtIntensity::Balanced, true) => 0.11,
+            (ArtIntensity::Vivid, true) => 0.18,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ArtIntensity::Subtle => "浓度: 极浅",
+            ArtIntensity::Balanced => "浓度: 轻印",
+            ArtIntensity::Vivid => "浓度: 清晰",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StampLayout {
+    DiagonalCorners,
+    SingleCorner,
+    StationeryScatter,
+}
+
+impl StampLayout {
+    pub fn next(self) -> Self {
+        match self {
+            StampLayout::DiagonalCorners => StampLayout::SingleCorner,
+            StampLayout::SingleCorner => StampLayout::StationeryScatter,
+            StampLayout::StationeryScatter => StampLayout::DiagonalCorners,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StampLayout::DiagonalCorners => "印花: 对角Logo",
+            StampLayout::SingleCorner => "印花: 单枚Logo",
+            StampLayout::StationeryScatter => "印花: 稀疏暗纹",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkbenchMode {
+    Flows,
+    #[default]
+    Blueprint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillCodeTab {
+    #[default]
+    Original,
+    Draft,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlueprintTab {
+    Canvas,
+    Modules,
+    Playbooks,
+    Inbox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlueprintInspectorMode {
+    #[default]
+    Entities,
+    EditEntity,
+    Edges,
+    Impact,
+    Invariants,
+    Scope,
+    Distill,
+    Playbook,
+    ModuleCode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitTab {
+    ChangesAndCommits,
+    Files,
+    BranchesAndStash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DailyReportTab {
+    Compose,
+    Guide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum SshTab {
+    Terminal,
+    Sftp,
+    AiStreams,
+    Overview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Models,
+    SpecialModels,
+    PluginsAndMcp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryTab {
+    All,
+    Images,
+    Files,
+    Dates,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryScope {
+    Session,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalKind {
+    Settings,
+    History,
+    Workspace,
+    ShellSetup,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmDialogState {
+    pub title: String,
+    pub body: String,
+    pub confirm_label: String,
+    pub action: ConfirmAction,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum ConfirmAction {
+    DeleteSession(String),
+    RemoveProject(String),
+    DeleteSshServer(String),
+    DeleteSshSftp(String, String),
+    DeleteBlueprintGraph(String),
+    DeleteBlueprintPlaybook(String),
+    DeleteBlueprintEntity(String),
+    DeleteBlueprintModule(String),
+    RemoveSkillPackage(String),
+    UndoTurnChanges(String, usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastNotice {
+    pub id: u64,
+    pub text: String,
+    pub is_error: bool,
+}
+
+// =========================================================================
+// TRANSCRIPT PROJECTION (O(1) FINGERPRINT-CACHED)
+// =========================================================================
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct UserQuestion {
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub recommended: bool,
+}

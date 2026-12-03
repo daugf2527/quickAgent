@@ -1,0 +1,425 @@
+//! Cross-platform Git CLI wrappers, commit graph layout, stash management, and diff reading.
+
+use anyhow::{Context, Result, bail};
+use std::{
+    process::{Command, Stdio},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct GitStatusEntry {
+    pub code: String,
+    pub path: String,
+    pub staged: bool,
+    pub unstaged: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitCommitEntry {
+    pub full_hash: String,
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<String>,
+    pub subject: String,
+    pub relative_time: String,
+    pub author: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitGraphRow {
+    pub column: usize,
+    pub width: usize,
+    pub top: Vec<(usize, usize)>,
+    pub bottom: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitCommitDetail {
+    pub hash: String,
+    pub author: String,
+    pub date: String,
+    pub message: String,
+    pub files: Vec<(String, usize, usize)>,
+}
+
+/// 1:1 Rust port of `layoutGraph` from `frontend/src/builtin_plugins/git/graph.ts`.
+pub fn layout_git_graph(commits: &[GitCommitEntry]) -> Vec<GitGraphRow> {
+    let mut lanes: Vec<Option<String>> = Vec::new();
+    commits
+        .iter()
+        .map(|commit| {
+            let key = if commit.full_hash.is_empty() {
+                commit.hash.as_str()
+            } else {
+                commit.full_hash.as_str()
+            };
+            let column = if let Some(idx) = lanes.iter().position(|w| w.as_deref() == Some(key)) {
+                idx
+            } else if let Some(empty) = lanes.iter().position(|w| w.is_none()) {
+                empty
+            } else {
+                lanes.push(None);
+                lanes.len() - 1
+            };
+
+            let mut top = Vec::new();
+            for (lane, waiting) in lanes.iter().enumerate() {
+                if let Some(w) = waiting {
+                    top.push((lane, if w == key { column } else { lane }));
+                }
+            }
+            for waiting in lanes.iter_mut() {
+                if waiting.as_deref() == Some(key) {
+                    *waiting = None;
+                }
+            }
+
+            let mut origin = std::collections::HashMap::<usize, usize>::new();
+            if let Some((first, others)) = commit.parents.split_first() {
+                if let Some(existing) = lanes.iter().position(|w| w.as_deref() == Some(first.as_str()))
+                {
+                    origin.insert(existing, column);
+                } else {
+                    if column >= lanes.len() {
+                        lanes.resize(column + 1, None);
+                    }
+                    lanes[column] = Some(first.clone());
+                    origin.insert(column, column);
+                }
+                for parent in others {
+                    let lane = if let Some(existing) =
+                        lanes.iter().position(|w| w.as_deref() == Some(parent.as_str()))
+                    {
+                        existing
+                    } else if let Some(empty) =
+                        lanes.iter().enumerate().find_map(|(i, w)| (w.is_none() && i != column).then_some(i))
+                    {
+                        lanes[empty] = Some(parent.clone());
+                        empty
+                    } else {
+                        lanes.push(Some(parent.clone()));
+                        lanes.len() - 1
+                    };
+                    origin.insert(lane, column);
+                }
+            }
+
+            let mut bottom = Vec::new();
+            for (lane, waiting) in lanes.iter().enumerate() {
+                if waiting.is_some() {
+                    bottom.push((*origin.get(&lane).unwrap_or(&lane), lane));
+                }
+            }
+            while lanes.last().is_some_and(|w| w.is_none()) {
+                lanes.pop();
+            }
+            let max_top = top.iter().flat_map(|(a, b)| [*a + 1, *b + 1]).max().unwrap_or(1);
+            let max_bot = bottom.iter().flat_map(|(a, b)| [*a + 1, *b + 1]).max().unwrap_or(1);
+            let width = (column + 1).max(max_top).max(max_bot);
+            GitGraphRow {
+                column,
+                width,
+                top,
+                bottom,
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitStashEntry {
+    pub index: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitSnapshot {
+    pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
+    pub branches: Vec<String>,
+    pub status: Vec<GitStatusEntry>,
+    pub commits: Vec<GitCommitEntry>,
+    pub stashes: Vec<GitStashEntry>,
+}
+
+pub fn parse_ahead_behind(raw: &str) -> (usize, usize) {
+    let mut parts = raw.split_whitespace();
+    let behind = parts
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let ahead = parts
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    (ahead, behind)
+}
+
+pub fn parse_git_stash_list(raw: &str) -> Vec<GitStashEntry> {
+    raw.lines()
+        .filter_map(|line| {
+            let (idx, msg) = line.split_once('\t')?;
+            let index = idx.trim().to_owned();
+            if index.is_empty() {
+                return None;
+            }
+            Some(GitStashEntry {
+                index,
+                message: msg.trim().to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Cross-platform `git` command helper with Windows `CREATE_NO_WINDOW`.
+fn run_git_result(workspace: &str, args: &[&str]) -> Result<String> {
+    let clean_ws = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(clean_ws)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().context("无法启动 git 命令")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let detail = if !err.is_empty() { err } else { stdout };
+        bail!(
+            "{}",
+            if detail.is_empty() {
+                format!("git 退出码 {}", out.status)
+            } else {
+                detail
+            }
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(super) fn run_git_text(workspace: &str, args: &[&str]) -> Option<String> {
+    run_git_result(workspace, args).ok()
+}
+
+pub fn git_stage_file(workspace: &str, rel_path: &str) -> Result<()> {
+    run_git_result(workspace, &["add", "--", rel_path])?;
+    Ok(())
+}
+
+pub fn git_unstage_file(workspace: &str, rel_path: &str) -> Result<()> {
+    run_git_result(workspace, &["reset", "HEAD", "--", rel_path])?;
+    Ok(())
+}
+
+pub fn git_stage_all(workspace: &str) -> Result<()> {
+    run_git_result(workspace, &["add", "-A"])?;
+    Ok(())
+}
+
+pub fn git_commit(workspace: &str, message: &str) -> Result<String> {
+    run_git_result(workspace, &["commit", "-m", message])
+}
+
+pub fn git_checkout_branch(workspace: &str, branch: &str) -> Result<()> {
+    run_git_result(workspace, &["checkout", branch])?;
+    Ok(())
+}
+
+pub fn git_fetch(workspace: &str) -> Result<String> {
+    run_git_result(workspace, &["fetch", "--prune"])
+}
+
+pub fn git_push(workspace: &str) -> Result<String> {
+    run_git_result(workspace, &["push"])
+}
+
+pub fn git_pull(workspace: &str) -> Result<String> {
+    run_git_result(workspace, &["pull", "--ff-only"])
+}
+
+pub fn git_stash_push(workspace: &str, message: &str) -> Result<String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        run_git_result(workspace, &["stash", "push", "-u"])
+    } else {
+        run_git_result(workspace, &["stash", "push", "-u", "-m", trimmed])
+    }
+}
+
+pub fn git_stash_apply(workspace: &str, stash_ref: &str) -> Result<String> {
+    run_git_result(workspace, &["stash", "apply", stash_ref])
+}
+
+pub fn git_stash_pop(workspace: &str, stash_ref: &str) -> Result<String> {
+    run_git_result(workspace, &["stash", "pop", stash_ref])
+}
+
+pub fn git_stash_drop(workspace: &str, stash_ref: &str) -> Result<String> {
+    run_git_result(workspace, &["stash", "drop", stash_ref])
+}
+
+pub fn read_git_commit_detail(workspace: &str, hash: &str) -> Result<GitCommitDetail> {
+    let meta = run_git_result(
+        workspace,
+        &["show", "-s", "--pretty=format:%H%x1f%an%x1f%ci%x1f%B", hash],
+    )?;
+    let mut parts = meta.split('\x1f');
+    let full_hash = parts.next().unwrap_or(hash).trim().to_owned();
+    let author = parts.next().unwrap_or("").trim().to_owned();
+    let date = parts.next().unwrap_or("").trim().to_owned();
+    let message = parts.next().unwrap_or("").trim().to_owned();
+    let numstat = run_git_text(workspace, &["show", "--numstat", "--pretty=format:", hash])
+        .unwrap_or_default();
+    let files = numstat
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let added = cols.next()?.trim().parse::<usize>().unwrap_or(0);
+            let deleted = cols.next()?.trim().parse::<usize>().unwrap_or(0);
+            let path = cols.next()?.trim().to_owned();
+            (!path.is_empty()).then_some((path, added, deleted))
+        })
+        .collect();
+    Ok(GitCommitDetail {
+        hash: full_hash,
+        author,
+        date,
+        message,
+        files,
+    })
+}
+
+pub fn read_git_commit_file_diff(workspace: &str, hash: &str, rel_path: &str) -> String {
+    run_git_text(workspace, &["show", "--format=", hash, "--", rel_path])
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "(该提交下此文件无文本 Diff)".to_owned())
+}
+
+pub fn read_git_file_diff_scoped(workspace: &str, rel_path: &str, staged: bool) -> String {
+    if staged {
+        run_git_text(workspace, &["diff", "--cached", "--", rel_path])
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "(该文件暂无已暂存 Diff)".to_owned())
+    } else {
+        run_git_text(workspace, &["diff", "--", rel_path])
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| run_git_text(workspace, &["diff", "--cached", "--", rel_path]))
+            .unwrap_or_else(|| "(无工作区未暂存 Diff 或为未跟踪新文件)".to_owned())
+    }
+}
+
+pub fn read_git_snapshot(workspace: &str) -> GitSnapshot {
+    let branch = run_git_text(workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|| "非 Git 仓库".to_owned());
+
+    let branches = run_git_text(workspace, &["branch", "--format=%(refname:short)"])
+        .map(|out| {
+            out.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(40)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (ahead, behind) = run_git_text(
+        workspace,
+        &["rev-list", "--left-right", "--count", "@{u}...HEAD"],
+    )
+    .map(|raw| parse_ahead_behind(&raw))
+    .unwrap_or((0, 0));
+
+    let stashes = run_git_text(workspace, &["stash", "list", "--format=%gd%x09%gs"])
+        .map(|raw| parse_git_stash_list(&raw))
+        .unwrap_or_default();
+
+    let status = run_git_text(workspace, &["status", "--porcelain"])
+        .map(|out| {
+            out.lines()
+                .filter(|l| l.len() >= 4)
+                .map(|l| {
+                    let bytes = l.as_bytes();
+                    let x = bytes[0] as char;
+                    let y = bytes[1] as char;
+                    let staged = x != ' ' && x != '?';
+                    let unstaged = y != ' ' || x == '?';
+                    GitStatusEntry {
+                        code: l[..2].trim().to_owned(),
+                        path: l[3..].trim().to_owned(),
+                        staged,
+                        unstaged,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let commits = run_git_text(
+        workspace,
+        &[
+            "log",
+            "-n",
+            "40",
+            "--topo-order",
+            "--pretty=format:%H\t%h\t%P\t%D\t%s\t%cr\t%an",
+        ],
+    )
+    .map(|out| {
+        out.lines()
+            .filter_map(|line| {
+                let mut cols = line.split('\t');
+                let full_hash = cols.next()?.to_owned();
+                let hash = cols.next()?.to_owned();
+                let parents = cols
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let refs = cols
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                Some(GitCommitEntry {
+                    full_hash,
+                    hash,
+                    parents,
+                    refs,
+                    subject: cols.next()?.to_owned(),
+                    relative_time: cols.next().unwrap_or("").to_owned(),
+                    author: cols.next().unwrap_or("").to_owned(),
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+
+    GitSnapshot {
+        branch,
+        ahead,
+        behind,
+        branches,
+        status,
+        commits,
+        stashes,
+    }
+}
+
+pub fn read_git_file_diff(workspace: &str, rel_path: &str) -> String {
+    run_git_text(workspace, &["diff", "--", rel_path])
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| run_git_text(workspace, &["diff", "--cached", "--", rel_path]))
+        .unwrap_or_else(|| "(无工作区 diff 或为未跟踪新文件)".to_owned())
+}

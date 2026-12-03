@@ -1,0 +1,748 @@
+//! OS notifications, native dialogs, UI preferences, studio context, and cross-platform path helpers.
+
+use super::*;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+/// Persisted desktop UI preferences stored in `desktop_data_dir()/iced-prefs.json`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiPrefs {
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default)]
+    pub theme_choice: String,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_sidebar_w")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_right_panel_w")]
+    pub right_panel_width: f32,
+    #[serde(default)]
+    pub prefer_left_panel: bool,
+    #[serde(default)]
+    pub active_workspace: Option<String>,
+    #[serde(default)]
+    pub office_recent_local: Vec<String>,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sidebar_w() -> f32 {
+    crate::theme::DEFAULT_SIDEBAR_WIDTH
+}
+
+fn default_right_panel_w() -> f32 {
+    crate::theme::DEFAULT_RIGHT_PANEL_WIDTH
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            dark: false,
+            theme_choice: "light".into(),
+            sidebar_collapsed: false,
+            sidebar_width: default_sidebar_w(),
+            right_panel_width: default_right_panel_w(),
+            prefer_left_panel: false,
+            active_workspace: None,
+            office_recent_local: Vec::new(),
+            notifications_enabled: true,
+        }
+    }
+}
+
+/// Cross-platform best-effort desktop notification + subtle sound cue (`useTaskNotifications` parity).
+pub fn send_desktop_notification(title: &str, body: &str) {
+    let title = title.to_owned();
+    let body = body.to_owned();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "display notification \"{}\" with title \"{}\" sound name \"Glass\"",
+                body.replace('"', "'"),
+                title.replace('"', "'")
+            );
+            let _ = Command::new("osascript").args(["-e", &script]).status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("notify-send")
+                .args(["-a", "QuickAgent", &title, &body])
+                .status();
+            let sound_ok = Command::new("canberra-gtk-play")
+                .args(["-i", "message-new-instant"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !sound_ok {
+                let _ = Command::new("paplay")
+                    .arg("/usr/share/sounds/freedesktop/stereo/message-new-instant.oga")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let script = format!(
+                "[console]::beep(880,140); Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(3500,'{}','{}','Info'); Start-Sleep -Milliseconds 3800; $n.Dispose()",
+                title.replace('\'', "''"),
+                body.replace('\'', "''")
+            );
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+            c.creation_flags(0x08000000);
+            let _ = c.status();
+        }
+    });
+}
+
+/// Cross-platform native file picker dialog for Composer attachments (Linux / macOS / Windows).
+pub fn pick_local_files_dialog() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"set chosen to choose file with prompt "选择要附加的文件" with multiple selections allowed
+set out to ""
+repeat with f in chosen
+    set out to out & POSIX path of f & linefeed
+end repeat
+return out"#;
+        if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+        return Vec::new();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=选择要附加的文件",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getopenfilename", ".", "--multiple", "--separate-output"])
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+        return Vec::new();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'Select files to attach'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames -join \"`n\" }";
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script]);
+        c.creation_flags(0x08000000);
+        if let Ok(out) = c.output() {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+            }
+        }
+        return Vec::new();
+    }
+    #[allow(unreachable_code)]
+    Vec::new()
+}
+
+/// Cross-platform native folder picker dialog for Workspace creation (Linux / macOS / Windows).
+pub fn pick_local_folder_dialog() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"POSIX path of (choose folder with prompt "选择项目文件夹")"#;
+        if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title=选择项目文件夹"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getexistingdirectory", "."])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }";
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script]);
+        c.creation_flags(0x08000000);
+        if let Ok(out) = c.output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+fn ui_prefs_path() -> PathBuf {
+    desktop_data_dir().join("iced-prefs.json")
+}
+
+pub fn load_ui_prefs() -> UiPrefs {
+    let path = ui_prefs_path();
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<UiPrefs>(&s).ok())
+        .map(|mut p| {
+            p.sidebar_width = p.sidebar_width.clamp(200.0, 420.0);
+            p.right_panel_width = p.right_panel_width.clamp(300.0, 960.0);
+            p
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_ui_prefs(prefs: &UiPrefs) {
+    let path = ui_prefs_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Studio view context attached by WebView plugins / Office Studio / SSH / Daily Report.
+/// Wire-compatible with `frontend/src/plugins/studioContextText.ts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioViewContext {
+    pub plugin: String,
+    pub id: String,
+    pub badge: String,
+    pub detail: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedStudioViewContext {
+    pub label: String,
+    pub text: String,
+}
+
+pub fn format_studio_view_context(ctx: &StudioViewContext) -> String {
+    let raw_label = if ctx.detail.trim().is_empty() {
+        ctx.badge.trim().to_owned()
+    } else {
+        format!("{} · {}", ctx.badge.trim(), ctx.detail.trim())
+    };
+    let label = raw_label.replace('"', "'");
+    format!(
+        "<studio-view-context label=\"{label}\">\n{}\n</studio-view-context>",
+        ctx.text.trim()
+    )
+}
+
+pub fn split_studio_view_context(raw: &str) -> (Option<ParsedStudioViewContext>, String) {
+    let trimmed = raw.trim_start();
+    if let Some(after_open) = trimmed.strip_prefix("<studio-view-context")
+        && let Some(gt_idx) = after_open.find('>')
+    {
+        let attrs = &after_open[..gt_idx];
+        let rest = &after_open[gt_idx + 1..];
+        if let Some(close_idx) = rest.find("</studio-view-context>") {
+            let label = attrs
+                .split("label=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("工作台视图上下文")
+                .to_owned();
+            let ctx_text = rest[..close_idx].trim().to_owned();
+            let after_close = &rest[close_idx + "</studio-view-context>".len()..];
+            let body = after_close.trim().to_owned();
+            return (
+                Some(ParsedStudioViewContext {
+                    label,
+                    text: ctx_text,
+                }),
+                body,
+            );
+        }
+    }
+    // Legacy bracket headers persisted before `<studio-view-context>` unified serialization:
+    // `[当前视图上下文：<label>]\n<ctx>\n\n<user>`
+    // `[外部原生工作台上下文 · <label>]\n<ctx>\n\n<user>`
+    // `[当前工作台视图上下文 — <label>]\n<ctx>\n\n<user>`
+    for prefix in [
+        "[当前视图上下文：",
+        "[当前视图上下文:",
+        "[外部原生工作台上下文 · ",
+        "[外部原生工作台上下文·",
+        "[当前工作台视图上下文 — ",
+        "[当前工作台视图上下文—",
+    ] {
+        if let Some(after_prefix) = trimmed.strip_prefix(prefix)
+            && let Some(end_bracket) = after_prefix.find(']')
+        {
+            let label = after_prefix[..end_bracket].trim();
+            let after_header = &after_prefix[end_bracket + 1..];
+            let Some(rest) = after_header
+                .strip_prefix("\r\n")
+                .or_else(|| after_header.strip_prefix('\n'))
+            else {
+                continue;
+            };
+            let normalized_label = if label.is_empty() {
+                "工作台视图上下文".to_owned()
+            } else {
+                label.to_owned()
+            };
+            let split_sep = rest
+                .find("\r\n\r\n")
+                .map(|i| (i, 4usize))
+                .or_else(|| rest.find("\n\n").map(|i| (i, 2usize)));
+            let (ctx_text, body) = match split_sep {
+                Some((sep_idx, sep_len)) => (
+                    rest[..sep_idx].trim().to_owned(),
+                    rest[sep_idx + sep_len..].trim().to_owned(),
+                ),
+                None => (rest.trim().to_owned(), String::new()),
+            };
+            return (
+                Some(ParsedStudioViewContext {
+                    label: normalized_label,
+                    text: ctx_text,
+                }),
+                body,
+            );
+        }
+    }
+    (None, raw.to_owned())
+}
+
+/// Strip leading studio view context metadata (both `<studio-view-context>` and legacy bracket
+/// formats) so session titles, search rows, and turn headers display only the user's actual text.
+pub fn strip_studio_view_context(raw: &str) -> String {
+    let (ctx, body) = split_studio_view_context(raw);
+    if !body.trim().is_empty() {
+        return body;
+    }
+    if let Some(parsed) = ctx {
+        if !parsed.label.trim().is_empty() {
+            return parsed.label;
+        }
+        return parsed.text;
+    }
+    raw.trim().to_owned()
+}
+
+/// Strip Windows verbatim prefix (`\\?\UNC\` or `\\?\`).
+pub fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
+pub fn same_workspace_path(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && normalize_workspace_key(a) == normalize_workspace_key(b)
+}
+
+/// Normalize workspace paths for cross-platform equality comparison:
+/// strips `\\?\`, converts `\` -> `/`, trims trailing `/` (except root `/` or `c:/`),
+/// and lowercases Windows drive letters (and Windows paths on Windows).
+pub fn normalize_workspace_key(path: &str) -> String {
+    let stripped = strip_verbatim_prefix(path.trim());
+    let mut norm = stripped.replace('\\', "/");
+    while norm.len() > 1 && norm.ends_with('/') {
+        let bytes = norm.as_bytes();
+        if norm.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        norm.pop();
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // Normalize Windows drive letter case on all platforms; full case-insensitivity on Windows.
+        if cfg!(windows) {
+            return norm.to_ascii_lowercase();
+        }
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return format!("{drive}{}", &norm[1..]);
+    }
+    norm
+}
+
+/// Parse a blueprint/code anchor (`path:line`, `path:line-end`, `C:\dir\file.rs:42`)
+/// into its file path without truncating Windows drive letters.
+pub fn parse_anchor_path(anchor: &str) -> &str {
+    let trimmed = anchor.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(':') {
+        let looks_like_line = !tail.is_empty()
+            && tail
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'L' || b == b'l');
+        let head_is_drive = head.len() == 1 && head.as_bytes()[0].is_ascii_alphabetic();
+        if looks_like_line && !head_is_drive && !head.is_empty() {
+            return head;
+        }
+    }
+    trimmed
+}
+
+/// Parse an anchor like `src/app.rs:10-25` or `C:\proj\main.rs:42` into `(file_path, line_start, line_end)`.
+pub fn parse_anchor_spec(anchor: &str) -> (String, usize, usize) {
+    let trimmed = anchor.trim();
+    let path = parse_anchor_path(trimmed);
+    let mut start = 1usize;
+    let mut end = 24usize;
+    if path.len() < trimmed.len()
+        && let Some(tail) = trimmed.strip_prefix(path).and_then(|s| s.strip_prefix(':'))
+    {
+        let clean = tail.trim_start_matches(['L', 'l']);
+        if let Some((a, b)) = clean.split_once('-') {
+            let a_num = a.trim_start_matches(['L', 'l']).parse::<usize>().ok();
+            let b_num = b.trim_start_matches(['L', 'l']).parse::<usize>().ok();
+            if let Some(s) = a_num.filter(|&v| v > 0) {
+                start = s;
+                end = b_num.unwrap_or(s).max(s);
+            }
+        } else if let Ok(s) = clean.parse::<usize>()
+            && s > 0
+        {
+            start = s;
+            end = s + 12;
+        }
+    }
+    (path.replace('\\', "/"), start, end)
+}
+
+pub(super) fn compute_doc_version(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("v1:{}:{hash:016x}", bytes.len())
+}
+
+pub(super) fn resolve_workspace_file_within_root(workspace_root: &str, rel_path: &str) -> Result<PathBuf> {
+    let root_clean = strip_verbatim_prefix(workspace_root);
+    let root_canon = std::fs::canonicalize(&root_clean)
+        .map(|p| PathBuf::from(strip_verbatim_prefix(&p.to_string_lossy())))
+        .with_context(|| format!("工作区目录不存在：{root_clean}"))?;
+    let rel_clean = strip_verbatim_prefix(rel_path);
+    let candidate = if std::path::Path::new(&rel_clean).is_absolute() {
+        PathBuf::from(&rel_clean)
+    } else {
+        root_canon.join(&rel_clean)
+    };
+    let target_canon = if candidate.exists() {
+        std::fs::canonicalize(&candidate)
+            .map(|p| PathBuf::from(strip_verbatim_prefix(&p.to_string_lossy())))?
+    } else {
+        let parent = candidate.parent().context("无效的目标文件路径")?;
+        let file_name = candidate.file_name().context("无效的目标文件名")?;
+        let parent_canon = std::fs::canonicalize(parent)
+            .map(|p| PathBuf::from(strip_verbatim_prefix(&p.to_string_lossy())))?;
+        parent_canon.join(file_name)
+    };
+    let root_key = normalize_workspace_key(&root_canon.to_string_lossy());
+    let target_key = normalize_workspace_key(&target_canon.to_string_lossy());
+    let in_bounds = target_key == root_key
+        || target_key
+            .strip_prefix(&root_key)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if !in_bounds {
+        bail!("安全限制：目标文件不在当前工作区目录内");
+    }
+    Ok(target_canon)
+}
+
+/// Exact React `reasoningEffort.ts` helper: selectable thinking levels declared by a model (excluding `none`).
+pub fn available_efforts(supported: &[String]) -> Vec<String> {
+    supported
+        .iter()
+        .filter(|lvl| !lvl.is_empty() && !lvl.eq_ignore_ascii_case("none"))
+        .cloned()
+        .collect()
+}
+
+/// Exact React `reasoningEffort.ts` helper: resolve valid effort for a model's declared capabilities.
+pub fn resolve_effort(
+    value: Option<&str>,
+    supported: &[String],
+    preferred: Option<&str>,
+) -> String {
+    let available = available_efforts(supported);
+    if available.is_empty() {
+        return String::new();
+    }
+    if let Some(v) = value
+        && !v.is_empty()
+        && available.iter().any(|l| l == v)
+    {
+        return v.to_owned();
+    }
+    if let Some(pref) = preferred
+        && !pref.is_empty()
+        && available.iter().any(|l| l == pref)
+    {
+        return pref.to_owned();
+    }
+    if available.iter().any(|l| l == "medium") {
+        "medium".into()
+    } else if available.iter().any(|l| l == "high") {
+        "high".into()
+    } else {
+        available.first().cloned().unwrap_or_default()
+    }
+}
+
+pub fn effort_word_zh(effort: &str) -> &str {
+    match effort {
+        "" => "默认",
+        "none" => "关闭",
+        "minimal" => "极简",
+        "low" => "轻量",
+        "medium" => "中等",
+        "high" => "深度",
+        "xhigh" => "超深度",
+        "max" => "最大",
+        other => other,
+    }
+}
+
+pub fn effort_short_label(effort: &str) -> &str {
+    match effort {
+        "" => "",
+        "none" => "Off",
+        "minimal" => "Min",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
+        other => other,
+    }
+}
+
+pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
+    let orchestrator_provider = raw["orchestrator_provider"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let orchestrator_model = raw["orchestrator_model"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let reasoning_effort = raw["reasoning_effort"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    let fast_mode = raw["fast_mode"].as_bool().unwrap_or(false);
+    let mut models = Vec::new();
+    if let Some(providers) = raw["providers"].as_array() {
+        for p in providers {
+            let pid = p["id"].as_str().unwrap_or("").to_owned();
+            let pname = p["display_name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| p["name"].as_str().filter(|s| !s.is_empty()))
+                .unwrap_or(&pid)
+                .to_owned();
+            let caps_map = p.get("model_capabilities").and_then(|v| v.as_object());
+            if let Some(arr) = p["models"].as_array() {
+                for m in arr {
+                    let mid = m
+                        .as_str()
+                        .or_else(|| m["id"].as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    if !mid.is_empty() {
+                        let cap = caps_map
+                            .and_then(|map| map.get(&mid))
+                            .or_else(|| m.get("capabilities"));
+                        let reasoning_efforts: Vec<String> = cap
+                            .and_then(|c| c.get("reasoning_efforts"))
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|x| x.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let default_effort = cap
+                            .and_then(|c| c.get("default_effort"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let model_fast_mode = cap
+                            .and_then(|c| c.get("fast_mode"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        models.push(ModelOption {
+                            provider_id: pid.clone(),
+                            provider_name: pname.clone(),
+                            model_id: mid,
+                            reasoning_efforts,
+                            default_effort,
+                            fast_mode: model_fast_mode,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    SettingsSummary {
+        orchestrator_provider,
+        orchestrator_model,
+        reasoning_effort,
+        fast_mode,
+        models,
+    }
+}
+
+/// Cross-platform OS file launcher (never flashes a console window on Windows).
+pub fn open_path_in_os(path: &std::path::Path) -> Result<()> {
+    let clean = strip_verbatim_prefix(&path.to_string_lossy());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let win_path = clean.replace('/', "\\");
+        let mut cmd = Command::new("explorer");
+        cmd.arg(win_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000);
+        cmd.spawn()?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&clean)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&clean)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+}
+
+/// Minimal O(N) contiguous line-range diff patch helper.
+#[allow(dead_code)]
+#[derive(Serialize)]
+pub struct LineEdit {
+    pub start_line: usize,
+    pub end_line: usize,
+    pub lines: Vec<String>,
+}
+
+#[allow(dead_code)]
+pub fn compute_line_edits(base: &str, next: &str) -> Vec<LineEdit> {
+    let base_lf = base.replace("\r\n", "\n");
+    let next_lf = next.replace("\r\n", "\n");
+    if base_lf == next_lf {
+        return Vec::new();
+    }
+    let old_lines: Vec<&str> = base_lf.split('\n').collect();
+    let new_lines: Vec<&str> = next_lf.split('\n').collect();
+    let min_len = old_lines.len().min(new_lines.len());
+    let mut prefix = 0usize;
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < min_len - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    vec![LineEdit {
+        start_line: prefix,
+        end_line: old_lines.len() - suffix,
+        lines: new_lines[prefix..new_lines.len() - suffix]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+    }]
+}

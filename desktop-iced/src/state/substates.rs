@@ -1,0 +1,333 @@
+//! Sub-domain workbench & overlay state structs.
+
+use super::*;
+use crate::kernel::*;
+use iced::widget::text_editor;
+
+// =========================================================================
+// SUB-STATES FOR WORKBENCHES & MODALS
+// =========================================================================
+
+#[derive(Default)]
+pub struct BlueprintAgentState {
+    pub open: bool,
+    pub task_id: Option<String>,
+    pub events: Vec<AgentEventItem>,
+    pub blocks: Vec<TranscriptBlock>,
+    pub draft: String,
+    pub sending: bool,
+    pub running: bool,
+}
+
+#[derive(Default)]
+pub struct BlueprintUiState {
+    pub tab: Option<BlueprintTab>,
+    pub summary: Option<BlueprintStateSummary>,
+    pub kg: Option<BlueprintKgResponse>,
+    pub view_kg_mode: bool,
+    pub active_namespace: String,
+    pub active_graph_id: String,
+    pub selected_node_id: Option<String>,
+    pub node_source: String,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub inspector_mode: BlueprintInspectorMode,
+    pub scope_query: String,
+    pub scope_namespace: String,
+    pub impact_report: String,
+    pub impact_loading: bool,
+    pub entity_id: String,
+    pub entity_name: String,
+    pub entity_kind: String,
+    pub entity_file: String,
+    pub entity_summary: String,
+    pub edge_source: String,
+    pub edge_target: String,
+    pub edge_relation: String,
+    pub pb_id: String,
+    pub pb_title: String,
+    pub pb_trigger: String,
+    pub pb_summary: String,
+    pub pb_code: String,
+    pub selected_module_ns: Option<String>,
+    pub module_ns: String,
+    pub module_code: String,
+    pub module_editor: text_editor::Content,
+    pub module_error: String,
+    pub module_saving: bool,
+    pub inbox_filter: String,
+    pub agent: BlueprintAgentState,
+    pub new_graph_title: String,
+    pub loading: bool,
+    pub status_banner: String,
+}
+
+#[derive(Default)]
+pub struct GitUiState {
+    pub tab: Option<GitTab>,
+    pub snapshot: Option<GitSnapshot>,
+    pub repo_files: Vec<String>,
+    pub filter: String,
+    pub commit_message: String,
+    pub selected_commit: Option<GitCommitDetail>,
+    pub active_diff_title: String,
+    pub active_diff_text: String,
+    pub active_file_path: String,
+    pub active_file_text: String,
+    pub active_file_editor: text_editor::Content,
+    pub active_file_version: String,
+    pub active_file_dirty: bool,
+    pub active_file_saving: bool,
+    pub active_file_image: Option<std::path::PathBuf>,
+    pub active_file_is_svg: bool,
+    pub loading: bool,
+}
+
+#[derive(Default)]
+pub struct DailyReportUiState {
+    pub tab: Option<DailyReportTab>,
+    pub snapshot: Option<DailyReportSnapshot>,
+    pub calendar_month: String,
+    pub draft_date: String,
+    pub draft_project: String,
+    pub project_picker_open: bool,
+    pub project_filter: String,
+    pub draft_work: String,
+    pub work_editor: text_editor::Content,
+    pub draft_problems: String,
+    pub problems_editor: text_editor::Content,
+    pub draft_remark: String,
+    pub remark_editor: text_editor::Content,
+    pub draft_overtime: u32,
+    pub draft_leave: u32,
+    pub draft_reimbursement: String,
+    pub draft_reimbursement_reason: String,
+    pub draft_report_id: Option<String>,
+    pub guide_text: String,
+    pub guide_editor: text_editor::Content,
+    pub guide_dirty: bool,
+    pub auth_url: String,
+    pub auth_user: String,
+    pub auth_pass: String,
+    pub auth_token: String,
+    pub loading: bool,
+}
+
+#[derive(Default)]
+pub struct FlowUiState {
+    pub frames: Vec<TaskFrameItem>,
+    pub selected_turn: Option<usize>,
+    pub selected_frame_id: Option<String>,
+    pub loading: bool,
+}
+
+#[derive(Default)]
+pub struct ObserverUiState {
+    pub open: bool,
+    pub state: Option<ObserverStateResponse>,
+    pub events: Vec<AgentEventItem>,
+    pub blocks: Vec<TranscriptBlock>,
+    pub cached_context: Option<ContextUsageSummary>,
+    pub draft: String,
+    pub loading: bool,
+    pub sending: bool,
+    pub model_menu_open: bool,
+    /// Per-session explicit toggle state keyed by `watched_task_id`.
+    pub enabled_sessions: std::collections::HashMap<String, bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CodeChatScope {
+    #[default]
+    All,
+    Workspace,
+    Chat,
+}
+
+#[derive(Debug, Clone)]
+pub struct StudioContextTag {
+    pub id: String,
+    pub badge: String,
+    pub detail: String,
+    pub prompt_text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EditableProvider {
+    pub id: String,
+    pub display_name: String,
+    pub url: String,
+    pub api_type: String,
+    pub api_key_input: String,
+    pub has_api_key: bool,
+    pub models_csv: String,
+}
+
+#[derive(Default)]
+pub struct SettingsDraftState {
+    pub dirty: bool,
+    pub saving: bool,
+    pub bash_path: String,
+    pub pwsh_path: String,
+    pub web_search_provider: String,
+    pub visual_provider: String,
+    pub visual_model: String,
+    pub delegate_provider: String,
+    pub delegate_model: String,
+    pub providers: Vec<EditableProvider>,
+    pub editing_provider_idx: Option<usize>,
+}
+
+impl SettingsDraftState {
+    pub fn load_from(&mut self, fs: &FullSettingsData) {
+        self.dirty = false;
+        self.saving = false;
+        self.bash_path = fs.bash_path.clone();
+        self.pwsh_path = fs.pwsh_path.clone();
+        self.web_search_provider = fs.web_search_provider.clone();
+        self.visual_provider = fs.visual_provider.clone();
+        self.visual_model = fs.visual_model.clone();
+        self.delegate_provider = fs.delegate_provider.clone();
+        self.delegate_model = fs.delegate_model.clone();
+        self.providers = fs
+            .providers
+            .iter()
+            .map(|p| EditableProvider {
+                id: p.id.clone(),
+                display_name: p.display_name.clone(),
+                url: p.url.clone(),
+                api_type: p.api_type.clone(),
+                api_key_input: String::new(),
+                has_api_key: p.has_api_key,
+                models_csv: p.models.join(", "),
+            })
+            .collect();
+        self.editing_provider_idx = None;
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LightboxItem {
+    pub title: String,
+    pub subtitle: String,
+    pub path: std::path::PathBuf,
+    pub task_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LightboxState {
+    pub items: Vec<LightboxItem>,
+    pub index: usize,
+    pub zoom: f32,
+}
+
+#[derive(Default)]
+pub struct ShellSetupUiState {
+    pub manual_open: bool,
+    pub manual_path: String,
+    pub busy: bool,
+    pub log_text: String,
+    pub error: String,
+}
+
+#[derive(Default)]
+pub struct SkillWorkbenchState {
+    pub query: String,
+    pub selected_task_id: Option<String>,
+    pub loading_programs: bool,
+    pub load_error: String,
+    pub programs: Vec<(usize, String)>,
+    pub selected_turn_idx: usize,
+    pub drafts: Vec<WorkflowDraftItem>,
+    pub active_draft_id: Option<String>,
+    pub draft_files: Vec<WorkflowDraftFile>,
+    pub selected_file_path: Option<String>,
+    pub code_tab: SkillCodeTab,
+    pub creating_draft: bool,
+}
+
+#[derive(Default)]
+pub struct CodeChatDockState {
+    pub open: bool,
+    pub mode: Option<SidebarMode>,
+    pub task_id: Option<String>,
+    pub events: Vec<AgentEventItem>,
+    pub blocks: Vec<TranscriptBlock>,
+    pub cached_context: Option<ContextUsageSummary>,
+    pub draft: String,
+    pub draft_editor: text_editor::Content,
+    pub attachments: Vec<String>,
+    pub perm_menu_open: bool,
+    pub model_menu_open: bool,
+    pub sending: bool,
+    pub sessions_open: bool,
+    pub session_scope: CodeChatScope,
+    pub session_query: String,
+    pub dismissed_context_id: Option<String>,
+    pub new_chat_permission: Option<String>,
+}
+
+pub(crate) fn vertical_split(ratio: f32) -> iced::widget::pane_grid::State<bool> {
+    use iced::widget::pane_grid::{Axis, Configuration, State};
+    State::with_configuration(Configuration::Split {
+        axis: Axis::Horizontal,
+        ratio,
+        a: Box::new(Configuration::Pane(true)),
+        b: Box::new(Configuration::Pane(false)),
+    })
+}
+
+#[derive(Debug)]
+pub struct OpenPreviewTab {
+    pub path: String,
+    pub doc: Option<WorkspaceDoc>,
+    pub editor_columns: usize,
+    pub editor_viewport: std::cell::Cell<Option<iced::Rectangle>>,
+    pub highlight_lines: Option<(usize, usize)>,
+    pub is_image: bool,
+    pub is_svg: bool,
+    pub image_path: Option<std::path::PathBuf>,
+    pub markdown_source: bool,
+
+    pub editor: text_editor::Content,
+    pub dirty: bool,
+    pub saving: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeSide {
+    /// Home left session sidebar
+    Left,
+    /// Right inspector / observer / companion CodeChatDock
+    Right,
+    /// Home FlowView right frame inspector
+    FlowRight,
+    /// Blueprint Canvas left KG rail
+    BlueprintLeft,
+    /// Blueprint Canvas right Inspector / Agent dock
+    BlueprintRight,
+    /// Blueprint Modules tab right SWC outline
+    BlueprintModulesOutline,
+    /// SkillWorkbench left session rail
+    SkillLeft,
+    /// Git left repository file tree
+    GitLeft,
+    /// Git Changes & Commits middle vs right diff split
+    GitInnerSplit,
+    /// Git Branches vs Stash split
+    GitBranchesSplit,
+    /// SSH left servers rail
+    SshLeft,
+    /// SSH SFTP remote files vs preview split
+    #[allow(dead_code)]
+    SshSftpSplit,
+    /// Daily Report Compose left form vs right calendar/history rail
+    DailyRight,
+    /// Daily Report Guide markdown editor vs live preview split
+    DailyGuideSplit,
+    /// Plugins MCP servers vs builtin runtime plugins split
+    PluginsSplit,
+}

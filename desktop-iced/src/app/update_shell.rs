@@ -1,0 +1,1089 @@
+//! Shell, bootstrap, polling tick, window/panel resize, sidebar, modals, confirm, shortcuts, and lightbox handlers.
+
+use crate::QuickAgentApp;
+use crate::{widgets};
+use crate::kernel::*;
+use crate::state::*;
+use crate::theme::{DEFAULT_RIGHT_PANEL_WIDTH, DEFAULT_SIDEBAR_WIDTH, PaperTone};
+use crate::workspace_columns::*;
+use iced::{Task, clipboard, window};
+use serde_json::json;
+use std::path::Path;
+use std::time::Duration;
+
+impl QuickAgentApp {
+    pub(super) fn update_shell(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::KernelConnected(Ok(client)) => {
+                self.state.client = Some(client.clone());
+                self.state.connect_error = None;
+                let ws = self.state.active_workspace();
+                let bootstrap = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let info = client.get_server_info().ok();
+                            let settings = client.get_settings().ok();
+                            let projects = client.list_projects().unwrap_or_default();
+                            let tasks = client.list_tasks(120).unwrap_or_default();
+                            let slash_commands = client.list_slash_commands().unwrap_or_default();
+                            let plugins = client.get_plugins_inventory().ok();
+                            (info, settings, projects, tasks, slash_commands, plugins)
+                        })
+                        .await
+                        .unwrap_or((None, None, Vec::new(), Vec::new(), Vec::new(), None))
+                    },
+                    |(info, settings, projects, tasks, slash_commands, plugins)| {
+                        Message::BootstrapLoaded {
+                            info,
+                            settings,
+                            projects,
+                            tasks,
+                            slash_commands,
+                            plugins,
+                        }
+                    },
+                );
+                let git_load = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let snap = read_git_snapshot(&ws);
+                            let files = list_repo_files(&ws, 5000);
+                            (snap, files)
+                        })
+                        .await
+                        .unwrap_or_else(|_| (GitSnapshot::default(), Vec::new()))
+                    },
+                    |(s, f)| Message::GitLoaded(s, f),
+                );
+                Task::batch([bootstrap, git_load])
+            }
+            Message::KernelConnected(Err(err)) => {
+                self.state.connect_error = Some(err.clone());
+                if std::env::var("QUICKAGENT_SHOT_OUT").is_ok() {
+                    return self.update(Message::BootstrapLoaded {
+                        info: None,
+                        settings: None,
+                        projects: Vec::new(),
+                        tasks: Vec::new(),
+                        slash_commands: Vec::new(),
+                        plugins: None,
+                    });
+                }
+                self.notify_toast(format!("内核连接失败：{err}"), true)
+            }
+            Message::BootstrapLoaded {
+                info,
+                settings,
+                projects,
+                tasks,
+                slash_commands,
+                plugins,
+            } => {
+                self.state.server_info = info;
+                self.state.settings_summary = settings;
+                self.state.projects = projects;
+                self.state.tasks = tasks;
+                self.state.slash_commands = slash_commands;
+                if let Some(inv) = plugins {
+                    self.state.studio_catalog = build_studio_catalog(&inv.packages);
+                    self.state.plugins_inventory = Some(inv);
+                }
+
+                let mut tasks_out: Vec<Task<Message>> = Vec::new();
+                let shot_state = self
+                    .headless_preset
+                    .take()
+                    .or_else(|| std::env::var("QUICKAGENT_SHOT_STATE").ok());
+                let want_shot = std::env::var("QUICKAGENT_SHOT_OUT").is_ok();
+
+                self.apply_bootstrap_shot_preset(shot_state.as_deref(), &mut tasks_out);
+
+                if want_shot {
+                    tasks_out.push(Task::perform(
+                        async {
+                            tokio::time::sleep(Duration::from_millis(900)).await;
+                        },
+                        |_| Message::TriggerDebugShot,
+                    ));
+                }
+
+                Task::batch(tasks_out)
+            }
+            Message::RefreshTick => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let mut batch = Vec::new();
+                if let Some(tid) = self.state.active_task_id.clone() {
+                    if self.state.is_active_running() || self.state.visible_pending(PermissionTarget::Main).any(|p| p.receipt.is_some()) {
+                        batch.push(self.poll_main_chat(tid));
+                    }
+                }
+                if self.state.observer_enabled_for_active()
+                    && (self.state.observer_is_running()
+                        || (self.state.right_open
+                            && self.state.inspector_tab == InspectorTab::Observer))
+                {
+                    if let Some(obs_tid) = self
+                        .state
+                        .observer
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.link.observer_task_id.clone())
+                    {
+                        let c = client.clone();
+                        batch.push(Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let events = c.get_task_events(&obs_tid).unwrap_or_default();
+                                    (obs_tid, events)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            |(observer_task_id, events)| Message::ObserverEventsLoaded {
+                                observer_task_id,
+                                events,
+                            },
+                        ));
+                    }
+                }
+                if self.state.code_chat.open {
+                    if let Some(tid) = self.state.code_chat.task_id.clone() {
+                        if self.state.code_chat_is_running() || self.state.visible_pending(PermissionTarget::CodeChat).any(|p| p.receipt.is_some()) {
+                            batch.push(self.poll_code_chat(tid));
+                        }
+                    }
+                }
+                if self.state.blueprint.agent.open {
+                    if let Some(tid) = self.state.blueprint.agent.task_id.clone() {
+                        if self.state.blueprint.agent.running || self.state.blueprint.agent.sending {
+                            let c = client.clone();
+                            batch.push(Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let running = c
+                                            .get_task(&tid)
+                                            .ok()
+                                            .map(|t| {
+                                                matches!(
+                                                    t.status.as_str(),
+                                                    "running" | "queued" | "in_progress"
+                                                )
+                                            })
+                                            .unwrap_or(false);
+                                        let events = c.get_task_events(&tid).unwrap_or_default();
+                                        (tid, events, running)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| (String::new(), Vec::new(), false))
+                                },
+                                |(task_id, events, running)| Message::BlueprintAgentEventsLoaded {
+                                    task_id,
+                                    events,
+                                    running,
+                                },
+                            ));
+                        }
+                    }
+                }
+                if self.state.active_dock == ActiveDock::Ssh {
+                    let c = client.clone();
+                    let active_ai = self.state.ssh.active_ai_tab_info().cloned();
+                    batch.push(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let servers = c.list_ssh_servers().unwrap_or_default();
+                                let streams = c.list_ssh_ai_streams().unwrap_or_default();
+                                (servers, streams)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(s, a)| Message::SshLoaded(s, a),
+                    ));
+                    if let Some((_, tid, sid)) = active_ai {
+                        let c2 = client.clone();
+                        batch.push(Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let raw = c2
+                                        .get_ssh_ai_stream_raw_tail(&tid, &sid)
+                                        .ok()
+                                        .flatten();
+                                    (tid, sid, raw)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            |(tid, sid, raw)| Message::SshAiStreamRawLoaded(tid, sid, raw),
+                        ));
+                    }
+                }
+                let ctx_client = client.clone();
+                batch.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            ctx_client.list_studio_contexts().unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::StudioContextsLoaded,
+                ));
+                batch.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_tasks(120).unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::TasksRefreshed,
+                ));
+                Task::batch(batch)
+            }
+            Message::TasksRefreshed(mut tasks) => {
+                let was_running = self.state.is_active_running();
+                let had_approval = self
+                    .state
+                    .active_task()
+                    .map(|t| t.awaiting_approval)
+                    .unwrap_or(false);
+                if !tasks.is_empty() {
+                    for task in &mut tasks {
+                        self.state.retain_newer_generation(task);
+                    }
+                    for id in [&self.state.active_task_id, &self.state.code_chat.task_id].into_iter().flatten() {
+                        if !tasks.iter().any(|task| &task.task_id == id)
+                            && let Some(task) = self.state.tasks.iter().find(|task| &task.task_id == id)
+                        {
+                            tasks.push(task.clone());
+                        }
+                    }
+                    self.state.tasks = tasks;
+                }
+                let now_running = self.state.is_active_running();
+                let now_approval = self
+                    .state
+                    .active_task()
+                    .map(|t| t.awaiting_approval)
+                    .unwrap_or(false);
+                if was_running && !now_running {
+                    send_desktop_notification("QuickAgent", "当前对话任务已完成");
+                } else if !had_approval && now_approval {
+                    send_desktop_notification("QuickAgent", "有工具操作等待您的审批");
+                }
+                Task::batch([
+                    self.dispatch_queued(PermissionTarget::Main, 0, false),
+                    self.dispatch_queued(PermissionTarget::CodeChat, 0, false),
+                ])
+            }
+            Message::ProjectsRefreshed(projects) => {
+                self.state.projects = projects;
+                Task::none()
+            }
+
+            // Display & Theme
+            Message::WindowRescaled(scale) => {
+                if (self.state.scale_factor - scale).abs() > 0.02 {
+                    self.state.scale_factor = scale;
+                    self.text_cache.sync_display(self.state.tone, scale);
+                }
+                Task::none()
+            }
+            Message::WindowResized(w, h) => {
+                self.state.window_width = w.max(1.0);
+                self.state.window_height = h.max(480.0);
+                Task::none()
+            }
+            Message::HoverResizer(side) => {
+                self.state.hovered_resizer = side;
+                Task::none()
+            }
+            Message::StartResize(side) => {
+                self.state.resizing_side = Some(side);
+                Task::none()
+            }
+            Message::ResizeDragMove(cursor_x) => {
+                if let Some(side) = self.state.resizing_side {
+                    let win_w = self.state.window_width.max(760.0);
+                    let dock_w = DOCK_WIDTH;
+                    let columns = self.state.workspace_columns();
+                    let code_chat_w = if columns.right > 0.0 && self.state.active_dock != ActiveDock::Home {
+                        columns.right + SPLITTER_WIDTH
+                    } else { 0.0 };
+                    let home_right_w = if columns.right > 0.0 && self.state.active_dock == ActiveDock::Home {
+                        columns.right + SPLITTER_WIDTH
+                    } else { 0.0 };
+                    let home_left_w = if self.state.active_dock != ActiveDock::Home {
+                        0.0
+                    } else if self.state.sidebar_collapsed && !self.state.editor_overview {
+                        columns.left
+                    } else {
+                        columns.left + SPLITTER_WIDTH
+                    };
+                    let ratio_between = |x_start: f32, x_end: f32| -> f32 {
+                        let span = (x_end - x_start).max(200.0);
+                        ((cursor_x - x_start) / span).clamp(0.22, 0.78)
+                    };
+
+                    match side {
+                        ResizeSide::Left => {
+                            self.state.prefer_left_panel = true;
+                            self.state.sidebar_width = (cursor_x - DOCK_WIDTH - SPLITTER_WIDTH / 2.0)
+                                .max(MIN_SIDEBAR_WIDTH);
+                            self.state.sidebar_width = self.state.workspace_columns().left.max(MIN_SIDEBAR_WIDTH);
+                        }
+                        ResizeSide::Right => {
+                            self.state.prefer_left_panel = false;
+                            let min_width = if self.state.active_dock == ActiveDock::Home {
+                                MIN_INSPECTOR_WIDTH
+                            } else {
+                                MIN_COMPANION_WIDTH
+                            };
+                            self.state.right_panel_width = (self.state.window_width - cursor_x - SPLITTER_WIDTH / 2.0)
+                                .max(min_width);
+                            self.state.right_panel_width = self.state.workspace_columns().right.max(min_width);
+                        }
+                        ResizeSide::FlowRight => {
+                            let x_right = win_w - home_right_w;
+                            let max_w = (x_right - dock_w - home_left_w - 280.0).clamp(220.0, 560.0);
+                            self.state.splits.flow_right_width = (x_right - cursor_x).clamp(220.0, max_w);
+                        }
+                        ResizeSide::BlueprintLeft => {
+                            let right_used = self.state.splits.blueprint_right_width + 10.0;
+                            let max_w = (win_w - dock_w - right_used - 280.0).clamp(180.0, 440.0);
+                            self.state.splits.blueprint_left_width = (cursor_x - dock_w).clamp(180.0, max_w);
+                        }
+                        ResizeSide::BlueprintRight => {
+                            let left_used = self.state.splits.blueprint_left_width + 10.0;
+                            let max_w = (win_w - dock_w - left_used - 280.0).clamp(240.0, 620.0);
+                            self.state.splits.blueprint_right_width = (win_w - cursor_x).clamp(240.0, max_w);
+                        }
+                        ResizeSide::BlueprintModulesOutline => {
+                            let left_used = self.state.splits.blueprint_left_width + 10.0;
+                            let x_right = win_w - 18.0;
+                            let max_w = (x_right - dock_w - left_used - 280.0).clamp(200.0, 560.0);
+                            self.state.splits.blueprint_modules_outline_width =
+                                (x_right - cursor_x).clamp(200.0, max_w);
+                        }
+                        ResizeSide::SkillLeft => {
+                            let max_w = (win_w - dock_w - 360.0).clamp(180.0, 480.0);
+                            self.state.splits.skill_left_width = (cursor_x - dock_w).clamp(180.0, max_w);
+                        }
+                        ResizeSide::GitLeft => {
+                            let max_w = (win_w - dock_w - code_chat_w - 400.0).clamp(170.0, 460.0);
+                            self.state.splits.git_left_width = (cursor_x - dock_w).clamp(170.0, max_w);
+                        }
+                        ResizeSide::GitInnerSplit => {
+                            let x_start = dock_w + self.state.splits.git_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.git_inner_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::GitBranchesSplit => {
+                            let x_start = dock_w + self.state.splits.git_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.git_branches_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::SshLeft => {
+                            let max_w = (win_w - dock_w - code_chat_w - 380.0).clamp(190.0, 460.0);
+                            self.state.splits.ssh_left_width = (cursor_x - dock_w).clamp(190.0, max_w);
+                        }
+                        ResizeSide::SshSftpSplit => {
+                            let x_start = dock_w + self.state.splits.ssh_left_width + 10.0 + 18.0;
+                            let x_end = win_w - code_chat_w - 18.0;
+                            self.state.splits.ssh_sftp_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::DailyRight => {
+                            let x_right = win_w - code_chat_w - 22.0;
+                            let max_w = (x_right - dock_w - 380.0).clamp(240.0, 520.0);
+                            self.state.splits.daily_right_width = (x_right - cursor_x).clamp(240.0, max_w);
+                        }
+                        ResizeSide::DailyGuideSplit => {
+                            let x_start = dock_w + 22.0;
+                            let x_end = win_w - code_chat_w - 22.0;
+                            self.state.splits.daily_guide_ratio = ratio_between(x_start, x_end);
+                        }
+                        ResizeSide::PluginsSplit => {
+                            let x_start = dock_w + 22.0;
+                            let x_end = win_w - code_chat_w - 22.0;
+                            self.state.splits.plugins_split_ratio = ratio_between(x_start, x_end);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::EndResize => {
+                if self.state.resizing_side.take().is_some() {
+                    self.persist_prefs();
+                }
+                Task::none()
+            }
+            Message::ResetPanelWidth(side) => {
+                let d = PanelSplits::default();
+                match side {
+                    ResizeSide::Left => self.state.sidebar_width = DEFAULT_SIDEBAR_WIDTH,
+                    ResizeSide::Right => self.state.right_panel_width = DEFAULT_RIGHT_PANEL_WIDTH,
+                    ResizeSide::FlowRight => self.state.splits.flow_right_width = d.flow_right_width,
+                    ResizeSide::BlueprintLeft => self.state.splits.blueprint_left_width = d.blueprint_left_width,
+                    ResizeSide::BlueprintRight => self.state.splits.blueprint_right_width = d.blueprint_right_width,
+                    ResizeSide::BlueprintModulesOutline => self.state.splits.blueprint_modules_outline_width = d.blueprint_modules_outline_width,
+                    ResizeSide::SkillLeft => self.state.splits.skill_left_width = d.skill_left_width,
+                    ResizeSide::GitLeft => self.state.splits.git_left_width = d.git_left_width,
+                    ResizeSide::GitInnerSplit => self.state.splits.git_inner_ratio = d.git_inner_ratio,
+                    ResizeSide::GitBranchesSplit => self.state.splits.git_branches_ratio = d.git_branches_ratio,
+                    ResizeSide::SshLeft => self.state.splits.ssh_left_width = d.ssh_left_width,
+                    ResizeSide::SshSftpSplit => self.state.splits.ssh_sftp_ratio = d.ssh_sftp_ratio,
+                    ResizeSide::DailyRight => self.state.splits.daily_right_width = d.daily_right_width,
+                    ResizeSide::DailyGuideSplit => self.state.splits.daily_guide_ratio = d.daily_guide_ratio,
+                    ResizeSide::PluginsSplit => self.state.splits.plugins_split_ratio = d.plugins_split_ratio,
+                }
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::ToggleTheme => {
+                if self.state.tone.is_dark() {
+                    self.state.tone = self.state.last_light_tone;
+                } else {
+                    self.state.last_light_tone = self.state.tone;
+                    self.state.tone = PaperTone::FlatInk;
+                }
+                self.text_cache
+                    .sync_display(self.state.tone, self.state.scale_factor);
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::SetTone(tone) => {
+                if !tone.is_dark() {
+                    self.state.last_light_tone = tone;
+                }
+                self.state.tone = tone;
+                self.text_cache.sync_display(tone, self.state.scale_factor);
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::ToggleSidebarCollapsed => {
+                self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::ToggleSidebarSearch => {
+                self.state.sidebar_search_open = !self.state.sidebar_search_open;
+                if !self.state.sidebar_search_open {
+                    self.state.sidebar_search.clear();
+                    self.state.search_snippets.clear();
+                }
+                Task::none()
+            }
+            Message::SetSidebarMode(mode) => {
+                self.state.sidebar_mode = mode;
+                self.state.open_row_menu = None;
+                Task::none()
+            }
+            Message::HoverSidebarRow(target) => {
+                self.state.hovered_sidebar_row = target;
+                Task::none()
+            }
+            Message::ToggleRowMenu(target) => {
+                self.state.open_row_menu = target;
+                Task::none()
+            }
+            Message::OpenRenameDialog(target, current) => {
+                let title = match target {
+                    RenameTarget::Session(_) => "重命名会话",
+                    RenameTarget::Project(_) => "重命名项目",
+                }
+                .to_string();
+                self.state.open_row_menu = None;
+                self.state.rename_dialog = Some(RenameDialogState {
+                    target,
+                    title,
+                    draft: current,
+                });
+                Task::none()
+            }
+            Message::RenameDraftChanged(v) => {
+                if let Some(d) = self.state.rename_dialog.as_mut() {
+                    d.draft = v;
+                }
+                Task::none()
+            }
+            Message::CloseRenameDialog => {
+                self.state.rename_dialog = None;
+                Task::none()
+            }
+            Message::SubmitRenameDialog => {
+                let Some(dlg) = self.state.rename_dialog.take() else {
+                    return Task::none();
+                };
+                let new_title = dlg.draft.trim().to_string();
+                if new_title.is_empty() {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || match dlg.target {
+                            RenameTarget::Session(tid) => client
+                                .update_session(&tid, json!({ "title": new_title }))
+                                .map(|_| "已重命名会话".into())
+                                .map_err(|e| format!("{e:#}")),
+                            RenameTarget::Project(path) => client
+                                .rename_project(&path, &new_title)
+                                .map(|_| "已重命名项目".into())
+                                .map_err(|e| format!("{e:#}")),
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::RenameDone,
+                )
+            }
+            Message::RenameDone(res) => match res {
+                Ok(msg) => {
+                    let t1 = self.notify_toast(msg, false);
+                    let t2 = self.update(Message::RefreshTick);
+                    Task::batch([t1, t2])
+                }
+                Err(e) => self.notify_toast(format!("重命名失败：{e}"), true),
+            },
+            Message::TriggerDebugShot => window::oldest()
+                .and_then(window::screenshot)
+                .map(Message::DebugShotCaptured),
+            Message::DebugShotCaptured(shot) => {
+                if let Ok(out_path) = std::env::var("QUICKAGENT_SHOT_OUT") {
+                    if let Some(parent) = Path::new(&out_path).parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(file) = std::fs::File::create(&out_path) {
+                        let mut enc = png::Encoder::new(file, shot.size.width, shot.size.height);
+                        enc.set_color(png::ColorType::Rgba);
+                        enc.set_depth(png::BitDepth::Eight);
+                        if let Ok(mut writer) = enc.write_header() {
+                            let _ = writer.write_image_data(&shot.rgba);
+                        }
+                    }
+                    std::process::exit(0);
+                }
+                Task::none()
+            }
+            Message::CycleArtIntensity => {
+                self.state.art_intensity = self.state.art_intensity.next();
+                Task::none()
+            }
+            Message::CycleStampLayout => {
+                self.state.stamp_layout = self.state.stamp_layout.next();
+                Task::none()
+            }
+            Message::ToggleVeinedLogo => {
+                self.state.veined_logo = !self.state.veined_logo;
+                Task::none()
+            }
+
+            // Navigation
+            Message::SelectDock(dock) => {
+                self.state.active_dock = dock;
+                self.state.active_modal = None;
+                self.state.open_row_menu = None;
+                match dock {
+                    ActiveDock::Workbench => {
+                        if self.state.workbench_mode == WorkbenchMode::Flows {
+                            self.update(Message::SkillWbLoadDrafts)
+                        } else if self.state.blueprint.kg.is_none() {
+                            self.update(Message::LoadBlueprint)
+                        } else {
+                            Task::none()
+                        }
+                    }
+                    ActiveDock::Git if self.state.git.snapshot.is_none() => {
+                        self.update(Message::LoadGit)
+                    }
+                    ActiveDock::Ssh if self.state.ssh.servers.is_empty() => {
+                        self.update(Message::LoadSsh)
+                    }
+                    ActiveDock::Office => self.update(Message::LoadOfficeRecents),
+                    ActiveDock::Plugins => self.update(Message::LoadPluginsInventory),
+                    _ => Task::none(),
+                }
+            }
+            Message::SelectChatSubView(sv) => {
+                self.state.chat_sub_view = sv;
+                if sv == ChatSubView::Flow {
+                    return self.update(Message::LoadTaskFrames);
+                }
+                Task::none()
+            }
+            Message::ToggleRightPanel => {
+                self.state.right_open = !self.state.right_open;
+                if !self.state.right_open {
+                    self.state.observer.open = false;
+                }
+                self.persist_prefs();
+                self.ensure_preview_catalog()
+            }
+            Message::SelectInspectorTab(tab) => {
+                self.state.inspector_tab = tab;
+                match tab {
+                    InspectorTab::Preview => self.ensure_preview_catalog(),
+                    InspectorTab::Observer => self.load_observer_state(),
+                    _ => Task::none(),
+                }
+            }
+            Message::ObserverOpenTab => {
+                self.state.right_open = true;
+                self.state.inspector_tab = InspectorTab::Observer;
+                self.state.observer.open = true;
+                self.load_observer_state()
+            }
+            Message::ObserverToggleSessionEnabled => {
+                let Some(tid) = self.state.active_task_id.clone() else {
+                    return Task::none();
+                };
+                let next = !self.state.observer_enabled_for_active();
+                self.state
+                    .observer
+                    .enabled_sessions
+                    .insert(tid.clone(), next);
+                if let Some(st) = &mut self.state.observer.state {
+                    st.config.enabled = next;
+                }
+                if next {
+                    self.state.right_open = true;
+                    self.state.inspector_tab = InspectorTab::Observer;
+                    self.state.observer.open = true;
+                } else {
+                    self.state.observer.open = false;
+                    self.state.observer.model_menu_open = false;
+                    if self.state.inspector_tab == InspectorTab::Observer {
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        self.state.right_open = false;
+                    }
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .patch_observer_config(json!({ "enabled": next }))
+                                .map(|_| {
+                                    if next {
+                                        "已为当前会话开启观察者".into()
+                                    } else {
+                                        "已关闭当前会话观察者".into()
+                                    }
+                                })
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ObserverActionDone,
+                )
+            }
+            Message::OpenSettingsTab(tab) => {
+                self.state.model_menu_open = false;
+                self.state.perm_menu_open = false;
+                self.state.settings_tab = tab;
+                self.update(Message::OpenModal(ModalKind::Settings))
+            }
+            Message::OpenModal(kind) => {
+                self.state.active_modal = Some(kind);
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                match kind {
+                    ModalKind::Settings => {
+                        let c1 = client.clone();
+                        let c2 = client.clone();
+                        Task::batch([
+                            Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        c1.get_full_settings().map_err(|e| format!("{e:#}"))
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| Err(format!("{e}")))
+                                },
+                                Message::FullSettingsLoaded,
+                            ),
+                            Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        c2.get_shell_status().map_err(|e| format!("{e:#}"))
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| Err(format!("{e}")))
+                                },
+                                Message::ShellStatusLoaded,
+                            ),
+                        ])
+                    }
+                    ModalKind::History => self.update(Message::SearchHistorySubmit),
+                    ModalKind::Workspace => Task::none(),
+                    ModalKind::ShellSetup => self.update(Message::DetectShellNow),
+                }
+            }
+            Message::CloseModal => {
+                self.state.active_modal = None;
+                Task::none()
+            }
+            Message::RequestConfirm(dlg) => {
+                self.state.confirm_dialog = Some(dlg);
+                Task::none()
+            }
+            Message::CancelConfirm => {
+                self.state.confirm_dialog = None;
+                Task::none()
+            }
+            Message::ExecuteConfirm => {
+                let Some(dlg) = self.state.confirm_dialog.take() else {
+                    return Task::none();
+                };
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                match dlg.action {
+                    ConfirmAction::DeleteSession(tid) => {
+                        if self.state.active_task_id.as_deref() == Some(tid.as_str()) {
+                            self.state.active_task_id = None;
+                            self.state.hero_mode = true;
+                            self.state.events.clear();
+                            self.state.recompute_event_caches();
+                        }
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let _ = client.delete_session(&tid);
+                                    client.list_tasks(120).unwrap_or_default()
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            Message::TasksRefreshed,
+                        )
+                    }
+                    ConfirmAction::RemoveProject(path) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let _ = client.remove_project(&path);
+                                client.list_projects().unwrap_or_default()
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        Message::ProjectsRefreshed,
+                    ),
+                    ConfirmAction::DeleteSshServer(id) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .delete_ssh_server(&id)
+                                    .map(|_| "已删除 SSH 主机".into())
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::SshOpDone,
+                    ),
+                    ConfirmAction::DeleteSshSftp(server_id, remote_path) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .ssh_sftp_mutate(&server_id, "delete", &remote_path, None)
+                                    .map(|_| format!("已删除远端路径：{remote_path}"))
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::SshOpDone,
+                    ),
+                    ConfirmAction::DeleteBlueprintGraph(gid) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .delete_blueprint_graph(&ws, &gid)
+                                    .map(|_| "已删除蓝图画布".into())
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::BlueprintActionDone,
+                    ),
+                    ConfirmAction::DeleteBlueprintPlaybook(pid) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .delete_blueprint_playbook(&ws, &pid)
+                                    .map(|_| "已删除 Playbook".into())
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::BlueprintActionDone,
+                    ),
+                    ConfirmAction::DeleteBlueprintEntity(eid) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .delete_blueprint_entity(&ws, &eid)
+                                    .map(|_| format!("已删除蓝图实体 {eid}"))
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::BlueprintActionDone,
+                    ),
+                    ConfirmAction::DeleteBlueprintModule(ns) => {
+                        if self.state.blueprint.selected_module_ns.as_deref() == Some(ns.as_str()) {
+                            self.state.blueprint.selected_module_ns = None;
+                            self.state.blueprint.module_ns.clear();
+                            self.state.blueprint.module_code.clear();
+                            self.state.blueprint.module_editor =
+                                iced::widget::text_editor::Content::new();
+                        }
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .delete_blueprint_module(&ws, &ns)
+                                        .map(|_| format!("已删除 JS 蓝图模块 {ns}"))
+                                        .map_err(|e| format!("{e:#}"))
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::BlueprintActionDone,
+                        )
+                    }
+                    ConfirmAction::RemoveSkillPackage(id) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .remove_skill_package(&id)
+                                    .map(|_| "已卸载技能包".into())
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::SkillOpDone,
+                    ),
+                    ConfirmAction::UndoTurnChanges(tid, turn) => Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client
+                                    .undo_turn_changes(&tid, turn)
+                                    .map(|_| format!("已撤销第 {turn} 轮文件改动"))
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("{e}")))
+                        },
+                        Message::ApprovalDecided,
+                    ),
+                }
+            }
+            Message::DismissToast(id) => {
+                self.state.toasts.retain(|t| t.id != id);
+                Task::none()
+            }
+            Message::CopyToClipboard(content, toast_msg) => {
+                widgets::record_internal_clipboard_copy(&content);
+                let copy = clipboard::write::<Message>(content);
+                let toast = self.notify_toast(toast_msg, false);
+                Task::batch([copy, toast])
+            }
+            Message::OpenLink(href) => {
+                let ws = self.state.active_workspace();
+                if let Some(parsed) = parse_local_file_link(&href, &ws) {
+                    return self.update(Message::PreviewFileAt {
+                        path: parsed.path,
+                        lines: parsed.lines,
+                    });
+                }
+                let _ = open_path_in_os(Path::new(&href));
+                self.notify_toast(format!("打开链接 {href}"), false)
+            }
+
+            // Sidebar & Session lifecycle
+            Message::SidebarSearchChanged(q) => {
+                self.state.sidebar_search = q.clone();
+                if q.trim().len() < 2 {
+                    self.state.search_snippets.clear();
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        let q2 = q.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            client.search_sessions(&q2).unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        (q, res)
+                    },
+                    |(q, hits)| Message::SidebarSearchResults(q, hits),
+                )
+            }
+            Message::SidebarSearchResults(q, hits) => {
+                if q == self.state.sidebar_search {
+                    self.state.search_snippets = hits.into_iter().collect();
+                }
+                Task::none()
+            }
+            Message::ToggleArchivedSessions => {
+                self.state.show_archived = !self.state.show_archived;
+                Task::none()
+            }
+            Message::ToggleProjectCollapsed(path) => {
+                if !self.state.collapsed_projects.remove(&path) {
+                    self.state.collapsed_projects.insert(path);
+                }
+                Task::none()
+            }
+            Message::SelectWorkspace(ws) => {
+                self.state.selected_workspace = ws;
+                self.state.workspace_menu_open = false;
+                self.state.active_modal = None;
+                self.persist_prefs();
+                Task::batch([self.update(Message::LoadGit), self.ensure_preview_catalog()])
+            }
+            Message::StartNewChat => {
+                self.detach_new_send(PermissionTarget::Main);
+                // Save per-session draft before leaving
+                if let Some(prev) = self.state.active_task_id.clone() {
+                    self.state.session_drafts.insert(prev, self.state.draft.clone());
+                }
+                self.state.active_dock = ActiveDock::Home;
+                self.state.chat_sub_view = ChatSubView::Transcript;
+                self.state.hero_mode = true;
+                self.state.active_task_id = None;
+                self.state.new_chat_permission = DEFAULT_PERMISSION_MODE.into();
+                self.state.loading_task = false;
+                self.state.events.clear();
+                self.state.events_fingerprint = (0, -1);
+                self.state.recompute_event_caches();
+                self.state.plan_expanded = None;
+                self.state.chat_history_start = None;
+                self.state.chat_scrolled_away = false;
+                self.state.observer.state = None;
+                self.state.observer.events.clear();
+                self.state.observer.blocks.clear();
+                self.state.observer.cached_context = None;
+                self.state.observer.loading = false;
+                self.state.observer.sending = false;
+                self.state.observer.open = false;
+                self.state.observer.model_menu_open = false;
+                if self.state.inspector_tab == InspectorTab::Observer {
+                    self.state.inspector_tab = InspectorTab::Preview;
+                }
+                self.state.open_row_menu = None;
+                self.state.workspace_menu_open = false;
+                let restored = self
+                    .state
+                    .session_drafts
+                    .get("__new__")
+                    .cloned()
+                    .unwrap_or_default();
+                self.state.set_draft(restored);
+                self.ensure_preview_catalog()
+            }
+            Message::PickWorkspaceFolder => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_folder_dialog)
+                        .await
+                        .unwrap_or(None)
+                },
+                Message::WorkspaceFolderPicked,
+            ),
+            Message::WorkspaceFolderPicked(folder) => {
+                if let Some(path) = folder {
+                    if self.state.new_project_title.trim().is_empty() {
+                        self.state.new_project_title = workspace_basename(&path);
+                    }
+                    self.state.new_project_path = path;
+                }
+                Task::none()
+            }
+            Message::KeyShortcut(key) => match key {
+                ShortcutKey::Escape => {
+                    if self.state.model_picker.target.is_some() {
+                        return self.update(Message::CloseModelPicker);
+                    }
+                    if self.state.lightbox.is_some() {
+                        self.state.lightbox = None;
+                    } else if self.state.ssh.server_modal.is_some() {
+                        self.state.ssh.server_modal = None;
+                    } else if self.state.confirm_dialog.is_some() {
+                        self.state.confirm_dialog = None;
+                    } else if self.state.rename_dialog.is_some() {
+                        self.state.rename_dialog = None;
+                    } else if self.state.active_modal.is_some() {
+                        self.state.active_modal = None;
+                    } else if self.state.open_row_menu.is_some() {
+                        self.state.open_row_menu = None;
+                    } else if self.state.sidebar_search_open {
+                        self.state.sidebar_search_open = false;
+                        self.state.sidebar_search.clear();
+                        self.state.search_snippets.clear();
+                    } else if self.state.workspace_menu_open {
+                        self.state.workspace_menu_open = false;
+                    } else if self.state.model_menu_open {
+                        self.state.model_menu_open = false;
+                    } else if self.state.select_mode {
+                        self.state.select_mode = false;
+                    }
+                    Task::none()
+                }
+                ShortcutKey::FocusSearch => {
+                    self.state.active_dock = ActiveDock::Home;
+                    self.state.sidebar_collapsed = false;
+                    self.state.sidebar_search_open = true;
+                    Task::none()
+                }
+                ShortcutKey::OpenHistory => {
+                    self.update(Message::OpenModal(ModalKind::History))
+                }
+            },
+
+            // Companion CodeChatDock (G03)
+            Message::CloseLightbox => {
+                self.state.lightbox = None;
+                Task::none()
+            }
+            Message::LightboxStep(delta) => {
+                if let Some(lb) = self.state.lightbox.as_mut() {
+                    let len = lb.items.len();
+                    if len > 1 {
+                        let cur = lb.index as isize;
+                        let next = (cur + delta as isize).rem_euclid(len as isize) as usize;
+                        lb.index = next;
+                        lb.zoom = 1.0;
+                    }
+                }
+                Task::none()
+            }
+            Message::LightboxZoom(z) => {
+                if let Some(lb) = self.state.lightbox.as_mut() {
+                    lb.zoom = z.clamp(0.5, 2.5);
+                }
+                Task::none()
+            }
+            _ => unreachable!("message routed to wrong domain handler"),
+        }
+    }
+}

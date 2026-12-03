@@ -21,3 +21,8 @@
 - **避免 Linux 专属 Shell 依赖**：产品代码与工具实现优先使用跨平台 Rust 原生能力（`std::fs`、`sys_info`、`http_probe`、`Command::new` 静态 argv），不依赖 `df`、`ss`、`ps`、`stat`、`pkill`、`xdg-open` 等单平台命令；涉及 OS 原生能力（打开文件夹、文件选择器、凭据存储、桌面自动化、Shell 提示）必须补齐 `windows` / `macos` / `unix` 三端实现。
 - **平台特性与环境变量隔离**：Unix 专属 API（如 `std::os::unix::fs::PermissionsExt`）必须置于 `#[cfg(unix)]` 下并提供 `#[cfg(not(unix))]` 降级分支；用户目录/配置目录读取需同时兼容 `HOME` 与 Windows `USERPROFILE` / `APPDATA`。
 - **跨平台单测覆盖**：涉及路径解析、URI 解码、工作区边界校验或平台分支的新增/修改代码，须补充覆盖 Windows 盘符、反斜杠与 `\\?\` 前缀的单元测试。
+
+## `desktop-iced` 模块化与组件复用规范
+
+- **单文件行数上限（`< 2000` 行）**：`desktop-iced/src/` 下任意单个 `.rs` 文件必须严格小于 `2000` 行（建议控制在 `1500` 行以内），并由单元测试 `no_desktop_iced_source_exceeds_2000_lines` 强制守护；新增功能应按领域拆分至对应子模块（`app/`、`state/`、`kernel/`、`views/*/`），禁止把逻辑堆回单一大文件。
+- **公共组件复用**：主聊天与侧边 AI 聊天（及各工作台）共用的 UI 控件（权限胶囊与三模式选择弹层、模型/思考强度触发器、发送/停止/排队/插话按钮、外部 Studio 上下文芯片等）统一沉淀到 `desktop-iced/src/views/ui.rs`，禁止跨视图复制粘贴同类组件代码。

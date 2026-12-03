@@ -411,6 +411,8 @@ struct ExecRequest {
     cwd: Option<String>,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    keep_ansi: bool,
     #[serde(flatten)]
     access: Access,
 }
@@ -441,10 +443,20 @@ async fn exec_oneshot(
     state
         .record(id, Action::Exec, input.access, input.cwd)
         .await?;
+    let stdout = if input.keep_ansi {
+        output.stdout
+    } else {
+        live::strip_ansi_csi(&output.stdout)
+    };
+    let stderr = if input.keep_ansi {
+        output.stderr
+    } else {
+        live::strip_ansi_csi(&output.stderr)
+    };
     Ok(Json(json!({
         "exit_code": output.exit_code.map(|c| c as i32).unwrap_or(0),
-        "stdout": live::strip_ansi_csi(&output.stdout),
-        "stderr": live::strip_ansi_csi(&output.stderr),
+        "stdout": stdout,
+        "stderr": stderr,
         "stdout_truncated": output.stdout_truncated,
         "stderr_truncated": output.stderr_truncated,
     })))
@@ -453,6 +465,8 @@ async fn exec_oneshot(
 #[derive(Deserialize)]
 struct TailQuery {
     max_lines: Option<usize>,
+    #[serde(default)]
+    raw: bool,
 }
 
 async fn ai_stream_tail(
@@ -465,11 +479,17 @@ async fn ai_stream_tail(
         Some(s) => (s.last_output_at_ms, s.tail_lines),
         None => (0, Vec::new()),
     };
+    let raw_ansi = if query.raw {
+        live::raw_replay_tail(&task_id, &server_id, 64 * 1024).map(|(_, text)| text)
+    } else {
+        None
+    };
     Ok(Json(json!({
         "task_id": task_id,
         "server_id": server_id,
         "last_output_at_ms": last_output_at_ms,
         "lines": lines,
+        "raw": raw_ansi,
     })))
 }
 

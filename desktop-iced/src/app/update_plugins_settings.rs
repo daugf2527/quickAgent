@@ -1,0 +1,1184 @@
+//! Office/Plugins, Settings, Shell Setup, History, Side Code Chat dock, and Skill Workbench handlers.
+
+use crate::QuickAgentApp;
+use crate::kernel::*;
+use crate::state::*;
+use crate::theme::PaperTone;
+use iced::Task;
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::Path;
+
+impl QuickAgentApp {
+    pub(super) fn update_plugins_settings(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::LoadOfficeRecents => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_recent_office_docs(Some(&ws)).unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::OfficeRecentsLoaded,
+                )
+            }
+            Message::OfficeRecentsLoaded(docs) => {
+                self.state.office_recents = docs;
+                Task::none()
+            }
+            Message::OpenOfficePath(path) => {
+                let clean = strip_verbatim_prefix(&path);
+                let _ = open_path_in_os(Path::new(&clean));
+                self.notify_toast(format!("已调用系统应用打开 {}", workspace_basename(&clean)), false)
+            }
+            Message::OpenOfficeInWebEditor { path, slot_id } => {
+                let clean = strip_verbatim_prefix(&path).replace('\\', "/");
+                let fname = workspace_basename(&clean);
+                let ws = self.state.active_workspace();
+                let abs_path = {
+                    let p_obj = Path::new(&clean);
+                    if p_obj.is_absolute() || ws.trim().is_empty() {
+                        clean.clone()
+                    } else {
+                        strip_verbatim_prefix(&Path::new(&ws).join(&clean).to_string_lossy())
+                            .replace('\\', "/")
+                    }
+                };
+                let Some(client) = self.state.client.as_ref() else {
+                    // Offline fallback: still open via OS default app if file exists locally
+                    if Path::new(&abs_path).is_file() {
+                        let _ = open_path_in_os(Path::new(&abs_path));
+                        return self.notify_toast(format!("内核离线，已用系统应用打开 {fname}"), false);
+                    }
+                    return self.notify_toast("本地内核尚未连接，无法打开插件", true);
+                };
+
+                // Build an HTTP file URL that HTML plugins (`pdf` / `word` / `excel` / `ppt` / `markdown` / `database`) can `fetch(file)` directly.
+                let file_param = if clean.starts_with("http://")
+                    || clean.starts_with("https://")
+                    || clean.starts_with("/agent/")
+                {
+                    clean.clone()
+                } else if let Some(tid) = self.state.active_task_id.as_deref()
+                    && !Path::new(&clean).is_absolute()
+                {
+                    format!(
+                        "/agent/tasks/{}/workspace-file?path={}",
+                        urlencoding::encode(tid),
+                        urlencoding::encode(&clean),
+                    )
+                } else {
+                    format!("/agent/office/local-file?path={}", urlencoding::encode(&abs_path))
+                };
+
+                let theme_str = if self.state.tone.is_dark() { "dark" } else { "light" };
+                let matched_card = self
+                    .state
+                    .studio_catalog
+                    .iter()
+                    .find(|c| {
+                        (c.slot_id == slot_id
+                            || (slot_id == "database" && c.accent == "database"))
+                            && c.ready
+                            && c.owner.is_some()
+                            && (c.native_page.is_some() || c.page.is_some())
+                    })
+                    .cloned();
+                if let Some(card) = matched_card
+                    && let Some(owner) = card.owner.clone()
+                {
+                    if let Some(native_page) = card.native_page.clone() {
+                        return self.update(Message::OpenPluginNativeUi {
+                            owner,
+                            page: native_page,
+                            file: Some(abs_path),
+                        });
+                    }
+                    if let Some(page) = card.page.as_deref() {
+                        let url = build_studio_url(
+                            &client.base_url,
+                            &owner,
+                            page,
+                            Some("edit"),
+                            Some(&file_param),
+                            Some(&fname),
+                            Some(theme_str),
+                        );
+                        let _ = open_path_in_os(Path::new(&url));
+                        return self.notify_toast(
+                            format!("已打开「{}」插件：{fname}", card.title),
+                            false,
+                        );
+                    }
+                }
+                // If no dedicated HTML plugin is installed for this slot, fall back to system app cleanly.
+                if Path::new(&abs_path).is_file() {
+                    let _ = open_path_in_os(Path::new(&abs_path));
+                    return self.notify_toast(
+                        format!("未安装 {slot_id} 插件，已调用系统应用打开 {fname}"),
+                        false,
+                    );
+                }
+                let fallback_url = format!("{}/", client.base_url);
+                let _ = open_path_in_os(Path::new(&fallback_url));
+                self.notify_toast(format!("未找到 {slot_id} 插件页，已打开本地 Web 工作台"), false)
+            }
+            Message::PickLocalOfficeFile => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                Message::LocalOfficeFilesPicked,
+            ),
+            Message::LocalOfficeFilesPicked(paths) => {
+                if let Some(first) = paths.into_iter().next() {
+                    let clean = strip_verbatim_prefix(&first).replace('\\', "/");
+                    let name = workspace_basename(&clean);
+                    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                    let slot_id = match ext.as_str() {
+                        "pptx" => "ppt",
+                        "docx" => "word",
+                        "xlsx" => "excel",
+                        "pdf" => "pdf",
+                        "md" | "markdown" => "markdown",
+                        "db" | "sqlite" | "sqlite3" => "database",
+                        _ => "markdown",
+                    }
+                    .to_string();
+                    if !self.state.office_recents.iter().any(|d| d.path == clean) {
+                        self.state.office_recents.insert(
+                            0,
+                            OfficeRecentDoc {
+                                path: clean.clone(),
+                                name,
+                                slot_id: slot_id.clone(),
+                                file_url: String::new(),
+                            },
+                        );
+                    }
+                    return self.update(Message::OpenOfficePath(clean));
+                }
+                Task::none()
+            }
+            Message::OpenPluginWebPage { owner, page } => {
+                let Some(client) = self.state.client.as_ref() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let theme_str = if self.state.tone.is_dark() { "dark" } else { "light" };
+                let url = build_studio_url(
+                    &client.base_url,
+                    &owner,
+                    &page,
+                    Some("edit"),
+                    None,
+                    None,
+                    Some(theme_str),
+                );
+                let _ = open_path_in_os(Path::new(&url));
+                self.notify_toast(format!("已在浏览器中打开插件页面：{owner}/{page}"), false)
+            }
+            Message::OpenPluginNativeUi { owner, page, file } => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                let theme_str = match self.state.tone {
+                    PaperTone::PureWhite => "pure_white",
+                    PaperTone::WarmCotton => "warm_paper",
+                    PaperTone::FlatInk => "dark",
+                }
+                .to_owned();
+                let owner_label = owner.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .open_plugin_native_ui(
+                                    &owner,
+                                    Some(page.as_str()),
+                                    workspace.as_deref(),
+                                    file.as_deref(),
+                                    &theme_str,
+                                )
+                                .map(|_| format!("已启动原生工作台：{owner_label}"))
+                                .map_err(|e| format!("启动原生工作台失败：{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::NativeUiOpened,
+                )
+            }
+            Message::NativeUiOpened(Ok(msg)) => self.notify_toast(msg, false),
+            Message::NativeUiOpened(Err(err)) => self.notify_toast(err, true),
+            Message::StudioContextsLoaded(list) => {
+                self.state.external_studio_context = list.into_iter().next();
+                Task::none()
+            }
+            Message::RefreshStudioContexts => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_studio_contexts().unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::StudioContextsLoaded,
+                )
+            }
+            Message::DismissExternalStudioContext(plugin_id) => {
+                if let Some(ref ext) = self.state.external_studio_context
+                    && ext.plugin_id == plugin_id
+                {
+                    self.state.dismissed_external_studio_ctx =
+                        Some(format!("{}:{}", ext.plugin_id, ext.updated_at_ms));
+                }
+                self.state.external_studio_context = None;
+                if let Some(client) = self.state.client.clone() {
+                    return Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = client.clear_studio_context(&plugin_id);
+                            })
+                            .await;
+                        },
+                        |()| Message::StudioContextCleared,
+                    );
+                }
+                Task::none()
+            }
+            Message::StudioContextCleared => Task::none(),
+            Message::RevealOfficeFolder(path) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let _ = client.reveal_office_folder(&path);
+                self.notify_toast("已在文件管理器中定位目录", false)
+            }
+            Message::LoadPluginsInventory => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .get_plugins_inventory()
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::PluginsInventoryLoaded,
+                )
+            }
+            Message::PluginsInventoryLoaded(Ok(inv)) => {
+                self.state.studio_catalog = build_studio_catalog(&inv.packages);
+                self.state.plugins_inventory = Some(inv);
+                Task::none()
+            }
+            Message::PluginsInventoryLoaded(Err(e)) => self.notify_toast(e, true),
+            Message::ToggleSkillPackage(id, enabled) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .set_skill_package_enabled(&id, enabled)
+                                .map(|_| {
+                                    if enabled {
+                                        "已启用技能包".into()
+                                    } else {
+                                        "已停用技能包".into()
+                                    }
+                                })
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SkillOpDone,
+                )
+            }
+            Message::ReloadSkillPackage(id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .reload_skill_package(&id)
+                                .map(|_| "已重载技能包".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SkillOpDone,
+                )
+            }
+            Message::SkillInstallPathChanged(v) => {
+                self.state.skill_install_path = v;
+                Task::none()
+            }
+            Message::InstallSkillPackage => {
+                let path = self.state.skill_install_path.trim().to_string();
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                if path.is_empty() {
+                    return Task::none();
+                }
+                self.state.skill_install_path.clear();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            if path.starts_with("http://") || path.starts_with("https://") {
+                                client.connect_remote_skill_package(&path, "")
+                            } else {
+                                client.install_skill_package(&path)
+                            }
+                            .map(|_| "技能包安装成功".into())
+                            .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SkillOpDone,
+                )
+            }
+            Message::OpenPluginPage(page) => {
+                if page.is_some() {
+                    self.state.active_dock = ActiveDock::Plugins;
+                }
+                self.state.active_plugin_page = page.clone();
+                if page.as_deref() == Some("daily-report") {
+                    return self.update(Message::LoadDailyReport);
+                }
+                Task::none()
+            }
+            Message::SkillOpDone(res) => match res {
+                Ok(m) => Task::batch([
+                    self.notify_toast(m, false),
+                    self.update(Message::LoadPluginsInventory),
+                ]),
+                Err(e) => self.notify_toast(e, true),
+            },
+
+            // Modals: Settings / History / Memory / Notes
+            Message::SelectSettingsTab(t) => {
+                self.state.settings_tab = t;
+                Task::none()
+            }
+            Message::FullSettingsLoaded(Ok(fs)) => {
+                let was_dirty = self.state.settings_draft.dirty;
+                self.state.settings_draft.load_from(&fs);
+                if was_dirty && !self.state.settings_draft.providers.is_empty() {
+                    self.state.settings_draft.editing_provider_idx = Some(0);
+                    self.state.settings_draft.dirty = true;
+                }
+                self.state.full_settings = Some(fs);
+                Task::none()
+            }
+            Message::FullSettingsLoaded(Err(_)) => Task::none(),
+            Message::ShellStatusLoaded(Ok(sh)) => {
+                self.state.shell_setup.busy = false;
+                if !sh.available && !sh.error.is_empty() {
+                    self.state.shell_setup.error = sh.error.clone();
+                } else {
+                    self.state.shell_setup.error.clear();
+                }
+                self.state.shell_status = Some(sh);
+                Task::none()
+            }
+            Message::ShellStatusLoaded(Err(e)) => {
+                self.state.shell_setup.busy = false;
+                self.state.shell_setup.error = e;
+                Task::none()
+            }
+            Message::DetectShellNow => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.get_shell_status().map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ShellStatusLoaded,
+                )
+            }
+            Message::HistoryQueryChanged(q) => {
+                self.state.history_query = q;
+                Task::none()
+            }
+            Message::SelectHistoryTab(tab) => {
+                self.state.history_tab = tab;
+                Task::none()
+            }
+            Message::SelectHistoryScope(scope) => {
+                self.state.history_scope = scope;
+                self.update(Message::SearchHistorySubmit)
+            }
+            Message::SearchHistorySubmit => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let q = self.state.history_query.clone();
+                let date_filter = self.state.history_selected_date.clone();
+                let month_arg = if self.state.history_month.is_empty() {
+                    None
+                } else {
+                    Some(self.state.history_month.clone())
+                };
+                let tid = match self.state.history_scope {
+                    HistoryScope::Session => self.state.active_task_id.clone(),
+                    HistoryScope::All => None,
+                };
+                let c2 = client.clone();
+                let tid2 = tid.clone();
+                let load_msgs = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let msgs = client
+                                .search_history_messages(tid.as_deref(), &q, date_filter.as_deref())
+                                .unwrap_or_default();
+                            let media = client
+                                .search_history_media(tid.as_deref(), "all", &q)
+                                .unwrap_or_default();
+                            (msgs, media)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |(m, md)| Message::HistoryLoaded(m, md),
+                );
+                let load_cal = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            c2.get_history_dates(tid2.as_deref(), month_arg.as_deref())
+                                .unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::HistoryCalendarLoaded,
+                );
+                Task::batch([load_msgs, load_cal])
+            }
+            Message::HistoryLoaded(msgs, media) => {
+                self.state.history_messages = msgs;
+                self.state.history_media = media;
+                Task::none()
+            }
+            Message::JumpToHistoryTask(tid) => {
+                self.state.active_modal = None;
+                self.state.lightbox = None;
+                self.state.active_dock = ActiveDock::Home;
+                self.state.hero_mode = false;
+                self.update(Message::SelectTask(tid))
+            }
+
+            // Keyboard shortcuts
+            Message::ToggleCodeChatDock => {
+                self.state.code_chat.open = !self.state.code_chat.open;
+                if self.state.code_chat.open {
+                    if let Some(tid) = self.state.code_chat.task_id.clone() {
+                        return self.update(Message::CodeChatSelectTask(tid));
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenCodeChatDock => {
+                self.state.code_chat.open = true;
+                if let Some(tid) = self.state.code_chat.task_id.clone() {
+                    return self.update(Message::CodeChatSelectTask(tid));
+                }
+                Task::none()
+            }
+            Message::CodeChatSetMode(mode) => {
+                self.state.code_chat.mode = Some(mode);
+                Task::none()
+            }
+            Message::CodeChatToggleSessions => {
+                self.state.code_chat.sessions_open = !self.state.code_chat.sessions_open;
+                Task::none()
+            }
+            Message::CodeChatSessionQueryChanged(q) => {
+                self.state.code_chat.session_query = q;
+                Task::none()
+            }
+            Message::CodeChatSessionScopeChanged(scope) => {
+                self.state.code_chat.session_scope = scope;
+                Task::none()
+            }
+            Message::CodeChatNewSession => {
+                self.detach_new_send(PermissionTarget::CodeChat);
+                self.state.code_chat.task_id = None;
+                self.state.code_chat.new_chat_permission = None;
+                self.state.code_chat.events.clear();
+                self.state.code_chat.blocks.clear();
+                self.state.code_chat.cached_context = None;
+                self.state.code_chat.attachments.clear();
+                self.state.code_chat.perm_menu_open = false;
+                self.state.code_chat.model_menu_open = false;
+                self.state.code_chat.sessions_open = false;
+                self.state.set_code_chat_draft("");
+                Task::none()
+            }
+            Message::CodeChatSelectTask(task_id) => {
+                self.state.code_chat.task_id = Some(task_id.clone());
+                self.state.code_chat.sessions_open = false;
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let load_permission = self.load_permission_task(task_id.clone());
+                let events = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let events = client.get_task_events(&task_id).unwrap_or_default();
+                            (task_id, events)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |(task_id, events)| Message::CodeChatEventsLoaded { task_id, events },
+                );
+                Task::batch([load_permission, events])
+            }
+            Message::CodeChatEventsLoaded { task_id, events } => {
+                if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
+                    self.state.reconcile_pending(&task_id, &events);
+                    if events == self.state.code_chat.events
+                        || events.last().map(|event| event.seq) < self.state.code_chat.events.last().map(|event| event.seq)
+                    {
+                        return Task::none();
+                    }
+                    self.state.code_chat.blocks = build_transcript_blocks(&events);
+                    self.state.code_chat.cached_context = extract_context_usage(&events);
+                    self.state.code_chat.events = events;
+                    let blocks_snapshot = self.state.code_chat.blocks.clone();
+                    let ssh_act = self
+                        .state
+                        .mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                    let mut batch = self.fetch_user_images(&task_id, true);
+                    if ssh_act.changed && self.state.active_dock == ActiveDock::Ssh {
+                        if self.state.ssh.follow_ai {
+                            if let Some((_, dir)) = ssh_act.follow_sftp_dir {
+                                batch.push(self.update(Message::SshSftpList(dir)));
+                            }
+                        }
+                        if let Some(client) = self.state.client.clone() {
+                            batch.push(Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let servers = client.list_ssh_servers().unwrap_or_default();
+                                        let streams = client.list_ssh_ai_streams().unwrap_or_default();
+                                        (servers, streams)
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                |(s, a)| Message::SshLoaded(s, a),
+                            ));
+                        }
+                    }
+                    return Task::batch(batch);
+                }
+                Task::none()
+            }
+            Message::CodeChatEditorAction(action) => {
+                self.state.code_chat.draft_editor.perform(action);
+                self.state.code_chat.draft = self.state.code_chat.draft_editor.text();
+                Task::none()
+            }
+            Message::CodeChatTogglePermMenu => {
+                self.state.code_chat.perm_menu_open = !self.state.code_chat.perm_menu_open;
+                if self.state.code_chat.perm_menu_open {
+                    self.state.code_chat.model_menu_open = false;
+                }
+                Task::none()
+            }
+            Message::CodeChatPickAttachment => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                Message::AttachmentsPicked,
+            ),
+            Message::CodeChatRemoveAttachment(idx) => {
+                if idx < self.state.code_chat.attachments.len() {
+                    self.state.code_chat.attachments.remove(idx);
+                }
+                Task::none()
+            }
+            Message::CodeChatDismissContext(id) => {
+                self.state.code_chat.dismissed_context_id = Some(id);
+                Task::none()
+            }
+            Message::CodeChatOpenInMain(tid) => {
+                self.state.active_dock = ActiveDock::Home;
+                self.state.hero_mode = false;
+                self.update(Message::SelectTask(tid))
+            }
+            Message::CodeChatQueuePrompt => self.enqueue_composer(PermissionTarget::CodeChat),
+            Message::CodeChatInterjectPrompt | Message::CodeChatSend => self.send_composer(PermissionTarget::CodeChat),
+            Message::CodeChatStop => {
+                let (Some(client), Some(tid)) = (
+                    self.state.client.clone(),
+                    self.state.code_chat.task_id.clone(),
+                ) else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .cancel_task(&tid)
+                                .map(|_| "已停止伴随助手任务".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ApprovalDecided,
+                )
+            }
+
+            // Dock #2 Workbench Dual Mode + SkillWorkbench (G04)
+            Message::SelectWorkbenchMode(mode) => {
+                self.state.workbench_mode = mode;
+                match mode {
+                    WorkbenchMode::Blueprint => self.update(Message::LoadBlueprint),
+                    WorkbenchMode::Flows => self.update(Message::SkillWbLoadDrafts),
+                }
+            }
+            Message::SkillWbLoadDrafts => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_workflow_drafts().unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::SkillWbDraftsLoaded,
+                )
+            }
+            Message::SkillWbDraftsLoaded(drafts) => {
+                self.state.skill_wb.drafts = drafts;
+                if let Some(sel) = self.state.skill_wb.selected_task_id.clone() {
+                    if let Some(d) = self
+                        .state
+                        .skill_wb
+                        .drafts
+                        .iter()
+                        .find(|d| d.source_task == sel)
+                    {
+                        let did = d.id.clone();
+                        self.state.skill_wb.active_draft_id = Some(did.clone());
+                        if let Some(client) = self.state.client.clone() {
+                            return Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let files = client
+                                            .get_workflow_draft_files(&did)
+                                            .unwrap_or_default();
+                                        (did, files)
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                |(draft_id, files)| Message::SkillWbDraftFilesLoaded {
+                                    draft_id,
+                                    files,
+                                },
+                            );
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SkillWbQueryChanged(q) => {
+                self.state.skill_wb.query = q;
+                Task::none()
+            }
+            Message::SkillWbSelectTask(task_id) => {
+                self.state.skill_wb.selected_task_id = Some(task_id.clone());
+                self.state.skill_wb.loading_programs = true;
+                self.state.skill_wb.load_error.clear();
+                self.state.skill_wb.programs.clear();
+                self.state.skill_wb.selected_turn_idx = 0;
+                self.state.skill_wb.selected_file_path = None;
+                self.state.skill_wb.draft_files.clear();
+                self.state.skill_wb.code_tab = SkillCodeTab::Original;
+
+                let matching_draft = self
+                    .state
+                    .skill_wb
+                    .drafts
+                    .iter()
+                    .find(|d| d.source_task == task_id)
+                    .map(|d| d.id.clone());
+                self.state.skill_wb.active_draft_id = matching_draft.clone();
+
+                let Some(client) = self.state.client.clone() else {
+                    self.state.skill_wb.loading_programs = false;
+                    return Task::none();
+                };
+                let mut batch = Vec::new();
+                let c1 = client.clone();
+                let tid = task_id.clone();
+                batch.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let res = c1
+                                .get_session_programs(&tid)
+                                .map_err(|e| format!("{e:#}"));
+                            (tid, res)
+                        })
+                        .await
+                        .unwrap_or_else(|e| (String::new(), Err(format!("{e}"))))
+                    },
+                    |(task_id, programs)| Message::SkillWbProgramsLoaded { task_id, programs },
+                ));
+                if let Some(did) = matching_draft {
+                    batch.push(Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let files = client
+                                    .get_workflow_draft_files(&did)
+                                    .unwrap_or_default();
+                                (did, files)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(draft_id, files)| Message::SkillWbDraftFilesLoaded { draft_id, files },
+                    ));
+                }
+                Task::batch(batch)
+            }
+            Message::SkillWbProgramsLoaded { task_id, programs } => {
+                if self.state.skill_wb.selected_task_id.as_deref() == Some(task_id.as_str()) {
+                    self.state.skill_wb.loading_programs = false;
+                    match programs {
+                        Ok(list) => {
+                            self.state.skill_wb.programs = list;
+                            self.state.skill_wb.load_error.clear();
+                        }
+                        Err(e) => {
+                            self.state.skill_wb.load_error = e;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SkillWbSelectTurn(idx) => {
+                self.state.skill_wb.selected_turn_idx = idx;
+                self.state.skill_wb.selected_file_path = None;
+                Task::none()
+            }
+            Message::SkillWbSelectCodeTab(tab) => {
+                self.state.skill_wb.code_tab = tab;
+                Task::none()
+            }
+            Message::SkillWbSelectFile(fp) => {
+                self.state.skill_wb.selected_file_path = fp;
+                Task::none()
+            }
+            Message::SkillWbDraftFilesLoaded { draft_id, files } => {
+                if self.state.skill_wb.active_draft_id.as_deref() == Some(draft_id.as_str()) {
+                    if !files.is_empty() && self.state.skill_wb.code_tab == SkillCodeTab::Original {
+                        self.state.skill_wb.code_tab = SkillCodeTab::Draft;
+                    }
+                    self.state.skill_wb.draft_files = files;
+                }
+                Task::none()
+            }
+            Message::SkillWbCreateDraft(task_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                self.state.skill_wb.creating_draft = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .create_workflow_draft(&task_id)
+                                .map(|title| format!("已创建技能草稿：{title}"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SkillWbDraftCreated,
+                )
+            }
+            Message::SkillWbDraftCreated(res) => {
+                self.state.skill_wb.creating_draft = false;
+                match res {
+                    Ok(msg) => Task::batch([
+                        self.notify_toast(msg, false),
+                        self.update(Message::SkillWbLoadDrafts),
+                    ]),
+                    Err(e) => self.notify_toast(format!("创建技能草稿失败: {e}"), true),
+                }
+            }
+            Message::SkillWbOpenDraftChat(draft_id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .open_workflow_draft_chat(&draft_id)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SkillWbDraftChatOpened,
+                )
+            }
+            Message::SkillWbDraftChatOpened(res) => match res {
+                Ok(chat_tid) => {
+                    self.state.code_chat.open = true;
+                    self.update(Message::CodeChatSelectTask(chat_tid))
+                }
+                Err(e) => self.notify_toast(format!("打开草稿对话失败: {e}"), true),
+            },
+            Message::SkillWbDistillToBlueprint(task_id) => {
+                self.state.workbench_mode = WorkbenchMode::Blueprint;
+                self.state.active_dock = ActiveDock::Home;
+                self.state.hero_mode = false;
+                let prompt = format!(
+                    "请复盘历史会话 `{task_id}` 的执行过程与编排代码，提炼成当前项目的架构蓝图节点、关键不变量与最短路径 Playbook。"
+                );
+                self.update(Message::SendStarterPrompt(prompt))
+            }
+
+            // G05 · Settings full form editing & ShellSetupDialog
+            Message::SettingsEditProvider(idx) => {
+                self.state.settings_draft.editing_provider_idx = idx;
+                Task::none()
+            }
+            Message::SettingsAddProvider => {
+                let n = self.state.settings_draft.providers.len() + 1;
+                self.state.settings_draft.providers.push(EditableProvider {
+                    id: format!("custom-{n}"),
+                    display_name: format!("自定义提供商 {n}"),
+                    url: "https://api.openai.com/v1".into(),
+                    api_type: "openai_compatible".into(),
+                    api_key_input: String::new(),
+                    has_api_key: false,
+                    models_csv: "gpt-4o".into(),
+                });
+                self.state.settings_draft.editing_provider_idx =
+                    Some(self.state.settings_draft.providers.len() - 1);
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsDeleteProvider(idx) => {
+                if idx < self.state.settings_draft.providers.len() {
+                    self.state.settings_draft.providers.remove(idx);
+                    self.state.settings_draft.editing_provider_idx = None;
+                    self.state.settings_draft.dirty = true;
+                }
+                Task::none()
+            }
+            Message::SettingsProviderField(idx, field, val) => {
+                if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    match field {
+                        ProviderField::Id => pr.id = val,
+                        ProviderField::DisplayName => pr.display_name = val,
+                        ProviderField::Url => pr.url = val,
+                        ProviderField::ApiType => pr.api_type = val,
+                        ProviderField::ApiKey => pr.api_key_input = val,
+                        ProviderField::ModelsCsv => pr.models_csv = val,
+                    }
+                    self.state.settings_draft.dirty = true;
+                }
+                Task::none()
+            }
+            Message::SettingsSetSpecialModel(role, prov, model) => {
+                match role {
+                    SpecialModelRole::Visual => {
+                        self.state.settings_draft.visual_provider = prov;
+                        self.state.settings_draft.visual_model = model;
+                    }
+                    SpecialModelRole::Delegate => {
+                        self.state.settings_draft.delegate_provider = prov;
+                        self.state.settings_draft.delegate_model = model;
+                    }
+                }
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsSetWebSearch(prov) => {
+                self.state.settings_draft.web_search_provider = prov;
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsShellPathChanged(is_pwsh, val) => {
+                if is_pwsh {
+                    self.state.settings_draft.pwsh_path = val;
+                } else {
+                    self.state.settings_draft.bash_path = val;
+                }
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsDiscard => {
+                if let Some(fs) = self.state.full_settings.clone() {
+                    self.state.settings_draft.load_from(&fs);
+                } else {
+                    self.state.settings_draft.dirty = false;
+                }
+                self.notify_toast("已放弃未保存的设置更改", false)
+            }
+            Message::SettingsSave => {
+                let (Some(client), Some(fs)) = (
+                    self.state.client.clone(),
+                    self.state.full_settings.clone(),
+                ) else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let mut payload = fs.raw.clone();
+                if !payload.is_object() {
+                    payload = json!({});
+                }
+                let draft = &self.state.settings_draft;
+                let existing_by_id: HashMap<String, serde_json::Value> = fs
+                    .raw
+                    .get("providers")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                p.get("id")
+                                    .and_then(|s| s.as_str())
+                                    .map(|id| (id.to_string(), p.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let providers_json: Vec<serde_json::Value> = draft
+                    .providers
+                    .iter()
+                    .map(|ep| {
+                        let mut obj = existing_by_id
+                            .get(&ep.id)
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let models: Vec<String> = ep
+                            .models_csv
+                            .split([',', '\n', ';'])
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if let Some(map) = obj.as_object_mut() {
+                            map.insert("id".into(), json!(ep.id.trim()));
+                            map.insert("display_name".into(), json!(ep.display_name.trim()));
+                            map.insert("url".into(), json!(ep.url.trim()));
+                            map.insert("api_type".into(), json!(ep.api_type.trim()));
+                            map.insert("models".into(), json!(models));
+                            if !ep.api_key_input.trim().is_empty() {
+                                map.insert("api_key".into(), json!(ep.api_key_input.trim()));
+                            }
+                        }
+                        obj
+                    })
+                    .collect();
+                if let Some(root) = payload.as_object_mut() {
+                    root.insert("providers".into(), json!(providers_json));
+                    root.insert("bash_path".into(), json!(draft.bash_path.trim()));
+                    root.insert("pwsh_path".into(), json!(draft.pwsh_path.trim()));
+                    root.insert(
+                        "web_search_provider".into(),
+                        json!(draft.web_search_provider.trim()),
+                    );
+                    root.insert(
+                        "visual_tool".into(),
+                        json!({
+                            "provider": draft.visual_provider.trim(),
+                            "model": draft.visual_model.trim(),
+                        }),
+                    );
+                    root.insert(
+                        "delegate_agent".into(),
+                        json!({
+                            "provider": draft.delegate_provider.trim(),
+                            "model": draft.delegate_model.trim(),
+                        }),
+                    );
+                }
+                self.state.settings_draft.saving = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .save_full_settings(&payload)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::SettingsSaved,
+                )
+            }
+            Message::SettingsSaved(res) => {
+                self.state.settings_draft.saving = false;
+                match res {
+                    Ok(fs) => {
+                        self.state.settings_draft.load_from(&fs);
+                        self.state.settings_summary = Some(parse_settings_summary(&fs.raw));
+                        self.state.full_settings = Some(fs);
+                        self.notify_toast("设置已保存生效", false)
+                    }
+                    Err(e) => self.notify_toast(format!("保存设置失败: {e}"), true),
+                }
+            }
+            Message::ShellSetupToggleManual => {
+                self.state.shell_setup.manual_open = !self.state.shell_setup.manual_open;
+                Task::none()
+            }
+            Message::ShellSetupManualPathChanged(v) => {
+                self.state.shell_setup.manual_path = v;
+                Task::none()
+            }
+            Message::ShellSetupDetectManual => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let manual = self.state.shell_setup.manual_path.trim().to_string();
+                self.state.shell_setup.busy = true;
+                self.state.shell_setup.error.clear();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let arg = if manual.is_empty() {
+                                None
+                            } else {
+                                Some(manual.as_str())
+                            };
+                            client.detect_shell(arg).map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ShellStatusLoaded,
+                )
+            }
+            Message::ShellSetupStartInstall => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.shell_setup.busy = true;
+                self.state.shell_setup.error.clear();
+                self.state.shell_setup.log_text = "正在启动 Shell 安装程序…".into();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .start_shell_install()
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ShellSetupInstallResult,
+                )
+            }
+            Message::ShellSetupInstallResult(res) => {
+                self.state.shell_setup.busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.state.shell_setup.log_text = msg;
+                        self.update(Message::DetectShellNow)
+                    }
+                    Err(e) => {
+                        self.state.shell_setup.error = e;
+                        Task::none()
+                    }
+                }
+            }
+            Message::ShellSetupCancelInstall => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.shell_setup.busy = false;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = client.cancel_shell_install();
+                            "已发送取消安装信号".to_string()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |msg| Message::ShellSetupInstallResult(Ok(msg)),
+                )
+            }
+
+            // G06 · History Calendar & Global ImageLightbox
+            Message::HistoryCalendarLoaded(cal) => {
+                if self.state.history_month.is_empty() && !cal.month.is_empty() {
+                    self.state.history_month = cal.month.clone();
+                }
+                self.state.history_calendar = cal;
+                Task::none()
+            }
+            Message::HistoryShiftMonth(delta) => {
+                let cur = if !self.state.history_month.is_empty() {
+                    self.state.history_month.clone()
+                } else if !self.state.history_calendar.month.is_empty() {
+                    self.state.history_calendar.month.clone()
+                } else {
+                    "2026-11".to_string()
+                };
+                self.state.history_month = shift_calendar_month(&cur, delta);
+                self.update(Message::SearchHistorySubmit)
+            }
+            Message::HistorySelectDate(date) => {
+                self.state.history_selected_date = date;
+                self.update(Message::SearchHistorySubmit)
+            }
+            Message::OpenLightbox { items, index } => {
+                if !items.is_empty() {
+                    let safe_idx = index.min(items.len() - 1);
+                    self.state.lightbox = Some(LightboxState {
+                        items,
+                        index: safe_idx,
+                        zoom: 1.0,
+                    });
+                }
+                Task::none()
+            }
+            _ => unreachable!("message routed to wrong domain handler"),
+        }
+    }
+}
