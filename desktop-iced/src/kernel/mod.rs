@@ -24,6 +24,7 @@ mod client_workbenches;
 mod extractors;
 mod git;
 mod links_and_diff;
+mod memory;
 mod os_and_paths;
 mod types_and_parsers;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod tests;
 pub use extractors::*;
 pub use git::*;
 pub use links_and_diff::*;
+pub use memory::*;
 pub use os_and_paths::*;
 pub use types_and_parsers::*;
 
@@ -78,24 +80,36 @@ impl Drop for KernelProcess {
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut child) = guard.take()
         {
-            drop(child.stdin.take());
             #[cfg(unix)]
             {
                 let pid = child.id() as i32;
                 if pid > 0 {
-                    unsafe extern "C" {
-                        fn kill(pid: i32, sig: i32) -> i32;
-                    }
                     unsafe {
-                        // Terminate entire process group so grandchild processes do not leak.
-                        kill(-pid, 15); // SIGTERM
+                        // Ask the kernel process group to shut down gracefully first
+                        // so `runtime.shutdown()` cleanly reaps plugin subprocesses.
+                        libc::kill(-pid, libc::SIGTERM);
                     }
-                    std::thread::sleep(Duration::from_millis(80));
-                    unsafe {
-                        kill(-pid, 9); // SIGKILL
+                    drop(child.stdin.take());
+                    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+                    let mut exited = false;
+                    while std::time::Instant::now() < deadline {
+                        if matches!(child.try_wait(), Ok(Some(_))) {
+                            exited = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
                     }
+                    if !exited {
+                        unsafe {
+                            libc::kill(-pid, libc::SIGKILL);
+                        }
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    return;
                 }
             }
+            drop(child.stdin.take());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -346,6 +360,19 @@ impl KernelClient {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+            #[cfg(target_os = "linux")]
+            {
+                let parent_pid = unsafe { libc::getpid() };
+                unsafe {
+                    cmd.pre_exec(move || {
+                        let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        if libc::getppid() != parent_pid {
+                            libc::_exit(1);
+                        }
+                        Ok(())
+                    });
+                }
+            }
         }
 
         let mut child = cmd

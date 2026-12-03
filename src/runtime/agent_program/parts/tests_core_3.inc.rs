@@ -1458,3 +1458,153 @@ function judge(item) {}
     assert_eq!(action.scope_libraries(), &["io".to_string()]);
     assert!(!scope.contains_key("process"));
 }
+
+#[test]
+fn m5_async_promises_coalesce_extended_readonly_tools_and_keep_writes_serial() {
+    let mut libs = super::libraries::builtin();
+    libs.insert(
+        "ssh".to_owned(),
+        BTreeMap::from([("read_file".to_owned(), "ssh__read_file".to_owned())]),
+    );
+    libs.insert(
+        "db".to_owned(),
+        BTreeMap::from([("query".to_owned(), "db__query".to_owned())]),
+    );
+    libs.insert(
+        "web".to_owned(),
+        BTreeMap::from([("fetch".to_owned(), "web__fetch".to_owned())]),
+    );
+    let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+    run.install_static_libraries(&libs).unwrap();
+    run.prepare_segment(
+        r#"const out = await Promise.all([
+            io.promises.stat({ path: "a.rs" }),
+            git.promises.blame({ path: "a.rs", start_line: 1, end_line: 5 }),
+            http.promises.request({ url: "http://127.0.0.1/health" }),
+            ssh.promises.read_file({ server_id: "s1", path: "/etc/hosts" }),
+            db.promises.query({ connection_id: "c1", sql: "select 1" }),
+            web.promises.fetch({ url: "https://example.com" }),
+        ]);
+        return out.length;"#,
+        libs.clone(),
+        false,
+    )
+    .unwrap();
+    let State::Action(action) = run.next() else {
+        panic!("expected coalesced ParallelReads batch")
+    };
+    match &action.kind {
+        ActionKind::ParallelReads { operations } => {
+            let names: Vec<&str> = operations.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(
+                names,
+                vec![
+                    "stat_paths",
+                    "git_blame",
+                    "http_request",
+                    "ssh__read_file",
+                    "db__query",
+                    "web__fetch",
+                ]
+            );
+        }
+        other => panic!("expected ParallelReads batch, got {other:?}"),
+    }
+    let batch_reply = Value::Array(
+        (0..6)
+            .map(|i| json!({"failed": false, "value": {"idx": i}}))
+            .collect(),
+    );
+    run.resume(batch_reply, false).unwrap();
+    assert!(matches!(run.next(), State::Returned(v) if v == json!(6)));
+
+    // Mutating async tools (io.promises.write) must still stay strictly serial.
+    let mut serial_run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+    serial_run.install_static_libraries(&libs).unwrap();
+    serial_run
+        .prepare_segment(
+            r#"const w = await Promise.all([
+                io.promises.write({ path: "a.txt", content: "1" }),
+                io.promises.write({ path: "b.txt", content: "2" }),
+            ]);
+            return w.length;"#,
+            libs,
+            false,
+        )
+        .unwrap();
+    let State::Action(first) = serial_run.next() else {
+        panic!("expected first serial write")
+    };
+    assert!(matches!(first.kind, ActionKind::Tool { ref name, .. } if name == "write_file"));
+    serial_run.resume(json!({"ok": true}), false).unwrap();
+    let State::Action(second) = serial_run.next() else {
+        panic!("expected second serial write")
+    };
+    assert!(matches!(second.kind, ActionKind::Tool { ref name, .. } if name == "write_file"));
+    serial_run.resume(json!({"ok": true}), false).unwrap();
+    assert!(matches!(serial_run.next(), State::Returned(v) if v == json!(2)));
+}
+
+#[test]
+fn named_buffers_mount_read_slice_set_delete_persist_across_steps_and_serde() {
+    let libs = libraries::Libraries::new();
+    let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+    run.install_static_libraries(&libs).unwrap();
+
+    let raw_code = "fn main() {\n    let s = `backtick ${x} \"quote\" \\n`;\n    println!(\"{s}\");\n}\n";
+    let mounted = run.mount_buffers(BTreeMap::from([
+        ("patch_main".to_owned(), raw_code.to_owned()),
+        ("notes".to_owned(), "line1\nline2\nline3".to_owned()),
+    ]));
+    assert_eq!(mounted.len(), 2);
+    assert_eq!(mounted[0].0, "notes");
+    assert_eq!(mounted[1].0, "patch_main");
+
+    // Step 1: compile error must NOT lose mounted buffers!
+    assert!(run.prepare_segment("const broken = ;", libs.clone(), false).is_err());
+
+    // Serialize + restore VM across steps (simulates persisted Window between turns/steps).
+    run = serde_json::from_value(serde_json::to_value(run).unwrap()).unwrap();
+    run.install_static_libraries(&libs).unwrap();
+
+    // Step 2: read, has, list, info, slice, set, delete, and UNKNOWN_BUFFER check.
+    run.prepare_segment(
+        r#"
+        const raw = buf.read("patch_main");
+        const hasMain = buf.has("patch_main");
+        const hasMissing = buf.has("nope");
+        const keys = buf.list();
+        const info = buf.info("notes");
+        const mid = buf.slice("notes", 2, 3);
+        buf.set("generated", "hello\nworld");
+        const gen = buf.read("generated");
+        const deleted = buf.delete("notes");
+        let missingErr = "";
+        try {
+            buf.read("does_not_exist");
+        } catch (e) {
+            missingErr = String(e.message || e);
+        }
+        return { raw, hasMain, hasMissing, keys, info, mid, gen, deleted, missingErr, afterKeys: buf.list() };
+        "#,
+        libs,
+        false,
+    )
+    .unwrap();
+
+    let out = returned(run);
+    assert_eq!(out["raw"], json!(raw_code));
+    assert_eq!(out["hasMain"], json!(true));
+    assert_eq!(out["hasMissing"], json!(false));
+    assert_eq!(out["keys"], json!(["notes", "patch_main"]));
+    assert_eq!(out["info"], json!({"id": "notes", "lines": 3, "bytes": 17}));
+    assert_eq!(out["mid"], json!("line2\nline3"));
+    assert_eq!(out["gen"], json!("hello\nworld"));
+    assert_eq!(out["deleted"], json!(true));
+    assert_eq!(out["afterKeys"], json!(["generated", "patch_main"]));
+    let err_msg = out["missingErr"].as_str().unwrap();
+    assert!(
+        err_msg.contains("UNKNOWN_BUFFER") && err_msg.contains("patch_main"),
+        "expected UNKNOWN_BUFFER with available IDs, got: {err_msg}"
+    );
+}

@@ -245,7 +245,6 @@ impl ModelSettings {
             .map(|n| n.saturating_sub(OUTPUT_RESERVE.min(n / 4)))
             .unwrap_or(inherited)
     }
-    #[cfg(test)]
     pub fn resolved_input_budget(&self, state: &AgentServiceState, model: &str) -> usize {
         let catalog = declared_context_window(state, model);
         let capacity = match (self.context_window, catalog) {
@@ -272,7 +271,7 @@ impl ModelSettings {
         }
         let model = self.model.as_deref().unwrap_or(main_model);
         // Dedicated uses resolve registered references, never arbitrary upstream IDs.
-        if !main.provider_routes.is_empty() {
+        if (self.provider.is_some() || self.model.is_some()) && !main.provider_routes.is_empty() {
             ensure!(
                 state.model_map.contains_key(model)
                     || state.model_map.values().any(|id| id == model),

@@ -315,6 +315,114 @@ impl Runtime {
         self.heap.set_property(global, "__failedEdits".into(), VmValue::Reference(ring))
     }
 
+    /// Mount named raw text buffers (from `run_js({ code, buffers })`) into the
+    /// turn-scoped in-memory buffer store and return `(id, line_count, byte_len)` receipts.
+    pub fn mount_buffers(&mut self, buffers: BTreeMap<String, String>) -> Vec<(String, usize, usize)> {
+        let mut mounted = Vec::with_capacity(buffers.len());
+        for (id, content) in buffers {
+            let lines = if content.is_empty() { 0 } else { content.lines().count() };
+            let bytes = content.len();
+            self.named_buffers.insert(id.clone(), content);
+            mounted.push((id, lines, bytes));
+        }
+        mounted
+    }
+
+    /// Synchronous native implementation of the built-in `buf.*` RAM-disk namespace.
+    pub(super) fn call_buf_builtin(&mut self, method: &str, args: &[VmValue]) -> Result<VmValue> {
+        let str_arg = |idx: usize, label: &str| -> Result<String> {
+            match args.get(idx) {
+                Some(VmValue::String(s)) => Ok(s.clone()),
+                _ => bail!("TypeError: buf.{method}() requires a string `{label}` argument"),
+            }
+        };
+        let available_list = || -> String {
+            if self.named_buffers.is_empty() {
+                "none".to_owned()
+            } else {
+                self.named_buffers.keys().cloned().collect::<Vec<_>>().join(", ")
+            }
+        };
+        match method {
+            "read" => {
+                let id = str_arg(0, "id")?;
+                let Some(content) = self.named_buffers.get(&id) else {
+                    bail!(
+                        "UNKNOWN_BUFFER: buffer {:?} not found (available: [{}])",
+                        id,
+                        available_list()
+                    );
+                };
+                Ok(VmValue::String(content.clone()))
+            }
+            "has" => {
+                let id = str_arg(0, "id")?;
+                Ok(VmValue::Boolean(self.named_buffers.contains_key(&id)))
+            }
+            "list" => {
+                let keys = self
+                    .named_buffers
+                    .keys()
+                    .map(|k| Value::String(k.clone()))
+                    .collect::<Vec<_>>();
+                self.heap.from_json(&Value::Array(keys))
+            }
+            "info" => {
+                let id = str_arg(0, "id")?;
+                let Some(content) = self.named_buffers.get(&id) else {
+                    bail!(
+                        "UNKNOWN_BUFFER: buffer {:?} not found (available: [{}])",
+                        id,
+                        available_list()
+                    );
+                };
+                let lines = if content.is_empty() { 0 } else { content.lines().count() };
+                self.heap.from_json(&json!({
+                    "id": id,
+                    "lines": lines,
+                    "bytes": content.len(),
+                }))
+            }
+            "slice" => {
+                let id = str_arg(0, "id")?;
+                let Some(content) = self.named_buffers.get(&id) else {
+                    bail!(
+                        "UNKNOWN_BUFFER: buffer {:?} not found (available: [{}])",
+                        id,
+                        available_list()
+                    );
+                };
+                let start = match args.get(1) {
+                    Some(VmValue::Number(n)) if n.get() >= 1.0 => n.get() as usize,
+                    None | Some(VmValue::Undefined) => 1,
+                    _ => bail!("TypeError: buf.slice() start_line must be a positive integer"),
+                };
+                let all_lines: Vec<&str> = content.lines().collect();
+                let end = match args.get(2) {
+                    Some(VmValue::Number(n)) if n.get() >= 1.0 => (n.get() as usize).min(all_lines.len()),
+                    None | Some(VmValue::Undefined) => all_lines.len(),
+                    _ => bail!("TypeError: buf.slice() end_line must be a positive integer"),
+                };
+                if start > all_lines.len() || end < start {
+                    return Ok(VmValue::String(String::new()));
+                }
+                Ok(VmValue::String(all_lines[start - 1..end].join("\n")))
+            }
+            "set" => {
+                let id = str_arg(0, "id")?;
+                ensure!(!id.trim().is_empty(), "buf.set() requires a non-empty buffer id");
+                let content = str_arg(1, "content")?;
+                self.named_buffers.insert(id, content);
+                Ok(VmValue::Undefined)
+            }
+            "delete" => {
+                let id = str_arg(0, "id")?;
+                Ok(VmValue::Boolean(self.named_buffers.remove(&id).is_some()))
+            }
+            other => bail!("TypeError: buf.{other} is not a function"),
+        }
+    }
+
     pub fn resume_action(&mut self, id: &str, value: Value, failed: bool) -> Result<()> {
         if failed && stops_program(&value) {
             let at = self.inflight_async.get(id).map(|p| p.action.at.clone())

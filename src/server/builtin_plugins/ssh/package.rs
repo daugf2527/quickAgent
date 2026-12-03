@@ -1201,6 +1201,8 @@ fn parse_remote_edits(args: &Value) -> Result<Vec<crate::tools::TextEdit>> {
     Ok(vec![crate::tools::TextEdit {
         old_text: old_text.to_owned(),
         new_text: new_text.to_owned(),
+        start_line: None,
+        end_line: None,
         line_hint,
         replace_all,
     }])

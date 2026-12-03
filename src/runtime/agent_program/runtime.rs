@@ -129,6 +129,10 @@ pub struct Runtime {
     frames: Vec<Frame>,
     #[serde(default)]
     inherited_scope: BTreeMap<String, Value>,
+    // Per-turn named in-memory text buffers mounted via `run_js({ code, buffers })`
+    // or `buf.set(id, content)` (OS stdio / RAM-disk style data channel).
+    #[serde(default)]
+    named_buffers: BTreeMap<String, String>,
     // Persist Promise state alongside the serial effect and asynchronous queue.
     #[serde(default)]
     promises: super::promise::PromiseScheduler,

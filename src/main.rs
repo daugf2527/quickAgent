@@ -299,16 +299,31 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
         let listener = TcpListener::bind(addr).await?;
         println!("GROW_DESKTOP_PORT={}", listener.local_addr()?.port());
         std::io::stdout().flush()?;
-        std::thread::spawn(|| {
+        let (stdin_eof_tx, stdin_eof_rx) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
             use std::io::Read;
             let mut input = std::io::stdin().lock();
             let mut buf = [0u8; 64];
             while let Ok(n) = input.read(&mut buf) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
             }
+            // Trigger graceful server + plugin runtime shutdown first so managed
+            // plugin local services are cleanly terminated instead of orphaned.
+            let _ = stdin_eof_tx.send(());
+            std::thread::sleep(std::time::Duration::from_secs(5));
             std::process::exit(0);
         });
-        return ai_proxy::run(listener, &ai_config_path, workspace).await;
+        return ai_proxy::run_with_shutdown(
+            listener,
+            &ai_config_path,
+            workspace,
+            async move {
+                let _ = stdin_eof_rx.await;
+            },
+        )
+        .await;
     }
     let agent_handle = {
         let agent_bind = env::var("AGENT_BIND").unwrap_or_else(|_| "127.0.0.1:41201".to_string());

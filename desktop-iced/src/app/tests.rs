@@ -23,6 +23,59 @@ mod permission_tests {
     }
 
     #[test]
+    fn main_drafts_follow_code_chat_and_old_sessions_independently() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.tasks = vec![
+            TaskItem { task_id: "old-code".into(), kind: Some("code".into()), ..Default::default() },
+            TaskItem {
+                task_id: "old-chat".into(), kind: Some("chat".into()),
+                workspace: Some("chat-assets".into()), ..Default::default()
+            },
+        ];
+        app.state.set_draft("new code");
+        app.state.composer_attachments.push("code.png".into());
+        let _ = app.update(Message::SetSidebarMode(SidebarMode::Chat));
+        assert!(app.state.draft.is_empty());
+        assert!(app.state.composer_attachments.is_empty());
+        app.state.set_draft("new chat");
+        let _ = app.update(Message::StartNewChat);
+        assert_eq!(app.state.draft, "new chat");
+        let _ = app.update(Message::SelectTask("old-chat".into()));
+        assert_eq!(app.state.sidebar_mode, SidebarMode::Chat);
+        assert!(app.state.draft.is_empty());
+        app.state.set_draft("old chat follow-up");
+        let _ = app.update(Message::StartNewChat);
+        assert_eq!(app.state.draft, "new chat");
+        let _ = app.update(Message::SetSidebarMode(SidebarMode::Code));
+        assert_eq!(app.state.draft, "new code");
+        assert_eq!(app.state.composer_attachments, ["code.png"]);
+        let _ = app.update(Message::SelectTask("old-code".into()));
+        assert!(app.state.draft.is_empty());
+        assert!(app.state.composer_attachments.is_empty());
+        let _ = app.update(Message::StartNewChat);
+        assert_eq!(app.state.draft, "new code");
+        let _ = app.update(Message::SelectTask("old-chat".into()));
+        assert_eq!(app.state.sidebar_mode, SidebarMode::Chat);
+        assert_eq!(app.state.draft, "old chat follow-up");
+        let _ = app.update(Message::StartNewChat);
+        assert_eq!(app.state.draft, "new chat");
+        assert!(app.state.composer_attachments.is_empty());
+    }
+
+    #[test]
+    fn delayed_clipboard_attachment_returns_to_its_originating_draft() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let main_draft = Some(app.state.main_draft_key());
+        let _ = app.update(Message::SetSidebarMode(SidebarMode::Chat));
+        let _ = app.update(Message::ComposerPasteResolved {
+            main_draft, files: vec!["late.png".into()], fallback_text: None,
+        });
+        assert!(app.state.composer_attachments.is_empty());
+        let _ = app.update(Message::SetSidebarMode(SidebarMode::Code));
+        assert_eq!(app.state.composer_attachments, ["late.png"]);
+    }
+
+    #[test]
     fn changing_the_new_chat_model_does_not_change_saved_models_or_resume_options() {
         use PermissionTarget::{CodeChat, Main};
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
@@ -256,10 +309,218 @@ mod chat_continuation_tests {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         let token = "[plan.md](file;file:///home/dev/plan.md)";
         let _ = app.update(Message::ComposerPasteResolved {
+            main_draft: Some(app.state.main_draft_key()),
             files: Vec::new(), fallback_text: Some(format!("{token} 请核对")),
         });
         assert_eq!(app.state.draft.trim(), "请核对");
         assert_eq!(app.state.composer_attachments, [token]);
+    }
+
+    #[test]
+    fn merge_special_model_settings_preserves_advanced_fields_when_unchanged() {
+        let existing = serde_json::json!({
+            "provider": "",
+            "model": "",
+            "reasoning_effort": "low",
+            "context_window": 131072
+        });
+        let unchanged = crate::app::update_plugins_settings::merge_special_model_settings(
+            Some(&existing),
+            "",
+            "",
+        );
+        assert_eq!(unchanged["reasoning_effort"], "low");
+        assert_eq!(unchanged["context_window"], 131072);
+
+        let changed_model = crate::app::update_plugins_settings::merge_special_model_settings(
+            Some(&existing),
+            "deepseek",
+            "deepseek-chat",
+        );
+        assert_eq!(changed_model["provider"], "deepseek");
+        assert_eq!(changed_model["model"], "deepseek-chat");
+        assert!(changed_model.get("reasoning_effort").is_none());
+        assert_eq!(changed_model["context_window"], 131072);
+    }
+
+    #[test]
+    fn memory_diagnostics_combines_frontend_backend_and_opens_tab() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let fe = crate::kernel::sample_self_memory()
+            .expect("native self memory sampling must work on Linux/Windows/macOS");
+        assert!(fe.rss_bytes > 0);
+        app.state.memory_diag.record_frontend_sample(crate::kernel::SelfProcessMemory {
+            pid: 1001,
+            rss_bytes: 100 * 1024 * 1024,
+            peak_rss_bytes: 120 * 1024 * 1024,
+            pss_bytes: Some(90 * 1024 * 1024),
+            threads: Some(8),
+        });
+        let report = crate::kernel::MemoryDiagnosticsReport {
+            sampled_at_ms: 1_796_261_234_567,
+            platform: "linux".into(),
+            warn_threshold_bytes: 512 * 1024 * 1024,
+            alert: false,
+            backend: crate::kernel::BackendMemoryInfo {
+                pid: 2002,
+                rss_bytes: 40 * 1024 * 1024,
+                peak_rss_bytes: 60 * 1024 * 1024,
+                pss_bytes: Some(36 * 1024 * 1024),
+                threads: Some(12),
+                active_tasks: 2,
+            },
+            plugins: vec![crate::kernel::PluginMemoryInfo {
+                id: "db".into(),
+                pid: 3003,
+                port: Some(41234),
+                rss_bytes: 5 * 1024 * 1024,
+                peak_rss_bytes: 5 * 1024 * 1024,
+                pss_bytes: Some(4 * 1024 * 1024),
+                threads: Some(3),
+            }],
+            plugins_total_rss_bytes: 5 * 1024 * 1024,
+            plugins_peak_rss_bytes: 5 * 1024 * 1024,
+            total_rss_bytes: 45 * 1024 * 1024,
+            total_peak_rss_bytes: 65 * 1024 * 1024,
+            total_peak_at_ms: 1_796_261_200_000,
+        };
+        let _ = app.update(Message::MemoryDiagnosticsLoaded(Ok(report)));
+        assert!(app.state.memory_diag.combined_rss_bytes >= 45 * 1024 * 1024);
+        assert!(app.state.memory_diag.compact_pill_label().is_some());
+
+        let _ = app.update(Message::OpenMemoryDiagnostics);
+        assert_eq!(app.state.active_modal, Some(ModalKind::Settings));
+        assert_eq!(app.state.settings_tab, SettingsTab::Diagnostics);
+    }
+
+    #[test]
+    fn ssh_auto_jumps_on_new_live_call_links_code_chat_and_ignores_history_replay() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let task_id = "task-ssh-auto".to_owned();
+        app.state.active_dock = ActiveDock::Home;
+        app.state.active_task_id = Some(task_id.clone());
+
+        let ssh_event = |seq: i64, cmd: &str| AgentEventItem {
+            seq,
+            time: seq * 1000,
+            event_type: "tool/call".into(),
+            data: serde_json::json!({
+                "callId": format!("call-{seq}"),
+                "name": "ssh__exec",
+                "arguments": serde_json::json!({
+                    "server_id": "srv-201",
+                    "command": cmd,
+                    "cwd": "/opt/rag-go"
+                }).to_string()
+            }),
+        };
+
+        // 1. Historical replay via TaskEventsLoaded must NOT jump to SSH dock.
+        let history = vec![ssh_event(10, "ls -la")];
+        let _ = app.update(Message::TaskEventsLoaded {
+            task_id: task_id.clone(),
+            events: history.clone(),
+        });
+        assert_eq!(app.state.active_dock, ActiveDock::Home);
+        assert!(!app.state.code_chat.open);
+
+        // 2. A newly observed live ssh__exec in TaskPolled auto-jumps to ActiveDock::Ssh,
+        //    selects srv-201 + AI tab, and opens & links CodeChatDock to the session.
+        let mut turn2 = history.clone();
+        turn2.push(ssh_event(12, "ps aux | grep lightrag"));
+        let _ = app.update(Message::TaskPolled {
+            task_id: task_id.clone(),
+            task: None,
+            events: Some(turn2.clone()),
+        });
+        assert_eq!(app.state.active_dock, ActiveDock::Ssh);
+        assert_eq!(app.state.ssh.selected_id.as_deref(), Some("srv-201"));
+        assert_eq!(
+            app.state.ssh.active_term_tab.as_deref(),
+            Some("ai:task-ssh-auto:srv-201")
+        );
+        assert!(app.state.code_chat.open);
+        assert_eq!(
+            app.state.code_chat.task_id.as_deref(),
+            Some("task-ssh-auto")
+        );
+
+        // 3. If the user manually returns to Home mid-turn, subsequent calls on the
+        //    same (task, server) do NOT re-hijack focus.
+        app.state.active_dock = ActiveDock::Home;
+        let mut turn2_more = turn2.clone();
+        turn2_more.push(ssh_event(14, "ss -ltnpH"));
+        let _ = app.update(Message::TaskPolled {
+            task_id: task_id.clone(),
+            task: None,
+            events: Some(turn2_more.clone()),
+        });
+        assert_eq!(app.state.active_dock, ActiveDock::Home);
+
+        // 4. Starting a new turn resets auto-open dedup; follow_ai=false suppresses jumping.
+        app.state.ssh.reset_auto_open_for_new_turn(&task_id);
+        app.state.ssh.follow_ai = false;
+        let mut turn3 = turn2_more.clone();
+        turn3.push(ssh_event(16, "uptime"));
+        let _ = app.update(Message::TaskPolled {
+            task_id: task_id.clone(),
+            task: None,
+            events: Some(turn3),
+        });
+        assert_eq!(app.state.active_dock, ActiveDock::Home);
+    }
+
+    #[test]
+    fn undo_turn_changes_refreshes_cached_changes_for_completed_task() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let task_id = "task-undo-card".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        app.state.tasks.push(TaskItem {
+            task_id: task_id.clone(),
+            status: "cancelled".into(),
+            ..Default::default()
+        });
+
+        let initial = vec![
+            event(
+                1,
+                "workspace/changes",
+                json!({
+                    "turn": 1,
+                    "undo_available": true,
+                    "files": [{"path": "frontend/src/App.tsx", "added": 5, "deleted": 1, "reverted": false}]
+                }),
+            ),
+        ];
+        let _ = app.update(Message::TaskEventsLoaded {
+            task_id: task_id.clone(),
+            events: initial.clone(),
+        });
+        assert_eq!(app.state.cached_changes.len(), 1);
+        assert!(app.state.cached_changes[0].undo_available);
+        assert!(!app.state.cached_changes[0].files[0].reverted);
+
+        // After UndoTurnChanges posts, backend appends reverted workspace/changes event and
+        // ApprovalDecided forces poll_main_chat even though status is cancelled (non-running).
+        let mut after_undo = initial;
+        after_undo.push(event(
+            2,
+            "workspace/changes",
+            json!({
+                "turn": 1,
+                "undo_available": false,
+                "reverted": true,
+                "files": [{"path": "frontend/src/App.tsx", "added": 5, "deleted": 1, "reverted": true}]
+            }),
+        ));
+        let _ = app.update(Message::TaskPolled {
+            task_id,
+            task: None,
+            events: Some(after_undo),
+        });
+        assert_eq!(app.state.cached_changes.len(), 1);
+        assert!(!app.state.cached_changes[0].undo_available);
+        assert!(app.state.cached_changes[0].files[0].reverted);
     }
 }
 

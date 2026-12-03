@@ -227,14 +227,17 @@ for line in sys.stdin:
     assert!(rel_shot.starts_with(".codex-workspace-mcp/headless-ui/"));
     assert!(temp.path().join(rel_shot).is_file());
 
-    // 7. Scoped screenshot registers a real visual_artifact with artifact_id
+    // 7. Scoped screenshot registers a real visual_artifact in the host state_root
+    // (NOT the project workspace root) so `vision.analyze_images` finds it immediately
+    // even when desktop state_root != project tool_workspace.
+    let state_dir = tempfile::tempdir().unwrap();
     let visual = VisualContext {
         identity: json!({"task_id": "headless-test-task", "runtime": "single_agent", "request_id": 1}),
         source_tool_call_id: "call-shot-1".into(),
         ..Default::default()
     };
     let cancel = CancellationToken::new();
-    let scoped_shot = scoped(visual, cancel, async {
+    let scoped_shot = scoped(state_dir.path().to_path_buf(), visual, cancel, async {
         let _ = execute(&ws, "headless_ui__open", json!({ "session_id": "vis" })).await?;
         let shot = execute(&ws, "headless_ui__screenshot", json!({ "session_id": "vis" })).await?;
         let _ = execute(&ws, "headless_ui__close", json!({ "session_id": "vis" })).await?;
@@ -247,6 +250,16 @@ for line in sys.stdin:
     assert!(!artifact_id.is_empty());
     assert_eq!(scoped_shot["width"], 1);
     assert_eq!(scoped_shot["height"], 1);
+    let (meta, bytes) =
+        crate::media::visual_artifacts::read(state_dir.path(), "headless-test-task", artifact_id)
+            .expect("artifact must be readable from host state_root");
+    assert_eq!(meta["source"], "headless_ui.screenshot");
+    assert!(!bytes.is_empty());
+    assert!(
+        crate::media::visual_artifacts::metadata(ws.root(), "headless-test-task", artifact_id)
+            .is_err(),
+        "artifact must not be written into the project workspace DB when state_root differs"
+    );
 
     // 8. Sessions list shows active session
     let list = execute(&ws, "headless_ui__sessions", json!({})).await.unwrap();

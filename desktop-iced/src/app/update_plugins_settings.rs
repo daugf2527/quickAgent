@@ -383,6 +383,53 @@ impl QuickAgentApp {
             // Modals: Settings / History / Memory / Notes
             Message::SelectSettingsTab(t) => {
                 self.state.settings_tab = t;
+                if t == SettingsTab::Diagnostics {
+                    return self.update(Message::RefreshMemoryDiagnostics);
+                }
+                Task::none()
+            }
+            Message::OpenMemoryDiagnostics => {
+                self.state.active_modal = Some(ModalKind::Settings);
+                self.state.settings_tab = SettingsTab::Diagnostics;
+                self.update(Message::RefreshMemoryDiagnostics)
+            }
+            Message::MemoryTick | Message::RefreshMemoryDiagnostics => {
+                if let Some(sample) = sample_self_memory() {
+                    self.state.memory_diag.record_frontend_sample(sample);
+                }
+                if self.state.memory_diag.loading {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.memory_diag.loading = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .fetch_memory_diagnostics()
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::MemoryDiagnosticsLoaded,
+                )
+            }
+            Message::MemoryDiagnosticsLoaded(res) => {
+                self.state.memory_diag.loading = false;
+                if let Some(sample) = sample_self_memory() {
+                    self.state.memory_diag.record_frontend_sample(sample);
+                }
+                match res {
+                    Ok(report) => {
+                        self.state.memory_diag.record_backend_report(report);
+                    }
+                    Err(err) => {
+                        self.state.memory_diag.last_error = Some(err);
+                    }
+                }
                 Task::none()
             }
             Message::FullSettingsLoaded(Ok(fs)) => {
@@ -1021,19 +1068,23 @@ impl QuickAgentApp {
                         "web_search_provider".into(),
                         json!(draft.web_search_provider.trim()),
                     );
+                    let existing_visual = fs.raw.get("visual_tool");
                     root.insert(
                         "visual_tool".into(),
-                        json!({
-                            "provider": draft.visual_provider.trim(),
-                            "model": draft.visual_model.trim(),
-                        }),
+                        merge_special_model_settings(
+                            existing_visual,
+                            &draft.visual_provider,
+                            &draft.visual_model,
+                        ),
                     );
+                    let existing_delegate = fs.raw.get("delegate_agent");
                     root.insert(
                         "delegate_agent".into(),
-                        json!({
-                            "provider": draft.delegate_provider.trim(),
-                            "model": draft.delegate_model.trim(),
-                        }),
+                        merge_special_model_settings(
+                            existing_delegate,
+                            &draft.delegate_provider,
+                            &draft.delegate_model,
+                        ),
                     );
                 }
                 self.state.settings_draft.saving = true;
@@ -1181,4 +1232,35 @@ impl QuickAgentApp {
             _ => unreachable!("message routed to wrong domain handler"),
         }
     }
+}
+
+pub(super) fn merge_special_model_settings(
+    existing: Option<&serde_json::Value>,
+    provider: &str,
+    model: &str,
+) -> serde_json::Value {
+    let mut obj = existing
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let prev_provider = obj
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let prev_model = obj
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let next_provider = provider.trim();
+    let next_model = model.trim();
+    if prev_provider != next_provider || prev_model != next_model {
+        obj.remove("reasoning_effort");
+    }
+    obj.insert("provider".into(), json!(next_provider));
+    obj.insert("model".into(), json!(next_model));
+    serde_json::Value::Object(obj)
 }

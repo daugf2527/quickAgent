@@ -4,6 +4,7 @@
 //! - `modal_dialogs`: History, Workspace, ShellSetup modals
 //! - `overlays`: Confirm dialog, Toasts, Image Lightbox
 
+mod diagnostics_view;
 mod modal_dialogs;
 mod modal_settings;
 mod office_and_plugins;

@@ -212,7 +212,7 @@ pub struct AppRuntime {
     // Composer (G08 multiline adaptive text_editor + hero workspace switcher)
     pub draft: String,
     pub draft_editor: text_editor::Content,
-    pub session_drafts: HashMap<String, String>,
+    pub session_drafts: HashMap<MainDraftKey, ComposerDraft>,
     pub prompt_queues: HashMap<(PermissionTarget, String), PromptQueue>,
     pub composer_attachments: Vec<String>,
     pub pending_user_messages: Vec<PendingUserMessage>,
@@ -265,12 +265,42 @@ pub struct AppRuntime {
     pub history_month: String,
     pub history_selected_date: Option<String>,
     pub lightbox: Option<LightboxState>,
+    pub memory_diag: MemoryDiagnosticsState,
 }
 
 impl AppRuntime {
     pub fn set_draft(&mut self, next: impl Into<String>) {
         self.draft = next.into();
         self.draft_editor = text_editor::Content::with_text(&self.draft);
+    }
+
+    pub fn main_draft_key(&self) -> MainDraftKey {
+        self.active_task_id.clone().map_or(
+            MainDraftKey::New(self.sidebar_mode),
+            MainDraftKey::Session,
+        )
+    }
+
+    pub fn switch_main_draft(&mut self, mode: SidebarMode, task_id: Option<String>) {
+        let previous = self.main_draft_key();
+        self.sidebar_mode = mode;
+        self.active_task_id = task_id;
+        let next = self.main_draft_key();
+        if next != previous {
+            let draft = ComposerDraft {
+                text: std::mem::take(&mut self.draft),
+                attachments: std::mem::take(&mut self.composer_attachments),
+            };
+            if !draft.text.is_empty() || !draft.attachments.is_empty() {
+                self.session_drafts.insert(previous, draft);
+            }
+            let draft = self.session_drafts.remove(&next).unwrap_or_default();
+            self.set_draft(draft.text);
+            self.composer_attachments = draft.attachments;
+        }
+        self.file_suggestions.clear();
+        self.perm_menu_open = false;
+        self.model_menu_open = false;
     }
 
     pub fn estimate_composer_height(&self, composer_width: f32) -> f32 {

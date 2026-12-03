@@ -90,6 +90,21 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 if app.settings_tab == SettingsTab::PluginsAndMcp { brand } else { ink3 },
                             ),
                         ),
+                        nav_item(
+                            SettingsTab::Diagnostics,
+                            "内存诊断",
+                            ui_icon(
+                                UiIcon::Bolt,
+                                16.0,
+                                if app.settings_tab == SettingsTab::Diagnostics {
+                                    if app.memory_diag.alert { coral } else { brand }
+                                } else if app.memory_diag.alert {
+                                    coral
+                                } else {
+                                    ink3
+                                },
+                            ),
+                        ),
                     ]
                     .spacing(4),
                     space::vertical(),
@@ -945,6 +960,9 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         );
                     }
                     paper_scroll(pcol, p).height(Length::Fill).into()
+                }
+                SettingsTab::Diagnostics => {
+                    super::diagnostics_view::view_memory_diagnostics_tab(app, p)
                 }
             };
 

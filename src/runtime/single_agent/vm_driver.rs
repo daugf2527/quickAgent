@@ -114,6 +114,7 @@ fn attach_completed_writes(err: &mut Value, completed: &[String]) {
 
 /// Execute one prepared JS segment in `runtime` until it returns or fails.
 /// Returns `(terminal_state, external_call_count, segment_context_hints)`.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn drive_vm_segment(
     s: &Session<'_>,
     tools: &ToolExecutor<'_, '_>,
@@ -124,6 +125,7 @@ pub(super) async fn drive_vm_segment(
     allow_shell: bool,
     next_ref_id: &mut usize,
     file_refs: &mut BTreeMap<String, (u64, String)>,
+    step_obs: &mut super::runtime_nudges::StepObservation,
 ) -> Result<(State, usize, context_doc::SegmentContextHints)> {
     let mut external_tool_calls = 0usize;
     let mut total_timer_wait_ms = 0u64;
@@ -152,7 +154,12 @@ pub(super) async fn drive_vm_segment(
                     match action.kind {
                         ActionKind::Tool { name, args } => {
                             external_tool_calls += 1;
+                            let pending_obs =
+                                super::runtime_nudges::StepObservation::prepare_tool_call(
+                                    &name, &args,
+                                );
                             let draft = edit_draft_args(&name, &args);
+                            let call_started = std::time::Instant::now();
                             let (mut result, is_error) = tools.proxy_vm_tool(
                                 libs,
                                 node,
@@ -163,6 +170,8 @@ pub(super) async fn drive_vm_segment(
                                 allow_shell,
                             )
                             .await?;
+                            step_obs.record_slowest(&name, call_started.elapsed().as_millis() as u64);
+                            step_obs.finish_tool_call(pending_obs, is_error);
                             if let Some(args) = draft {
                                 preserve_edit_failure(runtime, &name, step, args, &mut result, is_error);
                             }
@@ -179,7 +188,19 @@ pub(super) async fn drive_vm_segment(
                         ActionKind::ParallelReads { operations } => {
                             external_tool_calls += operations.len();
                             let base_id = action.id.clone();
-                            let futs = operations.into_iter().enumerate().map(|(idx, (name, args))| {
+                            let mut pending_obs_list = Vec::with_capacity(operations.len());
+                            let prepared: Vec<(String, Value)> = operations
+                                .into_iter()
+                                .map(|(name, args)| {
+                                    pending_obs_list.push(
+                                        super::runtime_nudges::StepObservation::prepare_tool_call(
+                                            &name, &args,
+                                        ),
+                                    );
+                                    (name, args)
+                                })
+                                .collect();
+                            let futs = prepared.into_iter().enumerate().map(|(idx, (name, args))| {
                                 let call_id = format!("{base_id}-p{idx}");
                                 async move {
                                     tools.proxy_vm_tool(
@@ -196,7 +217,10 @@ pub(super) async fn drive_vm_segment(
                             });
                             let results = futures::future::try_join_all(futs).await?;
                             let mut items = Vec::with_capacity(results.len());
-                            for (mut res, is_err) in results {
+                            for ((mut res, is_err), pending_obs) in
+                                results.into_iter().zip(pending_obs_list.into_iter())
+                            {
+                                step_obs.finish_tool_call(pending_obs, is_err);
                                 if !is_err {
                                     context_doc::tag_resource_handle_in_turn(
                                         &mut res,
@@ -241,6 +265,10 @@ pub(super) async fn drive_vm_segment(
                                     let (value, is_error, receipt) =
                                         virtual_frame::execute_virtual_call(s, libs, spec, step)
                                             .await?;
+                                    step_obs.record_slowest(
+                                        format!("host.delegate({})", receipt.fn_name),
+                                        receipt.elapsed_ms,
+                                    );
                                     hints.virtual_receipts.push(receipt.format_line());
                                     runtime.resume_action(&action.id, value, is_error)?;
                                     continue;

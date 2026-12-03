@@ -279,6 +279,12 @@ pub fn headers(libraries: &Libraries, definitions: &[Value]) -> String {
                 schema_type(&parameters)
             ));
         }
+        if !methods.is_empty() && !methods.contains_key("promises") {
+            let prefix = if object { "" } else { "const " };
+            result.push_str(&format!(
+                "  /** Async Promise-returning versions of `{library}.*` methods for `Promise.all` concurrency. */\n  {prefix}promises: Record<string, (args?: Record<string, unknown>) => Promise<any>>;\n"
+            ));
+        }
         result.push_str(if object { "};\n" } else { "}\n" });
     }
     result
@@ -311,8 +317,8 @@ pub fn static_library_header(libraries: &Libraries) -> String {
     if libraries.contains_key("io") || libraries.contains_key("git") || libraries.contains_key("process") {
         out.push_str(
             "// PATHS: every io.* / git.* path is relative to the workspace root unless you pass an absolute one — write \"src/...\", \"frontend/...\" directly; calling io.workspace_info() first just to build absolute paths wastes a step.\n\
-             // IMPORTANT: Pre-bound `io.*`, `git.*`, `process.*` methods are SYNCHRONOUS.\n\
-             // For concurrent Promise.all / Promise.allSettled batches, use the async `.promises` sub-namespace (`io.promises.read`, `git.promises.status`) or `require(\"<lib>/promises\")`.\n",
+             // IMPORTANT: Pre-bound library methods (`io.*`, `git.*`, `http.*`, `ssh.*`, `db.*`, `web.*`, etc.) are SYNCHRONOUS.\n\
+             // For concurrent Promise.all / Promise.allSettled batches, use the async `.promises` sub-namespace (`io.promises.read`, `io.promises.stat`, `git.promises.status`, `http.promises.request`, `db.promises.query`, `web.promises.fetch`) or `require(\"<lib>/promises\")`.\n",
         );
         let has_edit_or_shell = libraries.contains_key("process")
             || libraries.get("io").is_some_and(|m| {
@@ -394,7 +400,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "list_dir" => "args: { path?: string; recursive?: boolean; max_depth?: number; respect_gitignore?: boolean; glob?: string | string[]; exclude?: string | string[]; kind?: 'file' | 'directory' | 'symlink' | 'other'; modified_after?: string; modified_before?: string; sort_by?: 'path' | 'modified_desc' | 'modified_asc' | 'size_desc' | 'size_asc'; max_entries?: number }): { root: string; entries: Array<{ path: string; kind: string; size_bytes?: number; modified_at?: string; modified_ms?: number }>; unexpanded_dirs?: string[]; hints?: string[]; truncated: boolean }",
                 "search_text" => "args: { query: string | RegExp; path?: string; paths?: string[]; regex?: boolean; case_sensitive?: boolean; respect_gitignore?: boolean; glob?: string | string[]; exclude?: string | string[]; context_lines?: number; max_matches?: number; max_matches_per_file?: number; output_mode?: 'content' | 'files' | 'count' }): { query: string; match_mode: string; output_mode: string; missing_paths?: string[]; matches: Array<{ path: string; line: number; column: number; text: string; line_chars?: number; before?: string[]; after?: string[] }>; files?: string[]; counts?: Array<{ path: string; count: number }>; total?: number; truncated: boolean }",
                 "write_file" => "args: { path: string; content: string; create_parent_dirs?: boolean; expected_code_hash?: string }): { path: string; bytes_written: number; go_reindexed: boolean; changed: boolean; created: boolean; code_hash: string; index_refresh: unknown }",
-                "edit_file" => "args: { path: string; edits: Array<{ old_text: string; new_text: string; line_hint?: number; replace_all?: boolean }>; replace_all?: boolean; expected_code_hash?: string } | { path: string; old_text: string; new_text: string; line_hint?: number; replace_all?: boolean; expected_code_hash?: string }): { path: string; bytes_written: number; go_reindexed: boolean; changed: boolean; created: boolean; code_hash: string; index_refresh: unknown; preview?: string }",
+                "edit_file" => "args: { path: string; edits: Array<{ old_text?: string; new_text?: string; replacement?: string; start_line?: number; end_line?: number; line_hint?: number; replace_all?: boolean }>; replace_all?: boolean; expected_code_hash?: string } | { path: string; old_text?: string; new_text?: string; replacement?: string; start_line?: number; end_line?: number; line_hint?: number; replace_all?: boolean; expected_code_hash?: string }): { path: string; bytes_written: number; go_reindexed: boolean; changed: boolean; created: boolean; code_hash: string; index_refresh: unknown; preview?: string }",
                 "replace_range" => "args: { path: string; start_line: number; end_line: number; replacement: string; expected_old_text?: string; expected_code_hash?: string }): { path: string; start_line: number; end_line: number; bytes_written: number; go_reindexed: boolean; changed: boolean; created: boolean; code_hash: string; index_refresh: unknown; preview?: string }",
                 "delete_path" => "args: { path: string; recursive?: boolean }): { path: string; deleted: boolean; kind: 'file' | 'directory' }",
                 "rename_path" => "args: { path: string; to: string; overwrite?: boolean; create_parent_dirs?: boolean }): { path: string; to: string; overwritten: boolean; index_refresh: unknown }",
@@ -405,7 +411,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "sys_which" => "args: { names: string[] }): { found: Record<string, string | null> }",
                 "sys_listening_ports" => "args?: { port?: number; loopback_only?: boolean }): { ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number; pid?: number; process?: string }>; supported: boolean }",
                 "sys_processes" => "args?: { filter?: string; limit?: number }): { processes: Array<{ pid: number; ppid?: number; name: string; state?: string }>; truncated: boolean; supported: boolean }",
-                "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text: string; new_text: string; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }>; failed_files: Array<{ file_index: number; path: string; edit_index: number | null; error: string }> }",
+                "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text?: string; new_text?: string; replacement?: string; start_line?: number; end_line?: number; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }>; failed_files: Array<{ file_index: number; path: string; edit_index: number | null; error: string }> }",
                 "workspace_info" => "args?: { workspace_root?: string }): { workspace_root: string; platform: string; allowed_scope: string; default_ignored_dirs: string[] }",
                 "read_tool_contracts" => "args?: { libraries?: string[]; library?: string; methods?: string[]; overview?: boolean }): { declarations?: string; overview?: string }",
                 "find_library_methods" => "args?: { query?: string; library?: string }): { methods: Array<{ library: string; method: string; tool?: string; orchestration?: boolean; description?: string }> }",
@@ -474,15 +480,29 @@ pub fn static_library_header(libraries: &Libraries) -> String {
             out.push_str("  function context(): { task: string; turn: number; scope: string; readonly model: string; readonly provider: string; tools: string[] };\n");
             out.push_str("  function tools(): { libraries: string[]; orchestration_libraries: Array<{ name: string; description: string; methods: string[] }> };\n");
             if super::libraries::allows_delegation(libraries) {
-                out.push_str("  /** Run an isolated AI worker frame for a single lightweight task (parallelizable via `Promise.all` / `Promise.allSettled`); `context` fields are exposed as safe variables and via `context.<key>`. */\n  function delegate(task: string): Promise<unknown>;\n  function delegate(args: { name?: string; task: string; context?: Record<string, unknown> }): Promise<unknown>;\n");
+                out.push_str("  /** Run an isolated AI worker frame for a self-contained sub-task (parallelizable via `Promise.all` / `Promise.allSettled`); `context` fields are exposed as safe variables and via `context.<key>`. */\n  function delegate(task: string): Promise<unknown>;\n  function delegate(args: { name?: string; task: string; context?: Record<string, unknown> }): Promise<unknown>;\n");
             }
         }
-        if matches!(library.as_str(), "io" | "git" | "process") {
+        if !methods.is_empty() && library != "previous" && !methods.contains_key("promises") {
             out.push_str(&format!(
-                "  /** Async Promise-returning versions of all `{library}.*` methods for `Promise.all` concurrency. */\n  const promises: Record<string, (args?: Record<string, unknown>) => Promise<any>>;\n"
+                "  /** Async Promise-returning versions of `{library}.*` methods for `Promise.all` concurrency. */\n  const promises: Record<string, (args?: Record<string, unknown>) => Promise<any>>;\n"
             ));
         }
         out.push_str("}\n");
+    }
+    if !libraries.contains_key("buf") {
+        out.push_str(
+            "declare namespace buf {\n\
+             \x20 /** Turn-scoped named raw text buffers mounted via `run_js({ code, buffers })` (survive retries until turn end). */\n\
+             \x20 function read(id: string): string;\n\
+             \x20 function has(id: string): boolean;\n\
+             \x20 function list(): string[];\n\
+             \x20 function info(id: string): { id: string; lines: number; bytes: number };\n\
+             \x20 function slice(id: string, start_line?: number, end_line?: number): string;\n\
+             \x20 function set(id: string, content: string): void;\n\
+             \x20 function delete(id: string): boolean;\n\
+             }\n",
+        );
     }
     out
 }
@@ -1067,6 +1087,37 @@ mod tests {
         assert!(
             header.contains("- custom_crm — Plugin library (2 methods: find_deal, list_accounts)"),
             "dynamic plugin library missing from header: {header}"
+        );
+    }
+
+    #[test]
+    fn declarations_advertise_promises_for_builtin_and_lazy_libraries() {
+        let header = static_library_header(&libraries::builtin());
+        for ns in ["declare namespace io {", "declare namespace git {", "declare namespace http {", "declare namespace sys {"] {
+            let start = header.find(ns).unwrap_or_else(|| panic!("missing {ns}"));
+            let end = header[start..].find("\n}\n").unwrap() + start;
+            assert!(
+                header[start..end].contains("const promises:"),
+                "{ns} should declare const promises:\n{}",
+                &header[start..end]
+            );
+        }
+
+        let lazy_libs = BTreeMap::from([(
+            "ssh".to_owned(),
+            BTreeMap::from([("read_file".to_owned(), "ssh__read_file".to_owned())]),
+        )]);
+        let defs = vec![json!({
+            "function": {
+                "name": "ssh__read_file",
+                "description": "Read remote file.",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
+            }
+        })];
+        let contract = headers(&lazy_libs, &defs);
+        assert!(
+            contract.contains("const promises: Record<string, (args?: Record<string, unknown>) => Promise<any>>;"),
+            "lazy contract header should expose .promises:\n{contract}"
         );
     }
 }

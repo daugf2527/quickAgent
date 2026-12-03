@@ -8,10 +8,12 @@ use super::{
 use crate::{runtime::agent_program::libraries::Libraries, model::model_stream::RunSubmission};
 use anyhow::Result;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) enum NextAction {
     RunJs {
         source: String,
+        buffers: BTreeMap<String, String>,
         pending_reply: Option<String>,
         assistant_msg: Option<Value>,
         call_id: Option<String>,
@@ -69,6 +71,7 @@ impl<'s, 'a> ModelGateway<'s, 'a> {
             );
         }
         let submission = model_call::parse_main_submission(&reply);
+        let buffers = model_call::extract_tool_buffers(&reply).unwrap_or_default();
         let assistant_msg = Some(reply.assistant_message.clone());
         let call_id = reply.primary_call_id();
         let remaining_budget_chars = s
@@ -80,12 +83,14 @@ impl<'s, 'a> ModelGateway<'s, 'a> {
         Ok(match submission {
             RunSubmission::Run { source } => NextAction::RunJs {
                 source,
+                buffers,
                 pending_reply: None,
                 assistant_msg,
                 call_id,
             },
             RunSubmission::CodeAndReply { source, markdown } => NextAction::RunJs {
                 source,
+                buffers,
                 pending_reply: Some(markdown),
                 assistant_msg,
                 call_id,

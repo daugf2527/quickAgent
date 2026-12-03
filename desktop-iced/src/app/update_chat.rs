@@ -13,13 +13,12 @@ impl QuickAgentApp {
     pub(super) fn update_chat(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::SelectTask(task_id) => {
-                // Persist current draft under previous session key
-                let prev_key = self
-                    .state
-                    .active_task_id
-                    .clone()
-                    .unwrap_or_else(|| "__new__".into());
-                self.state.session_drafts.insert(prev_key, self.state.draft.clone());
+                if self.state.active_task_id.as_deref() != Some(&task_id) {
+                    self.detach_new_send(PermissionTarget::Main);
+                }
+                let mode = self.state.tasks.iter().find(|task| task.task_id == task_id)
+                    .map(|task| if task.is_chat() { SidebarMode::Chat } else { SidebarMode::Code })
+                    .unwrap_or(self.state.sidebar_mode);
 
                 self.state.active_dock = ActiveDock::Home;
                 self.state.hero_mode = false;
@@ -28,14 +27,7 @@ impl QuickAgentApp {
                 if self.state.active_task_id.as_deref() != Some(&task_id) {
                     self.state.expanded_process.clear();
                 }
-                self.state.active_task_id = Some(task_id.clone());
-                let restored = self
-                    .state
-                    .session_drafts
-                    .get(&task_id)
-                    .cloned()
-                    .unwrap_or_default();
-                self.state.set_draft(restored);
+                self.state.switch_main_draft(mode, Some(task_id.clone()));
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
                 self.state.loading_task = true;
                 self.state.events.clear();
@@ -101,15 +93,13 @@ impl QuickAgentApp {
                 self.state.reconcile_pending(&task_id, &events);
                 self.state.events = events;
                 self.state.recompute_event_caches();
+                let max_seq = self.state.events.last().map(|e| e.seq).unwrap_or(-1);
+                self.state.ssh.record_history_baseline(&task_id, max_seq);
                 let blocks_snapshot = self.state.transcript_blocks.clone();
                 let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
                 let mut tasks: Vec<Task<Message>> =
                     vec![operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)];
-                if ssh_act.changed && self.state.ssh.follow_ai {
-                    if let Some((_, dir)) = ssh_act.follow_sftp_dir {
-                        tasks.push(self.update(Message::SshSftpList(dir)));
-                    }
-                }
+                tasks.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
                 tasks.extend(self.fetch_missing_visual_artifacts());
                 tasks.extend(self.fetch_user_images(&task_id, false));
                 if self.state.selected_diff_path.is_empty() {
@@ -166,14 +156,20 @@ impl QuickAgentApp {
                 if !self.state.apply_chat_events(events) {
                     return Task::none();
                 }
+                self.state
+                    .ssh
+                    .record_history_baseline(&task_id, old_tail.unwrap_or(-1));
                 let blocks_snapshot = self.state.transcript_blocks.clone();
                 let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
-                let mut batch = self.fetch_missing_visual_artifacts();
-                if ssh_act.changed && self.state.ssh.follow_ai {
-                    if let Some((_, dir)) = ssh_act.follow_sftp_dir {
-                        batch.push(self.update(Message::SshSftpList(dir)));
-                    }
+                if self.state.code_chat.open
+                    && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
+                {
+                    self.state.code_chat.events = self.state.events.clone();
+                    self.state.code_chat.blocks = blocks_snapshot;
+                    self.state.code_chat.cached_context = self.state.cached_context.clone();
                 }
+                let mut batch = self.fetch_missing_visual_artifacts();
+                batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
                 batch.extend(self.fetch_user_images(&task_id, false));
                 if new_tail > old_tail && !self.state.chat_scrolled_away {
                     batch.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
@@ -383,9 +379,18 @@ impl QuickAgentApp {
             }
             Message::ApprovalDecided(res) => match res {
                 Ok(msg) => {
-                    let t = self.notify_toast(msg, false);
-                    let r = self.update(Message::RefreshTick);
-                    Task::batch([t, r])
+                    let mut batch = vec![
+                        self.notify_toast(msg, false),
+                        self.update(Message::RefreshTick),
+                    ];
+                    // RefreshTick skips non-running tasks, but actions like UndoTurnChanges
+                    // mutate completed/cancelled sessions and emit a new `workspace/changes` event.
+                    if let Some(tid) = self.state.active_task_id.clone()
+                        && !self.state.is_active_running()
+                    {
+                        batch.push(self.poll_main_chat(tid));
+                    }
+                    Task::batch(batch)
                 }
                 Err(e) => self.notify_toast(e, true),
             },
@@ -457,13 +462,16 @@ impl QuickAgentApp {
                 }
             }
             Message::ComposerPaste => {
+                let main_draft = (!(self.state.supports_code_chat_dock() && self.state.code_chat.open))
+                    .then(|| self.state.main_draft_key());
                 let read_files = Task::perform(
                     async {
                         tokio::task::spawn_blocking(read_os_clipboard_files_or_image)
                             .await
                             .unwrap_or_default()
                     },
-                    |files| Message::ComposerPasteResolved {
+                    move |files| Message::ComposerPasteResolved {
+                        main_draft: main_draft.clone(),
                         files,
                         fallback_text: None,
                     },
@@ -471,11 +479,34 @@ impl QuickAgentApp {
                 read_files
             }
             Message::ComposerPasteResolved {
+                main_draft,
                 files,
                 fallback_text,
             } => {
-                let to_code_chat =
-                    self.state.supports_code_chat_dock() && self.state.code_chat.open;
+                if let Some(key) = main_draft.as_ref()
+                    && *key != self.state.main_draft_key()
+                    && (!files.is_empty() || fallback_text.is_some())
+                {
+                    let draft = self.state.session_drafts.entry(key.clone()).or_default();
+                    let (text, paths) = if files.is_empty() {
+                        split_copied_file_links(fallback_text.as_deref().unwrap_or_default())
+                    } else {
+                        (String::new(), files)
+                    };
+                    if !text.is_empty() {
+                        if !draft.text.is_empty() {
+                            draft.text.push('\n');
+                        }
+                        draft.text.push_str(&text);
+                    }
+                    for path in paths {
+                        if !draft.attachments.contains(&path) {
+                            draft.attachments.push(path);
+                        }
+                    }
+                    return Task::none();
+                }
+                let to_code_chat = main_draft.is_none();
                 if !files.is_empty() {
                     let mut added = 0usize;
                     let target = if to_code_chat {
@@ -528,14 +559,16 @@ impl QuickAgentApp {
                 }
                 // No files/image on clipboard -> read plain text via iced clipboard, falling back
                 // off-thread so Windows PowerShell clipboard reads never stall the UI thread.
-                clipboard::read().then(|opt| {
+                clipboard::read().then(move |opt| {
                     let txt = opt.unwrap_or_default();
                     if !txt.is_empty() {
                         Task::done(Message::ComposerPasteResolved {
+                            main_draft: main_draft.clone(),
                             files: Vec::new(),
                             fallback_text: Some(txt),
                         })
                     } else {
+                        let main_draft = main_draft.clone();
                         Task::perform(
                             async {
                                 tokio::task::spawn_blocking(|| {
@@ -546,7 +579,8 @@ impl QuickAgentApp {
                                 .await
                                 .unwrap_or_default()
                             },
-                            |resolved| Message::ComposerPasteResolved {
+                            move |resolved| Message::ComposerPasteResolved {
+                                main_draft: main_draft.clone(),
                                 files: Vec::new(),
                                 fallback_text: Some(resolved),
                             },
@@ -555,6 +589,9 @@ impl QuickAgentApp {
                 })
             }
             Message::ToggleWorkspaceMenu => {
+                if self.state.sidebar_mode != SidebarMode::Code {
+                    return Task::none();
+                }
                 self.state.workspace_menu_open = !self.state.workspace_menu_open;
                 if self.state.workspace_menu_open {
                     self.state.model_menu_open = false;
@@ -562,8 +599,14 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::WorkspaceFileMatches(files) => {
-                self.state.file_suggestions = files;
+            Message::WorkspaceFileMatches(key, query, files) => {
+                if self.state.sidebar_mode == SidebarMode::Code
+                    && self.state.main_draft_key() == key
+                    && self.state.draft.split_whitespace().last().and_then(|word| word.strip_prefix('@'))
+                        == Some(query.as_str())
+                {
+                    self.state.file_suggestions = files;
+                }
                 Task::none()
             }
             Message::ApplyAutocomplete(insert) => {
@@ -964,9 +1007,14 @@ impl QuickAgentApp {
                     // The draft is already showing as a chat. Adopt the new session without
                     // re-selecting it or replacing the pane with a loading screen.
                     match target {
-                        PermissionTarget::Main => self.state.active_task_id = Some(task_id.clone()),
+                        PermissionTarget::Main => {
+                            self.state.active_task_id = Some(task_id.clone());
+                            self.state.ssh.mark_locally_launched(&task_id);
+                        }
                         PermissionTarget::CodeChat => self.state.code_chat.task_id = Some(task_id.clone()),
                     }
+                } else if target == PermissionTarget::Main {
+                    self.state.ssh.reset_auto_open_for_new_turn(&task_id);
                 }
                 match target {
                     PermissionTarget::Main => self.poll_main_chat(task_id),
@@ -1106,10 +1154,16 @@ impl QuickAgentApp {
     }
 
     pub(super) fn trigger_draft_autocomplete(&mut self, text: &str) -> Task<Message> {
+        self.state.file_suggestions.clear();
+        if self.state.sidebar_mode != SidebarMode::Code {
+            return Task::none();
+        }
         if let Some(last) = text.split_whitespace().last() {
             if let Some(q) = last.strip_prefix('@') {
                 if let Some(client) = self.state.client.clone() {
                     let q_owned = q.to_string();
+                    let query = q_owned.clone();
+                    let key = self.state.main_draft_key();
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
@@ -1118,12 +1172,11 @@ impl QuickAgentApp {
                             .await
                             .unwrap_or_default()
                         },
-                        Message::WorkspaceFileMatches,
+                        move |files| Message::WorkspaceFileMatches(key.clone(), query.clone(), files),
                     );
                 }
             }
         }
-        self.state.file_suggestions.clear();
         Task::none()
     }
 
@@ -1224,7 +1277,7 @@ impl QuickAgentApp {
                 self.state.code_chat.mode.unwrap_or(SidebarMode::Code)
             }
         };
-        let ws = self.state.active_workspace();
+        let ws = (sidebar_mode == SidebarMode::Code).then(|| self.state.active_workspace());
         let perm = session.is_none().then(|| self.state.permission_mode(target).to_owned());
         let generation = self.state.new_turn_generation(target);
         let mode = if sidebar_mode == SidebarMode::Chat { "chat" } else { "code" };
@@ -1251,7 +1304,7 @@ impl QuickAgentApp {
                 let (task_id, result) = tokio::task::spawn_blocking(move || {
                     let task_id = match existing {
                         Some(id) => id,
-                        None => match client.create_session(Some(&ws), mode) {
+                        None => match client.create_session(ws.as_deref(), mode) {
                             Ok(id) => id,
                             Err(e) => return (String::new(), Err(format!("创建会话失败: {e:#}"))),
                         },

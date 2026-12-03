@@ -23,6 +23,7 @@ pub enum TranscriptBlock {
         text: String,
         reasoning: String,
         streaming: bool,
+        tool_progress: Option<String>,
         question: Option<UserQuestion>,
     },
     Tool {
@@ -81,7 +82,7 @@ mod chat_history_tests {
             let steps = if turn == 30 { 96 } else { 11 };
             for _ in 0..steps {
                 blocks.push(TranscriptBlock::Assistant {
-                    seq: turn as i64, turn, text: "reply".into(), reasoning: String::new(), streaming: false, question: None,
+                    seq: turn as i64, turn, text: "reply".into(), reasoning: String::new(), streaming: false, tool_progress: None, question: None,
                 });
             }
         }
@@ -90,6 +91,90 @@ mod chat_history_tests {
         assert!(matches!(blocks[start], TranscriptBlock::User { turn: 23, .. }));
         assert!(matches!(blocks[earlier], TranscriptBlock::User { turn: 15, .. }));
         assert_eq!(earlier_chat_start(&blocks, 24, 0), 0);
+    }
+
+    #[test]
+    fn assistant_delta_handles_empty_text_with_reasoning_and_tool_progress() {
+        let ev = |seq: i64, event_type: &str, data: Value| AgentEventItem {
+            seq,
+            time: seq * 1000,
+            event_type: event_type.into(),
+            data,
+        };
+        let events = vec![
+            // Backend sends `"text": ""` alongside non-empty `"reasoning"`
+            ev(
+                1,
+                "assistant/delta",
+                serde_json::json!({"text": "", "reasoning": "**Checking test setup**", "tool_progress": null}),
+            ),
+            // Backend sends streaming `run_js` byte progress with empty text & reasoning
+            ev(
+                2,
+                "assistant/delta",
+                serde_json::json!({"text": "", "reasoning": "", "tool_progress": [{"name": "run_js", "argument_bytes": 2048}]}),
+            ),
+            // Subsequent tool/call closes streaming block & clears stale tool_progress
+            ev(
+                3,
+                "tool/call",
+                serde_json::json!({"callId": "c1", "name": "read_file", "arguments": "{\"path\":\"src/main.rs\"}"}),
+            ),
+            // Backend sends `"reasoning": ""` alongside non-empty `"text"`
+            ev(
+                4,
+                "assistant/delta",
+                serde_json::json!({"text": "已完成修改", "reasoning": "", "tool_progress": null}),
+            ),
+        ];
+
+        let blocks = build_transcript_blocks(&events);
+        assert_eq!(blocks.len(), 3);
+        match &blocks[0] {
+            TranscriptBlock::Assistant {
+                text,
+                reasoning,
+                streaming,
+                tool_progress,
+                ..
+            } => {
+                assert!(text.is_empty());
+                assert_eq!(reasoning, "**Checking test setup**");
+                assert!(!streaming);
+                assert!(tool_progress.is_none());
+            }
+            other => panic!("expected Assistant block, got {other:?}"),
+        }
+        match &blocks[2] {
+            TranscriptBlock::Assistant {
+                text,
+                reasoning,
+                streaming,
+                ..
+            } => {
+                assert_eq!(text, "已完成修改");
+                assert!(reasoning.is_empty());
+                assert!(*streaming);
+            }
+            other => panic!("expected streaming text Assistant block, got {other:?}"),
+        }
+
+        // Before tool/call arrives, live streaming tool_progress must be preserved
+        let live_blocks = build_transcript_blocks(&events[..2]);
+        assert_eq!(live_blocks.len(), 1);
+        match &live_blocks[0] {
+            TranscriptBlock::Assistant {
+                reasoning,
+                streaming,
+                tool_progress,
+                ..
+            } => {
+                assert_eq!(reasoning, "**Checking test setup**");
+                assert!(*streaming);
+                assert_eq!(tool_progress.as_deref(), Some("正在编写执行脚本… (2.0 KB)"));
+            }
+            other => panic!("expected live Assistant block, got {other:?}"),
+        }
     }
 }
 
@@ -158,6 +243,33 @@ pub struct TranscriptCursor {
     turn: usize,
 }
 
+fn format_tool_progress_bytes(bytes: u64) -> String {
+    if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn parse_tool_progress_label(data: &Value) -> Option<String> {
+    let entries = data.get("tool_progress").and_then(Value::as_array)?;
+    let last = entries.last()?;
+    let name = last.get("name").and_then(Value::as_str).unwrap_or("tool");
+    let bytes = last.get("argument_bytes").and_then(Value::as_u64).unwrap_or(0);
+    if bytes == 0 && name.is_empty() {
+        return None;
+    }
+    if name == "run_js" {
+        Some(format!("正在编写执行脚本… ({})", format_tool_progress_bytes(bytes)))
+    } else {
+        Some(format!("正在准备工具 {name}… ({})", format_tool_progress_bytes(bytes)))
+    }
+}
+
+fn non_empty_str<'a>(v: Option<&'a Value>) -> &'a str {
+    v.and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("")
+}
+
 pub(super) fn extend_transcript(
     blocks: &mut Vec<TranscriptBlock>,
     cursor: &mut TranscriptCursor,
@@ -218,33 +330,55 @@ pub(super) fn extend_transcript(
                 }
             }
             "assistant/delta" | "assistant/reasoning" | "reasoning/delta" => {
-                let is_reasoning = et != "assistant/delta"
-                    || ev.data.get("channel").and_then(|v| v.as_str()) == Some("reasoning")
-                    || ev.data.get("reasoning").is_some()
-                    || ev.data.get("reasoning_delta").is_some();
-                let delta = ev
-                    .data
-                    .get("delta")
-                    .or_else(|| ev.data.get("text"))
-                    .or_else(|| ev.data.get("reasoning"))
-                    .or_else(|| ev.data.get("reasoning_delta"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if delta.is_empty() {
+                let channel_is_reasoning = et != "assistant/delta"
+                    || ev.data.get("channel").and_then(|v| v.as_str()) == Some("reasoning");
+                let raw_delta = non_empty_str(ev.data.get("delta"));
+                let text_delta = {
+                    let explicit = non_empty_str(ev.data.get("text"));
+                    if !explicit.is_empty() {
+                        explicit
+                    } else if !channel_is_reasoning {
+                        raw_delta
+                    } else {
+                        ""
+                    }
+                };
+                let reasoning_delta = {
+                    let explicit = non_empty_str(ev.data.get("reasoning"));
+                    let alt = non_empty_str(ev.data.get("reasoning_delta"));
+                    if !explicit.is_empty() {
+                        explicit
+                    } else if !alt.is_empty() {
+                        alt
+                    } else if channel_is_reasoning {
+                        raw_delta
+                    } else {
+                        ""
+                    }
+                };
+                let progress_label = parse_tool_progress_label(&ev.data);
+                if text_delta.is_empty() && reasoning_delta.is_empty() && progress_label.is_none() {
                     continue;
                 }
                 if let Some(TranscriptBlock::Assistant {
                     text,
                     reasoning,
                     streaming,
+                    tool_progress,
                     ..
                 }) = blocks.last_mut()
                 {
                     if *streaming {
-                        if is_reasoning {
-                            reasoning.push_str(delta);
-                        } else {
-                            text.push_str(delta);
+                        if !reasoning_delta.is_empty() {
+                            reasoning.push_str(reasoning_delta);
+                        }
+                        if !text_delta.is_empty() {
+                            text.push_str(text_delta);
+                        }
+                        if let Some(progress) = progress_label {
+                            *tool_progress = Some(progress);
+                        } else if !text_delta.is_empty() {
+                            *tool_progress = None;
                         }
                         continue;
                     }
@@ -252,17 +386,10 @@ pub(super) fn extend_transcript(
                 blocks.push(TranscriptBlock::Assistant {
                     seq: ev.seq,
                     turn,
-                    text: if is_reasoning {
-                        String::new()
-                    } else {
-                        delta.to_string()
-                    },
-                    reasoning: if is_reasoning {
-                        delta.to_string()
-                    } else {
-                        String::new()
-                    },
+                    text: text_delta.to_string(),
+                    reasoning: reasoning_delta.to_string(),
                     streaming: true,
+                    tool_progress: progress_label,
                     question: None,
                 });
             }
@@ -298,6 +425,7 @@ pub(super) fn extend_transcript(
                     text,
                     reasoning,
                     streaming,
+                    tool_progress,
                     seq,
                     question: current_question,
                     ..
@@ -311,6 +439,7 @@ pub(super) fn extend_transcript(
                             *reasoning = reason;
                         }
                         *streaming = false;
+                        *tool_progress = None;
                         *seq = ev.seq;
                         *current_question = question;
                         continue;
@@ -323,11 +452,25 @@ pub(super) fn extend_transcript(
                         text: msg,
                         reasoning: reason,
                         streaming: false,
+                        tool_progress: None,
                         question,
                     });
                 }
             }
             "tool/call" | "tool_call" | "call/start" => {
+                // Close any preceding streaming assistant block so stale `tool_progress` clears
+                // as soon as the tool actually starts executing.
+                if let Some(TranscriptBlock::Assistant {
+                    streaming,
+                    tool_progress,
+                    ..
+                }) = blocks.last_mut()
+                {
+                    if *streaming {
+                        *streaming = false;
+                        *tool_progress = None;
+                    }
+                }
                 let call_id = ev
                     .data
                     .get("callId")
@@ -527,8 +670,14 @@ pub(super) fn extend_transcript(
                 });
             }
             "turn/end" | "task/error" | "error" => {
-                if let Some(TranscriptBlock::Assistant { streaming, .. }) = blocks.last_mut() {
+                if let Some(TranscriptBlock::Assistant {
+                    streaming,
+                    tool_progress,
+                    ..
+                }) = blocks.last_mut()
+                {
                     *streaming = false;
+                    *tool_progress = None;
                 }
                 for blk in blocks.iter_mut() {
                     if let TranscriptBlock::Tool {

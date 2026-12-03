@@ -57,6 +57,7 @@ const PROJECT_CONFIG_PATH: &str = ".quickagent/headless-ui.json";
 
 #[derive(Clone)]
 struct TaskScope {
+    state_root: Option<PathBuf>,
     visual: VisualContext,
     cancel: CancellationToken,
 }
@@ -83,12 +84,14 @@ pub(crate) fn permission(name: &str) -> Option<ToolPermission> {
 }
 
 pub(crate) async fn scoped<F: Future<Output = Result<Value>>>(
+    state_root: PathBuf,
     visual: VisualContext,
     cancel: CancellationToken,
     call: F,
 ) -> Result<Value> {
     TASK.scope(
         TaskScope {
+            state_root: Some(state_root),
             visual,
             cancel: cancel.clone(),
         },
@@ -660,7 +663,7 @@ async fn register_screenshot_artifact(
     if scope.visual.task_id().is_empty() {
         return Ok(None);
     }
-    let root = root.to_path_buf();
+    let artifact_root = scope.state_root.unwrap_or_else(|| root.to_path_buf());
     let png_path = png_path.to_path_buf();
     let visual = scope.visual.clone();
     let session_id = session_id.to_owned();
@@ -676,7 +679,7 @@ async fn register_screenshot_artifact(
             "crop": crop,
             "zoom": zoom,
         });
-        visual_artifacts::save(&root, &visual, meta, &bytes)
+        visual_artifacts::save(&artifact_root, &visual, meta, &bytes)
     })
     .await??;
     Ok(Some(artifact))

@@ -44,6 +44,8 @@ pub struct SegmentContextHints {
     pub virtual_receipts: Vec<String>,
     pub delegated_refs: BTreeSet<String>,
     pub delegated_content_hashes: BTreeSet<u64>,
+    pub buf_receipt: Option<String>,
+    pub timing_footer: Option<String>,
 }
 
 /// Fast deterministic FNV-1a 64-bit hash used for content deduplication & handle matching.

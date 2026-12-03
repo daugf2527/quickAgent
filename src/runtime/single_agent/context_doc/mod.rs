@@ -368,6 +368,12 @@ impl ContextDocument {
                 receipts = combined;
             }
             append_new_handle_note(&mut receipts, &turn.live_handles, &live_handles);
+            if let Some(buf) = &hints.buf_receipt {
+                receipts.push(buf.clone());
+            }
+            if let Some(timing) = &hints.timing_footer {
+                receipts.push(timing.clone());
+            }
             turn.segments.push(TraceSegment {
                 source,
                 inline_receipts: receipts,
@@ -390,12 +396,12 @@ impl ContextDocument {
         runtime: &Runtime,
         pre_fingerprints: &BTreeMap<String, String>,
         console_logs: &[String],
+        hints: &SegmentContextHints,
         error: &Value,
         assistant_message: Option<Value>,
         tool_call_id: Option<String>,
     ) {
         let inline_budget = self.inline_budget_chars();
-        let empty_hints = SegmentContextHints::default();
         let err_summary = error["message"]
             .as_str()
             .or_else(|| error["error"].as_str())
@@ -424,13 +430,19 @@ impl ContextDocument {
                 runtime,
                 pre_fingerprints,
                 console_logs,
-                &empty_hints,
+                hints,
                 false,
                 inline_budget,
                 Some(&mut turn.shown_file_handles),
                 segment_index,
             );
             append_new_handle_note(&mut receipts, &turn.live_handles, &live_handles);
+            if let Some(buf) = &hints.buf_receipt {
+                receipts.push(buf.clone());
+            }
+            if let Some(timing) = &hints.timing_footer {
+                receipts.push(timing.clone());
+            }
             turn.segments.push(TraceSegment {
                 source,
                 inline_receipts: receipts,
@@ -478,6 +490,9 @@ impl ContextDocument {
                 receipts = combined;
             }
             append_new_handle_note(&mut receipts, &turn.live_handles, &live_handles);
+            if let Some(timing) = &hints.timing_footer {
+                receipts.push(timing.clone());
+            }
             turn.segments.push(TraceSegment {
                 source,
                 inline_receipts: receipts,

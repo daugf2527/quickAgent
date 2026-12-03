@@ -84,6 +84,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "git_branches",
     "ssh",
     "ssh_terminal",
+    "ssh_ai_terminal",
     "ssh_server_modal",
     "office",
     "interrupted",
@@ -1294,6 +1295,40 @@ REPL / SCRIPT ACTIONS (JSON):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_ai_terminal_drags_and_copies_colored_output_across_lines() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let mut session = HeadlessSession::new(
+                Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+            ).await.unwrap();
+            session.exec_action(HeadlessAction::State { name: "ssh_ai_terminal".into() }).await.unwrap();
+            let nodes = session.collect_tree();
+            assert!(nodes.iter().any(|n| n.text.as_deref() == Some("➜ prod-gpu-201 /srv/rag-go git:(main) ✗ ❯")));
+            let output = nodes.iter().find(|n| {
+                n.text.as_deref().is_some_and(|s| s.starts_with("M src/main.rs"))
+            }).unwrap();
+            session.exec_action(HeadlessAction::Drag {
+                from_x: output.x + 0.5,
+                from_y: output.y + 8.0,
+                to_x: output.x + output.width - 0.5,
+                to_y: output.y + output.height - 8.0,
+            }).await.unwrap();
+            session.exec_action(HeadlessAction::Key {
+                key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+                shift: false, alt: false,
+            }).await.unwrap();
+            assert_eq!(
+                crate::widgets::recent_internal_clipboard_copy().as_deref(),
+                Some(" M src/main.rs\n\n?? notes.txt\nwarning: sample output"),
+            );
+            session.exec_action(HeadlessAction::ClickText {
+                text: "✦ 彩色提示符已启用".into(), index: 0, exact: true,
+            }).await.unwrap();
+            assert!(session.collect_tree().iter().any(|n| n.text.as_deref() == Some("prod-gpu-201:/srv/rag-go$")));
+        });
+    }
 
     #[test]
     fn parses_cli_flags_and_action_scripts() {

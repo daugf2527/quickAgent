@@ -742,6 +742,28 @@ impl Registry {
         }
         unreachable!()
     }
+    /// Return `(plugin_id, pid, port)` for all live managed plugin local-service subprocesses.
+    pub fn running_local_services(&self) -> Vec<(String, u32, Option<u16>)> {
+        let entries = self.entries.read().unwrap();
+        let mut out = Vec::new();
+        for (id, package) in entries.iter() {
+            if package.scope.is_none() {
+                continue;
+            }
+            let Some(child_arc) = &package.local_service_child else {
+                continue;
+            };
+            let mut guard = child_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(child) = guard.as_mut() {
+                if child.try_wait().ok().flatten().is_none() {
+                    out.push((id.clone(), child.id(), package.local_service_port));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     pub fn remote_page(
         &self,
         id: &str,
@@ -868,6 +890,39 @@ pub(crate) fn resolve_package_executable(root: &Path, program: &str) -> Result<P
     }
 }
 
+#[cfg(windows)]
+fn local_service_job() -> Option<std::os::windows::io::RawHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+    JOB.get_or_init(|| unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return None;
+        }
+        let owned = OwnedHandle::from_raw_handle(handle);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+        {
+            return None;
+        }
+        Some(owned)
+    })
+    .as_ref()
+    .map(|h| h.as_raw_handle())
+}
+
 fn spawn_local_service(
     root: &Path,
     service: &crate::server::plugin_protocol::LocalService,
@@ -886,6 +941,22 @@ fn spawn_local_service(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent_pid = unsafe { libc::getpid() };
+        // Ensure plugin subprocesses always receive SIGTERM if the backend dies
+        // unexpectedly (crash, SIGKILL, or hard exit) instead of leaking to PID 1.
+        unsafe {
+            command.pre_exec(move || {
+                let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                if libc::getppid() != parent_pid {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -899,6 +970,14 @@ fn spawn_local_service(
     let child = command
         .spawn()
         .with_context(|| format!("starting plugin local service {}", program.display()))?;
+    #[cfg(windows)]
+    if let Some(job) = local_service_job() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        unsafe {
+            let _ = AssignProcessToJobObject(job, child.as_raw_handle());
+        }
+    }
     Ok((port, child))
 }
 

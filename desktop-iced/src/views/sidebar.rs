@@ -6,7 +6,7 @@ use crate::kernel::{compact_relative_time, filter_and_sort_tasks, group_projects
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
-use crate::views::{bold_font, semibold_font, status_color, ui_font};
+use crate::views::{bold_font, mono_font, semibold_font, status_color, ui_font};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
 use iced::widget::{button, column, container, mouse_area, row, space, text, text_input, tooltip};
@@ -1079,10 +1079,10 @@ pub fn view_sidebar<'a>(
             );
         }
     } else {
-        // Chat mode: flat list of chat-only sessions (no workspace bound)
+        // Chat sessions can have an internal assets directory; kind determines the list.
         let chats: Vec<_> = filtered
             .iter()
-            .filter(|t| t.workspace.as_deref().unwrap_or("").trim().is_empty())
+            .filter(|t| t.is_chat())
             .collect();
         if chats.is_empty() {
             let empty_msg = if !q_lower.is_empty() {
@@ -1108,19 +1108,59 @@ pub fn view_sidebar<'a>(
         }
     }
 
-    container(
-        column![
-            header_row,
-            top_stack,
-            section_header,
-            paper_scroll(list_col, p).height(Length::Fill),
-        ]
-        .spacing(4)
-        .height(Length::Fill),
-    )
-    .width(Length::Fixed(sidebar_layout_width))
-    .height(Length::Fill)
-    .into()
+    let mut sidebar_col = column![
+        header_row,
+        top_stack,
+        section_header,
+        paper_scroll(list_col, p).height(Length::Fill),
+    ]
+    .spacing(4)
+    .height(Length::Fill);
+
+    if let Some(mem_label) = app.memory_diag.compact_pill_label() {
+        let alert = app.memory_diag.alert;
+        let pill_dot = if alert { coral } else { brand };
+        let pill_text_color = if alert { coral } else { ink3 };
+        let mem_pill = button(
+            row![
+                leaf_dot(5.5, pill_dot),
+                text(mem_label)
+                    .size(10.5)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(pill_text_color),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([4, 9]))
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_solid,
+            ink2,
+            999.0.into(),
+        ))
+        .on_press(Message::OpenMemoryDiagnostics);
+
+        sidebar_col = sidebar_col.push(
+            container(
+                row![mem_pill, space::horizontal()]
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .padding(Padding {
+                top: 2.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 10.0,
+            }),
+        );
+    }
+
+    container(sidebar_col)
+        .width(Length::Fixed(sidebar_layout_width))
+        .height(Length::Fill)
+        .into()
 }
 
 /// Pure-Paper modal for inline renaming of sessions or projects from Sidebar `···` menu.

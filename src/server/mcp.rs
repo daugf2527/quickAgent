@@ -1483,7 +1483,7 @@ pub fn tool_definitions() -> Value {
                     "path":{"type":"string"},
                     "expected_code_hash":{"type":"string","description":"Optional current file version. Recommended when the edits depend on code outside their anchors."},
                     "replace_all":{"type":"boolean","default":false,"description":"Replace all occurrences of every edit's old_text in this file"},
-                    "edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","required":["old_text","new_text"],"properties":{"old_text":{"type":"string","minLength":1},"new_text":{"type":"string"},"line_hint":{"type":"integer","minimum":1,"description":"Disambiguate nearby exact old_text matches using a 1-based start line"},"replace_all":{"type":"boolean","default":false}}}}
+                    "edits":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object","properties":{"old_text":{"type":"string","description":"Unique anchor text (or optional expected text check when start_line + end_line are set)"},"new_text":{"type":"string"},"replacement":{"type":"string","description":"Alias for new_text"},"start_line":{"type":"integer","minimum":1,"description":"Optional 1-based inclusive start line for line-range replacement (requires end_line)"},"end_line":{"type":"integer","minimum":0,"description":"Optional 1-based inclusive end line (or start_line - 1 for pure insertion before start_line)"},"line_hint":{"type":"integer","minimum":1,"description":"Disambiguate nearby exact old_text matches using a 1-based start line"},"replace_all":{"type":"boolean","default":false}}}}
                 }
             }
         },

@@ -781,4 +781,67 @@ impl QuickAgentApp {
             _ => unreachable!("message routed to wrong domain handler"),
         }
     }
+
+    /// Apply React-parity SSH follow-AI actions after mirroring main-chat blocks:
+    /// auto-switch to `ActiveDock::Ssh` on newly observed remote `ssh__*` calls,
+    /// open & link the companion `CodeChatDock` to the active session, load server
+    /// profiles/streams, and sync SFTP directory.
+    pub(super) fn apply_ssh_follow_action(
+        &mut self,
+        task_id: &str,
+        ssh_act: SshFollowAction,
+    ) -> Vec<Task<Message>> {
+        let mut tasks = Vec::new();
+        if !self.state.ssh.follow_ai {
+            return tasks;
+        }
+        if let Some(server_id) = ssh_act.auto_open_server_id {
+            let tab_key = SshUiState::ai_tab_key(task_id, &server_id);
+            self.state.active_dock = ActiveDock::Ssh;
+            self.state.active_modal = None;
+            self.state.open_row_menu = None;
+            self.state.workspace_menu_open = false;
+            self.state.model_menu_open = false;
+            self.state.perm_menu_open = false;
+            self.state.ssh.selected_id = Some(server_id.clone());
+            self.state.ssh.active_term_tab = Some(tab_key);
+
+            // Auto-open & link companion CodeChatDock to the triggering main session.
+            self.state.code_chat.open = true;
+            self.state.code_chat.sessions_open = false;
+            self.state.code_chat.task_id = Some(task_id.to_owned());
+            self.state.code_chat.mode = Some(self.state.sidebar_mode);
+            self.state.code_chat.events = self.state.events.clone();
+            self.state.code_chat.blocks = self.state.transcript_blocks.clone();
+            self.state.code_chat.cached_context = self.state.cached_context.clone();
+
+            tasks.push(self.update(Message::LoadSsh));
+            if let Some((_, dir)) = ssh_act.follow_sftp_dir {
+                tasks.push(self.update(Message::SshSftpList(dir)));
+            } else if self.state.ssh.sftp_panel_open {
+                let dir = self
+                    .state
+                    .ssh
+                    .servers
+                    .iter()
+                    .find(|s| s.id == server_id)
+                    .and_then(|s| s.default_dir.as_deref())
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or(".")
+                    .to_owned();
+                tasks.push(self.update(Message::SshSftpList(dir)));
+            }
+            return tasks;
+        }
+        if ssh_act.changed {
+            if let Some((_, dir)) = ssh_act.follow_sftp_dir {
+                tasks.push(self.update(Message::SshSftpList(dir)));
+            }
+            if self.state.active_dock == ActiveDock::Ssh {
+                tasks.push(self.update(Message::LoadSsh));
+            }
+        }
+        tasks
+    }
 }

@@ -157,25 +157,18 @@ impl Runtime {
                     continue;
                 }
                 if let Some(pending) = self.async_actions.pop_front() {
-                    let read = |action: &Action| matches!(
+                    let parallel_safe = |action: &Action| matches!(
                         &action.kind,
-                        ActionKind::Tool { name, .. }
-                            if matches!(
-                                name.as_str(),
-                                "read_file"
-                                    | "read_file_lines"
-                                    | "read_file_chunk"
-                                    | "search_text"
-                                    | "list_dir"
-                                    | "git_status"
-                                    | "git_diff"
-                                    | "git_log"
-                            )
+                        ActionKind::Tool { name, .. } if is_parallel_safe_async_tool(name)
                     );
-                    if read(&pending.action) && self.async_actions.front().is_some_and(|item| read(&item.action)) {
+                    if parallel_safe(&pending.action)
+                        && self.async_actions.front().is_some_and(|item| parallel_safe(&item.action))
+                    {
                         let at = pending.action.at.clone();
                         let mut batch = vec![pending];
-                        while batch.len() < 32 && self.async_actions.front().is_some_and(|item| read(&item.action)) {
+                        while batch.len() < 32
+                            && self.async_actions.front().is_some_and(|item| parallel_safe(&item.action))
+                        {
                             batch.push(self.async_actions.pop_front().unwrap());
                         }
                         let operations = batch.iter().map(|item| match &item.action.kind {
@@ -824,4 +817,76 @@ impl Runtime {
             .unwrap_or_else(|| State::Returned(self.result.clone()))
     }
 
+}
+
+/// Async `.promises` tool calls that are safe to coalesce and execute concurrently
+/// via `ActionKind::ParallelReads`. Workspace/process mutations, approval-gated
+/// interactive tools, and sequential UI operations intentionally stay serial.
+pub(crate) fn is_parallel_safe_async_tool(name: &str) -> bool {
+    matches!(
+        name,
+        // Local file, workspace, and git read-only tools
+        "read_file"
+            | "read_file_lines"
+            | "read_file_chunk"
+            | "search_text"
+            | "list_dir"
+            | "stat_paths"
+            | "workspace_info"
+            | "git_status"
+            | "git_diff"
+            | "git_log"
+            | "git_blame"
+            // System read-only probes
+            | "sys_disk_space"
+            | "sys_which"
+            | "sys_listening_ports"
+            | "sys_processes"
+            // HTTP I/O
+            | "http_probe"
+            | "http_request"
+            // Session, attachment, and host metadata reads
+            | "list_sessions"
+            | "read_session_history"
+            | "read_asset"
+            | "snapshot"
+            | "read_attachment"
+            | "read_tool_contracts"
+            | "find_library_methods"
+            | "read_program_guide"
+            | "list_skills"
+            | "read_skill"
+            // Built-in plugin read-only I/O (web, SSH, DB, code_index, blueprint, daily_report, remote git)
+            | "web__search"
+            | "web__fetch"
+            | "ssh__list_servers"
+            | "ssh__server_history"
+            | "ssh__list_dir"
+            | "ssh__read_file"
+            | "ssh__tail_log"
+            | "db__list_connections"
+            | "db__inspect_schema"
+            | "db__query"
+            | "db__explain"
+            | "code_index__status"
+            | "code_index__list"
+            | "code_index__search"
+            | "code_index__read"
+            | "blueprint__overview"
+            | "blueprint__open"
+            | "blueprint__read_graph"
+            | "blueprint__read_playbook"
+            | "blueprint__inspect_session"
+            | "blueprint__list_inbox"
+            | "blueprint__impact"
+            | "blueprint__verify_sync"
+            | "blueprint__search"
+            | "blueprint__graph_path"
+            | "blueprint__read_module"
+            | "daily_report__read_guide"
+            | "daily_report__today_activity"
+            | "daily_report__list"
+            | "read_remote_git"
+            | "read_git"
+    )
 }

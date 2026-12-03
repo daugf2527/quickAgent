@@ -11,10 +11,22 @@ pub enum ActiveDock {
     Plugins,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SidebarMode {
     Code,
     Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MainDraftKey {
+    New(SidebarMode),
+    Session(String),
+}
+
+#[derive(Debug, Default)]
+pub struct ComposerDraft {
+    pub text: String,
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +214,7 @@ pub enum SettingsTab {
     Models,
     SpecialModels,
     PluginsAndMcp,
+    Diagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

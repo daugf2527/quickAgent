@@ -28,6 +28,7 @@ mod managed_files;
 mod model_call;
 mod model_gateway;
 pub(crate) mod modules;
+mod runtime_nudges;
 mod step_runner;
 mod task_frames;
 #[cfg(test)]
@@ -153,6 +154,7 @@ impl AgentTurnRunner<'_> {
         let runner = JsStepRunner::new(s);
         let (mut w, libs) = context.begin_turn(prompt).await?;
         let allow_shell = s.plugin.is_none() && !s.ban_execution;
+        let turn_started = std::time::Instant::now();
 
         for step in 1..=max_rounds {
             if s.cancel.is_cancelled() {
@@ -175,6 +177,7 @@ impl AgentTurnRunner<'_> {
             context.deliver_plugin_jobs(&mut w, None).await?;
             context.deliver_interjections(&mut w, None).await?;
             let estimated_request = context.maybe_fold_before_request(&mut w, &libs).await?;
+            let llm_started = std::time::Instant::now();
             match model
                 .request_next_action(&context, &mut w, &libs, step, estimated_request)
                 .await?
@@ -219,10 +222,12 @@ impl AgentTurnRunner<'_> {
                 }
                 NextAction::RunJs {
                     source,
+                    buffers,
                     pending_reply,
                     assistant_msg,
                     call_id,
                 } => {
+                    let llm_ms = llm_started.elapsed().as_millis() as u64;
                     if runner
                         .execute_js_step(
                             &context,
@@ -231,7 +236,10 @@ impl AgentTurnRunner<'_> {
                             &libs,
                             step,
                             allow_shell,
+                            llm_ms,
+                            turn_started,
                             source,
+                            buffers,
                             pending_reply,
                             assistant_msg,
                             call_id,

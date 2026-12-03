@@ -350,7 +350,7 @@ pub(super) fn view_composer<'a>(
     // 4. ModelSelect now renders as a floating top-level popover (`view_model_picker_overlay`)!
 
     // 4b. G08 Hero-mode workspace selector row + dropdown (exact React `Composer.tsx:485-531`)
-    if app.hero_mode || app.active_task_id.is_none() {
+    if app.sidebar_mode == SidebarMode::Code && (app.hero_mode || app.active_task_id.is_none()) {
         let active_ws = app.active_workspace();
         let ws_label = if active_ws.trim().is_empty() {
             "选择项目".to_string()

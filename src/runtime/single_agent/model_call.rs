@@ -14,6 +14,7 @@ use crate::server::agent_service;
 use crate::model::model_stream::{RunSubmission, ToolCall};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub(super) const RUN_JS_TOOL_NAME: &str = "run_js";
@@ -46,13 +47,18 @@ fn run_js_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": RUN_JS_TOOL_NAME,
-            "description": "Execute the next JavaScript statement(s) inside the persistent per-turn `executeTask()` JS VM. All host libraries (`io`, `git`, `process`, `host`, `session`, etc.) declared in the `.d.ts` system prompt are pre-bound in scope.",
+            "description": "Execute the next JavaScript statement(s) inside the persistent per-turn `executeTask()` JS VM. All host libraries (`io`, `git`, `process`, `host`, `session`, `buf`, etc.) declared in the `.d.ts` system prompt are pre-bound in scope.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "code": {
                         "type": "string",
-                        "description": "Readable multi-line JavaScript statements to append and execute in the live VM (no markdown code fences, no fabricated `// =>` comments). Put one statement per line with real newlines; NEVER minify long calls (>120 chars) or chained `.replace()` calls onto one line. Bind multi-line text arguments (using Python-style `\"\"\"...\"\"\"` for standard \\t/\\n/\\\\ escapes or raw `r\"\"\"...\"\"\"` for verbatim backslashes) to flat variables before passing short names into object literals."
+                        "description": "Readable multi-line JavaScript statements to append and execute in the live VM (no markdown code fences, no fabricated `// =>` comments). Put one statement per line with real newlines; NEVER minify long calls (>120 chars) or chained `.replace()` calls onto one line. For large multi-line text/code payloads, prefer passing raw strings in `buffers` and reading them via `buf.read(\"id\")` (or bind `\"\"\"...\"\"\"` / `r\"\"\"...\"\"\"` to flat variables before passing short names into object literals)."
+                    },
+                    "buffers": {
+                        "type": "object",
+                        "description": "Optional named raw text buffers (`{ [id]: rawText }`) mounted into the turn-scoped in-memory `buf.*` store BEFORE `code` executes. Use this for large multi-line code blocks, file contents, or edit replacements so you never have to escape quotes/backticks/backslashes inside JS `code`; buffers stay live across retries in the same turn and are read synchronously via `buf.read(\"id\")`.",
+                        "additionalProperties": { "type": "string" }
                     }
                 },
                 "required": ["code"],
@@ -89,7 +95,7 @@ Each response MUST be **one** of the two actions below:
 - **Lazy Resource Handles & Programmatic JS**: `io.read(...)` returns a live `ResourceHandle` (`Ref#N`) with zero-I/O methods: `f.slice(startLine, endLine)` (1-based inclusive, or multi-range `f.slice([[1, 10], [60, 75]])`), `f.grep(pattern, contextLines?)`, `f.outline()`, `f.head(n)`, `f.tail(n)`. Bind batch-read handles by name (e.g. `const [a, b] = await Promise.all([...])` or `const H = Object.fromEntries(paths.map((p, i) => [p, files[i]]))`) so you can reuse `a.slice(...)` / `H[path].grep(...)` across steps without re-reading unchanged files. Use JS loops, regexes, sets, and maps to diff, verify, or extract across multiple files in a single step.
 
 ## EDITING AND BUILDING
-- When changing multiple lines, deeply indented code, or text/commands with backticks, `${...}`, quotes, or backslashes (Go, Markdown, TS, `sed`/`awk`), prefer Python-style triple-double-quoted strings (`"""..."""` — no escaping needed for backticks/`${...}`/`"`, while standard `\t`/`\n`/`\\` escapes work as in Python) or raw `r"""..."""` (100% verbatim with zero escaping, ideal for `sed`/`awk`/regex/literal `\n`) or multi-line template literals (`` `...` ``) instead of minifying into long single-line `'...\n...'` strings, and keep each `io.apply_edits` batch focused (typically 1–4 related files; `io.edit` applies its `edits` sequentially and atomically). Use `io.replace({ path, start_line, end_line, replacement })` for contiguous block replacements.
+- For large multi-line file writes or code replacements (especially when editing multiple files/regions or text containing quotes, backticks, `${...}`, or backslashes), pass the raw payloads in `run_js({ code, buffers: { id: "..." } })` and pass `buf.read("id")` to `io.edit` / `io.apply_edits` / `io.replace` / `io.write` (you can also use `start_line` / `end_line` on `io.edit` and `io.apply_edits` entries instead of copying large `old_text` blocks). Mounted buffers persist in `buf.*` for the entire turn even if a step fails to compile or edit, so retries can reuse `buf.read("id")` without re-sending the payload. For smaller inline multi-line strings, `"""..."""` or raw `r"""..."""` remain available. Keep each `io.apply_edits` batch focused (typically 1–4 related files; `io.edit` applies its `edits` atomically).
 - Successful `io.edit` and `io.replace` responses include a line-numbered `preview` of the changed area. Once it confirms the edit, continue without an extra whole-file `io.read`.
 - **Start with the minimum-cost path & batch shell/deploy chains**:
   - Before taking a heavy route (rebuilding and uploading a large binary, re-running full suites), spend one fast read/search (`io.search`/`io.read`) to verify whether a lightweight path suffices (e.g. uploading a changed static asset or config when the server loads from disk first). When a heavy build *is* required alongside independent fast uploads or probes, start the build asynchronously (`yield_time_ms: 0`) and run the fast probes/uploads in the same `run_js` step so you do not sit idle serially.
@@ -131,13 +137,11 @@ A finished turn is read by a human: keep it short, keep it airy, and let file li
   - `const files = await Promise.all(paths.map(path => io.promises.read({ path })));`
   - `const [st, lg] = await Promise.all([git.promises.status(), git.promises.log({ limit: 8 })]);`
 - **Ordinary JS functions & concurrent `async function` helpers** (`function foo(...)` / `async function checkA(...)`): prefer plain JS functions for deterministic extraction, filtering, cross-checking, counting, or batch transformations, and run multiple `async function` helpers together via `await Promise.all([checkA(), checkB()])` (true concurrent host I/O, compact return values, 0 extra LLM calls).
-- **Delegation (`host.delegate`) — AI-decided, single lightweight tasks only**: decide for yourself whether delegating improves efficiency. Delegation is recommended (either concurrently via `Promise.allSettled([...])` / `Promise.all([...])` when independent sub-tasks benefit from parallelism, or as a single focused call) whenever offloading a clean sub-problem saves time or keeps the main frame concise; when target files heavily overlap or batched main-frame JS is faster, handle it directly in the main frame. Keep deterministic filtering, regex extraction, counting, and cross-file correlation in plain parent JS (0 extra LLM calls).
-  - **STRICT RULE — single lightweight task only; NEVER delegate complex or heavyweight tasks**: each `host.delegate` call MUST be a **single, narrow, self-contained task** (e.g., comparing one specific pair of declarations and structs, inspecting one bounded file or symbol, or running one targeted verification). **Do NOT delegate broad, complex, multi-module, or open-ended investigations** to a worker: heavyweight workers lose efficiency through duplicated reads, long wandering traces, and high parent re-verification cost.
-  - **Delegate context names**: fields in `context` may be used directly by their safe variable name or through `context.<key>` / `context["<key>"]`. If a field collides with a JavaScript keyword or an injected host library such as `host` or `io`, read it through `context` so the field cannot replace the host binding. Safe fields remain available as direct parameters, while the complete context object remains available for uniform access.
-  - A delegated worker runs in an independent frame with the parent's permitted non-process capabilities. All `process.*` methods, nested `@virtual`, and nested `host.delegate` are forbidden.
-  - Pass pre-loaded `ResourceHandle`s, relevant slices, or confirmed paths in `context` so workers start immediately without re-reading the same files. Workers may still follow direct `include!(...)` splits or references strictly needed for their single task.
-  - Ask each worker for **compact, directly checkable output** (exact `file:line` coordinates, concrete diffs/facts, `verifiedClean`, and a short `summary`) rather than long prose essays. When you want to double-check key candidate findings returned by delegates, batch all spot-checks into **one multi-line JS script** (e.g., multiple `.slice(...)` calls together) instead of checking one file per step.
-  - **Partial delegation**: wrap deterministic JS pre-reading/filtering in an ordinary `async` function—return directly on the fast path (0 LLM calls), and otherwise `return await host.delegate({ name, task, context: { file, hits } })`. Existing `@virtual` declarations also remain supported.
+- **Delegation (`host.delegate`)**: delegate whenever isolating or parallelizing self-contained sub-tasks (`Promise.all` / `Promise.allSettled`, or a single focused call) improves speed, quality, or main-frame clarity; keep deterministic filtering, counting, and cross-checking in plain parent JS (0 extra LLM calls).
+  - Pass pre-loaded `ResourceHandle`s, full specs/guides, or confirmed inputs directly through `context` (available both as safe variable names and via `context.<key>`) so workers start with complete context rather than re-reading or working from lossy summaries.
+  - Prefer clear, focused scopes and directly checkable return values; when spot-checking delegate results, batch checks into one multi-line JS script.
+  - Hard boundary: workers inherit non-process capabilities; `process.*`, nested `@virtual`, and nested `host.delegate` are unavailable.
+  - **Partial delegation**: wrap deterministic JS pre-reading/filtering in an ordinary `async` function—return directly on the fast path, and otherwise `return await host.delegate({ name, task, context })`. Existing `@virtual` declarations also remain supported.
   - Example:
     ```js
     async function audit(path) {
@@ -184,16 +188,16 @@ Fixed the token verification bypass in `src/auth.rs` lines 61–64 and verified 
 "#;
 
 const VIRTUAL_LEAF_SYSTEM_PROMPT: &str = r#"You are executing inside an isolated single-layer `@virtual` JavaScript function frame.
-Complete ONLY this function's contract using its bound parameters, `@uses` captures, and all host libraries declared in the `.d.ts` below. The parent permission and sandbox boundary still apply.
+Complete this function's contract using its bound parameters, `@uses` captures, and the host libraries declared in the `.d.ts` below. The parent permission and sandbox boundary still apply.
 Your ONLY tool is `run_js({ code })`.
 
-## STRICT RULES
-1. **Always call `run_js({ code })`** with raw JavaScript statements to continue the function body (NO markdown fences, NO fabricated `// =>` comments). Do NOT reply with plain text outside `run_js`.
-2. **Bound parameters, `@uses` captures, and any partial `@virtual` JS-prefix local variables are already live JS variables** — use them directly by identifier name (do NOT re-read or re-run work already computed by the JS prefix).
-3. **Host libraries (`io`, `git`, `host`, permitted plugins, and their `.promises` interfaces)** proxy into Rust with the parent’s entry permissions. `process.*` tools are forbidden in this frame. Use structured reads and `.promises` for concurrency. When searching across files, pass a confirmed directory path such as `path: "src"` to `io.search`. Nested `@virtual` declarations and nested `host.delegate` are strictly forbidden.
-4. **Stay tightly focused and return compact, directly checkable JSON via native JS `return <json_value>;` inside `run_js`**:
-   - **Intermediate exploration is not the final return**: after inspecting with `.slice()`, `.grep()`, `.outline()`, `.head()`, `.tail()`, `io.read()`, or `io.search()`, do not write a top-level `return`. Use a trailing expression such as `({ a, b });` or `[a, b];` to show observations for the next worker step. A top-level `return <final_json>;` terminates this worker immediately and passes the value unchanged to its caller, so use it only after your assigned check is complete.
-   - Stay strictly within your single assigned task: return concise, high-signal findings with exact `file:line` coordinates, concrete diffs/symbols, and a short `summary` (plus `verifiedClean` if relevant). Never expand into a broader multi-module investigation or perform redundant repo-wide double-checking—the caller handles cross-module synthesis and any batched JS verification.
+## RUNTIME RULES
+1. **Always call `run_js({ code, buffers? })`** with raw JavaScript statements to continue the function body (NO markdown fences, NO fabricated `// =>` comments); optional `buffers` mounts named raw strings into `buf.*` (`buf.read("id")`) before `code` runs. Do NOT reply with plain text outside `run_js`.
+2. **Bound parameters, `@uses` captures, and any partial `@virtual` JS-prefix local variables are already live JS variables** — use them directly by identifier name or via `context.<key>` (no need to re-read inputs already provided).
+3. **Host libraries (`io`, `git`, `host`, permitted plugins, and their `.promises` interfaces)** proxy into Rust with the parent's permissions. `process.*`, nested `@virtual`, and nested `host.delegate` are unavailable in this frame.
+4. **Return your final JSON result via native JS `return <json_value>;` inside `run_js`**:
+   - **Intermediate exploration is not the final return**: after inspecting with `.slice()`, `.grep()`, `.outline()`, `.head()`, `.tail()`, `io.read()`, or `io.search()`, do not write a top-level `return`; use a trailing expression such as `({ a, b });` to inspect results on the next step. A top-level `return <final_json>;` finishes this worker immediately.
+   - Follow the assigned task and any specs, guides, or context passed by the caller faithfully, returning the structured result expected by the contract.
    - If the contract cannot be satisfied, execute `return { "$task_error": "concrete reason" };`.
 "#;
 
@@ -256,6 +260,78 @@ fn clean_run_js_code(raw: &str) -> String {
     s
 }
 
+pub(super) fn extract_tool_buffers(
+    reply: &ModelReply,
+) -> std::result::Result<BTreeMap<String, String>, (&'static str, String)> {
+    let Some(call) = reply.tool_calls.first() else {
+        return Ok(BTreeMap::new());
+    };
+    if call.name != RUN_JS_TOOL_NAME {
+        return Ok(BTreeMap::new());
+    }
+    let parsed: Value = match serde_json::from_str(&call.arguments) {
+        Ok(val) => val,
+        Err(_) => return Ok(BTreeMap::new()),
+    };
+    let Some(raw_buffers) = parsed.get("buffers") else {
+        return Ok(BTreeMap::new());
+    };
+    if raw_buffers.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(obj) = raw_buffers.as_object() else {
+        return Err((
+            "INVALID_BUFFERS",
+            "`run_js` `buffers` must be a JSON object mapping non-empty string ids to string contents: `{\"id\": \"...\"}`.".into(),
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for (key, value) in obj {
+        if key.trim().is_empty() || key.len() > 128 {
+            return Err((
+                "INVALID_BUFFERS",
+                format!(
+                    "`run_js` `buffers` key {:?} must be non-empty and at most 128 bytes.",
+                    key
+                ),
+            ));
+        }
+        let Some(text) = value.as_str() else {
+            return Err((
+                "INVALID_BUFFERS",
+                format!(
+                    "`run_js` `buffers[{:?}]` must be a JSON string (got {}).",
+                    key,
+                    match value {
+                        Value::Null => "null",
+                        Value::Bool(_) => "boolean",
+                        Value::Number(_) => "number",
+                        Value::Array(_) => "array",
+                        Value::Object(_) => "object",
+                        Value::String(_) => "string",
+                    }
+                ),
+            ));
+        };
+        out.insert(key.clone(), text.to_owned());
+    }
+    Ok(out)
+}
+
+pub(super) fn format_mounted_buffers_receipt(mounted: &[(String, usize, usize)]) -> Option<String> {
+    if mounted.is_empty() {
+        return None;
+    }
+    let summary = mounted
+        .iter()
+        .map(|(id, lines, bytes)| format!("{id} ({lines} lines, {bytes} B)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "// [buf mounted: {summary} — persisted in buf.* for this turn]"
+    ))
+}
+
 fn extract_tool_js(reply: &ModelReply) -> RunSubmission {
     if reply.finish_reason.as_deref() == Some("length") {
         return RunSubmission::Rejected {
@@ -290,6 +366,9 @@ fn extract_tool_js(reply: &ModelReply) -> RunSubmission {
             };
         }
     };
+    if let Err((code, message)) = extract_tool_buffers(reply) {
+        return RunSubmission::Rejected { code, message };
+    }
     let Some(raw_code) = parsed.get("code").and_then(Value::as_str) else {
         return RunSubmission::Rejected {
             code: "MISSING_CODE_FIELD",
@@ -417,11 +496,20 @@ pub(super) fn build_request_body(
             } else {
                 None
             };
-            match (blueprint_tail, live_plan) {
-                (Some(bp), Some(plan)) => Some(format!("{bp}\n\n{plan}")),
-                (Some(bp), None) => Some(bp),
-                (None, Some(plan)) => Some(plan),
-                (None, None) => None,
+            let mut parts: Vec<&str> = Vec::with_capacity(3);
+            if let Some(bp) = blueprint_tail.as_deref() {
+                parts.push(bp);
+            }
+            if let Some(plan) = live_plan.as_deref() {
+                parts.push(plan);
+            }
+            if let Some(nudge) = w.nudges.pending_tail() {
+                parts.push(nudge);
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join("\n\n"))
             }
         }
     };
@@ -984,6 +1072,72 @@ mod tests {
     }
 
     #[test]
+    fn delegation_prompt_stays_advisory_and_task_neutral() {
+        assert!(!V2_SYSTEM_PROMPT.contains("STRICT RULE — single lightweight task only"));
+        assert!(!V2_SYSTEM_PROMPT.contains("NEVER delegate complex or heavyweight tasks"));
+        assert!(V2_SYSTEM_PROMPT.contains("full specs/guides"));
+        assert!(!VIRTUAL_LEAF_SYSTEM_PROMPT.contains("return concise, high-signal findings with exact `file:line`"));
+        assert!(VIRTUAL_LEAF_SYSTEM_PROMPT.contains("Follow the assigned task and any specs, guides, or context"));
+    }
+
+    #[test]
+    fn runtime_nudge_attaches_to_ephemeral_tail_without_mutating_system_prefix() {
+        let root = std::env::temp_dir().join(format!("nudge-wire-{}", agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let libs = crate::runtime::agent_program::libraries::builtin();
+        let s = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-nudge-wire",
+            model: "gpt-test",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 100_000,
+        };
+
+        let mut w = Window::default();
+        w.context_doc.begin_turn(1, "inspect repo");
+        let base_body = build_request_body(&s, &w, &libs);
+        let base_system = base_body["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert!(!base_body.to_string().contains("[Runtime Self-Check — Advisory]"));
+
+        // Trigger a shell bypass nudge on step 1
+        let mut obs = super::super::runtime_nudges::StepObservation::new(1);
+        obs.record_tool_call("exec_command", &json!({"cmd": "rg foo src/"}), false);
+        w.nudges.observe_step(&obs, &libs);
+
+        let nudged_body = build_request_body(&s, &w, &libs);
+        // System prompt must stay byte-identical (KV-cache prefix preserved)
+        assert_eq!(
+            nudged_body["messages"][0]["content"].as_str().unwrap(),
+            base_system
+        );
+        let tail_text = nudged_body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(tail_text.contains("[Runtime Self-Check — Advisory]"));
+        assert!(tail_text.contains("`rg`"));
+
+        // Next clean step clears the ephemeral nudge automatically
+        let clean = super::super::runtime_nudges::StepObservation::new(2);
+        w.nudges.observe_step(&clean, &libs);
+        let cleared_body = build_request_body(&s, &w, &libs);
+        assert!(!cleared_body.to_string().contains("[Runtime Self-Check — Advisory]"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ephemeral_plan_tail_preserves_prefix_across_all_wire_formats() {
         let base = vec![
             json!({"role": "system", "content": "sys"}),
@@ -1244,5 +1398,67 @@ mod tests {
 
         runtime.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn run_js_tool_schema_exposes_optional_buffers_and_validates_entries() {
+        let def = run_js_tool_definition();
+        let params = &def["function"]["parameters"];
+        assert_eq!(params["required"], json!(["code"]));
+        assert_eq!(params["properties"]["buffers"]["type"], json!("object"));
+        assert_eq!(
+            params["properties"]["buffers"]["additionalProperties"]["type"],
+            json!("string")
+        );
+
+        let valid_reply = ModelReply {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                call_id: "c1".into(),
+                name: RUN_JS_TOOL_NAME.into(),
+                arguments: json!({
+                    "code": "io.write({ path: 'a.rs', content: buf.read('body') });",
+                    "buffers": {
+                        "body": "fn f() { let s = `hello ${x} \"\\n`; }\n"
+                    }
+                })
+                .to_string(),
+            }],
+            finish_reason: Some("tool_calls".into()),
+            assistant_message: json!({}),
+        };
+        assert!(matches!(
+            parse_main_submission(&valid_reply),
+            RunSubmission::Run { .. }
+        ));
+        let extracted = extract_tool_buffers(&valid_reply).unwrap();
+        assert_eq!(
+            extracted.get("body").map(String::as_str),
+            Some("fn f() { let s = `hello ${x} \"\\n`; }\n")
+        );
+        let receipt = format_mounted_buffers_receipt(&[("body".into(), 1, 39)]).unwrap();
+        assert!(receipt.contains("buf mounted: body (1 lines, 39 B)"));
+
+        let bad_val_reply = ModelReply {
+            content: String::new(),
+            tool_calls: vec![ToolCall {
+                call_id: "c2".into(),
+                name: RUN_JS_TOOL_NAME.into(),
+                arguments: json!({
+                    "code": "buf.list()",
+                    "buffers": { "bad": 123 }
+                })
+                .to_string(),
+            }],
+            finish_reason: Some("tool_calls".into()),
+            assistant_message: json!({}),
+        };
+        match parse_main_submission(&bad_val_reply) {
+            RunSubmission::Rejected { code, message } => {
+                assert_eq!(code, "INVALID_BUFFERS");
+                assert!(message.contains("must be a JSON string"), "{message}");
+            }
+            other => panic!("expected INVALID_BUFFERS rejection, got {other:?}"),
+        }
     }
 }

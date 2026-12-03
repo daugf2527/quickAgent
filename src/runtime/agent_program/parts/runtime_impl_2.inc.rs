@@ -651,6 +651,11 @@ impl Runtime {
                     self.store(destination, VmValue::Undefined)?;
                     return Ok(None);
                 }
+                if let Some(method) = name.strip_prefix("buf.") {
+                    let value = self.call_buf_builtin(method, &args)?;
+                    self.store(destination, value)?;
+                    return Ok(None);
+                }
                 if let Some((kind, _)) = self.native_host_action(&name, &args)? {
                     return Ok(Some(kind.into()));
                 }

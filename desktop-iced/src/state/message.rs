@@ -135,6 +135,7 @@ pub enum Message {
     DraftEditorAction(text_editor::Action),
     ComposerPaste,
     ComposerPasteResolved {
+        main_draft: Option<MainDraftKey>,
         files: Vec<String>,
         fallback_text: Option<String>,
     },
@@ -166,7 +167,7 @@ pub enum Message {
     AttachmentsPicked(Vec<String>),
     RemoveAttachment(usize),
     ApplyAutocomplete(String),
-    WorkspaceFileMatches(Vec<String>),
+    WorkspaceFileMatches(MainDraftKey, String, Vec<String>),
     SendStarterPrompt(String),
     AnswerQuestion(PermissionTarget, String, i64, usize),
     QueueAction(PermissionTarget, QueueAction),
@@ -417,6 +418,10 @@ pub enum Message {
 
     // Modals: Settings / History / Workspace
     SelectSettingsTab(SettingsTab),
+    OpenMemoryDiagnostics,
+    MemoryTick,
+    RefreshMemoryDiagnostics,
+    MemoryDiagnosticsLoaded(Result<MemoryDiagnosticsReport, String>),
     FullSettingsLoaded(Result<FullSettingsData, String>),
     ShellStatusLoaded(Result<ShellEnvStatus, String>),
     DetectShellNow,

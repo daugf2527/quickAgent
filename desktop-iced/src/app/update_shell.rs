@@ -55,7 +55,8 @@ impl QuickAgentApp {
                     },
                     |(s, f)| Message::GitLoaded(s, f),
                 );
-                Task::batch([bootstrap, git_load])
+                let mem_load = self.update(Message::RefreshMemoryDiagnostics);
+                Task::batch([bootstrap, git_load, mem_load])
             }
             Message::KernelConnected(Err(err)) => {
                 self.state.connect_error = Some(err.clone());
@@ -477,9 +478,10 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::SetSidebarMode(mode) => {
-                self.state.sidebar_mode = mode;
-                self.state.open_row_menu = None;
-                Task::none()
+                if self.state.sidebar_mode == mode {
+                    return Task::none();
+                }
+                self.start_new_main_session(mode)
             }
             Message::HoverSidebarRow(target) => {
                 self.state.hovered_sidebar_row = target;
@@ -566,6 +568,7 @@ impl QuickAgentApp {
                             let _ = writer.write_image_data(&shot.rgba);
                         }
                     }
+                    self.state.client = None;
                     std::process::exit(0);
                 }
                 Task::none()
@@ -750,13 +753,13 @@ impl QuickAgentApp {
                 let ws = self.state.active_workspace();
                 match dlg.action {
                     ConfirmAction::DeleteSession(tid) => {
-                        if self.state.active_task_id.as_deref() == Some(tid.as_str()) {
-                            self.state.active_task_id = None;
-                            self.state.hero_mode = true;
-                            self.state.events.clear();
-                            self.state.recompute_event_caches();
-                        }
-                        Task::perform(
+                        let reset = if self.state.active_task_id.as_deref() == Some(tid.as_str()) {
+                            self.start_new_main_session(self.state.sidebar_mode)
+                        } else {
+                            Task::none()
+                        };
+                        self.state.session_drafts.remove(&MainDraftKey::Session(tid.clone()));
+                        let delete = Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {
                                     let _ = client.delete_session(&tid);
@@ -766,7 +769,8 @@ impl QuickAgentApp {
                                 .unwrap_or_default()
                             },
                             Message::TasksRefreshed,
-                        )
+                        );
+                        Task::batch([reset, delete])
                     }
                     ConfirmAction::RemoveProject(path) => Task::perform(
                         async move {
@@ -962,46 +966,7 @@ impl QuickAgentApp {
                 self.persist_prefs();
                 Task::batch([self.update(Message::LoadGit), self.ensure_preview_catalog()])
             }
-            Message::StartNewChat => {
-                self.detach_new_send(PermissionTarget::Main);
-                // Save per-session draft before leaving
-                if let Some(prev) = self.state.active_task_id.clone() {
-                    self.state.session_drafts.insert(prev, self.state.draft.clone());
-                }
-                self.state.active_dock = ActiveDock::Home;
-                self.state.chat_sub_view = ChatSubView::Transcript;
-                self.state.hero_mode = true;
-                self.state.active_task_id = None;
-                self.state.new_chat_permission = DEFAULT_PERMISSION_MODE.into();
-                self.state.loading_task = false;
-                self.state.events.clear();
-                self.state.events_fingerprint = (0, -1);
-                self.state.recompute_event_caches();
-                self.state.plan_expanded = None;
-                self.state.chat_history_start = None;
-                self.state.chat_scrolled_away = false;
-                self.state.observer.state = None;
-                self.state.observer.events.clear();
-                self.state.observer.blocks.clear();
-                self.state.observer.cached_context = None;
-                self.state.observer.loading = false;
-                self.state.observer.sending = false;
-                self.state.observer.open = false;
-                self.state.observer.model_menu_open = false;
-                if self.state.inspector_tab == InspectorTab::Observer {
-                    self.state.inspector_tab = InspectorTab::Preview;
-                }
-                self.state.open_row_menu = None;
-                self.state.workspace_menu_open = false;
-                let restored = self
-                    .state
-                    .session_drafts
-                    .get("__new__")
-                    .cloned()
-                    .unwrap_or_default();
-                self.state.set_draft(restored);
-                self.ensure_preview_catalog()
-            }
+            Message::StartNewChat => self.start_new_main_session(self.state.sidebar_mode),
             Message::PickWorkspaceFolder => Task::perform(
                 async {
                     tokio::task::spawn_blocking(pick_local_folder_dialog)
@@ -1085,5 +1050,35 @@ impl QuickAgentApp {
             }
             _ => unreachable!("message routed to wrong domain handler"),
         }
+    }
+
+    fn start_new_main_session(&mut self, mode: SidebarMode) -> Task<Message> {
+        self.detach_new_send(PermissionTarget::Main);
+        self.state.switch_main_draft(mode, None);
+        self.state.active_dock = ActiveDock::Home;
+        self.state.chat_sub_view = ChatSubView::Transcript;
+        self.state.hero_mode = true;
+        self.state.new_chat_permission = DEFAULT_PERMISSION_MODE.into();
+        self.state.loading_task = false;
+        self.state.events.clear();
+        self.state.events_fingerprint = (0, -1);
+        self.state.recompute_event_caches();
+        self.state.plan_expanded = None;
+        self.state.chat_history_start = None;
+        self.state.chat_scrolled_away = false;
+        self.state.observer.state = None;
+        self.state.observer.events.clear();
+        self.state.observer.blocks.clear();
+        self.state.observer.cached_context = None;
+        self.state.observer.loading = false;
+        self.state.observer.sending = false;
+        self.state.observer.open = false;
+        self.state.observer.model_menu_open = false;
+        if self.state.inspector_tab == InspectorTab::Observer {
+            self.state.inspector_tab = InspectorTab::Preview;
+        }
+        self.state.open_row_menu = None;
+        self.state.workspace_menu_open = false;
+        self.ensure_preview_catalog()
     }
 }

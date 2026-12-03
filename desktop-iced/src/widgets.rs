@@ -60,6 +60,14 @@ pub struct OwnedTextSpan {
     pub text: String,
     pub color: Color,
     pub font: Font,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
+impl OwnedTextSpan {
+    pub fn new(text: impl Into<String>, color: Color, font: Font) -> Self {
+        Self { text: text.into(), color, font, underline: false, strikethrough: false }
+    }
 }
 
 // =========================================================================
@@ -488,6 +496,11 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
         ))
     }
 
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _renderer: &Renderer, op: &mut dyn Operation) {
+        let state = tree.state.downcast_ref::<SelectableTextState>();
+        op.text(None, layout.bounds(), &state.layout.plain_text);
+    }
+
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -727,6 +740,33 @@ impl<Message> Widget<Message, Theme, Renderer> for SelectableRichText {
                     },
                     self.selection_color,
                 );
+            }
+        }
+
+        for (index, span) in self.spans.iter().enumerate() {
+            if !span.underline && !span.strikethrough {
+                continue;
+            }
+            let baseline = (self.font_size + self.line_height) / 2.0;
+            for region in state.paragraph.span_bounds(index) {
+                let offsets = [
+                    (span.underline, baseline - self.font_size * 0.08),
+                    (span.strikethrough, baseline - self.font_size / 2.0),
+                ];
+                for (visible, offset) in offsets {
+                    if !visible {
+                        continue;
+                    }
+                    let line = Rectangle {
+                        x: bounds.x + region.x,
+                        y: bounds.y + region.y + offset,
+                        width: region.width,
+                        height: 1.0,
+                    };
+                    if let Some(bounds) = line.intersection(viewport) {
+                        renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, span.color);
+                    }
+                }
             }
         }
 

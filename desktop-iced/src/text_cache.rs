@@ -73,11 +73,7 @@ impl MacTextCache {
         let c = rgba(color);
         let sel = self.selection_color();
         selectable_rich_text(
-            vec![OwnedTextSpan {
-                text: content.to_string(),
-                color: c,
-                font,
-            }],
+            vec![OwnedTextSpan::new(content, c, font)],
             font_size,
             line_height,
             max_width,
@@ -109,11 +105,7 @@ impl MacTextCache {
                 } else {
                     CosmicWeight::NORMAL
                 };
-                OwnedTextSpan {
-                    text: s.text.to_string(),
-                    color: rgba(s.color),
-                    font: resolve_iced_font(w, s.italic, s.mono),
-                }
+                OwnedTextSpan::new(s.text, rgba(s.color), resolve_iced_font(w, s.italic, s.mono))
             })
             .collect();
         selectable_rich_text(

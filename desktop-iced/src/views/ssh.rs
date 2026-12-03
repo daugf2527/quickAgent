@@ -11,11 +11,11 @@ use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TextTone, TitleLevel};
 use crate::views::{bold_font, leaf_primary_btn, mono_font, panel_resizer, semibold_font, ui_font};
-use crate::widgets::leaf_dot;
+use crate::widgets::{OwnedTextSpan, leaf_dot, selectable_rich_text};
 use iced::widget::{
-    button, column, container, rich_text, row, space, span, text, text_input,
+    button, column, container, row, space, text, text_input,
 };
-use iced::{Alignment, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 fn fmt_sftp_size(bytes: Option<u64>) -> String {
     match bytes {
@@ -26,66 +26,64 @@ fn fmt_sftp_size(bytes: Option<u64>) -> String {
     }
 }
 
+fn terminal_text<'a>(
+    spans: Vec<OwnedTextSpan>,
+    tp: TerminalPalette,
+    size: f32,
+) -> Element<'a, Message> {
+    selectable_rich_text(
+        spans,
+        size,
+        16.0,
+        f32::INFINITY,
+        mono_font(),
+        tp.foreground,
+        Color { a: 0.28, ..tp.ansi16[4] },
+    )
+}
+
 fn view_ansi_block<'a>(
-    raw: &str,
+    chunks: &[(&str, Color)],
     tp: TerminalPalette,
     is_dark: bool,
-    default_fg: Color,
 ) -> Element<'a, Message> {
-    let lines = parse_ansi_lines(raw.trim_end());
-    let mut col = column![].spacing(1.5).width(Length::Fill);
     const MAX_RENDER_LINES: usize = 160;
-    let total = lines.len();
-    for line in lines.into_iter().take(MAX_RENDER_LINES) {
-        if line.is_empty() {
-            col = col.push(text(" ").size(11.8).font(mono_font()));
+    let mut spans = Vec::new();
+    for &(raw, default_fg) in chunks {
+        if raw.trim().is_empty() {
             continue;
         }
-        let spans: Vec<iced::widget::text::Span<'a, Message, iced::Font>> = line
-            .into_iter()
-            .map(|s| {
-                let color = s
-                    .fg
-                    .map(|c| tp.resolve(c, is_dark, s.dim))
+        let lines = parse_ansi_lines(raw.trim_end_matches(['\r', '\n']));
+        let total = lines.len();
+        if !spans.is_empty() {
+            spans.push(OwnedTextSpan::new("\n", default_fg, mono_font()));
+        }
+        for (i, line) in lines.into_iter().take(MAX_RENDER_LINES).enumerate() {
+            if i > 0 {
+                spans.push(OwnedTextSpan::new("\n", default_fg, mono_font()));
+            }
+            spans.extend(line.into_iter().map(|s| {
+                let color = s.fg.map(|c| tp.resolve(c, is_dark, s.dim))
                     .unwrap_or(if s.dim { tp.muted } else { default_fg });
-                let mut sp = span(s.text).color(color);
-                if s.bold {
-                    sp = sp.font(iced::Font {
-                        weight: iced::font::Weight::Bold,
-                        ..mono_font()
-                    });
-                } else if s.italic {
-                    sp = sp.font(iced::Font {
-                        style: iced::font::Style::Italic,
-                        ..mono_font()
-                    });
+                let font = iced::Font {
+                    weight: if s.bold { iced::font::Weight::Bold } else { iced::font::Weight::Normal },
+                    style: if s.italic { iced::font::Style::Italic } else { iced::font::Style::Normal },
+                    ..mono_font()
+                };
+                OwnedTextSpan {
+                    underline: s.underline,
+                    strikethrough: s.strike,
+                    ..OwnedTextSpan::new(s.text, color, font)
                 }
-                if s.underline {
-                    sp = sp.underline(true);
-                }
-                if s.strike {
-                    sp = sp.strikethrough(true);
-                }
-                sp
-            })
-            .collect();
-        col = col.push(
-            rich_text(spans)
-                .size(11.8)
-                .font(mono_font())
-                .width(Length::Fill),
-        );
+            }));
+        }
+        if total > MAX_RENDER_LINES {
+            spans.push(OwnedTextSpan::new(
+                format!("\n…（已截断，共 {total} 行）"), tp.muted, mono_font(),
+            ));
+        }
     }
-    if total > MAX_RENDER_LINES {
-        col = col.push(
-            text(format!("…（已截断，共 {total} 行）"))
-                .size(11.0)
-                .font(mono_font())
-                .shaping(text::Shaping::Advanced)
-                .color(tp.muted),
-        );
-    }
-    col.into()
+    terminal_text(spans, tp, 12.0)
 }
 
 /// Oh My Zsh `robbyrussell`-inspired colorful prompt line:
@@ -100,46 +98,97 @@ fn view_omz_prompt_spans<'a>(
     tp: TerminalPalette,
     trailing_cmd: Option<&str>,
 ) -> Element<'a, Message> {
-    let mut spans: Vec<iced::widget::text::Span<'a, Message, iced::Font>> = Vec::new();
+    let mut spans = Vec::new();
     let bold_mono = iced::Font {
         weight: iced::font::Weight::Bold,
         ..mono_font()
     };
+    let status = if ok { tp.ansi16[2] } else { tp.ansi16[1] };
     if omz_active {
-        spans.push(
-            span("➜ ")
-                .font(bold_mono)
-                .color(if ok { tp.ansi16[2] } else { tp.ansi16[1] }),
-        );
-        spans.push(span(host_label.to_owned()).font(bold_mono).color(tp.ansi16[5]));
-        spans.push(span(" ").font(mono_font()).color(tp.foreground));
-        spans.push(span(cwd.to_owned()).font(bold_mono).color(tp.ansi16[6]));
-        if let Some(br) = git_branch
-            && !br.trim().is_empty()
-        {
-            spans.push(span(" git:(").font(bold_mono).color(tp.ansi16[4]));
-            spans.push(span(br.to_owned()).font(bold_mono).color(tp.ansi16[1]));
-            spans.push(span(")").font(bold_mono).color(tp.ansi16[4]));
+        spans.push(OwnedTextSpan::new("➜ ", status, bold_mono));
+        spans.push(OwnedTextSpan::new(host_label, tp.ansi16[5], bold_mono));
+        spans.push(OwnedTextSpan::new(" ", tp.foreground, mono_font()));
+        spans.push(OwnedTextSpan::new(cwd, tp.ansi16[6], bold_mono));
+        if let Some(br) = git_branch.filter(|br| !br.trim().is_empty()) {
+            spans.push(OwnedTextSpan::new(" git:(", tp.ansi16[4], bold_mono));
+            spans.push(OwnedTextSpan::new(br, tp.ansi16[1], bold_mono));
+            spans.push(OwnedTextSpan::new(")", tp.ansi16[4], bold_mono));
             if git_dirty {
-                spans.push(span(" ✗").font(bold_mono).color(tp.ansi16[3]));
+                spans.push(OwnedTextSpan::new(" ✗", tp.ansi16[3], bold_mono));
             }
         }
-        spans.push(span(" ❯").font(bold_mono).color(tp.ansi16[2]));
+        spans.push(OwnedTextSpan::new(" ❯", status, bold_mono));
     } else {
-        spans.push(
-            span(format!("{host_label}:{cwd}$"))
-                .font(bold_mono)
-                .color(tp.ansi16[2]),
-        );
+        spans.push(OwnedTextSpan::new(format!("{host_label}:{cwd}$"), tp.foreground, mono_font()));
     }
     if let Some(cmd) = trailing_cmd {
-        spans.push(span(format!(" {cmd}")).font(mono_font()).color(tp.foreground));
+        spans.push(OwnedTextSpan::new(format!(" {cmd}"), tp.foreground, mono_font()));
     }
-    rich_text(spans)
-        .size(12.0)
-        .font(mono_font())
-        .width(Length::Fill)
-        .into()
+    terminal_text(spans, tp, 12.0)
+}
+
+fn view_ai_terminal_exchange<'a>(
+    card: &SshCommandCard,
+    live_raw: Option<&str>,
+    omz_active: bool,
+    tp: TerminalPalette,
+    is_dark: bool,
+) -> Element<'a, Message> {
+    let label = |value: &'static str, color| {
+        text(value).size(11.0).font(semibold_font()).shaping(text::Shaping::Advanced).color(color)
+    };
+    let copy = |body: String, notice: &'static str| {
+        button(ui_icon(UiIcon::Copy, 11.5, tp.muted))
+            .padding([2, 4])
+            .style(ghost_button(tp.muted, tp.foreground))
+            .on_press(Message::CopyToClipboard(body, notice.into()))
+    };
+    let input = container(column![
+        row![label("AI 输入", tp.ansi16[4]), text(card.tool_name.clone()).size(10.5).font(mono_font()).color(tp.muted), space::horizontal(),
+            copy(card.command.clone(), "已复制 AI 输入")].spacing(8).align_y(Alignment::Center),
+        view_omz_prompt_spans(
+            card.running || card.exit_code.unwrap_or(0) == 0,
+            &card.host_label, &card.cwd, card.git_branch.as_deref(), card.git_dirty,
+            omz_active, tp, None,
+        ),
+        terminal_text(vec![OwnedTextSpan::new(&card.command, tp.foreground, mono_font())], tp, 12.0),
+    ].spacing(4))
+        .width(Length::FillPortion(9))
+        .padding([7, 10])
+        .style(move |_| flat_surface(tp.card_header_bg, 8.0.into()));
+
+    let (status, color) = match (card.running, card.exit_code) {
+        (true, _) => ("执行中…".to_owned(), tp.ansi16[4]),
+        (false, Some(0)) => ("退出 0".to_owned(), tp.ansi16[2]),
+        (false, Some(code)) => (format!("退出 {code}"), tp.ansi16[1]),
+        (false, None) => ("已结束".to_owned(), tp.muted),
+    };
+    let chunks = [
+        (card.output_ansi.as_str(), tp.foreground),
+        (card.stderr_ansi.as_str(), tp.ansi16[1]),
+        (live_raw.unwrap_or_default(), tp.foreground),
+    ];
+    let mut header = row![label("终端输出", tp.foreground), space::horizontal(),
+        text(status).size(10.5).shaping(text::Shaping::Advanced).color(color),
+    ].spacing(8).align_y(Alignment::Center);
+    let plain: Vec<_> = chunks.iter().filter(|(raw, _)| !raw.trim().is_empty())
+        .map(|(raw, _)| crate::kernel::strip_ansi_escapes(raw.trim_end_matches(['\r', '\n'])))
+        .collect();
+    let output = if plain.is_empty() {
+        let empty = if card.running { "等待输出…" } else { "无输出" };
+        label(empty, tp.muted).into()
+    } else {
+        header = header.push(copy(plain.join("\n"), "已复制终端输出"));
+        view_ansi_block(&chunks, tp, is_dark)
+    };
+    let response = container(column![header, output].spacing(5))
+        .width(Length::FillPortion(9))
+        .padding([7, 10])
+        .style(move |_| flat_surface(tp.card_bg, 8.0.into()));
+    column![
+        row![space().width(Length::FillPortion(1)), input].width(Length::Fill),
+        row![response, space().width(Length::FillPortion(1))].width(Length::Fill),
+    ].spacing(5).width(Length::Fill).into()
 }
 
 fn view_ssh_command_card<'a>(
@@ -147,143 +196,9 @@ fn view_ssh_command_card<'a>(
     omz_active: bool,
     tp: TerminalPalette,
     is_dark: bool,
-    p: Palette,
 ) -> Element<'a, Message> {
-    let (status_label, status_color, accent_bg) = if card.running {
-        (
-            "执行中…".to_owned(),
-            tp.ansi16[4],
-            if is_dark {
-                Color::from_rgba8(30, 52, 72, 1.0)
-            } else {
-                Color::from_rgba8(226, 240, 252, 1.0)
-            },
-        )
-    } else {
-        match card.exit_code {
-            Some(0) | None => (
-                "退出 0".to_owned(),
-                tp.ansi16[2],
-                if is_dark {
-                    Color::from_rgba8(24, 54, 45, 1.0)
-                } else {
-                    p.brand_soft
-                },
-            ),
-            Some(c) => (
-                format!("退出 {c}"),
-                tp.ansi16[1],
-                if is_dark {
-                    Color::from_rgba8(64, 34, 34, 1.0)
-                } else {
-                    p.coral_soft
-                },
-            ),
-        }
-    };
     let ok = card.running || card.exit_code.unwrap_or(0) == 0;
-    let copy_payload = {
-        let mut s = format!("$ {}\n", card.command);
-        if !card.output_ansi.trim().is_empty() {
-            s.push_str(&crate::kernel::strip_ansi_escapes(&card.output_ansi));
-        }
-        if !card.stderr_ansi.trim().is_empty() {
-            if !s.ends_with('\n') {
-                s.push('\n');
-            }
-            s.push_str(&crate::kernel::strip_ansi_escapes(&card.stderr_ansi));
-        }
-        s
-    };
-
-    if card.is_ai {
-        let header = container(
-            row![
-                container(
-                    text("AI")
-                        .size(10.0)
-                        .font(bold_font())
-                        .color(tp.ansi16[2]),
-                )
-                .padding([1, 6])
-                .style(move |_| flat_surface(accent_bg, 999.0.into())),
-                text(card.cwd.clone())
-                    .size(11.0)
-                    .font(mono_font())
-                    .wrapping(text::Wrapping::None)
-                    .color(tp.ansi16[6]),
-                text(format!("· {}", card.tool_name))
-                    .size(10.5)
-                    .font(mono_font())
-                    .wrapping(text::Wrapping::None)
-                    .color(tp.muted),
-                space::horizontal(),
-                container(
-                    text(status_label)
-                        .size(10.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(status_color),
-                )
-                .padding([1, 7])
-                .style(move |_| flat_surface(accent_bg, 999.0.into())),
-                button(ui_icon(UiIcon::Copy, 11.5, tp.muted))
-                    .padding([2, 4])
-                    .style(ghost_button(tp.muted, tp.foreground))
-                    .on_press(Message::CopyToClipboard(
-                        copy_payload,
-                        "已复制命令与输出".into(),
-                    )),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([5, 10])
-        .style(move |_| flat_surface(tp.card_header_bg, 0.0.into()));
-
-        let mut inner = column![view_omz_prompt_spans(
-            ok,
-            &card.host_label,
-            &card.cwd,
-            card.git_branch.as_deref(),
-            card.git_dirty,
-            omz_active,
-            tp,
-            Some(&card.command),
-        )]
-        .spacing(5)
-        .width(Length::Fill);
-        if !card.output_ansi.trim().is_empty() {
-            inner = inner.push(view_ansi_block(&card.output_ansi, tp, is_dark, tp.foreground));
-        }
-        if !card.stderr_ansi.trim().is_empty() {
-            inner = inner.push(view_ansi_block(&card.stderr_ansi, tp, is_dark, tp.ansi16[1]));
-        }
-        let body = column![
-            header,
-            container(inner).padding([8, 11]).width(Length::Fill),
-        ]
-        .spacing(0)
-        .width(Length::Fill);
-
-        let border_col = tp.card_border;
-        let bg = tp.card_bg;
-        return container(body)
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(iced::Background::Color(bg)),
-                border: Border {
-                    color: border_col,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            })
-            .into();
-    }
-
-    // Human interactive entry: authentic Oh My Zsh inline transcript style
+    // Human interactive entry keeps its inline shell prompt.
     let mut body = column![view_omz_prompt_spans(
         ok,
         &card.host_label,
@@ -305,11 +220,10 @@ fn view_ssh_command_card<'a>(
                 .color(tp.ansi16[4]),
         );
     }
-    if !card.output_ansi.trim().is_empty() {
-        body = body.push(view_ansi_block(&card.output_ansi, tp, is_dark, tp.foreground));
-    }
-    if !card.stderr_ansi.trim().is_empty() {
-        body = body.push(view_ansi_block(&card.stderr_ansi, tp, is_dark, tp.ansi16[1]));
+    if !card.output_ansi.trim().is_empty() || !card.stderr_ansi.trim().is_empty() {
+        body = body.push(view_ansi_block(&[
+            (&card.output_ansi, tp.foreground), (&card.stderr_ansi, tp.ansi16[1]),
+        ], tp, is_dark));
     }
     if let Some(code) = card.exit_code
         && code != 0
@@ -944,45 +858,34 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         if cards.is_empty() && live_raw.is_none() {
             list = list.push(
                 container(
-                    column![
-                        text("AI 在这台服务器上执行的命令会按顺序显示在这里。")
-                            .size(12.5)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(tp.foreground),
-                        text("每条命令一张卡片：标题栏显示 AI 发起的工作目录与退出状态，支持 Oh My Zsh 彩色提示符与 ANSI 颜色高亮。")
-                            .size(11.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(tp.muted),
-                    ]
-                    .spacing(6),
+                    text("暂无 AI 终端记录")
+                        .size(12.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(tp.muted),
                 )
                 .padding(20)
                 .width(Length::Fill),
             );
         } else {
-            for card in cards {
-                list = list.push(view_ssh_command_card(
-                    card,
-                    app.ssh.omz_active,
-                    tp,
-                    is_dark,
-                    p,
-                ));
+            for (index, card) in cards.iter().enumerate() {
+                let raw = (index + 1 == cards.len() && card.running)
+                    .then_some(live_raw.map(String::as_str)).flatten();
+                list = list.push(view_ai_terminal_exchange(card, raw, app.ssh.omz_active, tp, is_dark));
             }
             if let Some(raw) = live_raw
                 && !raw.trim().is_empty()
-                && (cards.is_empty() || cards.last().is_some_and(|c| c.running))
+                && cards.is_empty()
             {
                 list = list.push(
                     container(
                         column![
-                            text("● 实时流输出")
+                            text("终端输出 · 实时")
                                 .size(10.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(tp.ansi16[2]),
-                            view_ansi_block(raw, tp, is_dark, tp.foreground),
+                            view_ansi_block(&[(raw, tp.foreground)], tp, is_dark),
                         ]
                         .spacing(5),
                     )
@@ -1099,7 +1002,6 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     app.ssh.omz_active,
                     tp,
                     is_dark,
-                    p,
                 ));
             }
         } else if !app.ssh.term_lines.is_empty() {
@@ -1119,30 +1021,23 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                 Some(rhs),
                             ));
                         } else {
-                            out_col = out_col.push(
-                                text(line.text.clone())
-                                    .size(12.0)
-                                    .font(bold_font())
-                                    .color(tp.ansi16[2]),
-                            );
+                            out_col = out_col.push(terminal_text(
+                                vec![OwnedTextSpan::new(&line.text, tp.ansi16[2], mono_font())], tp, 12.0,
+                            ));
                         }
                     }
                     SshTermLineKind::Output => {
                         out_col =
-                            out_col.push(view_ansi_block(&line.text, tp, is_dark, tp.foreground));
+                            out_col.push(view_ansi_block(&[(&line.text, tp.foreground)], tp, is_dark));
                     }
                     SshTermLineKind::Error => {
                         out_col =
-                            out_col.push(view_ansi_block(&line.text, tp, is_dark, tp.ansi16[1]));
+                            out_col.push(view_ansi_block(&[(&line.text, tp.ansi16[1])], tp, is_dark));
                     }
                     SshTermLineKind::Info => {
-                        out_col = out_col.push(
-                            text(line.text.clone())
-                                .size(11.5)
-                                .font(mono_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(tp.muted),
-                        );
+                        out_col = out_col.push(terminal_text(
+                            vec![OwnedTextSpan::new(&line.text, tp.muted, mono_font())], tp, 11.5,
+                        ));
                     }
                 }
             }

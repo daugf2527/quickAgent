@@ -43,7 +43,9 @@ pub(super) fn transcript_rows<'a>(
         let live = running && sections.peek().is_none();
         let conclusion = items.last().filter(|block| matches!(block, Assistant { text, .. } if !text.trim().is_empty()));
         let has_detail = items.len() > 1 || match &items[0] {
-            Assistant { reasoning, .. } => !reasoning.trim().is_empty(),
+            Assistant { reasoning, tool_progress, .. } => {
+                !reasoning.trim().is_empty() || tool_progress.is_some()
+            }
             _ => true,
         };
         if has_detail {
@@ -86,7 +88,10 @@ pub(super) fn process_summary(items: &[TranscriptBlock], live: bool) -> (String,
                 Subagent { title, status, .. } if matches!(status.as_str(), "running" | "in_progress" | "queued") => {
                     return (title.clone(), true);
                 }
-                Assistant { reasoning, text, .. } if text.trim().is_empty() => {
+                Assistant { reasoning, text, streaming, tool_progress, .. } if text.trim().is_empty() => {
+                    if *streaming && let Some(progress) = tool_progress {
+                        return (progress.clone(), true);
+                    }
                     if let Some(line) = reasoning_line(reasoning) {
                         return (line, true);
                     }
@@ -486,6 +491,7 @@ pub(super) fn view_conversation<'a>(
                 text: body,
                 reasoning,
                 streaming,
+                tool_progress,
                 question,
                 ..
             } => {
@@ -496,6 +502,23 @@ pub(super) fn view_conversation<'a>(
                             reasoning, 12.5, 20.5, (content_w - 28.0).max(160.0),
                             p.ink_2, CosmicWeight::NORMAL, false,
                         ))
+                        .padding(Padding { left: 20.0, ..Padding::ZERO }),
+                    );
+                }
+                if detail && *streaming && let Some(progress) = tool_progress {
+                    acol = acol.push(
+                        container(
+                            row![
+                                leaf_dot(6.0, brand),
+                                text(progress.clone())
+                                    .size(12.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(rgba(p.brand_deep)),
+                            ]
+                            .spacing(7)
+                            .align_y(Alignment::Center),
+                        )
                         .padding(Padding { left: 20.0, ..Padding::ZERO }),
                     );
                 }
@@ -545,7 +568,9 @@ pub(super) fn view_conversation<'a>(
                         .align_y(Alignment::Center),
                     );
                 }
-                if (detail && !reasoning.trim().is_empty()) || (show_body && !body.trim().is_empty()) {
+                if (detail && (!reasoning.trim().is_empty() || (*streaming && tool_progress.is_some())))
+                    || (show_body && !body.trim().is_empty())
+                {
                     rendered = Some(acol.into());
                 }
             }
@@ -719,13 +744,16 @@ pub(super) fn view_conversation<'a>(
         stream = stream.push(history);
     }
 
-    // T11 · Inline Pure-Paper ChangesCard (matching React `ChangesCard.tsx`)
+    // T11 · Inline Pure-Paper ChangesCard (hide once all files in the turn are reverted)
     if active_task.is_some_and(|task| crate::kernel::show_finished_task_changes(&task.status))
         && let Some(latest_turn) = app.cached_changes.last()
+        && !latest_turn.files.is_empty()
+        && !latest_turn.files.iter().all(|f| f.reverted)
     {
         let added: usize = latest_turn.files.iter().filter(|f| !f.reverted).map(|f| f.added).sum();
         let deleted: usize = latest_turn.files.iter().filter(|f| !f.reverted).map(|f| f.deleted).sum();
-        let action = if latest_turn.files.iter().all(|f| f.reverted) { "已撤销" } else { "已编辑" };
+        let all_reverted = !latest_turn.files.is_empty() && latest_turn.files.iter().all(|f| f.reverted);
+        let action = if all_reverted { "已撤销" } else { "已编辑" };
         let first_path = latest_turn
             .files
             .first()
@@ -762,12 +790,16 @@ pub(super) fn view_conversation<'a>(
             space::horizontal(),
             button(
                 row![
-                    text("撤销")
+                    text(if all_reverted { "已撤销" } else { "撤销" })
                         .size(11.5)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(if latest_turn.undo_available { coral } else { ink3 }),
-                    ui_icon(UiIcon::Rewind, 11.5, if latest_turn.undo_available { coral } else { ink3 }),
+                        .color(if latest_turn.undo_available && !all_reverted { coral } else { ink3 }),
+                    ui_icon(
+                        UiIcon::Rewind,
+                        11.5,
+                        if latest_turn.undo_available && !all_reverted { coral } else { ink3 },
+                    ),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -776,10 +808,10 @@ pub(super) fn view_conversation<'a>(
             .style(flat_button(
                 Color::TRANSPARENT,
                 p.bg_tint_hover,
-                coral,
+                if latest_turn.undo_available && !all_reverted { coral } else { ink3 },
                 capsule_cut_radius(),
             ))
-            .on_press_maybe(latest_turn.undo_available.then(|| Message::RequestConfirm(ConfirmDialogState {
+            .on_press_maybe((latest_turn.undo_available && !all_reverted).then(|| Message::RequestConfirm(ConfirmDialogState {
                 title: format!("撤销第 {turn_num} 轮文件改动？"),
                 body: "将恢复该轮记录的文件改动。".into(),
                 confirm_label: "确认撤销".into(),
@@ -841,25 +873,41 @@ pub(super) fn view_conversation<'a>(
                 FileOpenKind::Image { .. } => "看图",
                 FileOpenKind::Code { .. } => "编辑",
             };
+            let mut file_row_content = row![
+                material_file_icon(&f.path, 16.0),
+                path_row,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            if f.reverted {
+                file_row_content = file_row_content.push(
+                    container(
+                        text("已撤销")
+                            .size(10.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([1, 6])
+                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                );
+            }
+            file_row_content = file_row_content
+                .push(
+                    text(format!("+{}", f.added))
+                        .size(11.0)
+                        .font(mono_font())
+                        .color(if f.reverted { ink3 } else { brand }),
+                )
+                .push(
+                    text(format!("-{}", f.deleted))
+                        .size(11.0)
+                        .font(mono_font())
+                        .color(if f.reverted { ink3 } else { coral }),
+                );
             flist = flist.push(
                 row![
-                    button(
-                        row![
-                            material_file_icon(&f.path, 16.0),
-                            path_row,
-                            text(format!("+{}", f.added))
-                                .size(11.0)
-                                .font(mono_font())
-                                .color(brand),
-                            text(format!("-{}", f.deleted))
-                                .size(11.0)
-                                .font(mono_font())
-                                .color(coral),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill),
-                    )
+                    button(file_row_content)
                     .width(Length::Fill)
                     .padding([5, 8])
                     .style(flat_button(

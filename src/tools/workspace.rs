@@ -762,10 +762,16 @@ pub struct ReplaceRangeResponse {
     pub preview: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct TextEdit {
+    #[serde(default)]
     pub old_text: String,
+    #[serde(default, alias = "replacement")]
     pub new_text: String,
+    #[serde(default)]
+    pub start_line: Option<usize>,
+    #[serde(default)]
+    pub end_line: Option<usize>,
     #[serde(default)]
     pub line_hint: Option<usize>,
     #[serde(default)]

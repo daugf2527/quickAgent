@@ -503,6 +503,7 @@ impl Runtime {
             scoped_calls: true,
             frames: std::iter::once(frame).chain(init_frame).collect(),
             inherited_scope,
+            named_buffers: BTreeMap::new(),
             promises: Default::default(),
             continuations: BTreeMap::new(),
             next_continuation: 0,
@@ -674,6 +675,28 @@ impl Runtime {
                 VmValue::Reference(object),
             )?;
             self.builtin_namespaces.insert(library.clone(), object);
+        }
+        // Install the built-in `buf` RAM-disk namespace (`buf.read`, `buf.list`, etc.)
+        // unless a user variable or host library already claimed the `buf` identifier.
+        if !libraries.contains_key("buf") {
+            let buf_methods = ["read", "has", "list", "info", "slice", "set", "delete"];
+            let mut props = Vec::with_capacity(buf_methods.len());
+            for method in buf_methods {
+                let native = self.heap.native(&format!("buf.{method}"))?;
+                props.push((method.to_owned(), VmValue::Reference(native)));
+            }
+            if let Some(&existing_obj) = self.builtin_namespaces.get("buf")
+                && self.heap.lookup_binding(environment, "buf").ok()
+                    == Some(VmValue::Reference(existing_obj))
+            {
+                for (method, value) in props {
+                    self.heap.raw_set_property(existing_obj, method, value)?;
+                }
+            } else if !self.heap.binding_names(environment)?.iter().any(|existing| existing == "buf") {
+                let object = self.heap.allocate(super::heap::HeapNode::Object(props))?;
+                self.heap.define_binding(environment, "buf", VmValue::Reference(object))?;
+                self.builtin_namespaces.insert("buf".to_owned(), object);
+            }
         }
         Ok(())
     }

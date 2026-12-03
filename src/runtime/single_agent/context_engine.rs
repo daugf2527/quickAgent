@@ -64,6 +64,8 @@ pub(crate) struct Window {
     pub(crate) pinned_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_model_request_at_ms: Option<u64>,
+    #[serde(skip)]
+    pub(crate) nudges: super::runtime_nudges::TurnNudgeTracker,
 }
 
 pub(super) struct ContextEngine<'s, 'a> {
@@ -106,6 +108,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         let turn = s.turn;
         let state = s.state;
         let mut w = self.load_window().await?;
+        w.nudges.reset();
         // Between turns the user owns workspace changes. Advance managed-file
         // baselines before the new user message so the next edit sees the current
         // world and the immutable history remains untouched.
@@ -1107,6 +1110,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 token_calibration: w.token_calibration.clone(),
                 pinned_system_prompt: w.pinned_system_prompt.clone(),
                 last_model_request_at_ms: w.last_model_request_at_ms,
+                nudges: w.nudges.clone(),
             };
             let placeholder_manifest = json!({
                 "kind": "frozen_prefix_snapshots",

@@ -1767,6 +1767,18 @@ pub async fn run(
     config_path: &Path,
     workspace: Arc<crate::tools::Workspace>,
 ) -> anyhow::Result<()> {
+    run_with_shutdown(listener, config_path, workspace, std::future::pending::<()>()).await
+}
+
+pub(crate) async fn run_with_shutdown<F>(
+    listener: TcpListener,
+    config_path: &Path,
+    workspace: Arc<crate::tools::Workspace>,
+    extra_shutdown: F,
+) -> anyhow::Result<()>
+where
+    F: std::future::Future<Output = ()> + Send,
+{
     let config = load_config(config_path)?;
     let _ = external_models::registry();
 
@@ -2035,6 +2047,17 @@ pub async fn run(
         studio_contexts: Arc::new(RwLock::new(HashMap::new())),
     };
 
+    let memory_monitor = crate::server::memory_monitor::MemoryMonitor::default();
+    memory_monitor
+        .clone()
+        .spawn_background_sampler(agent_state.clone());
+    let diagnostics_routes = Router::new()
+        .route(
+            "/api/diagnostics/memory",
+            get(crate::server::memory_monitor::memory_diagnostics_handler),
+        )
+        .with_state((memory_monitor, agent_state.clone()));
+
     let app = Router::new()
         .route("/star.png", get(crate::server::agent_web::star_png))
         .route("/logo.png", get(crate::server::agent_web::star_png))
@@ -2104,6 +2127,7 @@ pub async fn run(
         .route(local_api_proxy::ROUTE, skill_local_api_route())
         .merge(agent_routes)
         .with_state(state)
+        .merge(diagnostics_routes)
         .layer(CorsLayer::permissive());
 
     #[allow(unused_mut)]
@@ -2137,10 +2161,16 @@ pub async fn run(
     ));
     info!(%addr, "Agent service starting");
 
+    let combined_shutdown = async {
+        tokio::select! {
+            () = shutdown_signal() => {},
+            () = extra_shutdown => {},
+        }
+    };
     let served = serve_with_bounded_shutdown(
         listener,
         app,
-        shutdown_signal(),
+        combined_shutdown,
         std::time::Duration::from_secs(3),
         || {
             info!("Shutdown signal received; stopping plugin runtime and draining Agent HTTP connections");

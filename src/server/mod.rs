@@ -9,6 +9,7 @@ pub(crate) mod composer_catalog;
 pub(crate) mod file_stream;
 mod local_api_proxy;
 pub(crate) mod mcp;
+pub(crate) mod memory_monitor;
 pub(crate) mod plugin_io;
 pub(crate) mod plugin_jobs;
 pub(crate) mod plugin_protocol;

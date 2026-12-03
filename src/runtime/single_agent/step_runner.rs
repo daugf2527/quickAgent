@@ -1,12 +1,13 @@
 //! Prepare a main-turn JS segment, drive it to completion, and record its result.
 
 use super::{
-    Session, Window, append_event, context_engine::ContextEngine, tool_executor::ToolExecutor,
-    vm_driver,
+    Session, Window, append_event, context_engine::ContextEngine, model_call, runtime_nudges,
+    tool_executor::ToolExecutor, vm_driver,
 };
 use crate::runtime::agent_program::{self, State, libraries::Libraries};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(PartialEq, Eq)]
 pub(super) enum StepFlow {
@@ -34,7 +35,10 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
         libs: &Libraries,
         step: usize,
         allow_shell: bool,
+        llm_ms: u64,
+        turn_started: std::time::Instant,
         source: String,
+        buffers: BTreeMap<String, String>,
         pending_reply: Option<String>,
         assistant_msg: Option<Value>,
         call_id: Option<String>,
@@ -44,12 +48,22 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             bail!("turn VM missing");
         };
         runtime.install_static_libraries(libs)?;
+        let buf_receipt = if buffers.is_empty() {
+            None
+        } else {
+            let mounted = runtime.mount_buffers(buffers);
+            model_call::format_mounted_buffers_receipt(&mounted)
+        };
         let pre_fps = runtime.user_binding_fingerprints();
         let log_start = runtime.logs_len();
 
         // Main turn allows declaring top-level `@virtual` functions (`is_virtual_leaf = false`).
         if let Err(compile_err) = runtime.prepare_segment(&source, libs.clone(), false) {
-            let msg = format!("{compile_err:#}");
+            let mut msg = format!("{compile_err:#}");
+            if let Some(receipt) = &buf_receipt {
+                msg.push('\n');
+                msg.push_str(receipt);
+            }
             append_event(
                 s,
                 "program/source_invalid",
@@ -68,6 +82,10 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             w.program = Some(runtime);
             w.context_doc
                 .record_rejection(assistant_msg, call_id, "COMPILE_ERROR", &msg);
+            let mut fail_obs = runtime_nudges::StepObservation::new(step);
+            fail_obs.failed = true;
+            fail_obs.llm_ms = llm_ms;
+            w.nudges.observe_step(&fail_obs, libs);
             context.save_window(w).await?;
             return Ok(StepFlow::Continue);
         }
@@ -95,7 +113,10 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             .active_turn_mut()
             .map(|turn| &mut turn.file_handle_refs)
             .unwrap_or(&mut fallback_file_refs);
-        let (final_state, external_tool_calls, hints) = vm_driver::drive_vm_segment(
+        let mut step_obs = runtime_nudges::StepObservation::new(step);
+        step_obs.llm_ms = llm_ms;
+        let exec_started = std::time::Instant::now();
+        let (final_state, external_tool_calls, mut hints) = vm_driver::drive_vm_segment(
             s,
             tools,
             &mut runtime,
@@ -105,8 +126,13 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             allow_shell,
             &mut w.next_ref_id,
             file_refs,
+            &mut step_obs,
         )
         .await?;
+        step_obs.tools_ms = exec_started.elapsed().as_millis() as u64;
+        let turn_elapsed_ms = turn_started.elapsed().as_millis() as u64;
+        hints.buf_receipt = buf_receipt;
+        hints.timing_footer = Some(step_obs.format_timing_footer(turn_elapsed_ms));
         let logs = runtime.logs_since(log_start);
 
         match final_state {
@@ -147,6 +173,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                         call_id,
                     );
                     w.program = Some(runtime);
+                    w.nudges.observe_step(&step_obs, libs);
                     context.save_window(w).await?;
                     return Ok(StepFlow::Continue);
                 }
@@ -166,6 +193,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     call_id,
                 );
                 w.program = Some(runtime);
+                w.nudges.observe_step(&step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)
             }
@@ -225,11 +253,14 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     &runtime,
                     &pre_fps,
                     &logs,
+                    &hints,
                     &err,
                     assistant_msg,
                     call_id,
                 );
                 w.program = Some(runtime);
+                step_obs.failed = true;
+                w.nudges.observe_step(&step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)
             }
@@ -256,11 +287,14 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     &runtime,
                     &pre_fps,
                     &logs,
+                    &hints,
                     &err,
                     assistant_msg,
                     call_id,
                 );
                 w.program = Some(runtime);
+                step_obs.failed = true;
+                w.nudges.observe_step(&step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)
             }

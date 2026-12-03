@@ -152,6 +152,11 @@ impl QuickAgentApp {
         };
         let scale_factor = scale_factor.clamp(1.0, 3.0);
 
+        let mut memory_diag = MemoryDiagnosticsState::default();
+        if let Some(sample) = sample_self_memory() {
+            memory_diag.record_frontend_sample(sample);
+        }
+
         let state = AppRuntime {
             client: None,
             connect_error: None,
@@ -298,6 +303,7 @@ impl QuickAgentApp {
             history_month: String::new(),
             history_selected_date: None,
             lightbox: None,
+            memory_diag,
         };
 
         let text_cache = MacTextCache::new(tone, scale_factor);
@@ -409,12 +415,13 @@ impl QuickAgentApp {
             Duration::from_secs(8)
         };
         let ticker = time::every(poll_interval).map(|_| Message::RefreshTick);
+        let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));
-            Subscription::batch([win_and_keys, ticker, drag_sub])
+            Subscription::batch([win_and_keys, ticker, mem_ticker, drag_sub])
         } else {
-            Subscription::batch([win_and_keys, ticker])
+            Subscription::batch([win_and_keys, ticker, mem_ticker])
         }
     }
 

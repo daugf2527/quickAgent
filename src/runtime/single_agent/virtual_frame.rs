@@ -40,6 +40,7 @@ pub(super) struct VirtualCallReceipt {
     pub fn_name: String,
     pub args_preview: String,
     pub steps: usize,
+    pub elapsed_ms: u64,
     pub files_read: Vec<String>,
     pub files_written: Vec<String>,
     pub returned_preview: String,
@@ -48,7 +49,10 @@ pub(super) struct VirtualCallReceipt {
 
 impl VirtualCallReceipt {
     pub(super) fn format_line(&self) -> String {
-        let mut parts = vec![format!("{} step(s)", self.steps)];
+        let mut parts = vec![
+            format!("{} step(s)", self.steps),
+            super::runtime_nudges::format_duration_compact(self.elapsed_ms),
+        ];
         if !self.files_read.is_empty() {
             parts.push(format!("read: {}", self.files_read.join(", ")));
         }
@@ -212,6 +216,58 @@ pub(super) async fn execute_virtual_call(
     outcome
 }
 
+struct ResolvedDelegateTarget {
+    owned_state: Option<crate::server::agent_service::AgentServiceState>,
+    model: String,
+    input_budget: usize,
+}
+
+fn resolve_delegate_target(parent_session: &Session<'_>) -> ResolvedDelegateTarget {
+    let delegate_cfg = &parent_session.state.delegate_agent_settings;
+    let needs_state_resolve = delegate_cfg.provider.is_some()
+        || delegate_cfg.model.is_some()
+        || delegate_cfg.reasoning_effort.is_some();
+
+    if needs_state_resolve {
+        match delegate_cfg.resolve(parent_session.state, parent_session.model) {
+            Ok(resolved) => {
+                let model = resolved.default_model.clone();
+                let input_budget = delegate_cfg.resolved_input_budget(&resolved, &model);
+                return ResolvedDelegateTarget {
+                    owned_state: Some(resolved),
+                    model,
+                    input_budget,
+                };
+            }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    delegate_provider = ?delegate_cfg.provider,
+                    delegate_model = ?delegate_cfg.model,
+                    "failed to resolve delegate_agent_settings; falling back to parent session model"
+                );
+                return ResolvedDelegateTarget {
+                    owned_state: None,
+                    model: parent_session.model.to_owned(),
+                    input_budget: parent_session.input_budget,
+                };
+            }
+        }
+    }
+
+    let model = parent_session.model.to_owned();
+    let input_budget = if delegate_cfg.context_window.is_some() {
+        delegate_cfg.resolved_input_budget(parent_session.state, &model)
+    } else {
+        parent_session.input_budget
+    };
+    ResolvedDelegateTarget {
+        owned_state: None,
+        model,
+        input_budget,
+    }
+}
+
 async fn run_virtual_loop(
     parent_session: &Session<'_>,
     parent_libs: &Libraries,
@@ -221,31 +277,10 @@ async fn run_virtual_loop(
     let leaf_libs = leaf_libraries(parent_libs);
     let args_preview = format_args_preview(&spec.params);
 
-    // Optional heterogeneous routing: if `delegate_agent_settings` configures a
-    // dedicated lightweight model/provider for sub-frames, use it; otherwise inherit.
-    let child_state;
-    let child_model: String;
-    let delegate_cfg = &parent_session.state.delegate_agent_settings;
-    let state_ref = if delegate_cfg.provider.is_some() || delegate_cfg.model.is_some() {
-        match parent_session
-            .state
-            .delegate_agent_settings
-            .resolve(parent_session.state, parent_session.model)
-        {
-            Ok(resolved) => {
-                child_model = resolved.default_model.clone();
-                child_state = resolved;
-                &child_state
-            }
-            Err(_) => {
-                child_model = parent_session.model.to_owned();
-                parent_session.state
-            }
-        }
-    } else {
-        child_model = parent_session.model.to_owned();
-        parent_session.state
-    };
+    // Optional heterogeneous routing: apply `delegate_agent_settings` whenever
+    // provider, model, reasoning_effort, or context_window is overridden.
+    let target = resolve_delegate_target(parent_session);
+    let state_ref = target.owned_state.as_ref().unwrap_or(parent_session.state);
 
     let child_session = Session {
         agent_id: None,
@@ -253,13 +288,13 @@ async fn run_virtual_loop(
         plugin: parent_session.plugin.clone(),
         state: state_ref,
         task: parent_session.task,
-        model: &child_model,
+        model: &target.model,
         turn: parent_session.turn,
         cancel: parent_session.cancel,
         ban_execution: parent_session.ban_execution,
         scope: format!("virtual:{}:{}", spec.fn_name, spec.action_id),
         parent: Some(parent_session.scope.clone()),
-        input_budget: crate::model::model_settings::input_budget(state_ref, &child_model),
+        input_budget: target.input_budget,
     };
 
     // Pre-populate child VM scope with bound parameters, `@uses` captures,
@@ -286,6 +321,7 @@ async fn run_virtual_loop(
     let mut files_read = BTreeSet::new();
     let mut files_written = BTreeSet::new();
     let mut next_ref_id = 1usize;
+    let started = std::time::Instant::now();
 
     for sub_step in 1usize.. {
         if child_session.cancel.is_cancelled() {
@@ -303,6 +339,7 @@ async fn run_virtual_loop(
         .await?;
 
         let submission = model_call::parse_virtual_submission(&reply);
+        let buffers = model_call::extract_tool_buffers(&reply).unwrap_or_default();
         let assistant_msg = Some(reply.assistant_message.clone());
         let call_id = reply.primary_call_id();
 
@@ -325,20 +362,35 @@ async fn run_virtual_loop(
         };
 
         runtime.install_static_libraries(&leaf_libs)?;
+        let buf_receipt = if buffers.is_empty() {
+            None
+        } else {
+            let mounted = runtime.mount_buffers(buffers);
+            model_call::format_mounted_buffers_receipt(&mounted)
+        };
         let pre_fps = runtime.user_binding_fingerprints();
         let log_start = runtime.logs_len();
 
         // `is_virtual_leaf = true` strictly enforces VIRTUAL_LAYER_LIMIT (no nested @virtual!).
         if let Err(compile_err) = runtime.prepare_segment(&source, leaf_libs.clone(), true) {
-            let msg = format!("{compile_err:#}");
+            let mut msg = format!("{compile_err:#}");
             let code = if msg.contains("VIRTUAL_LAYER_LIMIT") {
                 "VIRTUAL_LAYER_LIMIT"
             } else {
                 "COMPILE_ERROR"
             };
+            if let Some(receipt) = &buf_receipt {
+                msg.push('\n');
+                msg.push_str(receipt);
+            }
             doc.record_rejection(assistant_msg, call_id, code, &msg);
             continue;
         }
+
+        let leaf_hints = SegmentContextHints {
+            buf_receipt,
+            ..SegmentContextHints::default()
+        };
 
         let node = format!("v_{}_{}_{}", spec.fn_name, parent_step, sub_step);
         let (state, _ext_calls) = drive_leaf_vm(
@@ -362,6 +414,7 @@ async fn run_virtual_loop(
                             fn_name: spec.fn_name,
                             args_preview,
                             steps: sub_step,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
                             files_read: files_read.into_iter().collect(),
                             files_written: files_written.into_iter().collect(),
                             returned_preview: compact_value_preview(task_err, 220),
@@ -373,6 +426,7 @@ async fn run_virtual_loop(
                         fn_name: spec.fn_name,
                         args_preview,
                         steps: sub_step,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
                         files_read: files_read.into_iter().collect(),
                         files_written: files_written.into_iter().collect(),
                         returned_preview: compact_value_preview(&val, 260),
@@ -387,7 +441,7 @@ async fn run_virtual_loop(
                     &pre_fps,
                     &logs,
                     None,
-                    &SegmentContextHints::default(),
+                    &leaf_hints,
                     assistant_msg,
                     call_id,
                 );
@@ -400,6 +454,7 @@ async fn run_virtual_loop(
                     &runtime,
                     &pre_fps,
                     &logs,
+                    &leaf_hints,
                     &err,
                     assistant_msg,
                     call_id,
@@ -619,5 +674,146 @@ fn compact_value_preview(value: &Value, max_chars: usize) -> String {
         let mut s: String = flat.chars().take(cap).collect();
         s.push_str("...");
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::model_settings::ModelSettings;
+    use crate::server::agent_service::{self, AgentProviderRoute};
+    use tokio_util::sync::CancellationToken;
+
+    fn make_session<'a>(
+        state: &'a agent_service::AgentServiceState,
+        model: &'a str,
+        cancel: &'a CancellationToken,
+        input_budget: usize,
+    ) -> Session<'a> {
+        Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state,
+            task: "t-delegate-test",
+            model,
+            turn: 1,
+            cancel,
+            ban_execution: false,
+            scope: "main".to_owned(),
+            parent: None,
+            input_budget,
+        }
+    }
+
+    #[test]
+    fn delegate_reasoning_effort_only_resolves_without_provider_or_model() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        state.reasoning_effort = Some("high".into());
+        state.delegate_agent_settings = ModelSettings {
+            reasoning_effort: Some("low".into()),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        let parent = make_session(&state, "gpt-6.2-sol", &cancel, 200_000);
+
+        let target = resolve_delegate_target(&parent);
+        let child_state = target
+            .owned_state
+            .as_ref()
+            .expect("reasoning_effort-only override must resolve child state");
+        assert_eq!(child_state.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(child_state.provider_name, state.provider_name);
+        assert_eq!(target.model, "gpt-6.2-sol");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn delegate_context_window_only_overrides_child_input_budget() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        state.delegate_agent_settings = ModelSettings {
+            context_window: Some(65_536),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        let parent = make_session(&state, "gpt-6.2-sol", &cancel, 231_424);
+
+        let target = resolve_delegate_target(&parent);
+        assert!(target.owned_state.is_none());
+        assert_eq!(target.model, "gpt-6.2-sol");
+        // 65_536 - min(24_576, 65_536 / 4) = 65_536 - 16_384 = 49_152
+        assert_eq!(target.input_budget, 49_152);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn delegate_provider_model_effort_and_context_window_all_apply_and_invalid_falls_back() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        state.provider_name = "main".into();
+        state.reasoning_effort = Some("high".into());
+        state.provider_routes.insert(
+            "main".into(),
+            AgentProviderRoute {
+                responses: false,
+                messages: false,
+                messages_capabilities: Default::default(),
+                url: "http://main.example/v1".into(),
+                api_key: "main-key".into(),
+                models: [("gpt-main".into(), "gpt-main".into())].into_iter().collect(),
+                max_output_tokens: Default::default(),
+                context_windows: [("gpt-main".into(), 256_000)].into_iter().collect(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        state.provider_routes.insert(
+            "fast".into(),
+            AgentProviderRoute {
+                responses: false,
+                messages: false,
+                messages_capabilities: Default::default(),
+                url: "http://fast.example/v1".into(),
+                api_key: "fast-key".into(),
+                models: [("ds-fast".into(), "ds-fast".into())].into_iter().collect(),
+                max_output_tokens: Default::default(),
+                context_windows: [("ds-fast".into(), 131_072)].into_iter().collect(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        state.delegate_agent_settings = ModelSettings {
+            provider: Some("fast".into()),
+            model: Some("ds-fast".into()),
+            reasoning_effort: Some("none".into()),
+            context_window: Some(65_536),
+        };
+        let cancel = CancellationToken::new();
+        let parent = make_session(&state, "gpt-main", &cancel, 231_424);
+
+        let target = resolve_delegate_target(&parent);
+        let child_state = target.owned_state.as_ref().expect("resolved delegate state");
+        assert_eq!(child_state.provider_name, "fast");
+        assert_eq!(target.model, "ds-fast");
+        assert_eq!(child_state.reasoning_effort.as_deref(), Some("none"));
+        assert_eq!(target.input_budget, 49_152);
+
+        // Invalid delegate model falls back cleanly to parent session
+        state.delegate_agent_settings = ModelSettings {
+            provider: Some("fast".into()),
+            model: Some("nonexistent".into()),
+            ..Default::default()
+        };
+        let parent_fallback = make_session(&state, "gpt-main", &cancel, 231_424);
+        let fallback = resolve_delegate_target(&parent_fallback);
+        assert!(fallback.owned_state.is_none());
+        assert_eq!(fallback.model, "gpt-main");
+        assert_eq!(fallback.input_budget, 231_424);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

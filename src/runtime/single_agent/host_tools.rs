@@ -690,6 +690,7 @@ pub(super) async fn business_tool_inner(
                             visual.source_tool_call_id = call_id.to_owned();
                             visual.source_event_id = format!("{}:tool:{call_id}", s.task);
                             crate::server::builtin_plugins::headless_ui::scoped(
+                                s.state.workspace.root().to_path_buf(),
                                 visual,
                                 s.cancel.clone(),
                                 crate::server::plugin_io::execute(

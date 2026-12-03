@@ -503,7 +503,7 @@
         fs::write(root.join("Main.java"), java).unwrap();
         let edited = workspace.edit_file(EditFileRequest {
             workspace_root: None, path: "Main.java".into(),
-            edits: vec![TextEdit { old_text: "1;".into(), new_text: "1".into(), line_hint: None, replace_all: false }],
+            edits: vec![TextEdit { old_text: "1;".into(), new_text: "1".into(), ..Default::default() }],
             replace_all: false, expected_code_hash: None,
         }).unwrap();
         assert!(edited.changed);
@@ -533,8 +533,8 @@
                 workspace_root: None,
                 path: "demo.txt".to_string(),
                 edits: vec![
-                    TextEdit { old_text: "two".to_string(), new_text: "TWO".to_string(), line_hint: None, replace_all: false },
-                    TextEdit { old_text: "six".to_string(), new_text: "SIX".to_string(), line_hint: None, replace_all: false },
+                    TextEdit { old_text: "two".to_string(), new_text: "TWO".to_string(), ..Default::default() },
+                    TextEdit { old_text: "six".to_string(), new_text: "SIX".to_string(), ..Default::default() },
                 ],
                 replace_all: false,
                 expected_code_hash: None,

@@ -641,7 +641,7 @@ mod process_tests {
     use super::*;
 
     fn thought(seq: i64, reasoning: &str, text: &str) -> TranscriptBlock {
-        TranscriptBlock::Assistant { seq, turn: 1, text: text.into(), reasoning: reasoning.into(), streaming: true, question: None }
+        TranscriptBlock::Assistant { seq, turn: 1, text: text.into(), reasoning: reasoning.into(), streaming: true, tool_progress: None, question: None }
     }
 
     fn tool(seq: i64, path: &str, status: &str) -> TranscriptBlock {

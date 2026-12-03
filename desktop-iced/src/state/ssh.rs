@@ -72,6 +72,9 @@ pub struct SshFollowAction {
     pub changed: bool,
     pub follow_server_id: Option<String>,
     pub follow_sftp_dir: Option<(String, String)>,
+    /// Set when a newly observed live `ssh__*` call should auto-switch the UI
+    /// to `ActiveDock::Ssh` (parity with React `App.tsx`).
+    pub auto_open_server_id: Option<String>,
 }
 
 pub struct SshUiState {
@@ -108,6 +111,15 @@ pub struct SshUiState {
     /// Tracks AI `ssh__*` blocks already mirrored:
     /// `(task_id, seq) -> completed_output_mirrored`.
     pub mirrored_ssh_calls: std::collections::HashMap<(String, i64), bool>,
+    /// High-water event `seq` already observed per task, so reopening a historical
+    /// conversation does not trigger an unsolicited jump to the SSH workbench.
+    pub observed_seq_by_task: std::collections::HashMap<String, i64>,
+    /// Brand-new tasks launched locally from the composer whose initial events
+    /// are live (not historical replay) and eligible for SSH auto-jump.
+    pub locally_launched_tasks: std::collections::HashSet<String>,
+    /// `(task_id, server_id)` pairs already auto-opened in the current turn so
+    /// switching back to Home Chat mid-turn does not re-hijack focus.
+    pub auto_opened_targets: std::collections::HashSet<(String, String)>,
     /// Live tail output lines fetched from `/agent/ssh/ai-streams/{task_id}/{server_id}/tail`.
     pub ai_stream_tails: std::collections::HashMap<(String, String), Vec<String>>,
     pub server_modal: Option<SshServerModalState>,
@@ -144,6 +156,9 @@ impl Default for SshUiState {
             term_history_idx: None,
             term_running: false,
             mirrored_ssh_calls: std::collections::HashMap::new(),
+            observed_seq_by_task: std::collections::HashMap::new(),
+            locally_launched_tasks: std::collections::HashSet::new(),
+            auto_opened_targets: std::collections::HashSet::new(),
             ai_stream_tails: std::collections::HashMap::new(),
             server_modal: None,
             loading: false,
@@ -152,6 +167,35 @@ impl Default for SshUiState {
 }
 
 impl SshUiState {
+    pub fn mark_locally_launched(&mut self, task_id: &str) {
+        if task_id.trim().is_empty() {
+            return;
+        }
+        self.locally_launched_tasks.insert(task_id.to_owned());
+        self.observed_seq_by_task.insert(task_id.to_owned(), -1);
+        self.auto_opened_targets.retain(|(tid, _)| tid != task_id);
+    }
+
+    pub fn reset_auto_open_for_new_turn(&mut self, task_id: &str) {
+        if task_id.trim().is_empty() {
+            return;
+        }
+        self.auto_opened_targets.retain(|(tid, _)| tid != task_id);
+    }
+
+    pub fn record_history_baseline(&mut self, task_id: &str, max_seq: i64) {
+        if task_id.trim().is_empty() {
+            return;
+        }
+        if self.locally_launched_tasks.remove(task_id) {
+            self.observed_seq_by_task.entry(task_id.to_owned()).or_insert(-1);
+        } else {
+            self.observed_seq_by_task
+                .entry(task_id.to_owned())
+                .or_insert(max_seq);
+        }
+    }
+
     pub fn ai_tab_key(task_id: &str, server_id: &str) -> String {
         format!("ai:{task_id}:{server_id}")
     }
@@ -321,12 +365,14 @@ impl SshUiState {
         &mut self,
         task_id: &str,
         blocks: &[TranscriptBlock],
-        _on_ssh_dock: bool,
+        on_ssh_dock: bool,
     ) -> SshFollowAction {
         let mut action = SshFollowAction::default();
         if task_id.trim().is_empty() {
             return action;
         }
+        let baseline_seq = self.observed_seq_by_task.get(task_id).copied();
+        let mut max_seen_seq = baseline_seq.unwrap_or(-1);
         for blk in blocks {
             let TranscriptBlock::Tool {
                 seq,
@@ -340,6 +386,7 @@ impl SshUiState {
             else {
                 continue;
             };
+            max_seen_seq = max_seen_seq.max(*seq);
             let is_exec = matches!(
                 name.as_str(),
                 "ssh__exec" | "ssh_exec" | "ssh_run" | "ssh_command"
@@ -464,6 +511,15 @@ impl SshUiState {
                 self.selected_id = Some(resolved_srv_id.clone());
                 self.active_term_tab = Some(tab_key.clone());
                 action.follow_server_id = Some(resolved_srv_id.clone());
+                if req_server.is_some()
+                    && baseline_seq.is_some_and(|b| *seq > b)
+                    && !on_ssh_dock
+                {
+                    let conn_key = (task_id.to_owned(), resolved_srv_id.clone());
+                    if self.auto_opened_targets.insert(conn_key) {
+                        action.auto_open_server_id = Some(resolved_srv_id.clone());
+                    }
+                }
             } else if self.active_term_tab.is_none() {
                 self.active_term_tab = Some(tab_key.clone());
             }
@@ -673,6 +729,9 @@ impl SshUiState {
             }
             self.mirrored_ssh_calls.insert(key, !is_running);
             action.changed = true;
+        }
+        if let Some(slot) = self.observed_seq_by_task.get_mut(task_id) {
+            *slot = (*slot).max(max_seen_seq);
         }
         action
     }

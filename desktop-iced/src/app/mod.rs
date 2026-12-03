@@ -480,6 +480,10 @@ impl QuickAgentApp {
                 | Message::OpenPluginPage(..)
                 | Message::SkillOpDone(..)
                 | Message::SelectSettingsTab(..)
+                | Message::OpenMemoryDiagnostics
+                | Message::MemoryTick
+                | Message::RefreshMemoryDiagnostics
+                | Message::MemoryDiagnosticsLoaded(..)
                 | Message::FullSettingsLoaded(..)
                 | Message::ShellStatusLoaded(..)
                 | Message::DetectShellNow

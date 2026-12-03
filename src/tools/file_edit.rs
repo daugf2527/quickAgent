@@ -277,13 +277,13 @@ fn newline(source: &str) -> &'static str {
 fn normalize(value: &str) -> String {
     value.replace("\r\n", "\n").replace('\r', "\n")
 }
-pub fn line_replacement(
+fn line_range_span_and_body(
     source: &str,
     start: usize,
     end: usize,
     replacement: &str,
     expected: Option<&str>,
-) -> Result<String> {
+) -> Result<(usize, usize, String)> {
     let spans = source
         .split_inclusive('\n')
         .scan(0, |offset, line| {
@@ -343,6 +343,18 @@ pub fn line_replacement(
     {
         inserted.push_str(ending);
     }
+    Ok((begin, finish, inserted))
+}
+
+pub fn line_replacement(
+    source: &str,
+    start: usize,
+    end: usize,
+    replacement: &str,
+    expected: Option<&str>,
+) -> Result<String> {
+    let (begin, finish, inserted) =
+        line_range_span_and_body(source, start, end, replacement, expected)?;
     let mut output = String::with_capacity(source.len() + inserted.len());
     output.push_str(&source[..begin]);
     output.push_str(&inserted);
@@ -1038,9 +1050,12 @@ fn old_text_preview(raw: &str) -> String {
     format!("{:?}{suffix}", clipped)
 }
 
-/// Apply text edits sequentially in memory (atomic all-or-nothing on error).
-/// Sequential application supports both disjoint edits and adjacent/chained edits
-/// without spurious anchor-overlap failures.
+/// Apply text edits in memory (atomic all-or-nothing on error).
+/// - Edits with `start_line` + `end_line` replace exact 1-based inclusive line ranges
+///   (supporting pure insert `end_line == start_line - 1` and optional `old_text` safety check).
+/// - When every edit in `edits` is a line-range edit, ranges are validated as non-overlapping
+///   and applied in descending line order so earlier edits never shift later line numbers.
+/// - Otherwise edits are applied sequentially in order, supporting both disjoint and chained edits.
 pub fn text_edits_with_ranges_replace_all(
     source: &str,
     edits: &[crate::tools::TextEdit],
@@ -1051,13 +1066,70 @@ pub fn text_edits_with_ranges_replace_all(
             "provide between 1 and 128 edits".into(),
         ));
     }
+    for (index, edit) in edits.iter().enumerate() {
+        if edit.start_line.is_some() != edit.end_line.is_some() {
+            return Err(ToolError::IndexedEdit {
+                index,
+                message: "start_line and end_line must both be provided together".into(),
+            });
+        }
+    }
+    let all_line_ranges = edits
+        .iter()
+        .all(|edit| edit.start_line.is_some() && edit.end_line.is_some());
+    let execution_order: Vec<usize> = if all_line_ranges && edits.len() > 1 {
+        let mut sorted: Vec<(usize, usize, usize)> = edits
+            .iter()
+            .enumerate()
+            .map(|(idx, e)| (e.start_line.unwrap(), e.end_line.unwrap(), idx))
+            .collect();
+        sorted.sort_by_key(|&(start, end, idx)| (start, end, idx));
+        for pair in sorted.windows(2) {
+            let (ps, pe, pidx) = pair[0];
+            let (cs, ce, cidx) = pair[1];
+            let prev_insert = ps >= 1 && pe == ps - 1;
+            let curr_insert = cs >= 1 && ce == cs - 1;
+            let overlaps = if prev_insert && curr_insert {
+                cs == ps
+            } else if prev_insert {
+                // Pure insert right before `ps` followed by replacement starting at `cs == ps` is ambiguous.
+                cs == ps
+            } else {
+                // Regular `[ps, pe]` overlaps regular `[cs, ce]` or pure insert at `cs <= pe`.
+                cs <= pe
+            };
+            if overlaps {
+                return Err(ToolError::IndexedEdit {
+                    index: cidx,
+                    message: format!(
+                        "line range {cs}..={ce} overlaps with edit #{pidx} ({ps}..={pe}); combine or separate overlapping line-range edits"
+                    ),
+                });
+            }
+        }
+        // Apply from bottom to top so replacing higher line numbers never shifts lower ones.
+        sorted.into_iter().rev().map(|(_, _, idx)| idx).collect()
+    } else {
+        (0..edits.len()).collect()
+    };
+
     let ending = newline(source);
     let mut output = source.to_owned();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (index, edit) in edits.iter().enumerate() {
+    for index in execution_order {
+        let edit = &edits[index];
         let invalid = |message| ToolError::IndexedEdit { index, message };
+        if let (Some(start), Some(end)) = (edit.start_line, edit.end_line) {
+            let expected = (!edit.old_text.is_empty()).then_some(edit.old_text.as_str());
+            let (begin, finish, body) =
+                line_range_span_and_body(&output, start, end, &edit.new_text, expected)
+                    .map_err(|err| invalid(err.to_string()))?;
+            output.replace_range(begin..finish, &body);
+            adjust_ranges(&mut ranges, begin, finish, body.len());
+            continue;
+        }
         if edit.old_text.is_empty() {
-            return Err(invalid("old_text must be a nonempty unique anchor; insert by retaining the anchor in new_text".into()));
+            return Err(invalid("old_text must be a nonempty unique anchor (or provide start_line + end_line); insert by retaining the anchor in new_text".into()));
         }
         // Model excerpts commonly use LF for a CRLF file. Match exact bytes first,
         // then newline-normalized bytes, then trailing-whitespace-normalized full lines,
@@ -1169,7 +1241,7 @@ mod tests {
     use super::*;
 
     fn edit(old_text: &str) -> crate::tools::TextEdit {
-        crate::tools::TextEdit { old_text: old_text.into(), new_text: "changed".into(), line_hint: None, replace_all: false }
+        crate::tools::TextEdit { old_text: old_text.into(), new_text: "changed".into(), ..Default::default() }
     }
 
     fn error(source: &str, old_text: &str) -> String {
@@ -1261,7 +1333,7 @@ mod tests {
     fn text_edit_ranges_point_into_the_updated_file() {
         let (updated, ranges) = text_edits_with_ranges(
             "one\ntwo\nthree\nfour\n",
-            &[crate::tools::TextEdit { old_text: "two".into(), new_text: "TWO\nTWO-B".into(), line_hint: None, replace_all: false }],
+            &[crate::tools::TextEdit { old_text: "two".into(), new_text: "TWO\nTWO-B".into(), ..Default::default() }],
         ).unwrap();
         assert_eq!(updated, "one\nTWO\nTWO-B\nthree\nfour\n");
         assert_eq!(preview_for_byte_ranges(&updated, &ranges).lines().next(), Some("L1|one"));
@@ -1269,7 +1341,7 @@ mod tests {
     }
     #[test]
     fn replace_all_updates_every_matching_anchor() {
-        let edits = [crate::tools::TextEdit { old_text: "let value = 1;".into(), new_text: "let value = 2;".into(), line_hint: None, replace_all: false }];
+        let edits = [crate::tools::TextEdit { old_text: "let value = 1;".into(), new_text: "let value = 2;".into(), ..Default::default() }];
         let (updated, ranges) = text_edits_with_ranges_replace_all(
             "let value = 1;\nlet value = 1;\n",
             &edits,
@@ -1282,8 +1354,8 @@ mod tests {
     #[test]
     fn per_edit_replace_all_works_when_top_level_flag_is_false() {
         let edits = [
-            crate::tools::TextEdit { old_text: "foo".into(), new_text: "bar".into(), line_hint: None, replace_all: true },
-            crate::tools::TextEdit { old_text: "only_once".into(), new_text: "ONCE".into(), line_hint: None, replace_all: false },
+            crate::tools::TextEdit { old_text: "foo".into(), new_text: "bar".into(), replace_all: true, ..Default::default() },
+            crate::tools::TextEdit { old_text: "only_once".into(), new_text: "ONCE".into(), ..Default::default() },
         ];
         let (updated, ranges) = text_edits_with_ranges_replace_all(
             "foo\nonly_once\nfoo\n",
@@ -1324,14 +1396,12 @@ mod tests {
             crate::tools::TextEdit {
                 old_text: "    let x = 1;\n}".into(),
                 new_text: "    let x = 2;\n    let y = 3;\n}".into(),
-                line_hint: None,
-                replace_all: false,
+                ..Default::default()
             },
             crate::tools::TextEdit {
                 old_text: "    let y = 3;\n}".into(),
                 new_text: "    let y = 4;\n    let z = 5;\n}".into(),
-                line_hint: None,
-                replace_all: false,
+                ..Default::default()
             },
         ];
         let (updated, ranges) = text_edits_with_ranges(source, &edits).unwrap();
@@ -1347,8 +1417,7 @@ mod tests {
         let edits = [crate::tools::TextEdit {
             old_text: "fn run() {\n    let a = 1;\n}".into(),
             new_text: "fn run() {\n    let a = 2;\n}".into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         }];
         let updated = text_edits(source, &edits).unwrap();
         assert_eq!(updated, "fn run() {\n    let a = 2;\n}\n");
@@ -1506,8 +1575,7 @@ mod tests {
                 "\t\t\t}",
             )
             .into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         }];
         let updated = text_edits(source, &edits).unwrap();
         let expected = concat!(
@@ -1533,8 +1601,7 @@ mod tests {
         let space_edit = [crate::tools::TextEdit {
             old_text: "        if ok {\n            doWork()\n        }".into(),
             new_text: "        if ok {\n            doWork()\n            logDone()\n        }".into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         }];
         let updated = text_edits(go_source, &space_edit).unwrap();
         assert_eq!(
@@ -1547,8 +1614,7 @@ mod tests {
         let dup_edit = crate::tools::TextEdit {
             old_text: "\t\ta()\n\t\tb()".into(),
             new_text: "\t\tc()".into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         };
         assert!(
             text_edits(dup_source, std::slice::from_ref(&dup_edit))
@@ -1568,8 +1634,7 @@ mod tests {
         let unsafe_py = [crate::tools::TextEdit {
             old_text: "            x = 1\n            y = 2".into(),
             new_text: "    return x + y".into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         }];
         assert!(
             text_edits(py_source, &unsafe_py)
@@ -1582,8 +1647,7 @@ mod tests {
         let bad_rel = [crate::tools::TextEdit {
             old_text: "    if cond:\n    x = 1".into(),
             new_text: "    if cond:\n    x = 2".into(),
-            line_hint: None,
-            replace_all: false,
+            ..Default::default()
         }];
         assert!(
             text_edits(py_source, &bad_rel)
@@ -1661,5 +1725,54 @@ mod tests {
         assert_eq!(updated, "a\r\nB1\r\nB2\r\nc\r\n");
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn text_edits_line_range_supports_multi_range_descending_insert_crlf_and_safety_checks() {
+        // 1. Multi-range edits in ascending order are applied descending so earlier edits never shift later line numbers!
+        let edits: Vec<crate::tools::TextEdit> = serde_json::from_value(serde_json::json!([
+            { "start_line": 2, "end_line": 3, "replacement": "TWO_A\nTWO_B\nTWO_C" },
+            { "start_line": 5, "end_line": 6, "new_text": "FIVE_SIX", "old_text": "five\nsix" }
+        ]))
+        .unwrap();
+        let source = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+        let (updated, ranges) = text_edits_with_ranges(source, &edits).unwrap();
+        assert_eq!(updated, "one\nTWO_A\nTWO_B\nTWO_C\nfour\nFIVE_SIX\nseven\n");
+        let preview = preview_for_byte_ranges(&updated, &ranges);
+        assert!(preview.contains("L2|TWO_A") && preview.contains("L6|FIVE_SIX"), "{preview}");
+
+        // 2. Pure insertion via end_line == start_line - 1 + CRLF preservation.
+        let insert_edits: Vec<crate::tools::TextEdit> = serde_json::from_value(serde_json::json!([
+            { "start_line": 2, "end_line": 1, "replacement": "inserted_a\ninserted_b" },
+            { "start_line": 3, "end_line": 3, "replacement": "THREE" }
+        ]))
+        .unwrap();
+        let (crlf_out, _) = text_edits_with_ranges("one\r\ntwo\r\nthree\r\n", &insert_edits).unwrap();
+        assert_eq!(crlf_out, "one\r\ninserted_a\r\ninserted_b\r\ntwo\r\nTHREE\r\n");
+
+        // 3. Overlapping line ranges are rejected cleanly with edit_index.
+        let overlapping: Vec<crate::tools::TextEdit> = serde_json::from_value(serde_json::json!([
+            { "start_line": 2, "end_line": 4, "replacement": "A" },
+            { "start_line": 4, "end_line": 5, "replacement": "B" }
+        ]))
+        .unwrap();
+        let err = text_edits(source, &overlapping).unwrap_err().to_string();
+        assert!(err.contains("overlaps"), "{err}");
+
+        // 4. Optional old_text mismatch fails safely without mutating.
+        let mismatch: Vec<crate::tools::TextEdit> = serde_json::from_value(serde_json::json!([
+            { "start_line": 2, "end_line": 2, "old_text": "wrong_line", "replacement": "X" }
+        ]))
+        .unwrap();
+        let err = text_edits(source, &mismatch).unwrap_err().to_string();
+        assert!(err.contains("expected_old_text did not match"), "{err}");
+
+        // 5. Missing partner (start_line without end_line) is rejected.
+        let partial: Vec<crate::tools::TextEdit> = serde_json::from_value(serde_json::json!([
+            { "start_line": 2, "replacement": "X" }
+        ]))
+        .unwrap();
+        let err = text_edits(source, &partial).unwrap_err().to_string();
+        assert!(err.contains("must both be provided"), "{err}");
     }
 }

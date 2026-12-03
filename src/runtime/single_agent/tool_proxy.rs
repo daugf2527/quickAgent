@@ -433,8 +433,9 @@ fn handle_find_library_methods(
     (json!({"methods": matched}), false)
 }
 
-/// Accept ergonomic single-edit shorthand `{ path, old_text, new_text }` in
-/// addition to `{ path, edits: [{ old_text, new_text }] }` for `io.edit`.
+/// Accept ergonomic single-edit shorthand `{ path, old_text, new_text }` or
+/// `{ path, start_line, end_line, new_text | replacement }` in addition to
+/// `{ path, edits: [...] }` for `io.edit`.
 fn normalize_edit_file_args(args: &mut Value) {
     let Some(obj) = args.as_object_mut() else {
         return;
@@ -446,15 +447,32 @@ fn normalize_edit_file_args(args: &mut Value) {
     if !needs_edits {
         return;
     }
-    if obj.get("old_text").is_some_and(Value::is_string)
-        && obj.get("new_text").is_some_and(Value::is_string)
-    {
-        let old_text = obj.remove("old_text").unwrap();
-        let new_text = obj.remove("new_text").unwrap();
-        let mut edit = json!({"old_text": old_text, "new_text": new_text});
-        if let Some(hint) = obj.remove("line_hint") { edit["line_hint"] = hint; }
-        if let Some(replace_all) = obj.get("replace_all").cloned() { edit["replace_all"] = replace_all; }
-        obj.insert("edits".into(), json!([edit]));
+    let has_new_text = obj.get("new_text").is_some_and(Value::is_string)
+        || obj.get("replacement").is_some_and(Value::is_string);
+    let is_anchor_shorthand = obj.get("old_text").is_some_and(Value::is_string) && has_new_text;
+    let is_line_range_shorthand =
+        obj.get("start_line").is_some() && obj.get("end_line").is_some() && has_new_text;
+    if is_anchor_shorthand || is_line_range_shorthand {
+        let mut edit = serde_json::Map::new();
+        if let Some(old_text) = obj.remove("old_text") {
+            edit.insert("old_text".into(), old_text);
+        }
+        if let Some(new_text) = obj.remove("new_text").or_else(|| obj.remove("replacement")) {
+            edit.insert("new_text".into(), new_text);
+        }
+        if let Some(start_line) = obj.remove("start_line") {
+            edit.insert("start_line".into(), start_line);
+        }
+        if let Some(end_line) = obj.remove("end_line") {
+            edit.insert("end_line".into(), end_line);
+        }
+        if let Some(hint) = obj.remove("line_hint") {
+            edit.insert("line_hint".into(), hint);
+        }
+        if let Some(replace_all) = obj.get("replace_all").cloned() {
+            edit.insert("replace_all".into(), replace_all);
+        }
+        obj.insert("edits".into(), Value::Array(vec![Value::Object(edit)]));
     }
 }
 
@@ -611,6 +629,21 @@ mod tests {
         let expected = already.clone();
         normalize_edit_file_args(&mut already);
         assert_eq!(already, expected);
+
+        let mut line_shorthand = json!({
+            "path": "src/a.ts",
+            "start_line": 10,
+            "end_line": 20,
+            "replacement": "new block",
+        });
+        normalize_edit_file_args(&mut line_shorthand);
+        assert_eq!(
+            line_shorthand,
+            json!({
+                "path": "src/a.ts",
+                "edits": [{"start_line": 10, "end_line": 20, "new_text": "new block"}],
+            })
+        );
     }
 
     #[test]

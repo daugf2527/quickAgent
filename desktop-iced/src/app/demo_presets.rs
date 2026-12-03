@@ -199,6 +199,7 @@ impl QuickAgentApp {
                             format!("[{}](file;file:///{})", workspace_basename(file), abs.trim_start_matches('/'))
                         };
                         tasks_out.push(self.update(Message::ComposerPasteResolved {
+                            main_draft: Some(self.state.main_draft_key()),
                             files: Vec::new(), fallback_text: Some(reference("desktop-iced/Cargo.toml")),
                         }));
                         let text = format!("请核对这份文件。\n\n{}", reference("AGENTS.md"));
@@ -423,6 +424,7 @@ impl QuickAgentApp {
                                 text: "已完成 **G09** 三项核心组件升级，各模块实测状态如下：\n\n| 模块编号 | 组件名称 | 核心交互与视觉特性 | 当前状态 |\n| --- | --- | --- | --- |\n| G07 | FilePreviewPane | 多标签切换、等宽行号、#L 高亮自动定位 | 已验收 |\n| G08 | Multiline Composer | 44–180px 自适应高度、Hero 工作区切换、Ctrl+V 粘贴 | 已验收 |\n| G09 | JsonTree & GFM Table | 语法着色可折叠树、无边框斑马纹表格、缩略条直入灯箱 | 实机审图中 |\n| G10 | Blueprint Canvas | 节点点选拖拽缩放 + 9 模式检查抽屉 + 蓝图助手 | 待推进 |\n".into(),
                                 reasoning: String::new(),
                                 streaming: false,
+                                tool_progress: None,
                                 question: None,
                             },
                         ];
@@ -1080,6 +1082,7 @@ impl QuickAgentApp {
                                     text: "已核对 4 个可执行 JS 类实体与 3 条关系边：\n1. BlueprintStore 受 AgentService 与 ObserverDaemon 共同依赖；\n2. 下游 KnowledgeGraph 具备 guards 守卫边；\n3. 所有锚点文件均存在且无漂移，画布已同步更新。".into(),
                                     reasoning: String::new(),
                                     streaming: false,
+                                    tool_progress: None,
                                     question: None,
                                 },
                             ];
@@ -1144,7 +1147,7 @@ impl QuickAgentApp {
                     Some("ssh") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Ssh)));
                     }
-                    Some("ssh_terminal") | Some("ssh_server_modal") => {
+                    Some("ssh_terminal" | "ssh_ai_terminal" | "ssh_server_modal") => {
                         let show_modal = shot_state.as_deref() == Some("ssh_server_modal");
                         self.state.active_dock = ActiveDock::Ssh;
                         self.state.ssh.tab = Some(SshTab::Terminal);
@@ -1203,6 +1206,22 @@ impl QuickAgentApp {
                                 text: "● rag-api.service - QuickAgent RAG Go Backend\n   Loaded: loaded (/etc/systemd/system/rag-api.service; enabled)\n   Active: active (running) since Mon 2026-11-30 09:12:41 CST; 10h ago\n   Memory: 248.6M (peak: 312.0M)".into(),
                             },
                         ];
+                        if shot_state == Some("ssh_ai_terminal") {
+                            let task = "demo-ssh";
+                            let server = "srv-prod-201";
+                            let key = SshUiState::ai_tab_key(task, server);
+                            self.state.ssh.ai_tab_order.push((key.clone(), task.into(), server.into()));
+                            self.state.ssh.active_term_tab = Some(key.clone());
+                            self.state.ssh.ai_cards_by_tab.insert(key, vec![SshCommandCard {
+                                seq: 1, is_ai: true, tool_name: "ssh__exec".into(), server_id: server.into(),
+                                host_label: "prod-gpu-201".into(), cwd: "/srv/rag-go".into(),
+                                git_branch: Some("main".into()), git_dirty: true,
+                                command: "git status --short".into(),
+                                output_ansi: "\x1b[32m M src/main.rs\x1b[0m\n\n\x1b[36m?? notes.txt\x1b[0m\n".into(),
+                                stderr_ansi: "warning: sample output\n".into(),
+                                running: false, exit_code: Some(0), elapsed_ms: None,
+                            }]);
+                        }
                         if show_modal {
                             self.state.ssh.server_modal = Some(SshServerModalState {
                                 editing_id: Some("srv-prod-201".into()),
