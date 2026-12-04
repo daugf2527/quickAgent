@@ -991,10 +991,13 @@ impl AppRuntime {
             }
         }
 
-        // 3. Plan steps (latest non-empty wins)
+        // 3. Plan steps (scoped to current turn; a fresh turn/start clears stale completed plans)
+        let saw_turn_start = delta.iter().any(|ev| ev.event_type == "turn/start");
         let plan = extract_latest_plan(delta);
         if !plan.is_empty() {
             self.cached_plan = plan;
+        } else if saw_turn_start {
+            self.cached_plan.clear();
         }
 
         // 4. Project note proposals

@@ -90,11 +90,11 @@ pub(super) fn process_summary(items: &[TranscriptBlock], live: bool) -> (String,
                 Subagent { title, status, .. } if matches!(status.as_str(), "running" | "in_progress" | "queued") => {
                     return (title.clone(), true);
                 }
-                Assistant { reasoning, text, streaming, tool_progress, .. } if text.trim().is_empty() => {
+                Assistant { reasoning, text, streaming, tool_progress, .. } => {
                     if *streaming && let Some(progress) = tool_progress {
                         return (progress.clone(), true);
                     }
-                    if let Some(line) = reasoning_line(reasoning) {
+                    if text.trim().is_empty() && let Some(line) = reasoning_line(reasoning) {
                         return (line, true);
                     }
                 }
@@ -710,7 +710,15 @@ pub(super) fn view_conversation<'a>(
                                 body.clone(),
                                 "已复制助手回复".into(),
                             )),
-                            text(if *streaming { "● 输出中…" } else { "" })
+                            text(if *streaming {
+                                if let Some(progress) = tool_progress {
+                                    format!("● {progress}")
+                                } else {
+                                    "● 输出中…".into()
+                                }
+                            } else {
+                                String::new()
+                            })
                                 .size(11.0)
                                 .shaping(text::Shaping::Advanced)
                                 .color(brand),

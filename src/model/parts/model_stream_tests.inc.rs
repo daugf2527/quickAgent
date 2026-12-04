@@ -249,6 +249,64 @@
     }
 
     #[test]
+    fn repetition_loop_breaker_stops_runaway_tool_arguments_and_text_without_false_positives() {
+        let mut limits = Limits::WORKER;
+        limits.max_tool_argument_bytes = 64 * 1024;
+        // 1. Runaway repeated JS line inside Responses `function_call_arguments.delta`
+        let mut stream = ChatStream::new(limits, Instant::now());
+        let init = responses_events(&[json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {"type": "function_call", "call_id": "c1", "name": "run_js"}
+        })]);
+        stream.push(init.as_bytes()).unwrap();
+        let repeated_chunk = "    console.log(\"repeat\");\n".repeat(12);
+        let mut tripped = None;
+        for _ in 0..30 {
+            let ev = responses_events(&[json!({
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "delta": repeated_chunk
+            })]);
+            if let Err(err) = stream.push(ev.as_bytes()) {
+                tripped = Some(err);
+                break;
+            }
+        }
+        let err = tripped.expect("runaway repeated tool arguments must trip REPETITION_LOOP");
+        assert_eq!(stream_error_code(&err), Some("REPETITION_LOOP"));
+
+        // 2. Runaway "啊啊啊啊..." in assistant text output
+        let mut text_stream = ChatStream::new(limits, Instant::now());
+        let mut text_tripped = None;
+        for _ in 0..20 {
+            let ev = responses_events(&[json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "delta": "啊".repeat(150)
+            })]);
+            if let Err(err) = text_stream.push(ev.as_bytes()) {
+                text_tripped = Some(err);
+                break;
+            }
+        }
+        let err = text_tripped.expect("runaway repeated text must trip REPETITION_LOOP");
+        assert_eq!(stream_error_code(&err), Some("REPETITION_LOOP"));
+
+        // 3. Normal non-repeating large JS source (> 8 KB) must NOT trip
+        let mut normal_stream = ChatStream::new(limits, Instant::now());
+        normal_stream.push(init.as_bytes()).unwrap();
+        for i in 0..260 {
+            let ev = responses_events(&[json!({
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "delta": format!("const row_{i} = computeCellValue(sheet, {i}, \"col_{i}\");\n")
+            })]);
+            normal_stream.push(ev.as_bytes()).expect("normal distinct code must pass");
+        }
+    }
+
+    #[test]
     fn run_protocol_parses_bare_js_and_return_heredoc_replies() {
         assert_eq!(
             parse_run_submission("const x = io.read({ path: \"a.rs\" });", Some("stop")),

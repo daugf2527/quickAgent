@@ -147,6 +147,11 @@ fn parse_plan_steps_array(arr: &[Value]) -> Vec<PlanStepItem> {
 
 pub fn extract_latest_plan(events: &[AgentEventItem]) -> Vec<PlanStepItem> {
     for ev in events.iter().rev() {
+        if ev.event_type == "turn/start" {
+            // A new turn has started without emitting its own plan yet;
+            // do not resurface the previous turn's completed plan card.
+            return Vec::new();
+        }
         if ev.event_type == "plan/updated" || ev.event_type == "task/plan" {
             let steps_arr = ev.data["steps"]
                 .as_array()

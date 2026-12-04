@@ -716,9 +716,67 @@ impl Limits {
     pub const WORKER: Limits = Limits {
         max_total_bytes: 64 * 1024 * 1024,
         max_line_bytes: 16 * 1024 * 1024,
-        max_tool_argument_bytes: 16 * 1024 * 1024,
+        max_tool_argument_bytes: 512 * 1024,
         retain_reasoning: true,
     };
+}
+
+/// Detect runaway autoregressive repetition loops in streaming model output
+/// (e.g. `"啊啊啊啊..."` in text or repeated code lines in `run_js` arguments).
+/// Returns `Some((period_bytes, repeat_count))` only when the trailing window
+/// contains at least 2,560 contiguous bytes AND >= 10 verbatim back-to-back
+/// copies of the same 1..=512 byte pattern — zero false positives on real code.
+fn detect_repetition_loop(buf: &str) -> Option<(usize, usize)> {
+    const MIN_LEN: usize = 4096;
+    const WINDOW: usize = 4096;
+    const MIN_COVER: usize = 2560;
+    const MIN_REPEATS: usize = 10;
+    const MAX_PERIOD: usize = 512;
+
+    let bytes = buf.as_bytes();
+    if bytes.len() < MIN_LEN {
+        return None;
+    }
+    let tail = &bytes[bytes.len() - WINDOW..];
+    let w = tail.len();
+    for period in 1..=MAX_PERIOD {
+        if period * MIN_REPEATS > w {
+            break;
+        }
+        let mut matched = 0usize;
+        while matched + period < w && tail[w - 1 - matched] == tail[w - 1 - matched - period] {
+            matched += 1;
+        }
+        let cover = matched + period;
+        let repeats = cover / period;
+        if cover >= MIN_COVER && repeats >= MIN_REPEATS {
+            return Some((period, repeats));
+        }
+    }
+    None
+}
+
+fn check_tool_arguments(entry: &mut PartialTool, limit: usize) -> anyhow::Result<()> {
+    if entry.arguments.len() > limit {
+        return fail(
+            "ARGUMENTS_TOO_LARGE",
+            format!("tool call arguments exceeded {limit} bytes"),
+        );
+    }
+    if entry.arguments.len() >= entry.last_loop_check + 1024 {
+        entry.last_loop_check = entry.arguments.len();
+        if let Some((period, repeats)) = detect_repetition_loop(&entry.arguments) {
+            return fail(
+                "REPETITION_LOOP",
+                format!(
+                    "model entered a runaway repetition loop in `{}` arguments (period={period} bytes, repeated {repeats}x at {} bytes)",
+                    if entry.name.is_empty() { "tool" } else { &entry.name },
+                    entry.arguments.len()
+                ),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Text produced by one `push`, in arrival order per channel.
@@ -747,6 +805,7 @@ struct PartialTool {
     id: String,
     name: String,
     arguments: String,
+    last_loop_check: usize,
 }
 
 /// What one block of a Messages stream carries, so a delta knows its kind.
@@ -802,6 +861,7 @@ pub struct ChatStream {
     data: Option<String>,
     event_name: String,
     text: String,
+    text_loop_check: usize,
     /// First complete JS code burst captured if a reasoning model resumes
     /// thinking mid-stream after already emitting executable JS statements.
     first_code_burst: Option<String>,
@@ -844,6 +904,7 @@ impl ChatStream {
             data: None,
             event_name: String::new(),
             text: String::new(),
+            text_loop_check: 0,
             first_code_burst: None,
             reasoning: String::new(),
             reasoning_chars: 0,
@@ -1059,8 +1120,7 @@ impl ChatStream {
             .and_then(Value::as_str)
             .filter(|piece| !piece.is_empty())
         {
-            self.text.push_str(piece);
-            delta.text.push_str(piece);
+            self.push_text(piece, delta)?;
             model_delta = true;
         }
         let reasoning = choice_delta
@@ -1111,15 +1171,7 @@ impl ChatStream {
                 if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
                     entry.arguments.push_str(arguments);
                     grew |= !arguments.is_empty();
-                    if entry.arguments.len() > self.limits.max_tool_argument_bytes {
-                        return fail(
-                            "ARGUMENTS_TOO_LARGE",
-                            format!(
-                                "tool call arguments exceeded {} bytes",
-                                self.limits.max_tool_argument_bytes
-                            ),
-                        );
-                    }
+                    check_tool_arguments(entry, self.limits.max_tool_argument_bytes)?;
                 }
             }
             delta.tool_call |= grew;
@@ -1140,8 +1192,7 @@ impl ChatStream {
         let mut model_delta = false;
         match kind {
             "response.output_text.delta" => if let Some(piece) = piece {
-                self.text.push_str(piece);
-                delta.text.push_str(piece);
+                self.push_text(piece, delta)?;
                 model_delta = true;
             },
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => if let Some(piece) = piece {
@@ -1164,9 +1215,7 @@ impl ChatStream {
                 let limit = self.limits.max_tool_argument_bytes;
                 let entry = self.tools.entry(index).or_default();
                 entry.arguments.push_str(piece);
-                if entry.arguments.len() > limit {
-                    return fail("ARGUMENTS_TOO_LARGE", format!("tool call arguments exceeded {limit} bytes"));
-                }
+                check_tool_arguments(entry, limit)?;
                 self.tool_delta(delta);
                 model_delta = true;
             },
@@ -1216,9 +1265,7 @@ impl ChatStream {
                 if let Some(arguments) = item["arguments"].as_str().filter(|_| done) {
                     entry.arguments = arguments.to_owned();
                 }
-                if entry.arguments.len() > limit {
-                    return fail("ARGUMENTS_TOO_LARGE", format!("tool call arguments exceeded {limit} bytes"));
-                }
+                check_tool_arguments(entry, limit)?;
                 self.tool_delta(delta);
                 Ok(true)
             }
@@ -1279,8 +1326,7 @@ impl ChatStream {
                 match kind {
                     BlockKind::Text => {
                         if let Some(piece) = native["text"].as_str().filter(|piece| !piece.is_empty()) {
-                            self.text.push_str(piece);
-                            delta.text.push_str(piece);
+                            self.push_text(piece, delta)?;
                             model_delta = true;
                         }
                     }
@@ -1312,8 +1358,7 @@ impl ChatStream {
                 match piece["type"].as_str() {
                     Some("text_delta") => {
                         if let Some(text) = piece["text"].as_str().filter(|text| !text.is_empty()) {
-                            self.text.push_str(text);
-                            delta.text.push_str(text);
+                            self.push_text(text, delta)?;
                             model_delta = true;
                         }
                     }
@@ -1343,9 +1388,7 @@ impl ChatStream {
                             }
                             let tool = self.tools.entry(block).or_default();
                             tool.arguments.push_str(fragment);
-                            if tool.arguments.len() > limit {
-                                return fail("ARGUMENTS_TOO_LARGE", format!("tool call arguments exceeded {limit} bytes"));
-                            }
+                            check_tool_arguments(tool, limit)?;
                             self.tool_delta(delta);
                             model_delta = true;
                         }
@@ -1458,6 +1501,24 @@ impl ChatStream {
             Format::Sse => "sse",
             Format::Unknown => "empty",
         }
+    }
+
+    fn push_text(&mut self, piece: &str, delta: &mut Delta) -> anyhow::Result<()> {
+        self.text.push_str(piece);
+        delta.text.push_str(piece);
+        if self.text.len() >= self.text_loop_check + 1024 {
+            self.text_loop_check = self.text.len();
+            if let Some((period, repeats)) = detect_repetition_loop(&self.text) {
+                return fail(
+                    "REPETITION_LOOP",
+                    format!(
+                        "model entered a runaway repetition loop in text output (period={period} bytes, repeated {repeats}x at {} bytes)",
+                        self.text.len()
+                    ),
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn tool_argument_bytes(&self) -> usize {

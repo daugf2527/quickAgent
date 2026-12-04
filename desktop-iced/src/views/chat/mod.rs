@@ -700,4 +700,38 @@ mod process_tests {
         // Final running tool chunk stays live
         assert!(rows.iter().any(|r| matches!(r, TranscriptRow::Process { key: 5, live: true, .. })));
     }
+
+    #[test]
+    fn live_tool_progress_shows_even_when_assistant_has_opening_text_and_new_turn_clears_stale_plan() {
+        use crate::kernel::{AgentEventItem, extract_latest_plan};
+        let streaming_with_text = TranscriptBlock::Assistant {
+            seq: 1,
+            turn: 2,
+            text: "我会把 Excel 界面改成中文".into(),
+            reasoning: String::new(),
+            streaming: true,
+            tool_progress: Some("正在编写执行脚本… (12.4 KB)".into()),
+            question: None,
+        };
+        assert_eq!(
+            process_summary(&[streaming_with_text], true),
+            ("正在编写执行脚本… (12.4 KB)".into(), true)
+        );
+        let events = vec![
+            AgentEventItem {
+                seq: 1,
+                time: 0,
+                event_type: "plan/updated".into(),
+                data: serde_json::json!({"steps":[{"id":"a","title":"旧任务","status":"done"}]}),
+            },
+            AgentEventItem {
+                seq: 2,
+                time: 1,
+                event_type: "turn/start".into(),
+                data: serde_json::json!({"turn": 2}),
+            },
+        ];
+        assert!(extract_latest_plan(&events).is_empty());
+        assert_eq!(extract_latest_plan(&events[..1]).len(), 1);
+    }
 }
