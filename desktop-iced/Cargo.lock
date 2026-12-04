@@ -5395,6 +5395,7 @@ dependencies = [
  "quickagent-bridge",
  "reqwest",
  "resvg",
+ "roxmltree",
  "rust-docx",
  "rust-pdf",
  "serde",
@@ -5405,6 +5406,7 @@ dependencies = [
  "unicode-segmentation",
  "urlencoding",
  "windows-sys 0.59.0",
+ "zip 4.6.1",
 ]
 
 [[package]]

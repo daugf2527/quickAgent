@@ -623,6 +623,7 @@ impl QuickAgentApp {
                     ActiveDock::Word => self.update(Message::Word(WordMessage::RefreshFiles)),
                     ActiveDock::Excel => self.update(Message::Excel(ExcelMessage::RefreshFiles)),
                     ActiveDock::Pdf => self.update(Message::Pdf(PdfMessage::RefreshFiles)),
+                    ActiveDock::Ppt => self.update(Message::Ppt(PptMessage::RefreshFiles)),
                     _ => Task::none(),
                 }
             }

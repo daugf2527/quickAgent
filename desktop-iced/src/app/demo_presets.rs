@@ -1431,6 +1431,29 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("ppt_studio") => {
+                        self.state.active_dock = ActiveDock::Ppt;
+                        self.state.code_chat.open = false;
+                        self.state.ppt_studio.files = vec![
+                            PptFileEntry {
+                                name: "QuickAgent-v2.0-Overview.pptx".into(),
+                                rel_path: "docs/releases/QuickAgent-v2.0-Overview.pptx".into(),
+                                abs_path: "docs/releases/QuickAgent-v2.0-Overview.pptx".into(),
+                            },
+                            PptFileEntry {
+                                name: "Q3-Operating-Plan.pptx".into(),
+                                rel_path: "decks/Q3-Operating-Plan.pptx".into(),
+                                abs_path: "decks/Q3-Operating-Plan.pptx".into(),
+                            },
+                        ];
+                        self.state.ppt_studio.apply_loaded(
+                            LoadedPptPayload {
+                                path: Some("docs/releases/QuickAgent-v2.0-Overview.pptx".into()),
+                                deck: PptDeck::demo(),
+                            },
+                            false,
+                        );
+                    }
                     Some("pdf_studio") => {
                         self.state.active_dock = ActiveDock::Pdf;
                         self.state.code_chat.open = false;

@@ -34,6 +34,7 @@ pub enum Message {
     Word(WordMessage),
     Excel(ExcelMessage),
     Pdf(PdfMessage),
+    Ppt(PptMessage),
     SetOfficeFilter(String),
     SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),

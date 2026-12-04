@@ -3,7 +3,7 @@
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, material_studio_icon, ui_icon};
 use crate::state::{
     ActiveDock, AppRuntime, DbMessage, ExcelMessage, MarkdownMessage, Message, PdfMessage,
-    WordMessage,
+    PptMessage, WordMessage,
 };
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, ghost_button,
@@ -45,10 +45,10 @@ const HUB_MODULES: [HubModuleSpec; 6] = [
     HubModuleSpec {
         slot_id: "ppt",
         title: "PPT 演示文稿",
-        subtitle: "16:9 幻灯片画布、元素排版与演示文稿导出",
+        subtitle: "本窗口 16:9 幻灯片画布、元素排版、演示放映与无损导出",
         formats: ".pptx",
-        embedded_ready: false,
-        status_tag: "原生工作台",
+        embedded_ready: true,
+        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "pdf",
@@ -83,6 +83,7 @@ fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
         "word" => Message::Word(WordMessage::Enter(None)),
         "excel" => Message::Excel(ExcelMessage::Enter(None)),
         "pdf" => Message::Pdf(PdfMessage::Enter(None)),
+        "ppt" => Message::Ppt(PptMessage::Enter(None)),
         other => {
             if let Some(card) = app
                 .studio_catalog
@@ -406,7 +407,7 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         for doc in filtered_docs.iter().take(30) {
             let is_embedded = matches!(
                 doc.slot_id.as_str(),
-                "word" | "excel" | "pdf" | "markdown" | "database"
+                "word" | "excel" | "ppt" | "pdf" | "markdown" | "database"
             );
             let open_label = if is_embedded { "本窗口打开" } else { "打开" };
             recents_col = recents_col.push(

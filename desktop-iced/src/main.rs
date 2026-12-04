@@ -190,6 +190,7 @@ impl QuickAgentApp {
             word_studio: WordStudioState::default(),
             excel_studio: ExcelStudioState::default(),
             pdf_studio: PdfStudioState::default(),
+            ppt_studio: PptStudioState::default(),
             external_studio_context: None,
             dismissed_external_studio_ctx: None,
 
@@ -497,6 +498,7 @@ impl QuickAgentApp {
             ActiveDock::Word => views::office::view_word_studio(&self.state, p),
             ActiveDock::Excel => views::office::view_excel_studio(&self.state, p),
             ActiveDock::Pdf => views::office::view_pdf_studio(&self.state, p),
+            ActiveDock::Ppt => views::office::view_ppt_studio(&self.state, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);

@@ -13,6 +13,8 @@ quickagent-bridge = { path = "../quickagent-bridge" }
 rust-docx = { path = "../office/crates/word-server" }
 excel-editor-engine = { path = "../office/crates/excel-server" }
 rust-pdf = { path = "../office/crates/pdf-server" }
+roxmltree = "0.20"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
 tempfile = "3"
 cosmic-text = "0.19.0"
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "tokio"] }

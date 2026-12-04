@@ -9,6 +9,7 @@ mod update_git_daily;
 mod update_markdown;
 mod update_pdf;
 mod update_plugins_settings;
+mod update_ppt;
 mod update_preview;
 pub(crate) mod sidebar_cache;
 mod update_shell;
@@ -177,6 +178,7 @@ impl QuickAgentApp {
             Message::Word(message) => self.update_word(message),
             Message::Excel(message) => self.update_excel(message),
             Message::Pdf(message) => self.update_pdf(message),
+            Message::Ppt(message) => self.update_ppt(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)
