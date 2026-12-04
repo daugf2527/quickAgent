@@ -1,0 +1,23 @@
+const paths: Record<string, string> = {
+  file:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M9 15h6m-3-3v6"/>',
+  folder:'<path d="M20 11V7a2 2 0 0 0-2-2h-6L10 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h15a2 2 0 0 0 2-1.6L23 11H7l-3 8"/>',
+  download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+  undo:'<path d="M3 10h11a5 5 0 0 1 0 10h-2M7 6l-4 4 4 4"/>', redo:'<path d="M21 10H10a5 5 0 0 0 0 10h2m5-14 4 4-4 4"/>',
+  panel:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  list:'<path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01"/>',
+  numbers:'<path d="M10 6h11m-11 6h11m-11 6h11M4 4h1v4M4 8h2m-2 4h2l-2 4h2"/>',
+  bold:'<path d="M6 12V4h8a4 4 0 0 1 0 8H6Zm0 0h9a4 4 0 0 1 0 8H6Z"/>', italic:'<path d="M19 4h-9m4 16H5m10-16-6 16"/>',
+  underline:'<path d="M6 4v7a6 6 0 1 0 12 0V4M4 21h16"/>',
+  left:'<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>', center:'<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>',
+  right:'<path d="M4 6h16m-10 4h10M4 14h16m-10 4h10"/>', justify:'<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
+  table:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 15h18M9 9v11m6-11v11"/>',
+  image:'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 16-5-5-7 9"/>',
+  search:'<circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4 4"/>',
+  x:'<path d="m6 6 12 12M18 6 6 18"/>', up:'<path d="m6 15 6-6 6 6"/>', down:'<path d="m6 9 6 6 6-6"/>',
+  more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  minus:'<path d="M5 12h14"/>', plus:'<path d="M5 12h14m-7-7v14"/>', check:'<path d="m4 12 5 5L20 6"/>',
+  outline:'<path d="M9 5h12M9 12h12M9 19h12M3 5h2m-2 7h2m-2 7h2"/>',
+  page:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>', color:'<path d="m5 16 6-12 6 12M7 12h8"/>',
+}
+export function icon(name: string) { return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths[name] + '</svg>' }

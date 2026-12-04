@@ -1,0 +1,27 @@
+{
+  "devDependencies": {
+    "playwright": "^1.62.1",
+    "typescript": "~5.9.3",
+    "vitest": "^2.1.9"
+  },
+  "name": "docx-editor-engine",
+  "private": true,
+  "scripts": {
+    "backend": "cargo run --manifest-path ../../Cargo.toml --bin word-server",
+    "build": "npm run build:word && npm run build:md",
+    "dev": "npm run dev --workspace=@quick-editor/word",
+    "preview": "npm run preview --workspace=@quick-editor/word",
+    "test": "vitest run",
+    "test:browser": "node scripts/browser-smoke.mjs",
+    "typecheck": "npm run typecheck --workspaces",
+    "build:word": "npm run build --workspace=@quick-editor/word",
+    "dev:md": "npm run dev --workspace=@quick-editor/markdown",
+    "build:md": "npm run build --workspace=@quick-editor/markdown",
+    "preview:md": "npm run preview --workspace=@quick-editor/markdown",
+    "test:browser:md": "node scripts/browser-smoke-md.mjs"
+  },
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ]
+}

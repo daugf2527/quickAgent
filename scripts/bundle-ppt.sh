@@ -2,16 +2,28 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PPT_SRC="${1:-/home/goodtime/project/pptx-editor-engine}"
-OUT_DIR="$REPO_ROOT/bundled_plugins/ppt"
-FONT_BUILD_ROOT="$REPO_ROOT/target/ppt-font-server-build"
+PPT_SRC="${1:-$REPO_ROOT/office/web/ppt}"
+SKIP_RUST_BUILD=0
+if [[ "${2:-}" == "--skip-rust-build" || "${1:-}" == "--skip-rust-build" ]]; then
+  SKIP_RUST_BUILD=1
+  if [[ "${1:-}" == "--skip-rust-build" ]]; then
+    PPT_SRC="$REPO_ROOT/office/web/ppt"
+  fi
+fi
 
-if [[ ! -f "$PPT_SRC/package.json" || ! -f "$PPT_SRC/rust-backend/Cargo.toml" ]]; then
-  echo "Invalid pptx-editor-engine source directory: $PPT_SRC" >&2
+OFFICE_MANIFEST="$REPO_ROOT/office/Cargo.toml"
+OFFICE_RELEASE="$REPO_ROOT/office/target/release"
+OUT_DIR="$REPO_ROOT/bundled_plugins/ppt"
+
+if [[ ! -f "$PPT_SRC/package.json" || ! -f "$OFFICE_MANIFEST" ]]; then
+  echo "Invalid PPT source directory or office workspace: $PPT_SRC" >&2
   exit 1
 fi
 
-echo "==> 1/4 Building pptx-editor-engine frontend bundle..."
+echo "==> 1/4 Building PPT web frontend (WASM + Rspack)..."
+if [[ ! -d "$PPT_SRC/node_modules" ]]; then
+  (cd "$PPT_SRC" && npm ci --no-audit --no-fund)
+fi
 if [[ ! -f "$PPT_SRC/rust-engine/pkg/ppt_engine_bg.wasm" ]]; then
   (cd "$PPT_SRC" && npm run build:wasm)
 fi
@@ -108,31 +120,14 @@ html = html.replace("<body>", "<body>\n" + boot_body, 1)
 path.write_text(html, encoding="utf-8")
 PY
 
-echo "==> 3/5 Building bundled ppt-font-server (Rust fontdb)..."
-rm -rf "$FONT_BUILD_ROOT"
-mkdir -p "$FONT_BUILD_ROOT/src"
-cp "$PPT_SRC/rust-backend/Cargo.toml" "$FONT_BUILD_ROOT/Cargo.toml"
-cp "$PPT_SRC/rust-backend/Cargo.lock" "$FONT_BUILD_ROOT/Cargo.lock"
-python3 - "$PPT_SRC/rust-backend/src/main.rs" "$FONT_BUILD_ROOT/src/main.rs" <<'PY'
-import pathlib, sys
-src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-old = 'let listener = tokio::net::TcpListener::bind("127.0.0.1:8080")'
-new = 'let bind_addr = std::env::var("BIND").unwrap_or_else(|_| format!("127.0.0.1:{}", std::env::var("PORT").unwrap_or_else(|_| "8080".to_string())));\n    let listener = tokio::net::TcpListener::bind(&bind_addr)'
-if old in src:
-    src = src.replace(old, new, 1)
-pathlib.Path(sys.argv[2]).write_text(src, encoding="utf-8")
-PY
+if [[ $SKIP_RUST_BUILD -eq 0 ]]; then
+  echo "==> 3/4 Building bundled ppt-font-server & ppt-iced from office workspace..."
+  cargo build --release --locked --manifest-path "$OFFICE_MANIFEST" --bin ppt-font-server --bin ppt-iced
+  install -m 0755 "$OFFICE_RELEASE/ppt-font-server" "$OUT_DIR/bin/ppt-font-server"
+  install -m 0755 "$OFFICE_RELEASE/ppt-iced" "$OUT_DIR/bin/ppt-iced"
+fi
 
-CARGO_TARGET_DIR="$FONT_BUILD_ROOT/target" cargo build --release --manifest-path "$FONT_BUILD_ROOT/Cargo.toml" -j 2
-cp "$FONT_BUILD_ROOT/target/release/rust-backend" "$OUT_DIR/bin/ppt-font-server"
-chmod +x "$OUT_DIR/bin/ppt-font-server"
-rm -rf "$FONT_BUILD_ROOT"
-
-echo "==> 4/5 Building bundled ppt-iced native Iced studio..."
-CARGO_TARGET_DIR="$PPT_SRC/rust-iced/target" cargo build --release --locked --manifest-path "$PPT_SRC/rust-iced/Cargo.toml" --bin ppt-iced
-install -m 0755 "$PPT_SRC/rust-iced/target/release/ppt-iced" "$OUT_DIR/bin/ppt-iced"
-
-echo "==> 5/5 Writing plugin.json and SKILL.md..."
+echo "==> 4/4 Writing plugin.json and SKILL.md..."
 cat > "$OUT_DIR/plugin.json" <<'JSON'
 {
   "version": 1,

@@ -1,0 +1,6 @@
+{
+  "name": "pdf-studio", "private": true, "type": "module",
+  "scripts": { "dev": "vite --host 127.0.0.1 --strictPort", "build": "vite build", "preview": "vite preview --host 127.0.0.1 --strictPort", "typecheck": "tsc", "test": "vitest run" },
+  "dependencies": { "@fontsource/noto-sans-sc": "5.3.1", "lucide-static": "^0.563.0", "pdfjs-dist": "5.4.624" },
+  "devDependencies": { "typescript": "^5.9.3", "vite": "^7.2.0", "vite-plugin-static-copy": "^3.1.4", "vitest": "^3.2.4", "@types/node": "^22.0.0" }
+}

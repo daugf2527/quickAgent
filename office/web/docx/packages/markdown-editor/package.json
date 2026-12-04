@@ -1,0 +1,32 @@
+{
+  "dependencies": {
+    "@quick-editor/core": "0.1.0",
+    "dompurify": "^3.4.0",
+    "hast-util-to-html": "^9.0.5",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.16.37",
+    "mdast-util-to-hast": "^13.2.0",
+    "mermaid": "^11.16.0",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "lucide": "npm:lucide-static@^0.577.0"
+  },
+  "devDependencies": {
+    "@types/hast": "^3.0.4",
+    "@types/mdast": "^4.0.4",
+    "vite": "^5.4.21"
+  },
+  "name": "@quick-editor/markdown",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

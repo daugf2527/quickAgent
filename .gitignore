@@ -25,3 +25,14 @@ __pycache__/
 
 # Blueprint observer inbox contains machine-local SQLite task_ids; keep modules/ & playbooks/ shareable.
 .quickagent/blueprint/inbox.json
+
+# Unified Office modules build artifacts & web dependencies
+/office/target
+/office/web/*/node_modules
+/office/web/*/dist
+/office/web/*/packages/*/dist
+/office/web/*/artifacts
+/office/web/*/test-results
+/office/web/ppt/rust-engine/target
+/office/web/ppt/rust-engine/pkg
+/office/web/ppt/rust-engine/pkg-node

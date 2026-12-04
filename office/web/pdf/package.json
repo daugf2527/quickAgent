@@ -1,0 +1,15 @@
+{
+  "name": "pdf-editor-engine", "private": true, "type": "module",
+  "workspaces": ["packages/pdf-studio"],
+  "scripts": {
+    "dev": "npm run dev -w pdf-studio",
+    "build": "npm run build -w pdf-studio",
+    "preview": "npm run preview -w pdf-studio -- --port 4282",
+    "typecheck": "npm run typecheck -w pdf-studio",
+    "test": "npm run test -w pdf-studio",
+    "backend": "cargo run --locked --manifest-path ../../Cargo.toml --bin pdf-server",
+    "test:browser": "node scripts/browser-smoke.mjs",
+    "test:browser:large": "node scripts/browser-large-pdf.mjs"
+  },
+  "devDependencies": { "playwright": "^1.56.1" }
+}

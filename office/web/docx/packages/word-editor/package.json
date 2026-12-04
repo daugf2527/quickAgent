@@ -1,0 +1,18 @@
+{
+  "name": "@quick-editor/word",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@quick-editor/core": "0.1.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.21"
+  },
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "vite build",
+    "preview": "vite preview"
+  }
+}

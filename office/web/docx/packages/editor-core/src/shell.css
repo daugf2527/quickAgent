@@ -1,0 +1,5 @@
+.wb { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; color: var(--wb-text, #222); background: var(--wb-bg, #fff); }
+.wb-body { min-height: 0; display: flex; }
+.wb-sidebar, .wb-canvas { overflow: auto; }
+.wb-canvas { flex: 1; min-width: 0; }
+.wb-sidebar[hidden] { display: none; }

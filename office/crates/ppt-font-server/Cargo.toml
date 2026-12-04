@@ -1,0 +1,16 @@
+[package]
+name = "ppt-font-server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ppt-font-server"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+fontdb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs"] }
+tower-http.workspace = true
