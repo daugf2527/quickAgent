@@ -464,6 +464,16 @@ impl ModelRequestLog {
                 );
             }
         }
+        if let Some(len) = response
+            .headers()
+            .get("x-codex-turn-state")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::len)
+        {
+            headers.insert("x-codex-turn-state-len".into(), json!(len));
+        }
         let remote_addr = if self.record_endpoint { response.remote_addr() } else { None };
         progress.http = json!({"status":response.status().as_u16(),"version":format!("{:?}",response.version()),
             "remote_addr":remote_addr.map(|address|address.to_string()),"headers":headers});

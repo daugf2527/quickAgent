@@ -499,15 +499,31 @@ pub(super) fn build_request_body(
 ) -> Value {
     let base = w.pinned_system_prompt.as_deref().unwrap_or(V2_SYSTEM_PROMPT);
     let role = session_role(s);
+    let is_responses = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.responses);
     let ephemeral_tail = match role {
         SessionRole::Virtual | SessionRole::SlimPlugin(_) | SessionRole::Observer(_) => None,
         SessionRole::Blueprint | SessionRole::Standard => {
-            let live_plan = crate::tools::plan_tools::format_turn_plan_for_context(
-                s.state.workspace.root(),
-                s.task,
-                s.turn,
-            );
-            let blueprint_tail = if matches!(role, SessionRole::Standard) {
+            // On OpenAI Responses routes, deleting and re-inserting a trailing
+            // `developer` block every step branches the server KV-cache radix tree
+            // right at the tail and causes multi-step cache stalls (4-5 steps frozen).
+            // `plan.set`/`plan.update` already stay in immutable tool outputs, and
+            // `workspace_blueprint_hint` is already injected once on turn 1; keep
+            // Responses history strictly append-only on clean steps and attach only
+            // rare advisory `runtime_nudges` when triggered.
+            let live_plan = if is_responses {
+                None
+            } else {
+                crate::tools::plan_tools::format_turn_plan_for_context(
+                    s.state.workspace.root(),
+                    s.task,
+                    s.turn,
+                )
+            };
+            let blueprint_tail = if !is_responses && matches!(role, SessionRole::Standard) {
                 workspace_blueprint_tail(s, libs)
             } else {
                 None
@@ -1247,6 +1263,111 @@ mod tests {
     }
 
     #[test]
+    fn responses_route_omits_recurring_ephemeral_plan_tail_for_strict_append_only_prefix() {
+        let root = std::env::temp_dir().join(format!("resp-no-plan-tail-{}", agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let conn = agent_service::open_db(&root).unwrap();
+        conn.execute(
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('t-resp-append-only','','gpt-6.2-sol','running',1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agent_task_plans(task_id,turn,steps_json,updated_at) VALUES ('t-resp-append-only',1,?1,1)",
+            [json!([{ "id": "s1", "title": "Inspect", "status": "in_progress" }]).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let libs = crate::runtime::agent_program::libraries::builtin();
+        let mut w = Window::default();
+        w.context_doc.begin_turn(1, "verify strict append-only prefix");
+
+        // Non-responses route keeps the live plan tail.
+        let s_chat = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-resp-append-only",
+            model: "gpt-6.2-sol",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 100_000,
+        };
+        assert!(
+            build_request_body(&s_chat, &w, &libs)
+                .to_string()
+                .contains("[Current Task Plan")
+        );
+
+        // Responses route omits the recurring ephemeral plan tail so consecutive steps stay strictly append-only.
+        state.provider_routes.insert(
+            state.provider_name.clone(),
+            crate::server::agent_service::AgentProviderRoute {
+                responses: true,
+                messages: false,
+                messages_capabilities: Default::default(),
+                url: state.provider_url.clone(),
+                api_key: String::new(),
+                models: Default::default(),
+                max_output_tokens: Default::default(),
+                context_windows: Default::default(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        let s = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-resp-append-only",
+            model: "gpt-6.2-sol",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 100_000,
+        };
+        let step1 = build_request_body(&s, &w, &libs);
+        let step1_input = step1["input"].as_array().unwrap();
+        assert!(
+            !step1.to_string().contains("[Current Task Plan"),
+            "Responses route must not inject a mutable ephemeral plan tail"
+        );
+        assert_eq!(step1_input.last().unwrap()["role"], "user");
+
+        // Next step appends an assistant tool call + tool output; step1's entire input must remain an exact prefix.
+        w.context_doc.record_rejection(
+            Some(json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "run_js", "arguments": "{\"code\":\"1\"}"}
+                }]
+            })),
+            Some("call_1".into()),
+            "TEST_STEP",
+            "simulated step output",
+        );
+        let step2 = build_request_body(&s, &w, &libs);
+        let step2_input = step2["input"].as_array().unwrap();
+        assert!(step2_input.len() > step1_input.len());
+        assert_eq!(&step2_input[..step1_input.len()], step1_input.as_slice());
+        assert!(!step2.to_string().contains("[Current Task Plan"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn slim_plugin_profile_uses_compact_prompt_minimal_libs_and_inlines_skill() {
         let root =
             std::env::temp_dir().join(format!("slim-profile-{}", agent_service::uuid_like()));
@@ -1388,7 +1509,8 @@ mod tests {
         let libs = super::super::tool_executor::library_compile_scope(&session, &Window::default());
         let prompt = pinned_system_prompt(&session, &libs);
         assert!(prompt.contains("=== BLUEPRINT AGENT ROLE (SKILL.md) ==="));
-        assert!(prompt.contains("Observer Battlefield Submissions"));
+        assert!(prompt.contains("blueprint.patch_class_metadata"));
+        assert!(prompt.contains("blueprint.list_inbox"));
         let sdk_section = prompt.split("/* === RUNTIME HOST SDK (.d.ts) === */").nth(1).unwrap();
         assert!(sdk_section.contains("blueprint"), "{sdk_section}");
         assert!(!model_library_header(&libs).contains("blueprint"));
