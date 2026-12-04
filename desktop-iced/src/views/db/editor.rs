@@ -2,8 +2,9 @@ use super::{control, grid, selected};
 use crate::state::{DbMessage, DbStudioState, DbTab, DbTabKind, Message};
 use crate::theme::{Palette, paper_scroll, rgba};
 use crate::views::mono_font;
-use iced::widget::{column, container, pick_list, row, text, text_editor};
-use iced::{Element, Length};
+use crate::views::ui::paper_pick_list;
+use iced::widget::{column, container, row, text, text_editor};
+use iced::{Alignment, Element, Length};
 
 pub(super) fn view<'a>(
     db: &'a DbStudioState,
@@ -20,10 +21,11 @@ pub(super) fn view<'a>(
         control("Explain", enabled.then_some(Run(true)), p),
         control("导出 .xlsx", (!tab.busy).then_some(ExportDialog), p),
     ]
-    .spacing(6);
+    .spacing(6)
+    .align_y(Alignment::Center);
     if editable && !db.query_history.is_empty() {
         toolbar = toolbar.push(
-            pick_list(
+            paper_pick_list(
                 db.query_history
                     .iter()
                     .enumerate()
@@ -50,9 +52,9 @@ pub(super) fn view<'a>(
                         .unwrap_or_default();
                     Message::Db(History(sql))
                 },
+                p,
             )
-            .placeholder("最近查询")
-            .text_size(12),
+            .placeholder("最近查询…"),
         );
     }
     let mut edit = text_editor(&tab.sql)

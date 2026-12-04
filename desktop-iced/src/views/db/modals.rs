@@ -2,6 +2,7 @@ use super::{control, grid, selected};
 use crate::state::{DbMessage, DbStudioState, DbTab, Message, value_text};
 use crate::theme::{Palette, flat_surface, paper_scroll, rgba};
 use crate::views::semibold_font;
+use crate::views::ui::{paper_checkbox_style, paper_input_style};
 use iced::widget::{checkbox, column, container, row, text, text_input};
 use iced::{Element, Length};
 
@@ -105,6 +106,10 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
             contents = contents.push(
                 checkbox(commit.confirmed)
                     .label("确认写入 PROD 生产环境")
+                    .size(16)
+                    .text_size(12.5)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(paper_checkbox_style(p))
                     .on_toggle(|b| Message::Db(ConfirmProd(b))),
             );
         }
@@ -119,8 +124,14 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
         );
     } else if let Some(path) = &db.export_path {
         contents = contents
-            .push(text("导出 .xlsx").size(17).shaping(text::Shaping::Advanced))
-            .push(text_input("工作区相对路径", path).on_input(|path| Message::Db(ExportPath(path))))
+            .push(text("导出 .xlsx").size(17).font(semibold_font()).shaping(text::Shaping::Advanced))
+            .push(
+                text_input("工作区相对路径", path)
+                    .size(12.5)
+                    .padding([7, 10])
+                    .style(paper_input_style(p))
+                    .on_input(|path| Message::Db(ExportPath(path))),
+            )
             .push(
                 row![
                     control("取消", Some(CancelDialog), p),

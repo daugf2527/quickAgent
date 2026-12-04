@@ -11,8 +11,8 @@ use crate::theme::{
 };
 use crate::views::{bold_font, semibold_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::widget::{button, checkbox, column, container, overlay::menu, pick_list, row, space, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Shadow, Vector};
 
 /// Truncate a single-line tab/model label to at most `max_chars` Unicode characters.
 pub fn truncate_label(name: &str, max_chars: usize) -> String {
@@ -26,6 +26,39 @@ pub fn truncate_label(name: &str, max_chars: usize) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Truncate a single-line label by approximate terminal display units (ASCII=1, CJK/wide=2)
+/// so mixed Chinese/English names fit narrow sidebars cleanly without colliding with badges.
+pub fn truncate_display_units(name: &str, max_units: usize) -> String {
+    if max_units < 2 {
+        return name.to_owned();
+    }
+    let mut used = 0usize;
+    let mut out = String::new();
+    let mut chars = name.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let w = if ch.is_ascii() { 1 } else { 2 };
+        if used + w > max_units {
+            while used + 1 > max_units && !out.is_empty() {
+                if let Some(last) = out.pop() {
+                    used = used.saturating_sub(if last.is_ascii() { 1 } else { 2 });
+                }
+            }
+            out.push('…');
+            return out;
+        }
+        used += w;
+        out.push(ch);
+        if used == max_units && chars.peek().is_some() {
+            if let Some(last) = out.pop() {
+                let _ = last;
+            }
+            out.push('…');
+            return out;
+        }
+    }
+    out
 }
 
 /// Shared studio-context metadata chip rendered OUTSIDE/ABOVE user bubbles in both
@@ -385,4 +418,152 @@ pub fn view_queue_interject_btns<'a>(
     .spacing(5)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Pure-Paper styled `pick_list` trigger (rounded 8px, hairline border, brand open accent).
+pub fn paper_pick_style(
+    p: Palette,
+) -> impl Fn(&iced::Theme, pick_list::Status) -> pick_list::Style {
+    move |_, status| {
+        let opened = matches!(status, pick_list::Status::Opened { .. });
+        let hovered = matches!(status, pick_list::Status::Hovered);
+        pick_list::Style {
+            text_color: rgba(p.ink_1),
+            placeholder_color: rgba(p.ink_3),
+            handle_color: if opened {
+                rgba(p.brand)
+            } else if hovered {
+                rgba(p.ink_1)
+            } else {
+                rgba(p.ink_3)
+            },
+            background: if opened {
+                p.brand_mist
+            } else if hovered {
+                p.bg_tint_hover
+            } else {
+                p.bg_paper
+            }
+            .into(),
+            border: Border {
+                color: if opened {
+                    rgba(p.brand)
+                } else if hovered {
+                    rgba(p.ink_4).scale_alpha(0.55)
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.32)
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+        }
+    }
+}
+
+/// Pure-Paper styled `pick_list` popup overlay menu (soft card, emerald selection pill, soft shadow).
+pub fn paper_pick_menu_style(p: Palette) -> impl Fn(&iced::Theme) -> menu::Style {
+    move |_| menu::Style {
+        background: p.bg_paper.into(),
+        border: Border {
+            color: rgba(p.ink_4).scale_alpha(0.28),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        text_color: rgba(p.ink_1),
+        selected_text_color: rgba(p.brand_deep),
+        selected_background: p.brand_soft.into(),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.14),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        },
+    }
+}
+
+/// Shared Pure-Paper `pick_list` replacing bare default Iced dropdowns & overlay menus.
+pub fn paper_pick_list<'a, T, L, V, M>(
+    options: L,
+    selected: Option<V>,
+    on_selected: impl Fn(T) -> M + 'a,
+    p: Palette,
+) -> pick_list::PickList<'a, T, L, V, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone,
+{
+    pick_list(options, selected, on_selected)
+        .padding([5, 10])
+        .text_size(12.0)
+        .text_shaping(text::Shaping::Advanced)
+        .handle(pick_list::Handle::Arrow {
+            size: Some(Pixels(10.0)),
+        })
+        .style(paper_pick_style(p))
+        .menu_style(paper_pick_menu_style(p))
+}
+
+/// Pure-Paper styled text input (8px radius, subtle hairline border, brand focus ring).
+pub fn paper_input_style(
+    p: Palette,
+) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    move |_, status| {
+        let focused = matches!(status, text_input::Status::Focused { .. });
+        let hovered = matches!(status, text_input::Status::Hovered);
+        text_input::Style {
+            background: p.bg_paper.into(),
+            border: Border {
+                color: if focused {
+                    rgba(p.brand)
+                } else if hovered {
+                    rgba(p.ink_4).scale_alpha(0.55)
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.32)
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            icon: rgba(p.ink_3),
+            placeholder: rgba(p.ink_3),
+            value: rgba(p.ink_1),
+            selection: p.brand_soft,
+        }
+    }
+}
+
+/// Pure-Paper styled checkbox (emerald fill when checked, hairline rounded box when unchecked).
+pub fn paper_checkbox_style(
+    p: Palette,
+) -> impl Fn(&iced::Theme, checkbox::Status) -> checkbox::Style {
+    move |_, status| {
+        let (checked, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, false),
+        };
+        checkbox::Style {
+            background: if checked {
+                rgba(p.brand)
+            } else if hovered {
+                p.bg_tint_hover
+            } else {
+                p.bg_paper
+            }
+            .into(),
+            icon_color: p.brand_ink,
+            border: Border {
+                color: if checked {
+                    rgba(p.brand)
+                } else if hovered {
+                    rgba(p.ink_3)
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.55)
+                },
+                width: 1.2,
+                radius: 5.0.into(),
+            },
+            text_color: Some(rgba(p.ink_1)),
+        }
+    }
 }

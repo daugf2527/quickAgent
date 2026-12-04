@@ -1431,6 +1431,44 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("db_studio_empty") => {
+                        self.state.active_dock = ActiveDock::Database;
+                        self.state.code_chat.open = false;
+                        let db = &mut self.state.db;
+                        *db = DbStudioState::default();
+                        db.connections = vec![
+                            DbConnection {
+                                id: "demo-prod-long".into(),
+                                name: "report_backend-prod-report-system".into(),
+                                driver: "mysql".into(),
+                                env: "prod".into(),
+                                read_only: true,
+                                database: "report_system".into(),
+                            },
+                            DbConnection {
+                                id: "demo-dev-long".into(),
+                                name: "report_backend-dev-report_system".into(),
+                                driver: "mysql".into(),
+                                env: "dev".into(),
+                                read_only: true,
+                                database: "report_system".into(),
+                            },
+                        ];
+                        db.target = Some(DbTarget::Saved("demo-prod-long".into()));
+                        db.selected_schema = "report_system".into();
+                        db.schemas = vec!["report_system".into(), "information_schema".into()];
+                        db.tables = [
+                            "cmdb_server",
+                            "cmdb_service",
+                            "cmdb_service_access_url",
+                            "cmdb_service_dependency",
+                            "sj_retry_dead_letter",
+                            "sj_retry_scene_config",
+                            "sj_notify_recipient",
+                        ]
+                        .map(str::to_owned)
+                        .into();
+                    }
                     Some("db_studio") => {
                         self.state.active_dock = ActiveDock::Database;
                         self.state.code_chat.open = false;

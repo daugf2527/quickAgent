@@ -6,12 +6,45 @@ use crate::state::{
 use crate::theme::{
     Palette, borderless_input, flat_button, flat_surface, ghost_button, paper_scroll, rgba,
 };
+use crate::views::ui::truncate_display_units;
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::widget::{button, column, container, row, space, text, text_input, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
-const SIDEBAR_WIDTH: f32 = 256.0;
+const SIDEBAR_WIDTH: f32 = 272.0;
+
+fn maybe_tooltip<'a>(
+    target: impl Into<Element<'a, Message>>,
+    full_text: String,
+    truncated: bool,
+    p: Palette,
+) -> Element<'a, Message> {
+    if !truncated {
+        return target.into();
+    }
+    let fg = rgba(p.ink_1);
+    tooltip(
+        target,
+        container(
+            text(full_text)
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .padding([5, 10])
+        .style(move |_| {
+            flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.32),
+                width: 1.0,
+                radius: 8.0.into(),
+            })
+        }),
+        tooltip::Position::Right,
+    )
+    .gap(6)
+    .into()
+}
 
 fn env_badge<'a>(env: &str, active: bool, p: Palette) -> Element<'a, Message> {
     let upper = env.trim().to_ascii_uppercase();
@@ -62,15 +95,31 @@ fn connection_row<'a>(c: &'a DbConnection, active: bool, p: Palette) -> Element<
     }
     let meta = meta_parts.join(" · ");
 
+    let env_upper = c.env.trim().to_ascii_uppercase();
+    let name_budget = match env_upper.as_str() {
+        "STAGING" | "STAGE" => 17,
+        "PROD" => 19,
+        _ => 20,
+    };
+    let display_name = truncate_display_units(&c.name, name_budget);
+    let name_truncated = display_name != c.name;
+
+    let meta_budget = if c.read_only { 21 } else { 27 };
+    let display_meta = truncate_display_units(&meta, meta_budget);
+    let meta_truncated = display_meta != meta;
+
     let top = row![
         leaf_dot(6.0, if active { brand } else { ink4 }),
-        text(&c.name)
-            .size(12.5)
-            .font(if active { bold_font() } else { semibold_font() })
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(if active { brand_deep } else { ink1 })
-            .width(Length::Fill),
+        container(
+            text(display_name)
+                .size(12.5)
+                .font(if active { bold_font() } else { semibold_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink1 }),
+        )
+        .width(Length::Fill)
+        .clip(true),
         env_badge(&c.env, active, p),
     ]
     .spacing(7)
@@ -79,13 +128,16 @@ fn connection_row<'a>(c: &'a DbConnection, active: bool, p: Palette) -> Element<
 
     let mut sub = row![
         space().width(Length::Fixed(13.0)),
-        text(meta)
-            .size(10.8)
-            .font(ui_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(ink3)
-            .width(Length::Fill),
+        container(
+            text(display_meta)
+                .size(10.8)
+                .font(ui_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .width(Length::Fill)
+        .clip(true),
     ]
     .spacing(5)
     .align_y(Alignment::Center)
@@ -107,7 +159,7 @@ fn connection_row<'a>(c: &'a DbConnection, active: bool, p: Palette) -> Element<
         );
     }
 
-    button(column![top, sub].spacing(3).width(Length::Fill))
+    let btn = button(column![top, sub].spacing(3).width(Length::Fill))
         .width(Length::Fill)
         .padding([8, 10])
         .style(flat_button(
@@ -124,8 +176,10 @@ fn connection_row<'a>(c: &'a DbConnection, active: bool, p: Palette) -> Element<
             ink1,
             10.0.into(),
         ))
-        .on_press(Message::Db(DbMessage::Target(target)))
-        .into()
+        .on_press(Message::Db(DbMessage::Target(target)));
+
+    let tip = format!("{}  ({meta})", c.name);
+    maybe_tooltip(btn, tip, name_truncated || meta_truncated, p)
 }
 
 pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
@@ -211,17 +265,22 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
         conn_col = conn_col.push(connection_row(c, active, p));
     }
     if let Some(DbTarget::File(path)) = &db.target {
+        let fname = crate::kernel::workspace_basename(path);
         conn_col = conn_col.push(
             container(
                 row![
                     ui_icon(UiIcon::Database, 14.0, brand),
                     column![
-                        text(crate::kernel::workspace_basename(path))
-                            .size(12.5)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand_deep),
+                        container(
+                            text(truncate_display_units(&fname, 22))
+                                .size(12.5)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
                         text("本地 SQLite 文件")
                             .size(10.5)
                             .shaping(text::Shaping::Advanced)
@@ -286,18 +345,21 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
         let current_schema = if db.selected_schema.is_empty() {
             "选择模式…".to_owned()
         } else {
-            db.selected_schema.clone()
+            truncate_display_units(&db.selected_schema, 23)
         };
         let trigger = button(
             row![
                 ui_icon(UiIcon::Folder, 13.5, brand),
-                text(current_schema)
-                    .size(12.0)
-                    .font(mono_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1)
-                    .width(Length::Fill),
+                container(
+                    text(current_schema)
+                        .size(12.0)
+                        .font(mono_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                )
+                .width(Length::Fill)
+                .clip(true),
                 ui_icon(UiIcon::ChevronDown, 11.0, if open { brand } else { ink3 }),
             ]
             .spacing(7)
@@ -321,8 +383,14 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
                 ),
                 text_color: ink1,
                 border: Border {
-                    color: if open { rgba(p.brand) } else { Color::TRANSPARENT },
-                    width: if open { 1.0 } else { 0.0 },
+                    color: if open {
+                        rgba(p.brand)
+                    } else if hover {
+                        rgba(p.ink_4).scale_alpha(0.55)
+                    } else {
+                        rgba(p.ink_4).scale_alpha(0.30)
+                    },
+                    width: 1.0,
                     radius: 9.0.into(),
                 },
                 ..button::Style::default()
@@ -337,13 +405,16 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
             for s in &db.schemas {
                 let is_cur = s == &db.selected_schema;
                 let mut item = row![
-                    text(s)
-                        .size(12.0)
-                        .font(mono_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(if is_cur { brand_deep } else { ink1 })
-                        .width(Length::Fill),
+                    container(
+                        text(truncate_display_units(s, 24))
+                            .size(12.0)
+                            .font(mono_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_cur { brand_deep } else { ink1 }),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -436,6 +507,8 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
             let is_struct_active = active_tab_info == Some((name.as_str(), DbTabKind::Structure));
             let is_row_active = is_table_active || is_struct_active;
 
+            let display_table = truncate_display_units(name, 20);
+            let table_truncated = display_table != *name;
             let open_table = button(
                 row![
                     ui_icon(
@@ -443,16 +516,20 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
                         13.0,
                         if is_row_active { brand } else { ink3 },
                     ),
-                    text(name)
-                        .size(12.0)
-                        .font(if is_row_active {
-                            semibold_font()
-                        } else {
-                            ui_font()
-                        })
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(if is_row_active { brand_deep } else { ink1 }),
+                    container(
+                        text(display_table)
+                            .size(12.0)
+                            .font(if is_row_active {
+                                semibold_font()
+                            } else {
+                                ui_font()
+                            })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if is_row_active { brand_deep } else { ink1 }),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center)
@@ -493,28 +570,28 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
             ))
             .on_press(Message::Db(Open(name.clone(), DbTabKind::Structure)));
 
-            tables_col = tables_col.push(
-                container(
-                    row![open_table, open_struct]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill),
+            let row_card = container(
+                row![open_table, open_struct]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            )
+            .padding([2, 3])
+            .width(Length::Fill)
+            .style(move |_| {
+                flat_surface(
+                    if is_table_active {
+                        p.brand_soft
+                    } else if is_struct_active {
+                        p.brand_mist
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    9.0.into(),
                 )
-                .padding([2, 3])
-                .width(Length::Fill)
-                .style(move |_| {
-                    flat_surface(
-                        if is_table_active {
-                            p.brand_soft
-                        } else if is_struct_active {
-                            p.brand_mist
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        9.0.into(),
-                    )
-                }),
-            );
+            });
+
+            tables_col = tables_col.push(maybe_tooltip(row_card, name.clone(), table_truncated, p));
         }
     }
     content = content.push(tables_col);

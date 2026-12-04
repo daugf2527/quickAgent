@@ -1,14 +1,23 @@
 use super::{control, horizontal_id, selected, vertical_id};
 use crate::state::*;
 use crate::theme::{Palette, flat_surface, paper_scroll, paper_scroll_x, rgba};
+use crate::views::ui::{paper_input_style, paper_pick_list};
 use crate::views::{mono_font, semibold_font, ui_font};
 use crate::widgets::{OwnedTextSpan, selectable_rich_text, selectable_rich_text_on_press};
 use iced::widget::{
-    Id, column, container, mouse_area, pick_list, row, scrollable, space, text, text_editor,
-    text_input,
+    Id, column, container, mouse_area, row, scrollable, space, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Element, Length, mouse};
 use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PageLimit(usize);
+
+impl std::fmt::Display for PageLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "每页 {} 行", self.0)
+    }
+}
 
 const NUMBER: f32 = 46.0;
 const HEADER: f32 = 33.0;
@@ -134,9 +143,14 @@ pub(super) fn table_view<'a>(
                 p,
             ))
             .push(
-                pick_list([50, 100, 500], Some(g.limit), |n| Message::Db(Limit(n)))
-                    .style(super::pick_style(p))
-                    .text_size(11),
+                paper_pick_list(
+                    [PageLimit(50), PageLimit(100), PageLimit(500)],
+                    Some(PageLimit(g.limit)),
+                    |n| Message::Db(Limit(n.0)),
+                    p,
+                )
+                .text_size(11.5)
+                .padding([4, 9]),
             );
     }
     layout.push(band(status, p)).push(inspector(tab, p)).into()
@@ -151,28 +165,32 @@ fn filter(db: &DbStudioState, tab: &DbTab, p: Palette) -> Element<'static, Messa
         .map(str::to_owned)
         .into();
     let row = row![
-        pick_list(cols, col, |s| Message::Db(Filter(DbFilterField::Column, s)))
-            .style(super::pick_style(p))
-            .placeholder("筛选列")
-            .text_size(12)
-            .width(Length::Fixed(145.0)),
-        pick_list(ops, Some(g.filter.op.clone()), |s| Message::Db(Filter(
-            DbFilterField::Operator,
-            s
-        )))
-        .style(super::pick_style(p))
-        .text_size(12)
-        .width(Length::Fixed(114.0)),
-        text_input("筛选值", &g.filter.value)
+        paper_pick_list(
+            cols,
+            col,
+            |s| Message::Db(Filter(DbFilterField::Column, s)),
+            p,
+        )
+        .placeholder("筛选列")
+        .width(Length::Fixed(152.0)),
+        paper_pick_list(
+            ops,
+            Some(g.filter.op.clone()),
+            |s| Message::Db(Filter(DbFilterField::Operator, s)),
+            p,
+        )
+        .width(Length::Fixed(118.0)),
+        text_input("筛选值…", &g.filter.value)
             .size(12)
-            .width(Length::Fixed(140.0))
-            .style(super::input_style(p))
+            .padding([5, 10])
+            .width(Length::Fixed(152.0))
+            .style(paper_input_style(p))
             .on_input(|s| Message::Db(Filter(DbFilterField::Value, s)))
             .on_submit(Message::Db(ApplyFilter(true))),
-        control("应用", (!tab.busy).then_some(ApplyFilter(true)), p),
+        selected("应用筛选", ApplyFilter(true), p).on_press_maybe((!tab.busy).then_some(Message::Db(ApplyFilter(true)))),
         control("清空", (!tab.busy).then_some(ApplyFilter(false)), p),
     ]
-    .spacing(5)
+    .spacing(6)
     .align_y(Alignment::Center);
     let clause = g
         .where_clause(tab.dialect(&db.connections))
