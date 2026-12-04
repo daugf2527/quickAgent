@@ -194,7 +194,7 @@ fn format_steps_for_context(turn: usize, steps: &[Step]) -> Option<String> {
     }
     let has_open = steps.iter().any(|step| step.status != Status::Done);
     if has_open {
-        out.push_str("Keep this plan accurate via `plan.update({ id, status })` (pass `complete_children: true` when closing a parent, or `pin_facts: [...]` to keep key environment paths/ports/pitfalls pinned at context tail); close finished steps before your final reply.");
+        out.push_str("Keep this plan accurate via `plan.update({ id, status })` (pass `complete_children: true` when closing a parent, or `pin_facts: [...]` to keep key environment paths/ports/pitfalls pinned at context tail), and use `plan.add_substeps({ parent_id, steps })` to attach concrete sub-tasks under a coarse top-level step as work unfolds; close finished steps before your final reply.");
     } else {
         out.push_str("All plan steps are marked done.");
     }

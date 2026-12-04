@@ -399,34 +399,34 @@ impl QuickAgentApp {
                 self.update(Message::RefreshMemoryDiagnostics)
             }
             Message::MemoryTick | Message::RefreshMemoryDiagnostics => {
-                if let Some(sample) = sample_self_memory() {
-                    self.state.memory_diag.record_frontend_sample(sample);
-                }
+                let sample = Task::perform(
+                    async { tokio::task::spawn_blocking(sample_self_memory).await.ok().flatten() },
+                    Message::FrontendMemorySampled,
+                );
                 if self.state.memory_diag.loading {
-                    return Task::none();
+                    return sample;
                 }
                 let Some(client) = self.state.client.clone() else {
-                    return Task::none();
+                    return sample;
                 };
                 self.state.memory_diag.loading = true;
-                Task::perform(
+                let backend = Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .fetch_memory_diagnostics()
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
+                        tokio::task::spawn_blocking(move || client.fetch_memory_diagnostics().map_err(|e| format!("{e:#}")))
+                            .await.unwrap_or_else(|e| Err(format!("{e}")))
                     },
                     Message::MemoryDiagnosticsLoaded,
-                )
+                );
+                Task::batch([sample, backend])
+            }
+            Message::FrontendMemorySampled(sample) => {
+                if let Some(sample) = sample {
+                    self.state.memory_diag.record_frontend_sample(sample);
+                }
+                Task::none()
             }
             Message::MemoryDiagnosticsLoaded(res) => {
                 self.state.memory_diag.loading = false;
-                if let Some(sample) = sample_self_memory() {
-                    self.state.memory_diag.record_frontend_sample(sample);
-                }
                 match res {
                     Ok(report) => {
                         self.state.memory_diag.record_backend_report(report);

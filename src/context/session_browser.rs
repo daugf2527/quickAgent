@@ -286,19 +286,23 @@ pub async fn search(
 }
 
 pub async fn projects(State(state): State<AgentServiceState>) -> Response {
-    response((|| {
-        let conn = agent_service::open_db(state.workspace.root())?;
-        let mut stmt = conn.prepare("SELECT path,title FROM agent_projects ORDER BY rowid")?;
-        let projects = stmt
-            .query_map([], |r| {
-                let raw = r.get::<_, String>(0)?;
-                let clean = crate::tools::file_edit::display_path(FsPath::new(&raw));
-                Ok(json!({"path":clean,"title":r.get::<_,String>(1)?}))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"projects":projects}))
-    })())
+    response(read_projects(&state).await.map(|projects| json!({"projects": projects})))
 }
+
+pub(crate) async fn read_projects(state: &AgentServiceState) -> anyhow::Result<Vec<Value>> {
+    let root = state.workspace.root().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let conn = agent_service::open_db(&root)?;
+        let mut stmt = conn.prepare("SELECT path,title FROM agent_projects ORDER BY rowid")?;
+        let projects = stmt.query_map([], |r| {
+            let raw = r.get::<_, String>(0)?;
+            let clean = crate::tools::file_edit::display_path(FsPath::new(&raw));
+            Ok(json!({"path":clean,"title":r.get::<_,String>(1)?}))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(projects)
+    }).await?
+}
+
 #[derive(Deserialize)]
 pub struct ProjectInput {
     path: String,

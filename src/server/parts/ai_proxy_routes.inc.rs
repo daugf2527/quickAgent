@@ -126,24 +126,24 @@ async fn get_agent_settings(State(state): State<AiProxyState>, headers: HeaderMa
         )
             .into_response();
     }
-    let _guard = state.settings_write.lock().await;
-    let path = state.config_path.clone();
-    let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<(AiProxyConfig, String)> {
-        Ok((load_config(&path)?, disk_revision(&path)?))
-    })
-    .await;
-    match loaded {
-        Ok(Ok((config, revision))) => {
-            let view = settings_view(&config, revision);
-            *state.config.write().await = config;
-            Json(view).into_response()
-        }
-        _ => (
+    match agent_settings_data(&state).await {
+        Ok(view) => Json(view).into_response(),
+        Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":"could not load agent settings"})),
-        )
-            .into_response(),
+        ).into_response(),
     }
+}
+
+async fn agent_settings_data(state: &AiProxyState) -> anyhow::Result<Value> {
+    let _guard = state.settings_write.lock().await;
+    let path = state.config_path.clone();
+    let (config, revision) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        Ok((load_config(&path)?, disk_revision(&path)?))
+    }).await??;
+    let view = settings_view(&config, revision);
+    *state.config.write().await = config;
+    Ok(view)
 }
 
 #[derive(Deserialize)]

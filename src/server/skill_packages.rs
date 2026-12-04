@@ -820,7 +820,7 @@ fn bundled_plugins_dir() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bundled_plugins"))
+        Some(crate::resources::root().join("bundled_plugins"))
     }
     #[cfg(test)]
     {
@@ -1770,12 +1770,13 @@ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':r['params']}))
             original
         );
         assert!(tools.packages.tools(&Default::default()).is_empty());
+        let manifest: Vec<Value> = serde_json::from_str(include_str!("builtin_plugins/blueprint/tool.json")).unwrap();
         assert_eq!(
             tools
                 .packages
                 .tools(&std::collections::BTreeSet::from(["blueprint".into()]))
                 .len(),
-            12
+            manifest.len()
         );
         assert!(
             set_enabled(&runtime, &tools.packages, "blueprint", false, false).is_err(),

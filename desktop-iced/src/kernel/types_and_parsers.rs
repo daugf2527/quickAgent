@@ -88,7 +88,7 @@ impl SettingsSummary {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub struct ProjectItem {
     pub path: String,
     pub title: String,
@@ -121,7 +121,7 @@ pub(super) fn prompt_payload(
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
 pub struct TaskItem {
     pub task_id: String,
     #[serde(default)]

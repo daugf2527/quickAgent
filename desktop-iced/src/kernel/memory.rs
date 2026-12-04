@@ -105,7 +105,13 @@ impl MemoryDiagnosticsState {
             .backend_report
             .as_ref()
             .map_or(0, |b| b.total_peak_rss_bytes);
-        let combined = fe_rss.saturating_add(be_total_rss);
+        // The embedded kernel and the desktop sample the same process.
+        let combined = match (&self.frontend, &self.backend_report) {
+            (Some(frontend), Some(report)) if frontend.pid != 0 && frontend.pid == report.backend.pid => {
+                report.plugins_total_rss_bytes.saturating_add(fe_rss.max(report.backend.rss_bytes))
+            }
+            _ => fe_rss.saturating_add(be_total_rss),
+        };
         // Never report a combined peak lower than either process's OS-recorded peak.
         let candidate_peak = combined
             .max(self.frontend_peak_bytes)

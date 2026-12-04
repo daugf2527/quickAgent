@@ -452,9 +452,7 @@ fn with_backend<B: DesktopBackend>(backend: B) -> Result<Package> {
             },
         );
     }
-    let root = std::env::var_os("GROW_RESOURCES_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let root = crate::resources::root();
     crate::server::skill_packages::load_builtin(
         &root.join("src/server/builtin_plugins/desktop"),
         Arc::new(NativeContributions {

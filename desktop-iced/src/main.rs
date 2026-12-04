@@ -108,6 +108,7 @@ pub(crate) struct QuickAgentApp {
     pub(crate) text_cache: MacTextCache,
     pub(crate) headless_preset: Option<String>,
     pub(crate) persist_ui_prefs: bool,
+    sidebar_cache: Option<app::sidebar_cache::SidebarCache>,
 }
 
 impl QuickAgentApp {
@@ -118,7 +119,11 @@ impl QuickAgentApp {
     }
 
     fn boot() -> (Self, Task<Message>) {
-        let app = Self::boot_inner(true, Size::new(1420.0, 880.0), 1.0);
+        let remote = kernel_url_override();
+        let mut app = Self::boot_inner(true, Size::new(1420.0, 880.0), 1.0);
+        if remote.is_none() {
+            app.restore_sidebar_cache();
+        }
 
         let sync_dpi = window::oldest()
             .and_then(window::scale_factor)
@@ -128,17 +133,27 @@ impl QuickAgentApp {
             .and_then(window::size)
             .map(|s| Message::WindowResized(s.width, s.height));
 
-        let connect = Task::perform(
-            async {
-                tokio::task::spawn_blocking(|| KernelClient::connect_or_spawn().map(Arc::new))
-                    .await
-                    .map_err(|e| format!("spawn_blocking: {e}"))
-                    .and_then(|r| r.map_err(|e| format!("{e:#}")))
-            },
-            Message::KernelConnected,
-        );
+        (app, Task::batch([sync_dpi, sync_size, Self::connect_kernel(remote)]))
+    }
 
-        (app, Task::batch([sync_dpi, sync_size, connect]))
+    pub(crate) fn connect_kernel(remote: Option<String>) -> Task<Message> {
+        Task::perform(
+            async move { KernelClient::connect(remote).await.map(Arc::new).map_err(|e| format!("{e:#}")) },
+            Message::KernelConnected,
+        )
+    }
+
+    pub(crate) fn restore_sidebar_cache(&mut self) {
+        let (cache, snapshot) = app::sidebar_cache::SidebarCache::load(&desktop_data_dir());
+        self.state.projects = snapshot.projects;
+        self.state.tasks = snapshot.tasks;
+        self.sidebar_cache = Some(cache);
+    }
+
+    fn save_sidebar_cache(&mut self) -> Task<Message> {
+        self.sidebar_cache.as_mut().map_or_else(Task::none, |cache| {
+            cache.save(&self.state.projects, &self.state.tasks).discard()
+        })
     }
 
     fn boot_inner(load_prefs: bool, size: Size, scale_factor: f32) -> Self {
@@ -155,10 +170,7 @@ impl QuickAgentApp {
         };
         let scale_factor = scale_factor.clamp(1.0, 3.0);
 
-        let mut memory_diag = MemoryDiagnosticsState::default();
-        if let Some(sample) = sample_self_memory() {
-            memory_diag.record_frontend_sample(sample);
-        }
+        let memory_diag = MemoryDiagnosticsState::default();
 
         let state = AppRuntime {
             client: None,
@@ -321,6 +333,7 @@ impl QuickAgentApp {
             text_cache,
             headless_preset: None,
             persist_ui_prefs: load_prefs,
+            sidebar_cache: None,
         }
     }
 
@@ -355,20 +368,7 @@ impl QuickAgentApp {
             .sync_display(self.state.tone, self.state.scale_factor);
 
         self.headless_preset = Some(preset.to_owned());
-        let info = self.state.server_info.clone();
-        let settings = self.state.settings_summary.clone();
-        let projects = self.state.projects.clone();
-        let tasks = self.state.tasks.clone();
-        let slash_commands = self.state.slash_commands.clone();
-        let plugins = self.state.plugins_inventory.clone();
-        self.update(Message::BootstrapLoaded {
-            info,
-            settings,
-            projects,
-            tasks,
-            slash_commands,
-            plugins,
-        })
+        self.update(Message::ApplyStartupPreset)
     }
 
     pub(crate) fn theme(&self) -> Theme {
@@ -685,14 +685,6 @@ impl std::hash::Hash for SseSubKey {
     }
 }
 
-struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 fn task_sse_subscription(
     client: Arc<KernelClient>,
     task_id: String,
@@ -711,87 +703,52 @@ fn task_sse_subscription(
         stream::channel(
             64,
             move |mut output: iced_runtime::futures::futures::channel::mpsc::Sender<Message>| async move {
-            use iced_runtime::futures::futures::SinkExt as _;
-            use std::sync::atomic::{AtomicBool, Ordering};
+            use iced_runtime::futures::futures::{SinkExt as _, StreamExt as _};
+            use std::sync::atomic::Ordering;
 
             loop {
                 let since = cursor.load(Ordering::Relaxed);
-                let stop = Arc::new(AtomicBool::new(false));
-                let _guard = StopOnDrop(Arc::clone(&stop));
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEventItem>(128);
-                let c = Arc::clone(&client);
-                let tid = task_id.clone();
-                let stop_worker = Arc::clone(&stop);
-                let worker = tokio::task::spawn_blocking(move || {
-                    c.stream_task_events(&tid, since, &stop_worker, |ev| {
-                        let _ = tx.blocking_send(ev);
-                    })
-                });
-
-                let mut batch: Vec<AgentEventItem> = Vec::new();
+                let Ok(mut events) = client.subscribe_task_events(&task_id, since).await else {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                };
+                let mut batch = Vec::new();
+                let mut deadline = None;
                 loop {
-                    if batch.is_empty() {
-                        match rx.recv().await {
-                            Some(ev) => batch.push(ev),
-                            None => break,
-                        }
+                    let next = if let Some(due) = deadline {
+                        tokio::time::timeout_at(due, events.next()).await.ok()
                     } else {
-                        // Coalesce burst streaming deltas over 35ms (up to 64 events) for smooth 30fps updates.
-                        match tokio::time::timeout(Duration::from_millis(35), rx.recv()).await {
-                            Ok(Some(ev)) => {
-                                batch.push(ev);
-                                if batch.len() < 64 {
-                                    continue;
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(_) => {}
+                        Some(events.next().await)
+                    };
+                    let ended = matches!(next, Some(None));
+                    let failed = matches!(next, Some(Some(Err(_))));
+                    if let Some(Some(Ok(event))) = next {
+                        if let Ok(event) = decode_event(event) {
+                            batch.push(event);
+                            deadline.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(35));
                         }
+                        if batch.len() < 64 { continue; }
                     }
-                    let hw = batch.last().map(|e| e.seq);
-                    if let Some(seq) = hw {
-                        cursor.fetch_max(seq, Ordering::Relaxed);
-                    }
-                    let events = std::mem::take(&mut batch);
-                    if output
-                        .send(Message::TaskEventsDelta {
+                    deadline = None;
+                    if let Some(seq) = batch.last().map(|event| event.seq) {
+                        if output.send(Message::TaskEventsDelta {
                             task_id: task_id.clone(),
                             task: None,
-                            events,
+                            events: std::mem::take(&mut batch),
                             reset: false,
-                            high_water: hw,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                if !batch.is_empty() {
-                    let hw = batch.last().map(|e| e.seq);
-                    if let Some(seq) = hw {
+                            high_water: Some(seq),
+                        }).await.is_err() {
+                            return;
+                        }
                         cursor.fetch_max(seq, Ordering::Relaxed);
                     }
-                    let _ = output
-                        .send(Message::TaskEventsDelta {
-                            task_id: task_id.clone(),
-                            task: None,
-                            events: batch,
-                            reset: false,
-                            high_water: hw,
-                        })
-                        .await;
-                }
-
-                match worker.await {
-                    Ok(Ok(())) => {
+                    if ended {
                         let _ = output.send(Message::TaskStreamEnded(task_id.clone())).await;
                         std::future::pending::<()>().await;
                     }
-                    _ => {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
+                    if failed { break; }
                 }
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
         })
     })

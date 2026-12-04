@@ -17,7 +17,7 @@ use crate::server::agent_service::AgentServiceState;
 pub fn web_dir() -> PathBuf {
     std::env::var_os("AGENT_WEB_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/frontend/dist")))
+        .unwrap_or_else(|| crate::resources::root().join("frontend/dist"))
 }
 
 pub async fn page() -> Response {
@@ -35,15 +35,19 @@ pub async fn settings_page() -> Response {
 }
 
 pub async fn info(State(state): State<AgentServiceState>) -> impl IntoResponse {
+    Json(server_info(state).await)
+}
+
+pub(crate) async fn server_info(state: AgentServiceState) -> serde_json::Value {
     let state = state.with_latest_config().await;
     let ready = !state.plugin_cancel.is_cancelled()
         && !state.provider_url.is_empty()
         && !state.default_model.is_empty();
-    Json(json!({
+    json!({
         "ready": ready,
-        "workspace": state.workspace.root().display().to_string(),
+        "workspace": crate::tools::file_edit::display_path(state.workspace.root()),
         "model": state.default_model,
-    }))
+    })
 }
 
 pub async fn star_png() -> impl IntoResponse {

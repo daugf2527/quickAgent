@@ -199,11 +199,40 @@ pub async fn recover_orphaned_tasks(workspace_root: &std::path::Path) -> anyhow:
             )?;
             tx.commit()?;
         }
-        cleanup_terminal_task_data(&mut conn, None, true)?;
         Ok(())
     })
     .await??;
     Ok(())
+}
+
+/// Yield the cold-start I/O window to foreground traffic. Keep ownership of the
+/// workspace until maintenance actually stops, including on daemon shutdown.
+pub(crate) fn schedule_terminal_maintenance(
+    root: std::path::PathBuf,
+    lock: Arc<ServiceLock>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
+        }
+        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let _lock = lock;
+            if !stop.is_cancelled() {
+                let mut conn = open_db(&root)?;
+                // Do not queue maintenance behind foreground writers.
+                conn.busy_timeout(Duration::ZERO)?;
+                cleanup_terminal_task_data(&mut conn, None, true)?;
+            }
+            Ok(())
+        }).await;
+        match result {
+            Ok(Ok(())) => {},
+            Ok(Err(error)) => tracing::warn!(%error, "terminal task maintenance did not complete"),
+            Err(error) => tracing::warn!(%error, "terminal task maintenance worker failed"),
+        }
+    });
 }
 
 /// Replace repeated execution snapshots with one resumable Flow record after a run ends.
@@ -392,41 +421,39 @@ where
     anyhow::bail!("{action} failed after retries: {error}")
 }
 
-fn task_event_notifiers()
--> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Notify>>>
-{
+type EventWakeup = tokio::sync::broadcast::Sender<()>;
+type EventKey = (std::path::PathBuf, String);
+
+fn task_event_notifiers() -> &'static std::sync::Mutex<std::collections::HashMap<EventKey, std::sync::Weak<EventWakeup>>> {
     static REGISTRY: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Notify>>>,
+        std::sync::Mutex<std::collections::HashMap<EventKey, std::sync::Weak<EventWakeup>>>,
     > = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Subscribe to instant wakeups whenever a new event is appended or a task finishes.
-/// Uses `Weak` entries so completed/closed streams never leak memory.
-pub(crate) fn subscribe_task_events(task_id: &str) -> Arc<tokio::sync::Notify> {
-    let mut map = task_event_notifiers()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+/// Broadcast wakeups, not event payloads: SQLite remains the source of truth
+/// for replay and consumers can catch up even if they lag behind a burst.
+pub(crate) fn subscribe_task_events(root: &std::path::Path, task_id: &str) -> Arc<EventWakeup> {
+    let key = (root.to_path_buf(), task_id.to_owned());
+    let mut map = task_event_notifiers().lock().unwrap_or_else(|e| e.into_inner());
     if map.len() > 64 {
         map.retain(|_, weak| weak.strong_count() > 0);
     }
-    if let Some(existing) = map.get(task_id).and_then(std::sync::Weak::upgrade) {
+    if let Some(existing) = map.get(&key).and_then(std::sync::Weak::upgrade) {
         return existing;
     }
-    let notify = Arc::new(tokio::sync::Notify::new());
-    map.insert(task_id.to_owned(), Arc::downgrade(&notify));
-    notify
+    let sender = Arc::new(tokio::sync::broadcast::channel(16).0);
+    map.insert(key, Arc::downgrade(&sender));
+    sender
 }
 
-pub(crate) fn notify_task_events(task_id: &str) {
+fn notify_task_events(root: &std::path::Path, task_id: &str) {
     let target = {
-        let map = task_event_notifiers()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        map.get(task_id).and_then(std::sync::Weak::upgrade)
+        let map = task_event_notifiers().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&(root.to_path_buf(), task_id.to_owned())).and_then(std::sync::Weak::upgrade)
     };
-    if let Some(notify) = target {
-        notify.notify_waiters();
+    if let Some(sender) = target {
+        let _ = sender.send(());
     }
 }
 
@@ -447,6 +474,7 @@ async fn emit_surface(
     surface_op: Option<&'static str>,
 ) -> anyhow::Result<()> {
     let root = root.to_path_buf();
+    let notify_root = root.clone();
     let task_id_owned = task_id.to_owned();
     let kind = kind.to_owned();
     let result = write_db_retry("append task event", move || {
@@ -454,7 +482,7 @@ async fn emit_surface(
     })
     .await;
     if result.is_ok() {
-        notify_task_events(task_id);
+        notify_task_events(&notify_root, task_id);
     }
     result
 }
@@ -508,7 +536,7 @@ pub(crate) async fn finish(
     })
     .await;
     if result.is_ok() {
-        notify_task_events(&notify_id);
+        notify_task_events(state.workspace.root(), &notify_id);
     }
     result
 }

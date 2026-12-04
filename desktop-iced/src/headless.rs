@@ -118,6 +118,8 @@ struct CliConfig {
     scale: f32,
     backend: Option<String>,
     kernel_url: Option<String>,
+    live_kernel: bool,
+    cached_sidebar: bool,
     state: Option<String>,
     dock: Option<String>,
     theme: Option<String>,
@@ -352,10 +354,29 @@ pub fn run_cli(args: &[String]) -> Result<()> {
             size,
             scale,
             cfg.backend.as_deref(),
-            cfg.kernel_url.as_deref(),
+            None,
             cfg.settle_ms,
         )
         .await?;
+
+        let remote = cfg.kernel_url.or_else(|| cfg.live_kernel.then(crate::kernel_url_override).flatten());
+        if cfg.live_kernel || cfg.cached_sidebar || remote.is_some() {
+            let start = Instant::now();
+            session.startup_started = Some(start);
+            if remote.is_none() {
+                session.app.restore_sidebar_cache();
+            }
+            session.startup = json!({
+                "cached_projects": session.app.state.projects.len(),
+                "cached_tasks": session.app.state.tasks.len(),
+                "cache_ms": start.elapsed().as_secs_f64() * 1000.0,
+            });
+            if cfg.live_kernel || remote.is_some() {
+                session.pump_task(QuickAgentApp::connect_kernel(remote), Duration::from_millis(cfg.settle_ms.max(3000))).await;
+                if let Some(error) = &session.app.state.connect_error { bail!("kernel startup failed: {error}"); }
+                anyhow::ensure!(session.startup["sidebar_ms"].is_number(), "live sidebar did not load within the headless startup budget");
+            }
+        }
 
         if let Some(ref state_name) = cfg.state {
             session
@@ -398,6 +419,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
                     "backend": session.backend_name(),
                     "size": [session.size.width, session.size.height],
                     "scale": session.scale,
+                    "startup": session.startup,
                     "results": results,
                 }))?
             );
@@ -414,6 +436,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
             "backend": session.backend_name(),
             "size": [session.size.width, session.size.height],
             "scale": session.scale,
+            "startup": session.startup,
         });
 
         if let Some(ref out) = cfg.out {
@@ -454,6 +477,7 @@ async fn run_repl(session: &mut HeadlessSession) -> Result<()> {
             "backend": session.backend_name(),
             "size": [session.size.width, session.size.height],
             "scale": session.scale,
+            "startup": session.startup,
         })
     )?;
     stdout.flush()?;
@@ -493,6 +517,8 @@ struct HeadlessSession {
     cursor: mouse::Cursor,
     settle_ms: u64,
     backend: String,
+    startup_started: Option<Instant>,
+    startup: Value,
 }
 
 impl HeadlessSession {
@@ -520,6 +546,8 @@ impl HeadlessSession {
             cursor: mouse::Cursor::Unavailable,
             settle_ms,
             backend: backend_name,
+            startup_started: None,
+            startup: Value::Null,
         };
 
         if let Some(url) = kernel_url {
@@ -878,7 +906,13 @@ impl HeadlessSession {
                 steps += 1;
                 match action {
                     Action::Output(msg) => {
+                        let sidebar_ready = matches!(&msg, Message::StartupSidebar(Ok(_)));
                         let follow = self.app.update(msg);
+                        if sidebar_ready && let Some(start) = self.startup_started.take() {
+                            self.startup["sidebar_ms"] = json!(start.elapsed().as_secs_f64() * 1000.0);
+                            self.startup["projects"] = json!(self.app.state.projects.len());
+                            self.startup["tasks"] = json!(self.app.state.tasks.len());
+                        }
                         queue.push_back(follow);
                     }
                     Action::Widget(mut op) => {
@@ -1229,6 +1263,8 @@ fn parse_cli_args(args: &[String]) -> Result<CliConfig> {
             }
             "--backend" => cfg.backend = Some(next_val(&mut i, "--backend")?),
             "--kernel-url" => cfg.kernel_url = Some(next_val(&mut i, "--kernel-url")?),
+            "--live-kernel" => cfg.live_kernel = true,
+            "--cached-sidebar" => cfg.cached_sidebar = true,
             "--state" => cfg.state = Some(next_val(&mut i, "--state")?),
             "--dock" => cfg.dock = Some(next_val(&mut i, "--dock")?),
             "--theme" => cfg.theme = Some(next_val(&mut i, "--theme")?),
@@ -1269,6 +1305,8 @@ OPTIONS:
   --size <WxH>           Logical viewport size (default: 1420x880)
   --scale <f32>          Device scale factor / DPI (default: 1.25)
   --backend <name>       Renderer backend: wgpu | tiny-skia (default: auto)
+  --live-kernel      Start the desktop kernel (honors QUICKAGENT_KERNEL_URL)
+  --cached-sidebar   Render the local cached sidebar without connecting
   --kernel-url <url>     Connect to an isolated QuickAgent kernel URL (optional)
   --out <path.png>       Save offscreen screenshot PNG
   --crop <x,y,w,h>       Optional logical crop rectangle for --out
@@ -1361,8 +1399,7 @@ mod tests {
         rt.block_on(async {
             let mut session = HeadlessSession::new(Size::new(1200.0, 950.0), 1.0, Some("tiny-skia"), None, 2000).await.unwrap();
             session.exec_action(HeadlessAction::State { name: "settings_model_directory".into() }).await.unwrap();
-            let mut client = KernelClient::test_client();
-            client.base_url = base_url;
+            let client = KernelClient::test_client_at(&base_url);
             session.app.state.client = Some(Arc::new(client));
 
             let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::Url, "https://changed.example.test/v1".into()));

@@ -23,6 +23,7 @@ mod tools;
 mod workspace_editor;
 
 pub use db::acquire_service_lock_and_recover;
+pub(crate) use db::{ServiceLock, schedule_terminal_maintenance};
 #[cfg(test)]
 pub(crate) use db::{recover_orphaned_tasks, try_acquire_service_lock};
 pub(crate) use db::{
@@ -35,7 +36,8 @@ pub use routes::{
     slash_commands, stream_events, update_task, workspace_files,
 };
 pub use workspace_editor::{patch_workspace_doc, read_workspace_doc};
-pub(crate) use routes::dispatch_internal_turn;
+pub use routes::{HttpEvent, TaskEventsPage};
+pub(crate) use routes::{cancel_message_task, dispatch_internal_turn, read_task_events, read_tasks, task_event_stream, send_message};
 pub(crate) use streaming::consume_model_stream_observed;
 pub(crate) use tools::{execute_tool, inject_mcp_workspace_root, local_tools};
 

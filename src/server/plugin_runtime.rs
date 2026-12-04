@@ -160,8 +160,9 @@ impl PluginRuntime {
         let scope = {
             let mut inner = self.inner.lock().unwrap();
             ensure!(
-                inner.scopes.contains_key(&parent),
-                "parent plugin scope {parent} does not exist"
+                inner.scopes[&ROOT].status != Status::Stopping
+                    && inner.scopes.get(&parent).is_some_and(|node| node.status != Status::Stopping),
+                "parent plugin scope {parent} is unavailable or the runtime is stopping"
             );
             ensure!(
                 inner.scopes.values().all(|node| node.id != id),
@@ -205,13 +206,13 @@ impl PluginRuntime {
             let _ = self.unmount(scope);
             return Err(error);
         }
-        self.inner
-            .lock()
-            .unwrap()
-            .scopes
-            .get_mut(&scope)
-            .unwrap()
-            .status = Status::Active;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let node = inner.scopes.get_mut(&scope)
+                .filter(|node| node.status == Status::Starting)
+                .ok_or_else(|| anyhow!("plugin {id} stopped while starting"))?;
+            node.status = Status::Active;
+        }
         self.emit(
             "plugin/started",
             json!({"id":id,"scope":scope,"parent":parent}),
@@ -260,7 +261,8 @@ impl PluginRuntime {
         for current in order {
             let (id, disposers) = {
                 let mut inner = self.inner.lock().unwrap();
-                let node = inner.scopes.get_mut(&current).unwrap();
+                let Some(node) = inner.scopes.get_mut(&current) else { continue; };
+                if node.status == Status::Stopping { continue; }
                 node.status = Status::Stopping;
                 (node.id.clone(), std::mem::take(&mut node.disposers))
             };
@@ -289,15 +291,15 @@ impl PluginRuntime {
     }
 
     pub fn shutdown(&self) -> Result<()> {
-        let children = self
-            .inner
-            .lock()
-            .unwrap()
-            .scopes
-            .get(&ROOT)
-            .unwrap()
-            .children
-            .clone();
+        let children = {
+            let mut inner = self.inner.lock().unwrap();
+            let root = inner.scopes.get_mut(&ROOT).expect("root scope");
+            if root.status == Status::Stopping {
+                return Ok(());
+            }
+            root.status = Status::Stopping;
+            root.children.clone()
+        };
         for child in children.into_iter().rev() {
             self.unmount(child)?;
         }
@@ -348,6 +350,39 @@ impl PluginRuntime {
     }
 }
 
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use std::sync::{Barrier, atomic::{AtomicUsize, Ordering}};
+
+    #[test]
+    fn simultaneous_shutdown_disposes_once_and_rejects_late_mounts() {
+        struct Example(Arc<AtomicUsize>);
+        impl Plugin for Example {
+            fn id(&self) -> &str { "shutdown-example" }
+            fn start(&self, context: &PluginContext<'_>) -> Result<()> {
+                let disposed = self.0.clone();
+                context.effect(move || { disposed.fetch_add(1, Ordering::SeqCst); });
+                Ok(())
+            }
+        }
+        let runtime = PluginRuntime::new();
+        let disposed = Arc::new(AtomicUsize::new(0));
+        runtime.mount(ROOT, Example(disposed.clone())).unwrap();
+        let barrier = Barrier::new(2);
+        std::thread::scope(|threads| {
+            let shutdown = || {
+                barrier.wait();
+                runtime.shutdown().unwrap();
+            };
+            threads.spawn(shutdown);
+            shutdown();
+        });
+        assert_eq!(disposed.load(Ordering::SeqCst), 1);
+        assert!(runtime.mount(ROOT, Example(disposed)).is_err());
+    }
+}
+
 impl PluginContext<'_> {
     pub fn scope(&self) -> ScopeId {
         self.scope
@@ -385,15 +420,12 @@ impl PluginContext<'_> {
     }
 
     pub fn effect(&self, disposer: impl FnOnce() + Send + 'static) {
-        if let Some(node) = self
-            .runtime
-            .inner
-            .lock()
-            .unwrap()
-            .scopes
-            .get_mut(&self.scope)
-        {
+        let mut inner = self.runtime.inner.lock().unwrap();
+        if let Some(node) = inner.scopes.get_mut(&self.scope).filter(|node| node.status != Status::Stopping) {
             node.disposers.push(Box::new(disposer));
+        } else {
+            drop(inner);
+            disposer();
         }
     }
 

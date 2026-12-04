@@ -22,14 +22,12 @@ pub enum QueueAction {
 pub enum Message {
     // Kernel bootstrap & sync
     KernelConnected(Result<Arc<KernelClient>, String>),
-    BootstrapLoaded {
-        info: Option<ServerInfo>,
-        settings: Option<SettingsSummary>,
-        projects: Vec<ProjectItem>,
-        tasks: Vec<TaskItem>,
-        slash_commands: Vec<(String, String)>,
-        plugins: Option<PluginsInventory>,
-    },
+    StartupSidebar(Result<(Vec<ProjectItem>, Vec<TaskItem>), String>),
+    StartupInfo(Option<ServerInfo>),
+    StartupSettings(Option<SettingsSummary>),
+    StartupCommands(Vec<(String, String)>),
+    StartupPlugins(Option<PluginsInventory>),
+    ApplyStartupPreset,
     RefreshTick,
     Db(DbMessage),
     TasksRefreshed(Vec<TaskItem>),
@@ -449,6 +447,7 @@ pub enum Message {
     OpenMemoryDiagnostics,
     MemoryTick,
     RefreshMemoryDiagnostics,
+    FrontendMemorySampled(Option<SelfProcessMemory>),
     MemoryDiagnosticsLoaded(Result<MemoryDiagnosticsReport, String>),
     FullSettingsLoaded(Result<FullSettingsData, String>),
     ShellStatusLoaded(Result<ShellEnvStatus, String>),

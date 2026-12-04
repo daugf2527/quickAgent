@@ -2,6 +2,11 @@
 name = "codex-workspace-mcp"
 version = "0.2.1"
 edition = "2024"
+[workspace]
+members = ["quickagent-bridge"]
+exclude = ["desktop-iced", "desktop"]
+resolver = "3"
+
 [features]
 vm-measurements = []
 # Internal office-system plugin. Customer and desktop builds must never enable it:

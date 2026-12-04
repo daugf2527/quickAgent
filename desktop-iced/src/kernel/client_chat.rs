@@ -2,23 +2,19 @@
 
 use super::*;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader},
+    io::BufReader,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 impl KernelClient {
     pub fn list_tasks(&self, limit: usize) -> Result<Vec<TaskItem>> {
-        let res: TasksEnvelope = self.get_json(&format!("/agent/tasks?limit={limit}"), false)?;
-        Ok(res.tasks)
+        decode_list(self.bridge.list_tasks(limit)?)
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectItem>> {
-        let res: ProjectsEnvelope = self.get_json("/agent/workspaces", false)?;
-        Ok(res.projects)
+        decode_list(self.bridge.list_projects()?)
     }
 
     pub fn add_project(&self, path: &str, title: Option<&str>) -> Result<ProjectItem> {
@@ -132,7 +128,7 @@ impl KernelClient {
     }
 
     pub fn get_server_info(&self) -> Result<ServerInfo> {
-        self.get_json("/agent/info", false)
+        Ok(serde_json::from_value(self.bridge.get_server_info()?)?)
     }
 
     pub fn update_session(&self, task_id: &str, body: Value) -> Result<()> {
@@ -170,21 +166,16 @@ impl KernelClient {
     }
 
     pub fn get_task_events(&self, task_id: &str) -> Result<Vec<AgentEventItem>> {
-        let id = urlencoding::encode(task_id);
-        let response = self.http.get(format!("{}/agent/tasks/{id}/events", self.base_url)).send()?;
-        let res: EventsEnvelope = serde_json::from_reader(BufReader::new(response.error_for_status()?))?;
-        Ok(res.events)
+        Ok(self.get_task_events_after(task_id, None)?.events)
     }
 
     pub fn get_task_events_after(&self, task_id: &str, after_seq: Option<i64>) -> Result<EventsPage> {
-        let id = urlencoding::encode(task_id);
-        let url = match after_seq {
-            Some(seq) if seq >= 0 => format!("{}/agent/tasks/{id}/events?after_seq={seq}", self.base_url),
-            _ => format!("{}/agent/tasks/{id}/events", self.base_url),
-        };
-        let response = self.http.get(url).send()?;
-        let page: EventsPage = serde_json::from_reader(BufReader::new(response.error_for_status()?))?;
-        Ok(page)
+        let page = self.bridge.get_task_events(task_id, after_seq)?;
+        Ok(EventsPage {
+            events: page.events.into_iter().map(decode_event).collect::<Result<_>>()?,
+            reset: page.reset,
+            high_water: page.high_water,
+        })
     }
 
     pub fn get_task_event(&self, task_id: &str, seq: i64) -> Result<AgentEventItem> {
@@ -248,8 +239,7 @@ impl KernelClient {
     }
 
     pub fn get_settings(&self) -> Result<SettingsSummary> {
-        let raw: Value = self.get_json("/agent/settings/data", false)?;
-        Ok(parse_settings_summary(&raw))
+        Ok(parse_settings_summary(&self.bridge.get_settings()?))
     }
 
     pub fn set_generation_options(
@@ -304,64 +294,6 @@ impl KernelClient {
     }
 
     /// Connect to `GET /agent/tasks/{id}/stream?since={since}` SSE stream (1:1 with `api.follow`).
-    pub fn stream_task_events(
-        &self,
-        task_id: &str,
-        since_seq: i64,
-        stop: &std::sync::atomic::AtomicBool,
-        mut on_event: impl FnMut(AgentEventItem),
-    ) -> Result<()> {
-        let id = urlencoding::encode(task_id);
-        let url = format!(
-            "{}/agent/tasks/{id}/stream?since={since_seq}&preview=true",
-            self.base_url
-        );
-        let stream_client = Client::builder()
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
-        let resp = stream_client
-            .get(&url)
-            .header("Accept", "text/event-stream")
-            .send()?;
-        if !resp.status().is_success() {
-            bail!("SSE HTTP {}", resp.status());
-        }
-        let mut reader = BufReader::new(resp);
-        let mut line = String::new();
-        let mut event_name = String::new();
-        let mut data_buf = String::new();
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            line.clear();
-            let n = reader.read_line(&mut line)?;
-            if n == 0 {
-                break;
-            }
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed.is_empty() {
-                if !data_buf.is_empty()
-                    && (event_name.is_empty() || event_name == "session/event")
-                {
-                    if let Ok(ev) = serde_json::from_str::<AgentEventItem>(&data_buf) {
-                        on_event(ev);
-                    }
-                }
-                event_name.clear();
-                data_buf.clear();
-                continue;
-            }
-            if let Some(ev_name) = trimmed.strip_prefix("event:") {
-                event_name = ev_name.trim().to_owned();
-            } else if let Some(data) = trimmed.strip_prefix("data:") {
-                if !data_buf.is_empty() {
-                    data_buf.push('\n');
-                }
-                data_buf.push_str(data.trim_start());
-            }
-        }
-        Ok(())
-    }
-
     pub fn create_session(&self, workspace: Option<&str>, kind: &str) -> Result<String> {
         let mut payload = json!({ "kind": kind });
         if let Some(ws) = workspace.filter(|s| !s.trim().is_empty()) {
@@ -470,13 +402,7 @@ impl KernelClient {
     }
 
     fn send_prompt_request(&self, task_id: &str, payload: Value) -> Result<SendReceipt> {
-        let id = urlencoding::encode(task_id);
-        self.send_json(
-            reqwest::Method::POST,
-            &format!("/agent/tasks/{id}/messages"),
-            &payload,
-            false,
-        )
+        Ok(serde_json::from_value(self.bridge.send_message(task_id, payload)?)?)
     }
 
     pub fn rewind_task(&self, task_id: &str, turn: usize) -> Result<String> {
@@ -793,12 +719,7 @@ impl KernelClient {
     }
 
     pub fn cancel_task(&self, task_id: &str) -> Result<()> {
-        let id = urlencoding::encode(task_id);
-        let _ = self
-            .http
-            .delete(format!("{}/agent/tasks/{id}", self.base_url))
-            .send()?;
-        Ok(())
+        self.bridge.cancel_task(task_id)
     }
 
     pub fn read_workspace_doc(&self, task_id: &str, rel_path: &str) -> Result<WorkspaceDoc> {
@@ -1573,4 +1494,17 @@ impl KernelClient {
         Ok(())
     }
 
+}
+
+fn decode_list<T: serde::de::DeserializeOwned>(rows: Vec<Value>) -> Result<Vec<T>> {
+    rows.into_iter().map(|row| Ok(serde_json::from_value(row)?)).collect()
+}
+
+pub(crate) fn decode_event(event: quickagent_bridge::TaskEvent) -> Result<AgentEventItem> {
+    Ok(AgentEventItem {
+        seq: event.seq,
+        time: event.time,
+        event_type: event.kind,
+        data: serde_json::from_str(event.data.get())?,
+    })
 }

@@ -7,6 +7,7 @@ mod update_db;
 mod update_git_daily;
 mod update_plugins_settings;
 mod update_preview;
+pub(crate) mod sidebar_cache;
 mod update_shell;
 mod update_ssh;
 #[cfg(test)]
@@ -170,7 +171,12 @@ impl QuickAgentApp {
             Message::Db(message) => self.update_db(message),
             msg @ (
                 Message::KernelConnected(..)
-                | Message::BootstrapLoaded { .. }
+                | Message::StartupSidebar(..)
+                | Message::StartupInfo(..)
+                | Message::StartupSettings(..)
+                | Message::StartupCommands(..)
+                | Message::StartupPlugins(..)
+                | Message::ApplyStartupPreset
                 | Message::RefreshTick
                 | Message::TasksRefreshed(..)
                 | Message::ProjectsRefreshed(..)
@@ -493,6 +499,7 @@ impl QuickAgentApp {
                 | Message::OpenMemoryDiagnostics
                 | Message::MemoryTick
                 | Message::RefreshMemoryDiagnostics
+                | Message::FrontendMemorySampled(..)
                 | Message::MemoryDiagnosticsLoaded(..)
                 | Message::FullSettingsLoaded(..)
                 | Message::ShellStatusLoaded(..)

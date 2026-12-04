@@ -15,7 +15,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
     },
 };
-use futures::stream;
+use futures::{StreamExt, stream};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Duration};
@@ -287,23 +287,30 @@ pub async fn slash_commands(State(state): State<AgentServiceState>) -> impl Into
 pub async fn continue_task(
     State(state): State<AgentServiceState>,
     Path(task_id): Path<String>,
-    Json(mut request): Json<ContinueTaskRequest>,
+    Json(request): Json<ContinueTaskRequest>,
 ) -> impl IntoResponse {
+    let (status, data) = send_message(state, task_id, request).await;
+    (status, Json(data)).into_response()
+}
+
+pub(crate) async fn send_message(
+    state: AgentServiceState,
+    task_id: String,
+    mut request: ContinueTaskRequest,
+) -> (StatusCode, Value) {
     let mut state = state.with_latest_config().await;
     if let Err(error) = crate::model::model_catalog::prepare_turn(&mut state, &task_id, &mut request).await
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":format!("{error:#}")})),
-        )
-            .into_response();
+            json!({"error":format!("{error:#}")}),
+        );
     }
     if state.plugin_cancel.is_cancelled() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"agent task plugin is stopped"})),
-        )
-            .into_response();
+            json!({"error":"agent task plugin is stopped"}),
+        );
     }
     let prompt = if request.prompt.trim().is_empty() {
         request
@@ -319,16 +326,14 @@ pub async fn continue_task(
     if prompt.is_empty() && request.content.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"prompt must not be empty"})),
-        )
-            .into_response();
+            json!({"error":"prompt must not be empty"}),
+        );
     }
     if state.provider_url.is_empty() || state.default_model.is_empty() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"agent model provider is not configured"})),
-        )
-            .into_response();
+            json!({"error":"agent model provider is not configured"}),
+        );
     }
     let root = state.workspace.root().to_path_buf();
     let read_id = task_id.clone();
@@ -350,9 +355,8 @@ pub async fn continue_task(
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error":e.to_string()})),
-            )
-                .into_response();
+                json!({"error":e.to_string()}),
+            );
         }
     };
     let req_model = request.model.clone();
@@ -369,9 +373,8 @@ pub async fn continue_task(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({"error":"program resources require a plugin session"})),
-        )
-            .into_response();
+            json!({"error":"program resources require a plugin session"}),
+        );
     }
     let loaded = tokio::task::spawn_blocking(move || -> anyhow::Result<ResumeLoad> {
         let mut conn = open_db(&root)?;
@@ -437,12 +440,11 @@ pub async fn continue_task(
         Ok(Ok(ResumeLoad::AlreadyAccepted)) => {
             return (
                 StatusCode::ACCEPTED,
-                Json(json!({"task_id":task_id,"already_accepted":true})),
-            )
-                .into_response();
+                json!({"task_id":task_id,"already_accepted":true}),
+            );
         }
         Ok(Ok(ResumeLoad::InvalidAttachment(error))) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"error":error}))).into_response();
+            return (StatusCode::BAD_REQUEST, json!({"error":error}));
         }
         Ok(Ok(ResumeLoad::Ready {
             model,
@@ -462,45 +464,39 @@ pub async fn continue_task(
         Ok(Ok(ResumeLoad::NotFound)) => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({"error":"task not found"})),
-            )
-                .into_response();
+                json!({"error":"task not found"}),
+            );
         }
         Ok(Ok(ResumeLoad::ChildTask)) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error":"subagent tasks cannot receive follow-up messages"})),
-            )
-                .into_response();
+                json!({"error":"subagent tasks cannot receive follow-up messages"}),
+            );
         }
         Ok(Ok(ResumeLoad::Busy)) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"error":"task is still running"})),
-            )
-                .into_response();
+                json!({"error":"task is still running"}),
+            );
         }
         Ok(Ok(ResumeLoad::ModelUnavailable)) => {
             return (
                 StatusCode::CONFLICT,
-                Json(json!({"error":"task model is no longer configured"})),
-            )
-                .into_response();
+                json!({"error":"task model is no longer configured"}),
+            );
         }
         _ => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"could not load task history"})),
-            )
-                .into_response();
+                json!({"error":"could not load task history"}),
+            );
         }
     };
     if !state.use_provider(&provider_name) {
         return (
             StatusCode::CONFLICT,
-            Json(json!({"error":"task provider is no longer configured"})),
-        )
-            .into_response();
+            json!({"error":"task provider is no longer configured"}),
+        );
     }
     state.reasoning_effort = reasoning_effort;
     state.fast_mode = fast_mode;
@@ -529,20 +525,19 @@ pub async fn continue_task(
     );
     (
         StatusCode::ACCEPTED,
-        Json(json!({"task_id":task_id,"status":"running","turn":turn})),
+        json!({"task_id":task_id,"status":"running","turn":turn}),
     )
-        .into_response()
 }
 
-#[derive(serde::Serialize)]
-struct HttpEvent {
-    seq: i64,
-    time: i64,
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct HttpEvent {
+    pub seq: i64,
+    pub time: i64,
     #[serde(rename = "type")]
-    kind: String,
-    data: Box<serde_json::value::RawValue>,
+    pub kind: String,
+    pub data: Box<serde_json::value::RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    surface_op: Option<String>,
+    pub surface_op: Option<String>,
 }
 
 use crate::context::session_history::{EventQuery, StoredEvent, load_events};
@@ -744,34 +739,38 @@ pub async fn get_events(
     Path(task_id): Path<String>,
     Query(query): Query<GetEventsQuery>,
 ) -> impl IntoResponse {
-    #[derive(serde::Serialize)]
-    struct Events {
-        events: Vec<HttpEvent>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        reset: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        high_water: Option<i64>,
+    match read_task_events(&state, task_id, query.after_seq, query.include_debug).await {
+        Ok(page) => Json(page).into_response(),
+        Err(_) => event_read_error(),
     }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct TaskEventsPage {
+    pub events: Vec<HttpEvent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_water: Option<i64>,
+}
+
+pub(crate) async fn read_task_events(
+    state: &AgentServiceState,
+    task_id: String,
+    after_seq: Option<i64>,
+    include_debug: bool,
+) -> anyhow::Result<TaskEventsPage> {
     let root = state.workspace.root().to_path_buf();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<HttpEvent>, bool, Option<i64>)> {
+    tokio::task::spawn_blocking(move || {
         let mut conn = open_db(&root)?;
-        if let Some(after_seq) = query.after_seq {
-            incremental_events(&mut conn, &task_id, after_seq, query.include_debug)
+        let (events, reset, high_water) = if let Some(after_seq) = after_seq {
+            incremental_events(&mut conn, &task_id, after_seq, include_debug)?
         } else {
-            let (events, high_water) = history_events(&conn, &task_id, query.include_debug)?;
-            Ok((events, false, high_water))
-        }
-    })
-    .await;
-    match result {
-        Ok(Ok((events, reset, high_water))) => Json(Events {
-            events,
-            reset,
-            high_water,
-        })
-        .into_response(),
-        _ => event_read_error(),
-    }
+            let (events, high_water) = history_events(&conn, &task_id, include_debug)?;
+            (events, false, high_water)
+        };
+        Ok(TaskEventsPage { events, reset, high_water })
+    }).await?
 }
 
 pub async fn get_event(
@@ -807,32 +806,36 @@ pub async fn stream_events(
         .filter(|seq| *seq >= 0)
         .unwrap_or(-1)
         .max(query.since.unwrap_or(-1));
-    let preview = query.preview;
-    let notifier = super::db::subscribe_task_events(&task_id);
-    let events = stream::unfold(
+    let events = task_event_stream(state, task_id, last_event_id, query.preview).map(|event| {
+        let id = event.seq.to_string();
+        Event::default().event("session/event").id(id).json_data(event)
+    });
+    Sse::new(events).keep_alive(KeepAlive::default())
+}
+
+pub(crate) fn task_event_stream(
+    state: AgentServiceState,
+    task_id: String,
+    last_event_id: i64,
+    preview: bool,
+) -> impl futures::Stream<Item = HttpEvent> + Send + 'static {
+    let sender = super::db::subscribe_task_events(state.workspace.root(), &task_id);
+    let receiver = sender.subscribe();
+    stream::unfold(
         (
             state,
             task_id,
             last_event_id,
             preview,
-            notifier,
+            (sender, receiver),
             std::collections::VecDeque::<HttpEvent>::new(),
         ),
-        |(state, task_id, mut last_seq, preview, notifier, mut pending)| async move {
+        |(state, task_id, mut last_seq, preview, (sender, mut receiver), mut pending)| async move {
             loop {
                 if let Some(event) = pending.pop_front() {
                     last_seq = event.seq;
-                    let id = event.seq.to_string();
-                    let payload = serde_json::to_string(&event).ok()?;
-                    let sse = Event::default().event("session/event").id(id).data(payload);
-                    return Some((
-                        Ok::<Event, std::convert::Infallible>(sse),
-                        (state, task_id, last_seq, preview, notifier, pending),
-                    ));
+                    return Some((event, (state, task_id, last_seq, preview, (sender, receiver), pending)));
                 }
-                // Arm notifier before opening the read snapshot so no emit/finish wakeup is missed.
-                let notified = notifier.notified();
-                tokio::pin!(notified);
                 let root = state.workspace.root().to_path_buf();
                 let read_id = task_id.clone();
                 let read = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -886,14 +889,13 @@ pub async fn stream_events(
                         return None;
                     }
                     tokio::select! {
-                        _ = &mut notified => {}
+                        _ = receiver.recv() => {}
                         _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                     }
                 }
             }
         },
-    );
-    Sse::new(events).keep_alive(KeepAlive::default())
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -1174,28 +1176,38 @@ pub async fn list_tasks(
     State(state): State<AgentServiceState>,
     Query(query): Query<ListTasksQuery>,
 ) -> impl IntoResponse {
+    match read_tasks(&state, query.limit).await {
+        Ok(tasks) => Json(json!({"tasks":tasks})).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"could not list tasks"})),
+        ).into_response(),
+    }
+}
+
+pub(crate) async fn read_tasks(state: &AgentServiceState, limit: Option<usize>) -> anyhow::Result<Vec<Value>> {
     let root = state.workspace.root().to_path_buf();
-    let limit = query.limit.unwrap_or(50).clamp(1, 10000) as i64;
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
+    let limit = limit.unwrap_or(50).clamp(1, 10000) as i64;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
         let conn = open_db(&root)?;
         let mut stmt = conn.prepare("SELECT t.id,t.prompt,t.model,t.status,t.created_at,t.updated_at,t.parent_task_id,t.provider_name,t.reasoning_effort,t.fast_mode,p.plugin_id FROM agent_tasks t LEFT JOIN plugin_sessions p ON p.task_id=t.id WHERE trim(t.prompt)<>'' OR t.status IN ('running','cancelling') OR EXISTS(SELECT 1 FROM agent_task_events e WHERE e.task_id=t.id AND e.kind='user/message') ORDER BY t.updated_at DESC,t.id LIMIT ?1")?;
         let rows = stmt.query_map([limit], |r| Ok(json!({"task_id":r.get::<_,String>(0)?,"prompt":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"created_at":r.get::<_,i64>(4)?,"updated_at":r.get::<_,i64>(5)?,"parent_task_id":r.get::<_,Option<String>>(6)?,"provider_name":r.get::<_,Option<String>>(7)?,"reasoning_effort":r.get::<_,Option<String>>(8)?,"fast_mode":r.get::<_,i64>(9)? != 0,"plugin_id":r.get::<_,Option<String>>(10)?})))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(|task|crate::context::session_browser::decorate(&conn,&root,task)).collect()
-    }).await;
-    match result {
-        Ok(Ok(tasks)) => Json(json!({"tasks":tasks})).into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"could not list tasks"})),
-        )
-            .into_response(),
-    }
+    }).await?
 }
 
 pub async fn cancel_task(
     State(state): State<AgentServiceState>,
     Path(task_id): Path<String>,
 ) -> impl IntoResponse {
+    let (status, data) = cancel_message_task(state, task_id).await;
+    (status, Json(data)).into_response()
+}
+
+pub(crate) async fn cancel_message_task(
+    state: AgentServiceState,
+    task_id: String,
+) -> (StatusCode, Value) {
     if let Some(active) = state.cancellations.lock().await.get(&task_id).cloned() {
         active.token.cancel();
         let root = state.workspace.root().to_path_buf();
@@ -1209,7 +1221,7 @@ pub async fn cancel_task(
             Ok(())
         })
         .await;
-        return Json(json!({"task_id":task_id,"status":"cancelling"})).into_response();
+        return (StatusCode::OK, json!({"task_id":task_id,"status":"cancelling"}));
     }
     // Recover orphaned tasks stuck in `running`/`cancelling` in SQLite when no active runner exists.
     let root = state.workspace.root().to_path_buf();
@@ -1248,13 +1260,12 @@ pub async fn cancel_task(
         )
         .await;
         let _ = finish(&state, &task_id, "cancelled").await;
-        return Json(json!({"task_id":task_id,"status":"cancelled"})).into_response();
+        return (StatusCode::OK, json!({"task_id":task_id,"status":"cancelled"}));
     }
     (
         StatusCode::NOT_FOUND,
-        Json(json!({"error":"task is not running"})),
+        json!({"error":"task is not running"}),
     )
-        .into_response()
 }
 
 pub(crate) async fn dispatch_internal_turn(
@@ -1262,18 +1273,9 @@ pub(crate) async fn dispatch_internal_turn(
     task_id: String,
     request: ContinueTaskRequest,
 ) -> anyhow::Result<()> {
-    let response = continue_task(State(state), Path(task_id), Json(request))
-        .await
-        .into_response();
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let body = axum::body::to_bytes(response.into_body(), 16 * 1024)
-        .await
-        .unwrap_or_default();
-    let detail = String::from_utf8_lossy(&body);
-    anyhow::bail!("internal turn dispatch failed ({status}): {detail}");
+    let (status, detail) = send_message(state, task_id, request).await;
+    anyhow::ensure!(status.is_success(), "internal turn dispatch failed ({status}): {detail}");
+    Ok(())
 }
 
 fn spawn_supervised_task(

@@ -17,86 +17,65 @@ impl QuickAgentApp {
             Message::KernelConnected(Ok(client)) => {
                 self.state.client = Some(client.clone());
                 self.state.connect_error = None;
-                let bootstrap = Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let info = client.get_server_info().ok();
-                            let settings = client.get_settings().ok();
-                            let projects = client.list_projects().unwrap_or_default();
-                            let tasks = client.list_tasks(120).unwrap_or_default();
-                            let slash_commands = client.list_slash_commands().unwrap_or_default();
-                            let plugins = client.get_plugins_inventory().ok();
-                            (info, settings, projects, tasks, slash_commands, plugins)
-                        })
-                        .await
-                        .unwrap_or((None, None, Vec::new(), Vec::new(), Vec::new(), None))
-                    },
-                    |(info, settings, projects, tasks, slash_commands, plugins)| {
-                        Message::BootstrapLoaded {
-                            info,
-                            settings,
-                            projects,
-                            tasks,
-                            slash_commands,
-                            plugins,
-                        }
-                    },
+                let projects = client.clone();
+                let tasks = client.clone();
+                let sidebar = Task::perform(
+                    load_sidebar(move || projects.list_projects(), move || tasks.list_tasks(super::sidebar_cache::TASK_LIMIT)),
+                    Message::StartupSidebar,
                 );
-                let git_load = self.update(Message::LoadGit);
-                let mem_load = self.update(Message::RefreshMemoryDiagnostics);
-                Task::batch([bootstrap, git_load, mem_load])
+                let info = startup_load(client.clone(), KernelClient::get_server_info, |r| Message::StartupInfo(r.ok()));
+                let settings = startup_load(client.clone(), KernelClient::get_settings, |r| Message::StartupSettings(r.ok()));
+                let commands = startup_load(client.clone(), KernelClient::list_slash_commands, |r| Message::StartupCommands(r.unwrap_or_default()));
+                let plugins = startup_load(client, KernelClient::get_plugins_inventory, |r| Message::StartupPlugins(r.ok()));
+                let git = self.update(Message::LoadGit);
+                let memory = self.update(Message::RefreshMemoryDiagnostics);
+                Task::batch([sidebar, info, settings, commands, plugins, git, memory])
             }
             Message::KernelConnected(Err(err)) => {
                 self.state.connect_error = Some(err.clone());
-                if std::env::var("QUICKAGENT_SHOT_OUT").is_ok() {
-                    return self.update(Message::BootstrapLoaded {
-                        info: None,
-                        settings: None,
-                        projects: Vec::new(),
-                        tasks: Vec::new(),
-                        slash_commands: Vec::new(),
-                        plugins: None,
-                    });
+                if std::env::var_os("QUICKAGENT_SHOT_OUT").is_some() {
+                    return self.update(Message::ApplyStartupPreset);
                 }
                 self.notify_toast(format!("内核连接失败：{err}"), true)
             }
-            Message::BootstrapLoaded {
-                info,
-                settings,
-                projects,
-                tasks,
-                slash_commands,
-                plugins,
-            } => {
+            Message::StartupSidebar(result) => {
+                let save = if let Ok((projects, tasks)) = result {
+                    self.state.projects = projects;
+                    self.state.tasks = tasks;
+                    self.save_sidebar_cache()
+                } else {
+                    Task::none()
+                };
+                Task::batch([save, self.update(Message::ApplyStartupPreset)])
+            }
+            Message::StartupInfo(info) => {
                 self.state.server_info = info;
-                self.state.settings_summary = settings;
-                self.state.projects = projects;
-                self.state.tasks = tasks;
-                self.state.slash_commands = slash_commands;
-                if let Some(inv) = plugins {
-                    self.state.studio_catalog = build_studio_catalog(&inv.packages);
-                    self.state.plugins_inventory = Some(inv);
+                Task::none()
+            }
+            Message::StartupSettings(settings) => {
+                if self.state.settings_summary.is_none() {
+                    self.state.settings_summary = settings;
                 }
-
-                let mut tasks_out: Vec<Task<Message>> = Vec::new();
-                let shot_state = self
-                    .headless_preset
-                    .take()
-                    .or_else(|| std::env::var("QUICKAGENT_SHOT_STATE").ok());
-                let want_shot = std::env::var("QUICKAGENT_SHOT_OUT").is_ok();
-
-                self.apply_bootstrap_shot_preset(shot_state.as_deref(), &mut tasks_out);
-
-                if want_shot {
-                    tasks_out.push(Task::perform(
-                        async {
-                            tokio::time::sleep(Duration::from_millis(900)).await;
-                        },
-                        |_| Message::TriggerDebugShot,
-                    ));
+                Task::none()
+            }
+            Message::StartupCommands(commands) => {
+                self.state.slash_commands = commands;
+                Task::none()
+            }
+            Message::StartupPlugins(Some(inv)) => {
+                self.state.studio_catalog = build_studio_catalog(&inv.packages);
+                self.state.plugins_inventory = Some(inv);
+                Task::none()
+            }
+            Message::StartupPlugins(None) => Task::none(),
+            Message::ApplyStartupPreset => {
+                let mut tasks = Vec::new();
+                let preset = self.headless_preset.take().or_else(|| std::env::var("QUICKAGENT_SHOT_STATE").ok());
+                self.apply_bootstrap_shot_preset(preset.as_deref(), &mut tasks);
+                if std::env::var_os("QUICKAGENT_SHOT_OUT").is_some() {
+                    tasks.push(Task::perform(tokio::time::sleep(Duration::from_millis(900)), |_| Message::TriggerDebugShot));
                 }
-
-                Task::batch(tasks_out)
+                Task::batch(tasks)
             }
             Message::RefreshTick => {
                 let Some(client) = self.state.client.clone() else {
@@ -299,11 +278,12 @@ impl QuickAgentApp {
                 {
                     follow_up.push(self.poll_code_chat(tid));
                 }
+                follow_up.push(self.save_sidebar_cache());
                 Task::batch(follow_up)
             }
             Message::ProjectsRefreshed(projects) => {
                 self.state.projects = projects;
-                Task::none()
+                self.save_sidebar_cache()
             }
 
             // Display & Theme
@@ -1152,4 +1132,26 @@ impl QuickAgentApp {
         self.state.workspace_menu_open = false;
         self.ensure_preview_catalog()
     }
+}
+
+
+#[cfg(test)]
+#[path = "startup_tests.rs"]
+mod startup_tests;
+
+async fn load_sidebar(
+    projects: impl FnOnce() -> anyhow::Result<Vec<ProjectItem>> + Send + 'static,
+    tasks: impl FnOnce() -> anyhow::Result<Vec<TaskItem>> + Send + 'static,
+) -> Result<(Vec<ProjectItem>, Vec<TaskItem>), String> {
+    let (projects, tasks) = tokio::join!(tokio::task::spawn_blocking(projects), tokio::task::spawn_blocking(tasks));
+    let flatten = |e: anyhow::Error| e.to_string();
+    Ok((projects.map_err(|e| e.to_string())?.map_err(flatten)?, tasks.map_err(|e| e.to_string())?.map_err(flatten)?))
+}
+
+fn startup_load<T: Send + 'static>(
+    client: std::sync::Arc<KernelClient>,
+    load: fn(&KernelClient) -> anyhow::Result<T>,
+    message: impl FnOnce(anyhow::Result<T>) -> Message + Send + 'static,
+) -> Task<Message> {
+    Task::perform(async move { tokio::task::spawn_blocking(move || load(&client)).await? }, message)
 }
