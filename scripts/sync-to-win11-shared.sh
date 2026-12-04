@@ -15,7 +15,11 @@ rsync -a --delete \
   --exclude='desktop/target/' \
   --exclude='office/target/' \
   --exclude='office/web/' \
-  --exclude='frontend/' \
+  --include='frontend/' \
+  --include='frontend/src/' \
+  --include='frontend/src/assets/' \
+  --include='frontend/src/assets/star.png' \
+  --exclude='frontend/**' \
   --exclude='bundled_plugins/' \
   --exclude='node_modules/' \
   --exclude='scratch/' \

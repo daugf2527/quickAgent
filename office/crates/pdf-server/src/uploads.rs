@@ -179,6 +179,7 @@ impl UploadStore {
                 if next > crate::max_pdf_bytes() {
                     return Err((StatusCode::PAYLOAD_TOO_LARGE, "PDF exceeds PDF_MAX_BYTES"));
                 }
+                #[allow(deprecated)]
                 self.used
                     .fetch_update(Relaxed, Relaxed, |used| {
                         (used + count <= self.quota).then_some(used + count)
