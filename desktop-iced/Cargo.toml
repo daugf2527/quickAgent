@@ -11,6 +11,7 @@ anyhow = "1"
 base64 = "0.22"
 quickagent-bridge = { path = "../quickagent-bridge" }
 rust-docx = { path = "../office/crates/word-server" }
+excel-editor-engine = { path = "../office/crates/excel-server" }
 tempfile = "3"
 cosmic-text = "0.19.0"
 iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "tokio"] }

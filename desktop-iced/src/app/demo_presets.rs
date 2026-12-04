@@ -1431,6 +1431,35 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("excel_studio") => {
+                        self.state.active_dock = ActiveDock::Excel;
+                        self.state.code_chat.open = false;
+                        self.state.excel_studio.files = vec![
+                            ExcelFileEntry {
+                                name: "Q1-Revenue-Report.xlsx".into(),
+                                rel_path: "finance/Q1-Revenue-Report.xlsx".into(),
+                                abs_path: "finance/Q1-Revenue-Report.xlsx".into(),
+                            },
+                            ExcelFileEntry {
+                                name: "latency-matrix.xlsx".into(),
+                                rel_path: "benchmarks/latency-matrix.xlsx".into(),
+                                abs_path: "benchmarks/latency-matrix.xlsx".into(),
+                            },
+                            ExcelFileEntry {
+                                name: "2026-Roadmap-Hours.xlsx".into(),
+                                rel_path: "pmo/2026-Roadmap-Hours.xlsx".into(),
+                                abs_path: "pmo/2026-Roadmap-Hours.xlsx".into(),
+                            },
+                        ];
+                        let wb = template_workbook(ExcelTemplate::RevenueReport);
+                        self.state.excel_studio.load_workbook(
+                            Some("finance/Q1-Revenue-Report.xlsx".into()),
+                            wb,
+                        );
+                        self.state.excel_studio.selected =
+                            excel_editor_engine::model::Coord { row: 4, col: 6 };
+                        self.state.excel_studio.sync_formula_input();
+                    }
                     Some("word_studio") => {
                         self.state.active_dock = ActiveDock::Word;
                         self.state.code_chat.open = false;

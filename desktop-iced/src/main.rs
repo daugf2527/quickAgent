@@ -188,6 +188,7 @@ impl QuickAgentApp {
             office_search: String::new(),
             markdown_studio: MarkdownStudioState::default(),
             word_studio: WordStudioState::default(),
+            excel_studio: ExcelStudioState::default(),
             external_studio_context: None,
             dismissed_external_studio_ctx: None,
 
@@ -493,6 +494,7 @@ impl QuickAgentApp {
             ActiveDock::Database => views::db::view_db(&self.state, p),
             ActiveDock::Markdown => views::office::view_markdown_studio(&self.state, p, &self.text_cache),
             ActiveDock::Word => views::office::view_word_studio(&self.state, p),
+            ActiveDock::Excel => views::office::view_excel_studio(&self.state, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);

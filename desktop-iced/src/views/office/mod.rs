@@ -1,9 +1,11 @@
 //! Unified in-window Office Studios & 3x2 Office Hub (`views/office/`).
 
+mod excel;
 mod hub;
 mod markdown;
 mod word;
 
+pub use excel::view_excel_studio;
 pub use hub::view_office_hub;
 pub use markdown::view_markdown_studio;
 pub use word::view_word_studio;

@@ -32,6 +32,7 @@ pub enum Message {
     Db(DbMessage),
     Markdown(MarkdownMessage),
     Word(WordMessage),
+    Excel(ExcelMessage),
     SetOfficeFilter(String),
     SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),

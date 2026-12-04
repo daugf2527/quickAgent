@@ -1,7 +1,9 @@
 //! Redesigned 3x2 Pure-Paper Office Hub — in-window first, zero Web/browser popouts.
 
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, material_studio_icon, ui_icon};
-use crate::state::{ActiveDock, AppRuntime, DbMessage, MarkdownMessage, Message, WordMessage};
+use crate::state::{
+    ActiveDock, AppRuntime, DbMessage, ExcelMessage, MarkdownMessage, Message, WordMessage,
+};
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, ghost_button,
     leaf_stamp_radius, paper_scroll, rgba,
@@ -34,10 +36,10 @@ const HUB_MODULES: [HubModuleSpec; 6] = [
     HubModuleSpec {
         slot_id: "excel",
         title: "Excel 表格",
-        subtitle: "多工作表网格、公式实时求值与格式筛选",
+        subtitle: "本窗口多工作表网格、公式实时求值、排序筛选与无损导出",
         formats: ".xlsx",
-        embedded_ready: false,
-        status_tag: "原生工作台",
+        embedded_ready: true,
+        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "ppt",
@@ -78,6 +80,7 @@ fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
         "database" => Message::Db(DbMessage::Enter(None)),
         "markdown" => Message::Markdown(MarkdownMessage::Enter(None)),
         "word" => Message::Word(WordMessage::Enter(None)),
+        "excel" => Message::Excel(ExcelMessage::Enter(None)),
         other => {
             if let Some(card) = app
                 .studio_catalog
@@ -399,7 +402,10 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         );
     } else {
         for doc in filtered_docs.iter().take(30) {
-            let is_embedded = matches!(doc.slot_id.as_str(), "word" | "markdown" | "database");
+            let is_embedded = matches!(
+                doc.slot_id.as_str(),
+                "word" | "excel" | "markdown" | "database"
+            );
             let open_label = if is_embedded { "本窗口打开" } else { "打开" };
             recents_col = recents_col.push(
                 container(

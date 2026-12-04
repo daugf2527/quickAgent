@@ -3,6 +3,7 @@
 mod compact_text;
 mod db;
 mod event_index;
+mod excel_studio;
 mod markdown_studio;
 mod message;
 mod ssh;
@@ -14,6 +15,7 @@ mod word_studio;
 pub use compact_text::CompactText;
 pub use db::*;
 pub use event_index::EventIndex;
+pub use excel_studio::*;
 pub use markdown_studio::*;
 pub use message::*;
 pub use ssh::*;
@@ -191,6 +193,7 @@ pub struct AppRuntime {
     pub office_search: String,
     pub markdown_studio: MarkdownStudioState,
     pub word_studio: WordStudioState,
+    pub excel_studio: ExcelStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -398,6 +401,7 @@ impl AppRuntime {
                 | ActiveDock::Database
                 | ActiveDock::Markdown
                 | ActiveDock::Word
+                | ActiveDock::Excel
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }

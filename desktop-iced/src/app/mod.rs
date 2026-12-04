@@ -4,6 +4,7 @@ mod demo_presets;
 mod update_blueprint;
 mod update_chat;
 mod update_db;
+mod update_excel;
 mod update_git_daily;
 mod update_markdown;
 mod update_plugins_settings;
@@ -173,6 +174,7 @@ impl QuickAgentApp {
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
             Message::Word(message) => self.update_word(message),
+            Message::Excel(message) => self.update_excel(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)

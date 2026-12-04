@@ -71,6 +71,11 @@ impl QuickAgentApp {
                         (!abs_path.trim().is_empty()).then_some(abs_path),
                     )));
                 }
+                if slot_id == "excel" {
+                    return self.update(Message::Excel(ExcelMessage::Enter(
+                        (!abs_path.trim().is_empty()).then_some(abs_path),
+                    )));
+                }
                 let Some(client) = self.state.client.as_ref() else {
                     // Offline fallback: still open via OS default app if file exists locally
                     if Path::new(&abs_path).is_file() {

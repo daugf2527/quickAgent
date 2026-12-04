@@ -621,6 +621,7 @@ impl QuickAgentApp {
                     ActiveDock::Database => Task::none(),
                     ActiveDock::Markdown => self.update(Message::Markdown(MarkdownMessage::RefreshFiles)),
                     ActiveDock::Word => self.update(Message::Word(WordMessage::RefreshFiles)),
+                    ActiveDock::Excel => self.update(Message::Excel(ExcelMessage::RefreshFiles)),
                     _ => Task::none(),
                 }
             }
