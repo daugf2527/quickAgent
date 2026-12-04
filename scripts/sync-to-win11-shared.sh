@@ -20,7 +20,7 @@ rsync -a --delete \
   --include='frontend/src/assets/' \
   --include='frontend/src/assets/star.png' \
   --exclude='frontend/**' \
-  --exclude='bundled_plugins/' \
+  --exclude='bundled_plugins/*/bin/' \
   --exclude='node_modules/' \
   --exclude='scratch/' \
   --exclude='.codex-workspace-mcp/' \

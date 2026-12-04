@@ -99,12 +99,21 @@ $StageDir  = Join-Path $WorkRoot "stage"
 New-Item -ItemType Directory -Force -Path $TargetDir, $OutDir | Out-Null
 $env:CARGO_TARGET_DIR = $TargetDir
 
-Write-Step "Building quickagent-iced.exe (release, x86_64-pc-windows-msvc)"
+Write-Step "Building quickagent-iced.exe and bundled Office plugin services (release, x86_64-pc-windows-msvc)"
 Push-Location $BuildRepo
 try {
   & cargo build --release --manifest-path "desktop-iced\Cargo.toml" --bin quickagent-iced
   if ($LASTEXITCODE -ne 0) {
-    throw "cargo build failed with exit code $LASTEXITCODE"
+    throw "cargo build (quickagent-iced) failed with exit code $LASTEXITCODE"
+  }
+  & cargo build --release --manifest-path "office\Cargo.toml" `
+    --bin db-server `
+    --bin excel-server `
+    --bin word-server `
+    --bin pdf-server `
+    --bin ppt-font-server
+  if ($LASTEXITCODE -ne 0) {
+    throw "cargo build (office plugin services) failed with exit code $LASTEXITCODE"
   }
 } finally {
   Pop-Location
@@ -132,6 +141,33 @@ Get-ChildItem -Path $BuiltinSrc -Recurse -File | Where-Object {
   $dstFile = Join-Path $BuiltinDst $rel
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstFile) | Out-Null
   Copy-Item -LiteralPath $_.FullName -Destination $dstFile -Force
+}
+
+# Stage all 6 bundled Office plugins (manifests, SKILL.md, page assets, and Windows service .exe binaries)
+$BundledSrc = Join-Path $BuildRepo "bundled_plugins"
+$BundledDst = Join-Path $StageDir "bundled_plugins"
+if (Test-Path $BundledSrc) {
+  New-Item -ItemType Directory -Force -Path $BundledDst | Out-Null
+  & robocopy $BundledSrc $BundledDst /E /XD bin /NFL /NDL /NJH /NJS /NP | Out-Null
+  if ($LASTEXITCODE -gt 7) {
+    throw "robocopy bundled_plugins failed with exit code $LASTEXITCODE"
+  }
+  $PluginBins = @(
+    @{ Plugin = "db";    Bin = "db-server.exe" },
+    @{ Plugin = "excel"; Bin = "excel-server.exe" },
+    @{ Plugin = "word";  Bin = "word-server.exe" },
+    @{ Plugin = "pdf";   Bin = "pdf-server.exe" },
+    @{ Plugin = "ppt";   Bin = "ppt-font-server.exe" }
+  )
+  foreach ($entry in $PluginBins) {
+    $srcBin = Join-Path $TargetDir ("release\" + $entry.Bin)
+    if (-not (Test-Path $srcBin)) {
+      throw "Expected plugin service binary not found: $srcBin"
+    }
+    $dstBinDir = Join-Path (Join-Path $BundledDst $entry.Plugin) "bin"
+    New-Item -ItemType Directory -Force -Path $dstBinDir | Out-Null
+    Copy-Item -LiteralPath $srcBin -Destination (Join-Path $dstBinDir $entry.Bin) -Force
+  }
 }
 
 Write-Step "Creating portable ZIP package"
