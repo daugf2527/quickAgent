@@ -1,5 +1,5 @@
 //! Preserve the top-relative reading position during local transcript disclosures.
-use crate::state::Message;
+use crate::state::{Message, SideTranscriptAction};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
     widget::{Operation, Tree, operation::Scrollable, tree},
@@ -14,16 +14,25 @@ pub(super) fn preserve_chat_viewport<'a>(
     Element::new(ChatViewport {
         scrollable,
         disclosure_revision,
+        side_task: None,
     })
+}
+
+pub(super) fn preserve_side_chat_viewport<'a>(
+    scrollable: ScrollWidget<'a, Message>, disclosure_revision: u64, task_id: String,
+) -> Element<'a, Message> {
+    Element::new(ChatViewport { scrollable, disclosure_revision, side_task: Some(task_id) })
 }
 
 struct ChatViewport<'a> {
     scrollable: ScrollWidget<'a, Message>,
     disclosure_revision: u64,
+    side_task: Option<String>,
 }
 
 #[derive(Default)]
 struct State {
+    side_task: Option<String>,
     revision: Option<u64>,
     top: f32,
 }
@@ -89,7 +98,7 @@ impl Widget<Message, Theme, Renderer> for ChatViewport<'_> {
         tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State { side_task: self.side_task.clone(), ..State::default() })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(
@@ -97,7 +106,14 @@ impl Widget<Message, Theme, Renderer> for ChatViewport<'_> {
         )]
     }
     fn diff(&self, tree: &mut Tree) {
-        tree.children[0].diff(&self.scrollable as &dyn Widget<Message, Theme, Renderer>);
+        let scroll = &self.scrollable as &dyn Widget<Message, Theme, Renderer>;
+        let state = tree.state.downcast_mut::<State>();
+        if state.side_task != self.side_task {
+            *state = State { side_task: self.side_task.clone(), ..State::default() };
+            tree.children[0] = Tree::new(scroll);
+        } else {
+            tree.children[0].diff(scroll);
+        }
     }
 
     fn layout(
@@ -165,8 +181,10 @@ impl Widget<Message, Theme, Renderer> for ChatViewport<'_> {
                 && cursor.is_over(layout.bounds())
                 && cursor.is_over(*viewport);
             if current.top < previous_top - 0.5 || wheel_at_top {
-                shell.publish(Message::ChatScrollUp {
-                    near_top: current.top <= current.height * 0.75,
+                let near_top = current.top <= current.height * 0.75;
+                shell.publish(match &self.side_task {
+                    Some(task_id) => Message::SideTranscript(task_id.clone(), SideTranscriptAction::ScrollUp { near_top }),
+                    None => Message::ChatScrollUp { near_top },
                 });
             }
         }

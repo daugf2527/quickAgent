@@ -6,6 +6,9 @@ use rust_docx::ast::{Align, Block, Cell, Document, Margins, Page, Row, Run};
 use rust_docx::ops;
 use std::collections::BTreeMap;
 
+mod paper;
+pub use paper::*;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WordSidebarTab {
     #[default]
@@ -221,7 +224,8 @@ pub enum WordMessage {
     CreateNewDoc,
     TitleChanged(String),
     SelectBlock(usize),
-    BlockEditorAction(text_editor::Action),
+    Paper(PaperEdit),
+    ScrollPaper(f32),
     SelectTableCell(usize, usize, usize),
     CellEditorAction(text_editor::Action),
     TableAddRow,
@@ -230,9 +234,7 @@ pub enum WordMessage {
     TableRemoveCol,
     ConvertBlock(WordBlockKind),
     InsertBlock(WordBlockKind),
-    MoveBlock(isize),
-    DuplicateBlock,
-    DeleteBlock,
+    DeleteTable,
     ToggleBold,
     ToggleItalic,
     ToggleUnderline,
@@ -251,7 +253,7 @@ pub enum WordMessage {
     Undo,
     Redo,
     Save,
-    Saved(Result<String, String>),
+    Saved(u64, Result<String, String>),
     RevealFile,
     ExportMarkdown,
 }
@@ -263,6 +265,7 @@ pub struct WordStudioState {
     pub document: Document,
     pub dirty: bool,
     pub saving: bool,
+    pub saving_document: Option<Document>,
     pub loading: bool,
     pub sidebar_open: bool,
     pub sidebar_tab: WordSidebarTab,
@@ -271,7 +274,10 @@ pub struct WordStudioState {
     pub search: String,
     pub outline: Vec<WordOutlineItem>,
     pub selected_block: Option<usize>,
-    pub block_editor: text_editor::Content,
+    pub paper: WordSelection,
+    pub paper_epoch: u64,
+    pending_run: Option<Run>,
+    input_group: Option<InputGroup>,
     pub selected_cell: Option<(usize, usize)>,
     pub cell_editor: text_editor::Content,
     pub media_handles: BTreeMap<String, image::Handle>,
@@ -283,8 +289,8 @@ pub struct WordStudioState {
     pub creating_new: bool,
     pub new_doc_name: String,
     pub new_doc_template: WordTemplate,
-    pub undo_stack: Vec<Document>,
-    pub redo_stack: Vec<Document>,
+    pub undo_stack: Vec<(Document, WordSelection)>,
+    pub redo_stack: Vec<(Document, WordSelection)>,
     pub notice: Option<String>,
     pub error: Option<String>,
     next_id_seq: u64,
@@ -294,18 +300,22 @@ impl Default for WordStudioState {
     fn default() -> Self {
         let mut s = Self {
             file_path: None,
-            document: template_document(WordTemplate::TechSpec, "未命名文档"),
+            document: template_document(WordTemplate::Blank, "未命名文档"),
             dirty: false,
             saving: false,
+            saving_document: None,
             loading: false,
             sidebar_open: true,
             sidebar_tab: WordSidebarTab::Files,
-            inspector_open: true,
+            inspector_open: false,
             files: Vec::new(),
             search: String::new(),
             outline: Vec::new(),
             selected_block: None,
-            block_editor: text_editor::Content::new(),
+            paper: WordSelection::default(),
+            paper_epoch: 0,
+            pending_run: None,
+            input_group: None,
             selected_cell: None,
             cell_editor: text_editor::Content::new(),
             media_handles: BTreeMap::new(),
@@ -316,17 +326,15 @@ impl Default for WordStudioState {
             find_case_sensitive: false,
             creating_new: false,
             new_doc_name: String::new(),
-            new_doc_template: WordTemplate::TechSpec,
+            new_doc_template: WordTemplate::Blank,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             notice: None,
             error: None,
             next_id_seq: 100,
         };
+        s.normalize_paper();
         s.rebuild_derived();
-        if !s.document.blocks.is_empty() {
-            s.select_block(0);
-        }
         s
     }
 }
@@ -360,26 +368,23 @@ impl WordStudioState {
 
     pub fn load_document(&mut self, path: Option<String>, doc: Document) {
         self.file_path = path;
+        self.paper_epoch = self.paper_epoch.wrapping_add(1);
         self.document = doc;
         self.dirty = false;
         self.loading = false;
         self.saving = false;
+        self.saving_document = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.selected_cell = None;
         self.error = None;
         self.rebuild_media_handles();
+        self.normalize_paper();
         self.rebuild_derived();
-        if self.document.blocks.is_empty() {
-            self.selected_block = None;
-            self.block_editor = text_editor::Content::new();
-        } else {
-            self.select_block(0);
-        }
     }
 
     pub fn push_undo(&mut self) {
-        self.undo_stack.push(self.document.clone());
+        self.undo_stack.push((self.document.clone(), self.paper));
         if self.undo_stack.len() > MAX_UNDO {
             self.undo_stack.remove(0);
         }
@@ -387,11 +392,12 @@ impl WordStudioState {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
+        let Some((prev, selection)) = self.undo_stack.pop() else {
             return false;
         };
-        self.redo_stack.push(self.document.clone());
+        self.redo_stack.push((self.document.clone(), self.paper));
         self.document = prev;
+        self.paper = selection;
         self.dirty = true;
         self.rebuild_derived();
         self.resync_selection();
@@ -399,11 +405,12 @@ impl WordStudioState {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
+        let Some((next, selection)) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack.push(self.document.clone());
+        self.undo_stack.push((self.document.clone(), self.paper));
         self.document = next;
+        self.paper = selection;
         self.dirty = true;
         self.rebuild_derived();
         self.resync_selection();
@@ -442,40 +449,23 @@ impl WordStudioState {
     }
 
     pub fn resync_selection(&mut self) {
-        if self.document.blocks.is_empty() {
-            self.selected_block = None;
-            self.selected_cell = None;
-            self.block_editor = text_editor::Content::new();
-            self.cell_editor = text_editor::Content::new();
-            return;
-        }
-        let idx = self
-            .selected_block
-            .unwrap_or(0)
-            .min(self.document.blocks.len().saturating_sub(1));
-        self.select_block(idx);
+        self.repair_paper_selection();
     }
 
     pub fn select_block(&mut self, index: usize) {
-        if index >= self.document.blocks.len() {
-            return;
-        }
-        self.selected_block = Some(index);
-        self.selected_cell = None;
-        match &self.document.blocks[index] {
-            Block::Heading { runs, .. }
-            | Block::Paragraph { runs, .. }
-            | Block::ListItem { runs, .. } => {
-                self.block_editor = text_editor::Content::with_text(&ops::text(runs));
-            }
+        let Some(block) = self.document.blocks.get(index) else { return; };
+        match block {
             Block::Table { rows, .. } => {
-                self.block_editor = text_editor::Content::new();
-                if !rows.is_empty() && !rows[0].cells.is_empty() {
+                self.selected_block = Some(index);
+                self.selected_cell = None;
+                if rows.first().is_some_and(|r| !r.cells.is_empty()) {
                     self.select_table_cell(index, 0, 0);
                 }
             }
-            Block::Image { .. } | Block::PageBreak { .. } => {
-                self.block_editor = text_editor::Content::new();
+            block if block.runs().is_some() => self.paper_action(PaperEdit::Place(WordCaret { block: index, byte: 0 }, false)),
+            _ => {
+                self.selected_block = Some(index);
+                self.selected_cell = None;
             }
         }
     }
@@ -499,9 +489,7 @@ impl WordStudioState {
     pub fn selected_primary_run(&self) -> Option<&Run> {
         let idx = self.selected_block?;
         match self.document.blocks.get(idx)? {
-            Block::Heading { runs, .. }
-            | Block::Paragraph { runs, .. }
-            | Block::ListItem { runs, .. } => runs.first(),
+            Block::Heading { .. } | Block::Paragraph { .. } | Block::ListItem { .. } => self.paper_primary_run(),
             Block::Table { rows, .. } => {
                 let (r, c) = self.selected_cell?;
                 rows.get(r)?
@@ -671,19 +659,11 @@ pub fn template_document(template: WordTemplate, title: &str) -> Document {
         format!("{prefix}-{seq}")
     };
     let blocks = match template {
-        WordTemplate::Blank => vec![
-            Block::Heading {
-                id: nid("h"),
-                level: 1,
-                align: Align::Left,
-                runs: vec![make_run(title)],
-            },
-            Block::Paragraph {
-                id: nid("p"),
-                align: Align::Left,
-                runs: vec![make_run("在此开始输入正文内容…")],
-            },
-        ],
+        WordTemplate::Blank => vec![Block::Paragraph {
+            id: nid("p"),
+            align: Align::Left,
+            runs: Vec::new(),
+        }],
         WordTemplate::TechSpec => vec![
             Block::Heading {
                 id: nid("h"),
@@ -844,6 +824,7 @@ mod tests {
     #[test]
     fn word_undo_redo_and_find_replace_work() {
         let mut st = WordStudioState::default();
+        st.load_document(None, template_document(WordTemplate::TechSpec, "技术方案"));
         let before = st.find_match_count();
         assert_eq!(before, 0);
         st.find_query = "rust-docx".into();

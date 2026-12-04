@@ -15,20 +15,29 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 
+mod changes_card;
 mod composer;
+mod composer_attachments;
+mod composer_popups;
+mod composer_usage;
+mod conversation;
+mod message_blocks;
 mod overlays;
 mod plan_and_media;
+mod process_row;
 mod transcript;
 
+#[cfg(test)]
+mod tests;
+
 pub use composer::view_context_usage_pill;
-pub(super) use composer::{view_prompt_queue, view_user_text};
+pub(super) use composer::view_target_composer;
+pub(super) use transcript::view_chat_transcript;
 pub use overlays::{view_model_picker_overlay, view_risk_confirm_overlay};
-pub(super) use transcript::{view_copied_file_link, view_user_attachments, view_user_question};
+pub(super) use message_blocks::{view_copied_file_link, view_user_attachments};
 
 use composer::view_composer;
-use transcript::view_conversation;
-#[cfg(test)]
-use transcript::{process_summary, transcript_rows};
+use conversation::view_conversation;
 
 pub fn chat_scroll_id() -> Id {
     Id::new("chat_stream_scroll")
@@ -629,109 +638,4 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     .padding(Padding::from([0, 16]))
     .align_y(Alignment::Center)
     .into()
-}
-
-enum TranscriptRow<'a> {
-    Process { key: i64, items: &'a [TranscriptBlock], live: bool },
-    Detail { block: &'a TranscriptBlock, show_body: bool },
-    Body(&'a TranscriptBlock),
-    Evidence(&'a TranscriptBlock),
-}
-
-
-#[cfg(test)]
-mod process_tests {
-    use super::*;
-
-    fn thought(seq: i64, reasoning: &str, text: &str) -> TranscriptBlock {
-        TranscriptBlock::Assistant { seq, turn: 1, text: text.into(), reasoning: reasoning.into(), streaming: true, tool_progress: None, question: None }
-    }
-
-    fn tool(seq: i64, path: &str, status: &str) -> TranscriptBlock {
-        let args = serde_json::json!({"path": path});
-        let meta = crate::tool_format::classify_tool("io.read", &args, &serde_json::Value::Null, status, None);
-        TranscriptBlock::Tool {
-            seq, call_id: format!("call-{seq}"), name: "io.read".into(), meta, status: status.into(),
-            full_args: args.to_string().into(), full_result: Default::default(),
-            detail_seq: None, result_preview: String::new(),
-        }
-    }
-
-    #[test]
-    fn folded_tool_summary_keeps_the_end_of_a_long_path() {
-        let path = format!("desktop-iced/{}/final_marker.rs", "nested/".repeat(24));
-        let summary = process_summary(&[tool(1, &path, "running")], true).0;
-        assert!(summary.ends_with(&path), "{summary}");
-    }
-
-    #[test]
-    fn folded_row_tracks_current_tool_or_reasoning_and_keeps_answer_visible() {
-        let mut blocks = vec![thought(1, "Earlier thought", ""), tool(2, "a.rs", "done"), tool(3, "latest.rs", "running")];
-        assert!(process_summary(&blocks, true).0.contains("latest.rs"));
-        blocks.push(thought(4, "First line\nCurrent thought", ""));
-        assert_eq!(process_summary(&blocks, true), ("Current thought".into(), true));
-        blocks.push(thought(5, "Final thought", "The final answer"));
-
-        let collapsed = transcript_rows(&blocks, &Default::default(), false);
-        assert!(matches!(collapsed[0], TranscriptRow::Process { key: 1, .. }));
-        assert!(matches!(collapsed.last(), Some(TranscriptRow::Body(TranscriptBlock::Assistant { seq: 5, .. }))));
-        assert_eq!(collapsed.len(), 4); // Header, two independent evidence slots, answer.
-        let expanded = transcript_rows(&blocks, &[1].into(), false);
-        assert!(expanded.iter().any(|row| matches!(row, TranscriptRow::Detail {
-            block: TranscriptBlock::Assistant { seq: 5, .. }, show_body: false,
-        })));
-        assert_eq!(expanded.len(), collapsed.len() + blocks.len());
-    }
-
-    #[test]
-    fn intermediate_assistant_text_stays_visible_between_tool_runs() {
-        let blocks = vec![
-            thought(1, "", "我先确认模块入口"),
-            tool(2, "a.rs", "done"),
-            tool(3, "b.rs", "done"),
-            thought(4, "", "已定位完成，开始修改"),
-            tool(5, "c.rs", "running"),
-        ];
-        let rows = transcript_rows(&blocks, &Default::default(), true);
-        // Opening progress message is visible directly as a Body row
-        assert!(matches!(rows[0], TranscriptRow::Body(TranscriptBlock::Assistant { seq: 1, .. })));
-        // Mid-turn progress message is ALSO visible as a Body row after the first folded tool group
-        assert!(rows.iter().any(|r| matches!(r, TranscriptRow::Body(TranscriptBlock::Assistant { seq: 4, .. }))));
-        // Final running tool chunk stays live
-        assert!(rows.iter().any(|r| matches!(r, TranscriptRow::Process { key: 5, live: true, .. })));
-    }
-
-    #[test]
-    fn live_tool_progress_shows_even_when_assistant_has_opening_text_and_new_turn_clears_stale_plan() {
-        use crate::kernel::{AgentEventItem, extract_latest_plan};
-        let streaming_with_text = TranscriptBlock::Assistant {
-            seq: 1,
-            turn: 2,
-            text: "我会把 Excel 界面改成中文".into(),
-            reasoning: String::new(),
-            streaming: true,
-            tool_progress: Some("正在编写执行脚本… (12.4 KB)".into()),
-            question: None,
-        };
-        assert_eq!(
-            process_summary(&[streaming_with_text], true),
-            ("正在编写执行脚本… (12.4 KB)".into(), true)
-        );
-        let events = vec![
-            AgentEventItem {
-                seq: 1,
-                time: 0,
-                event_type: "plan/updated".into(),
-                data: serde_json::json!({"steps":[{"id":"a","title":"旧任务","status":"done"}]}),
-            },
-            AgentEventItem {
-                seq: 2,
-                time: 1,
-                event_type: "turn/start".into(),
-                data: serde_json::json!({"turn": 2}),
-            },
-        ];
-        assert!(extract_latest_plan(&events).is_empty());
-        assert_eq!(extract_latest_plan(&events[..1]).len(), 1);
-    }
 }

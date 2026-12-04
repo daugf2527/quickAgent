@@ -19,6 +19,20 @@ pub enum QueueAction {
 }
 
 #[derive(Debug, Clone)]
+pub enum SideTranscriptAction {
+    ToggleProcess(i64),
+    ToggleTool(i64),
+    ToolDetailLoaded { seq: i64, detail_seq: i64, result: Result<CompactText, String> },
+    ToggleJson(String),
+    TogglePlan(bool),
+    ScrollUp { near_top: bool },
+    LoadEarlier,
+    OpenLink(String, bool),
+    OpenDiff(usize, String),
+    DecideApproval(String, String),
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
     // Kernel bootstrap & sync
     KernelConnected(Result<Arc<KernelClient>, String>),
@@ -118,6 +132,8 @@ pub enum Message {
     NewProjectTitleChanged(String),
 
     // Chat Transcript interactions
+    SideTranscript(String, SideTranscriptAction),
+    TranscriptMutationDone(String, Result<String, String>),
     ToggleToolExpand(i64),
     ToolDetailLoaded {
         task_id: String,
@@ -163,9 +179,9 @@ pub enum Message {
 
     // Composer
     DraftEditorAction(text_editor::Action),
-    ComposerPaste,
+    PasteComposer(PermissionTarget),
     ComposerPasteResolved {
-        main_draft: Option<MainDraftKey>,
+        origin: ComposerOrigin,
         files: Vec<String>,
         fallback_text: Option<String>,
     },
@@ -196,8 +212,9 @@ pub enum Message {
     PickAttachment,
     AttachmentsPicked(Vec<String>),
     RemoveAttachment(usize),
-    ApplyAutocomplete(String),
-    WorkspaceFileMatches(MainDraftKey, String, Vec<String>),
+    CompleteComposer(PermissionTarget, String),
+    WorkspaceFileMatches(ComposerOrigin, String, String, Vec<String>),
+    ComposerFilesPicked(ComposerOrigin, Vec<String>),
     SendStarterPrompt(String),
     AnswerQuestion(PermissionTarget, String, i64, usize),
     QueueAction(PermissionTarget, QueueAction),
@@ -213,7 +230,7 @@ pub enum Message {
 
     // Right Panel (Diff / File Preview)
     SelectDiffFile(usize, String),
-    DiffLoaded(String, Result<FileDiff, String>),
+    DiffLoaded { task_id: String, path: String, result: Result<FileDiff, String> },
     LoadWorkspaceFiles,
     WorkspaceFilesLoaded { workspace: String, files: Vec<String> },
     PreviewFile(String),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::diagnostics::{self, Phase};
 use anyhow::Context;
 use futures_util::TryStreamExt;
 use sqlx::{
@@ -29,6 +30,15 @@ impl Sqlite {
         })
     }
     async fn connect(&self, read: bool) -> Result<SqliteConnection> {
+        self.connect_with_cancel(read, None).await
+    }
+
+    async fn connect_with_cancel(
+        &self,
+        read: bool,
+        cancel: Option<&ReadCancel>,
+    ) -> Result<SqliteConnection> {
+        diagnostics::phase(Phase::Connect);
         let read = read || self.read_only;
         let name = self
             .file
@@ -49,7 +59,10 @@ impl Sqlite {
         .await?;
         let deadline = Instant::now() + Duration::from_secs(25);
         let mut handle = conn.lock_handle().await?;
-        handle.set_progress_handler(10_000, move || Instant::now() < deadline);
+        let cancel = cancel.cloned();
+        handle.set_progress_handler(10_000, move || {
+            Instant::now() < deadline && !cancel.as_ref().is_some_and(ReadCancel::is_cancelled)
+        });
         // The sqlx worker is paused while the handle is locked. The callback owns no Rust data.
         unsafe {
             let raw = handle.as_raw_handle().as_ptr();
@@ -72,6 +85,7 @@ impl Sqlite {
             );
         }
         drop(handle);
+        diagnostics::phase(Phase::Sql);
         Ok(conn)
     }
 }
@@ -216,38 +230,57 @@ impl DbDriver for Sqlite {
             json!({"schema":schema,"table":table,"kind":def.get::<String,_>(0),"columns":columns,"primary_key":keys.into_iter().map(|(_,key)|key).collect::<Vec<_>>(),"indexes":index_values,"foreign_keys":foreign,"ddl":if ddl {def.get::<Option<String>,_>(1)}else{None}}),
         )
     }
-    async fn query_readonly(&self, sql: &str, params: &[Value], window: Window) -> Result<Page> {
-        let mut c = self.connect(true).await?;
-        let desc = c.describe(sql).await?;
-        let mut page = Page {
-            columns: desc
-                .columns()
-                .iter()
-                .map(|c| Column {
-                    name: c.name().into(),
-                    data_type: c.type_info().name().into(),
-                })
-                .collect(),
-            ..Page::default()
-        };
-        let mut stream = query(sql, params)?.fetch(&mut c);
-        let mut skipped = 0;
-        let mut bytes = 0;
-        while let Some(row) = stream.try_next().await? {
-            if skipped < window.skip {
-                skipped += 1;
-                continue;
-            }
-            for (col, actual) in page.columns.iter_mut().zip(row.columns()) {
-                if col.data_type == "NULL" {
-                    col.data_type = actual.type_info().name().into();
+    async fn query_readonly(
+        &self,
+        sql: &str,
+        params: &[Value],
+        window: Window,
+        cancel: Option<&ReadCancel>,
+    ) -> Result<Page> {
+        let read = async {
+            let mut c = self.connect_with_cancel(true, cancel).await?;
+            let desc = c.describe(sql).await?;
+            let mut page = Page {
+                columns: desc
+                    .columns()
+                    .iter()
+                    .map(|c| Column {
+                        name: c.name().into(),
+                        data_type: c.type_info().name().into(),
+                    })
+                    .collect(),
+                ..Page::default()
+            };
+            let mut stream = query(sql, params)?.fetch(&mut c);
+            let mut skipped = 0;
+            let mut bytes = 0;
+            while let Some(row) = stream.try_next().await? {
+                if cancel.is_some_and(ReadCancel::is_cancelled) {
+                    return Err(QueryCancelled.into());
+                }
+                if skipped < window.skip {
+                    skipped += 1;
+                    continue;
+                }
+                diagnostics::phase(Phase::Encode);
+                for (col, actual) in page.columns.iter_mut().zip(row.columns()) {
+                    if col.data_type == "NULL" {
+                        col.data_type = actual.type_info().name().into();
+                    }
+                }
+                let keep_reading = add_row(&mut page, row_values(&row)?, &mut bytes, window)?;
+                diagnostics::phase(Phase::Sql);
+                if !keep_reading {
+                    break;
                 }
             }
-            if !add_row(&mut page, row_values(&row)?, &mut bytes, window)? {
-                break;
-            }
+            Ok(page)
+        };
+        tokio::select! {
+            biased;
+            _ = ReadCancel::wait(cancel) => Err(QueryCancelled.into()),
+            result = read => result,
         }
-        Ok(page)
     }
     async fn execute_write(&self, commands: &[Command]) -> Result<u64> {
         ensure!(!self.read_only, "connection is read_only");
@@ -276,7 +309,65 @@ impl DbDriver for Sqlite {
         window: Window,
     ) -> Result<Page> {
         ensure!(!analyze, "SQLite does not support EXPLAIN ANALYZE");
-        self.query_readonly(&format!("EXPLAIN QUERY PLAN {sql}"), params, window)
+        self.query_readonly(&format!("EXPLAIN QUERY PLAN {sql}"), params, window, None)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn registered_cancel_interrupts_a_running_sqlite_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open(dir.path().to_str().unwrap()).unwrap();
+        let driver = Sqlite::new(
+            &workspace,
+            &Profile { file_path: Some("cancel.sqlite".into()), ..Profile::default() },
+        )
+        .unwrap();
+        let mut writer = driver.connect(false).await.unwrap();
+        sqlx::query("CREATE TABLE example (id INTEGER PRIMARY KEY)")
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+
+        let queries = QueryRegistry::default();
+        let id = uuid::Uuid::new_v4();
+        let registration = queries.register(id).unwrap();
+        let mut reader = driver.connect_with_cancel(true, Some(registration.signal())).await.unwrap();
+        // The first row proves execution has started. Keep polling rather than dropping the
+        // future so the test can distinguish a real SQLite interrupt from an async early return.
+        let mut rows = sqlx::query_scalar::<_, i64>(
+            "WITH RECURSIVE seq(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM seq WHERE x < 1000000000) SELECT x FROM seq",
+        )
+        .fetch(&mut reader);
+        assert_eq!(rows.try_next().await.unwrap(), Some(0));
+        assert!(queries.cancel(id));
+        let error = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match rows.try_next().await {
+                    Ok(Some(_)) => {},
+                    Ok(None) => panic!("query completed without interruption"),
+                    Err(error) => break error,
+                }
+            }
+        })
+        .await
+        .expect("SQLite progress callback should interrupt promptly");
+        let sqlx::Error::Database(error) = error else {
+            panic!("expected SQLITE_INTERRUPT, got {error}");
+        };
+        assert_eq!(error.code().as_deref(), Some("9"));
+        drop(rows);
+        drop(registration);
+        assert!(!queries.cancel(id));
+        let page = driver
+            .query_readonly("SELECT 42", &[], Window { limit: 1, skip: 0, bytes: 1024, grid_snapshot: false }, None)
+            .await
+            .unwrap();
+        assert_eq!(page.rows, vec![vec![json!(42)]]);
     }
 }

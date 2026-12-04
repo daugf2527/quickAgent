@@ -1,5 +1,7 @@
 //! Pure Paper embedded in-window Word Studio (`.docx`).
 
+mod paper_view;
+
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
     ActiveDock, AppRuntime, Message, WordBlockKind, WordFontSizeOption, WordMarginPreset,
@@ -9,10 +11,10 @@ use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
 use crate::views::{bold_font, mono_font, semibold_font};
 use iced::widget::{
-    button, column, container, image, row, rule, space, text, text_editor, text_input,
+    button, column, container, image, row, space, stack, text, text_editor, text_input,
 };
-use iced::{Alignment, Border, Color, Element, Length, Padding};
-use rust_docx::ast::{Align, Block, Run};
+use iced::{Alignment, Border, Color, Element, Length};
+use rust_docx::ast::{Align, Block};
 use rust_docx::ops;
 
 fn parse_hex_color(hex: &str) -> Option<Color> {
@@ -414,7 +416,7 @@ fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .on_press(Message::Word(SetTextColor(hex.map(str::to_owned))))
     };
 
-    let row1 = row![
+    let mut row1 = row![
         button(
             text("撤销")
                 .size(11.0)
@@ -463,15 +465,19 @@ fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         chip_btn("左", cur_align == Align::Left, p, Message::Word(SetAlign(Align::Left))),
         chip_btn("中", cur_align == Align::Center, p, Message::Word(SetAlign(Align::Center))),
         chip_btn("右", cur_align == Align::Right, p, Message::Word(SetAlign(Align::Right))),
-        space::horizontal(),
-        chip_btn("+ 段落", false, p, Message::Word(InsertBlock(WordBlockKind::Paragraph))),
         chip_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
     ]
     .spacing(4)
     .align_y(Alignment::Center)
     .width(Length::Fill);
+    if matches!(sel_block, Some(Block::Table { .. })) {
+        for (label, action) in [("＋行", TableAddRow), ("−行", TableRemoveRow), ("＋列", TableAddCol),
+            ("−列", TableRemoveCol), ("删除表格", DeleteTable)] {
+            row1 = row1.push(chip_btn(label, false, p, Message::Word(action)));
+        }
+    }
 
-    container(row1)
+    container(row1.wrap())
         .padding([6, 10])
         .width(Length::Fill)
         .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
@@ -556,447 +562,67 @@ fn view_find_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     .into()
 }
 
-fn block_micro_toolbar<'a>(label: &'static str, p: Palette) -> Element<'a, Message> {
-    use WordMessage::*;
-    let brand_deep = rgba(p.brand_deep);
-    let coral = rgba(p.coral);
-    row![
-        container(
-            text(label)
-                .size(10.0)
-                .font(semibold_font())
-                .color(brand_deep)
-                .shaping(text::Shaping::Advanced),
-        )
-        .padding([2, 7])
-        .style(move |_| flat_surface(p.brand_soft, 6.0.into())),
-        space::horizontal(),
-        chip_btn("↑ 上移", false, p, Message::Word(MoveBlock(-1))),
-        chip_btn("↓ 下移", false, p, Message::Word(MoveBlock(1))),
-        chip_btn("复制", false, p, Message::Word(DuplicateBlock)),
-        button(
-            text("删除")
-                .size(10.5)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(coral),
-        )
-        .padding([3, 7])
-        .style(flat_button(p.coral_soft, p.bg_tint_hover, coral, 6.0.into()))
-        .on_press(Message::Word(DeleteBlock)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .into()
-}
-
-fn run_visual_color(runs: &[Run], fallback: Color, paper_bg: Color) -> Color {
-    let Some(c) = runs
-        .first()
-        .and_then(|r| r.color.as_deref())
-        .and_then(parse_hex_color)
-    else {
-        return fallback;
-    };
-    let paper_luma = 0.299 * paper_bg.r + 0.587 * paper_bg.g + 0.114 * paper_bg.b;
-    let ink_luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    // Keep explicit dark-ink .docx runs readable when viewed on dark paper.
-    if paper_luma < 0.25 && ink_luma < 0.42 {
-        fallback
-    } else {
-        c
-    }
-}
-
-fn render_block<'a>(
-    app: &'a AppRuntime,
-    idx: usize,
-    block: &'a Block,
-    ordered_num: usize,
-    p: Palette,
-) -> Element<'a, Message> {
+fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palette) -> Option<Element<'a, Message>> {
     use WordMessage::*;
     let wd = &app.word_studio;
-    let selected = wd.selected_block == Some(idx);
-    let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
-    let brand = rgba(p.brand);
-
-    let active_frame = move |inner: Element<'a, Message>| -> Element<'a, Message> {
-        container(inner)
-            .width(Length::Fill)
-            .padding([8, 10])
-            .style(move |_| {
-                flat_surface(p.bg_tint_solid.scale_alpha(0.55), 10.0.into()).border(Border {
-                    color: brand.scale_alpha(0.65),
-                    width: 1.5,
-                    radius: 10.0.into(),
-                })
-            })
-            .into()
-    };
-
+    let ink = rgba(p.ink_1);
     match block {
-        Block::Heading { level, align, runs, .. } => {
-            let label = match level {
-                1 => "一级标题 H1",
-                2 => "二级标题 H2",
-                _ => "三级标题 H3",
-            };
-            let font_size = match level {
-                1 => 23.0,
-                2 => 18.0,
-                _ => 15.0,
-            };
-            if selected {
-                let editor = text_editor(&wd.block_editor)
-                    .font(bold_font())
-                    .size(font_size)
-                    .padding(8)
-                    .height(Length::Shrink)
-                    .placeholder("输入标题内容…")
-                    .key_binding(word_editor_binding)
-                    .on_action(|a| Message::Word(BlockEditorAction(a)));
-                active_frame(column![block_micro_toolbar(label, p), editor].spacing(6).into())
-            } else {
-                let txt = ops::text(runs);
-                let display = if txt.trim().is_empty() {
-                    "（点击输入标题）".to_owned()
-                } else {
-                    txt
-                };
-                let color = if runs.is_empty() || ops::text(runs).trim().is_empty() {
-                    ink3
-                } else {
-                    run_visual_color(runs, ink1, p.bg_paper)
-                };
-                let align_x = match align {
-                    Align::Center => Alignment::Center,
-                    Align::Right => Alignment::End,
-                    _ => Alignment::Start,
-                };
-                button(
-                    container(
-                        text(display)
-                            .size(font_size)
-                            .font(if *level <= 2 { bold_font() } else { semibold_font() })
-                            .shaping(text::Shaping::Advanced)
-                            .color(color),
-                    )
-                    .width(Length::Fill)
-                    .align_x(align_x),
-                )
-                .width(Length::Fill)
-                .padding([6, 8])
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::Word(SelectBlock(idx)))
-                .into()
-            }
-        }
-        Block::Paragraph { align, runs, .. } => {
-            let first = runs.first();
-            let font_size = first
-                .and_then(|r| r.font_size_pt)
-                .map(|pt| (pt as f32 * 1.22).clamp(11.5, 28.0))
-                .unwrap_or(13.5);
-            let font = if first.and_then(|r| r.bold).unwrap_or(false) {
-                bold_font()
-            } else {
-                crate::views::ui_font()
-            };
-            if selected {
-                let editor = text_editor(&wd.block_editor)
-                    .font(font)
-                    .size(font_size)
-                    .padding(8)
-                    .height(Length::Shrink)
-                    .placeholder("输入正文段落…")
-                    .key_binding(word_editor_binding)
-                    .on_action(|a| Message::Word(BlockEditorAction(a)));
-                active_frame(column![block_micro_toolbar("正文段落", p), editor].spacing(6).into())
-            } else {
-                let txt = ops::text(runs);
-                let empty = txt.trim().is_empty();
-                let color = if empty {
-                    ink3
-                } else {
-                    run_visual_color(runs, ink2, p.bg_paper)
-                };
-                let align_x = match align {
-                    Align::Center => Alignment::Center,
-                    Align::Right => Alignment::End,
-                    _ => Alignment::Start,
-                };
-                button(
-                    container(
-                        text(if empty { "（空段落，点击编辑）".to_owned() } else { txt })
-                            .size(font_size)
-                            .font(font)
-                            .line_height(1.65)
-                            .shaping(text::Shaping::Advanced)
-                            .color(color),
-                    )
-                    .width(Length::Fill)
-                    .align_x(align_x),
-                )
-                .width(Length::Fill)
-                .padding([5, 8])
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::Word(SelectBlock(idx)))
-                .into()
-            }
-        }
-        Block::ListItem { ordered, level, runs, .. } => {
-            let indent = (*level as f32) * 18.0;
-            let marker = if *ordered {
-                format!("{ordered_num}.")
-            } else {
-                "•".into()
-            };
-            if selected {
-                let editor = text_editor(&wd.block_editor)
-                    .size(13.5)
-                    .padding(8)
-                    .height(Length::Shrink)
-                    .placeholder("输入列表项…")
-                    .key_binding(word_editor_binding)
-                    .on_action(|a| Message::Word(BlockEditorAction(a)));
-                let label = if *ordered { "有序列表" } else { "无序列表" };
-                active_frame(
-                    column![
-                        block_micro_toolbar(label, p),
-                        row![
-                            space().width(Length::Fixed(indent)),
-                            text(marker)
-                                .size(13.5)
-                                .font(semibold_font())
-                                .color(rgba(p.brand_deep)),
-                            editor,
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Start),
-                    ]
-                    .spacing(6)
-                    .into(),
-                )
-            } else {
-                let txt = ops::text(runs);
-                let color = run_visual_color(runs, ink2, p.bg_paper);
-                button(
-                    row![
-                        space().width(Length::Fixed(indent + 6.0)),
-                        text(marker)
-                            .size(13.5)
-                            .font(semibold_font())
-                            .color(rgba(p.brand_deep)),
-                        text(if txt.trim().is_empty() { "（点击输入列表项）".to_owned() } else { txt })
-                            .size(13.5)
-                            .line_height(1.6)
-                            .shaping(text::Shaping::Advanced)
-                            .color(color)
-                            .width(Length::Fill),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Start),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::Word(SelectBlock(idx)))
-                .into()
-            }
-        }
         Block::Table { rows, .. } => {
-            let mut table_col = column![].spacing(0).width(Length::Fill);
-            for (ri, r) in rows.iter().enumerate() {
-                let mut r_row = row![].spacing(0).width(Length::Fill);
-                for (ci, cell) in r.cells.iter().enumerate() {
-                    let cell_selected = selected && wd.selected_cell == Some((ri, ci));
-                    let cell_txt = cell
-                        .blocks
-                        .iter()
-                        .filter_map(|cb| cb.runs().map(ops::text))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let is_header = ri == 0;
-                    let cell_bg = if cell_selected {
-                        p.brand_soft
-                    } else if is_header {
-                        p.bg_tint_solid
-                    } else {
-                        p.bg_paper
-                    };
-                    let inner: Element<'a, Message> = if cell_selected {
+            let mut table = column![].width(Length::Fill);
+            for (ri, data) in rows.iter().enumerate() {
+                let mut line = row![].width(Length::Fill);
+                let mut grid = row![].width(Length::Fill).height(Length::Fill);
+                for (ci, cell) in data.cells.iter().enumerate() {
+                    let selected = wd.selected_block == Some(idx) && wd.selected_cell == Some((ri, ci));
+                    let value = cell.blocks.iter().filter_map(|b| b.runs().map(ops::text)).collect::<Vec<_>>().join("\n");
+                    let cell_body: Element<'a, Message> = if selected {
                         text_editor(&wd.cell_editor)
-                            .size(12.5)
-                            .padding(4)
-                            .height(Length::Shrink)
-                            .placeholder("单元格…")
+                            .size(13)
+                            .padding([5, 8])
                             .key_binding(word_editor_binding)
-                            .on_action(|a| Message::Word(CellEditorAction(a)))
+                            .style(move |_, _| text_editor::Style {
+                                background: Color::TRANSPARENT.into(), border: Border::default(),
+                                placeholder: rgba(p.ink_3), value: ink,
+                                selection: rgba(p.brand).scale_alpha(0.3),
+                            })
+                            .on_action(|action| Message::Word(CellEditorAction(action)))
                             .into()
                     } else {
-                        button(
-                            text(if cell_txt.is_empty() { " ".to_owned() } else { cell_txt })
-                                .size(12.5)
-                                .font(if is_header {
-                                    semibold_font()
-                                } else {
-                                    crate::views::ui_font()
-                                })
-                                .shaping(text::Shaping::Advanced)
-                                .color(if is_header { ink1 } else { ink2 }),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 8])
-                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 0.0.into()))
-                        .on_press(Message::Word(SelectTableCell(idx, ri, ci)))
-                        .into()
+                        button(text(if value.is_empty() { " ".into() } else { value })
+                            .size(13).font(if ri == 0 { semibold_font() } else { crate::views::ui_font() })
+                            .shaping(text::Shaping::Advanced).color(ink))
+                            .width(Length::Fill).padding([5, 8])
+                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink, 0.0.into()))
+                            .on_press(Message::Word(SelectTableCell(idx, ri, ci))).into()
                     };
-                    r_row = r_row.push(
-                        container(inner)
-                            .width(Length::Fill)
-                            .style(move |_| {
-                                flat_surface(cell_bg, 0.0.into()).border(Border {
-                                    color: if cell_selected {
-                                        brand
-                                    } else {
-                                        rgba(p.ink_4).scale_alpha(0.28)
-                                    },
-                                    width: if cell_selected { 1.5 } else { 0.8 },
-                                    radius: 0.0.into(),
-                                })
-                            }),
-                    );
+                    line = line.push(container(cell_body).width(Length::Fill).style(move |_| {
+                        flat_surface(if selected { p.brand_soft } else { Color::TRANSPARENT }, 0.0.into())
+                    }));
+                    grid = grid.push(container(space())
+                        .width(Length::Fill).height(Length::Fill)
+                        .style(move |_| container::Style::default().border(Border {
+                            color: rgba(p.ink_4).scale_alpha(0.44), width: 0.65, radius: 0.0.into(),
+                        })));
                 }
-                table_col = table_col.push(r_row);
+                // Measure the text first, then draw a full-height grid using the same column widths.
+                let background = if ri == 0 { p.bg_tint_solid } else { p.bg_paper };
+                table = table.push(stack![
+                    container(line).width(Length::Fill).style(move |_| flat_surface(background, 0.0.into())),
+                    grid,
+                ].width(Length::Fill));
             }
-
-            let table_box = container(table_col)
-                .width(Length::Fill)
-                .clip(true)
-                .style(move |_| {
-                    flat_surface(p.bg_paper, 8.0.into()).border(Border {
-                        color: rgba(p.ink_4).scale_alpha(0.32),
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    })
-                });
-
-            if selected {
-                let tbl_bar = row![
-                    container(
-                        text(format!("表格 ({}×{})", rows.len(), rows.first().map(|r| r.cells.len()).unwrap_or(0)))
-                            .size(10.0)
-                            .font(semibold_font())
-                            .color(rgba(p.brand_deep))
-                            .shaping(text::Shaping::Advanced),
-                    )
-                    .padding([2, 7])
-                    .style(move |_| flat_surface(p.brand_soft, 6.0.into())),
-                    chip_btn("+ 行", false, p, Message::Word(TableAddRow)),
-                    chip_btn("- 行", false, p, Message::Word(TableRemoveRow)),
-                    chip_btn("+ 列", false, p, Message::Word(TableAddCol)),
-                    chip_btn("- 列", false, p, Message::Word(TableRemoveCol)),
-                    space::horizontal(),
-                    chip_btn("↑", false, p, Message::Word(MoveBlock(-1))),
-                    chip_btn("↓", false, p, Message::Word(MoveBlock(1))),
-                    button(
-                        text("删除表")
-                            .size(10.5)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(rgba(p.coral)),
-                    )
-                    .padding([3, 7])
-                    .style(flat_button(p.coral_soft, p.bg_tint_hover, rgba(p.coral), 6.0.into()))
-                    .on_press(Message::Word(DeleteBlock)),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .width(Length::Fill);
-
-                active_frame(column![tbl_bar, table_box].spacing(8).into())
-            } else {
-                container(table_box).padding([6, 4]).width(Length::Fill).into()
-            }
+            Some(table.into())
         }
-        Block::Image {
-            media_id,
-            width_px,
-            height_px,
-            alt,
-            ..
-        } => {
-            let max_w = (*width_px as f32).clamp(120.0, 620.0);
+        Block::Image { media_id, width_px, alt, .. } => {
             let body: Element<'a, Message> = if let Some(handle) = wd.media_handles.get(media_id) {
-                column![
-                    image(handle.clone()).width(Length::Fixed(max_w)),
-                    text(if alt.is_empty() {
-                        format!("内嵌图片 ({}×{} px)", *width_px as u32, *height_px as u32)
-                    } else {
-                        alt.clone()
-                    })
-                    .size(11.0)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                ]
-                .spacing(4)
-                .align_x(Alignment::Center)
-                .into()
+                image(handle.clone()).width(Length::Fixed((*width_px as f32).clamp(10., 610.))).into()
             } else {
-                container(
-                    text(format!("图片资源（{media_id}）"))
-                        .size(12.0)
-                        .color(ink3)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding(16)
-                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()))
-                .into()
+                text(if alt.is_empty() { "图片不可用".into() } else { alt.clone() })
+                    .color(rgba(p.ink_3)).shaping(text::Shaping::Advanced).into()
             };
-            if selected {
-                active_frame(column![block_micro_toolbar("内嵌图片", p), body].spacing(6).into())
-            } else {
-                button(container(body).width(Length::Fill).center_x(Length::Fill))
-                    .width(Length::Fill)
-                    .padding([6, 8])
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                    .on_press(Message::Word(SelectBlock(idx)))
-                    .into()
-            }
+            Some(container(body).center_x(Length::Fill).into())
         }
-        Block::PageBreak { .. } => {
-            let divider = row![
-                rule::horizontal(1),
-                container(
-                    text("分页符")
-                        .size(10.0)
-                        .font(mono_font())
-                        .color(ink3)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding([2, 10])
-                .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
-                rule::horizontal(1),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .width(Length::Fill);
-
-            if selected {
-                active_frame(column![block_micro_toolbar("分页符", p), divider].spacing(6).into())
-            } else {
-                button(divider)
-                    .width(Length::Fill)
-                    .padding([8, 4])
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                    .on_press(Message::Word(SelectBlock(idx)))
-                    .into()
-            }
-        }
+        _ => None,
     }
 }
 
@@ -1196,7 +822,6 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         if wd.dirty { " ●" } else { "" }
     );
     let words = wd.word_count();
-    let block_count = wd.document.blocks.len();
 
     let header = row![
         button(
@@ -1230,7 +855,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             .shaping(text::Shaping::Advanced)
             .color(ink1),
         container(
-            text(format!("{words} 字 · {block_count} 块"))
+            text(format!("{words} 字"))
                 .size(10.5)
                 .font(mono_font())
                 .color(ink3),
@@ -1276,82 +901,13 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Centered A4 Pure Paper sheet
-    let base_width = if wd.document.page.width_mm > wd.document.page.height_mm {
-        860.0
-    } else {
-        740.0
-    };
-    let sheet_width = (base_width * (wd.zoom_pct as f32 / 100.0)).clamp(560.0, 960.0);
-    let pad_h = (wd.document.page.margins_mm.left as f32 * 1.65).clamp(24.0, 64.0);
-    let pad_v = (wd.document.page.margins_mm.top as f32 * 1.45).clamp(24.0, 56.0);
-
-    let mut page_blocks = column![].spacing(6).width(Length::Fill);
-    let mut ordered_counter = 0usize;
-    for (idx, block) in wd.document.blocks.iter().enumerate() {
-        if matches!(block, Block::ListItem { ordered: true, .. }) {
-            ordered_counter += 1;
-        } else {
-            ordered_counter = 0;
-        }
-        page_blocks = page_blocks.push(render_block(app, idx, block, ordered_counter, p));
-    }
-
-    // Gentle bottom append bar inside A4 paper
-    page_blocks = page_blocks.push(
-        container(
-            row![
-                text("快捷追加：")
-                    .size(11.0)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                chip_btn("+ 正文段落", false, p, Message::Word(InsertBlock(WordBlockKind::Paragraph))),
-                chip_btn("+ 二级标题", false, p, Message::Word(InsertBlock(WordBlockKind::Heading2))),
-                chip_btn("+ 列表项", false, p, Message::Word(InsertBlock(WordBlockKind::BulletList))),
-                chip_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding {
-            top: 18.0,
-            right: 4.0,
-            bottom: 4.0,
-            left: 4.0,
-        })
-        .width(Length::Fill),
-    );
-
-    let paper_sheet = container(page_blocks)
-        .width(Length::Fixed(sheet_width))
-        .padding(Padding {
-            top: pad_v,
-            right: pad_h,
-            bottom: pad_v,
-            left: pad_h,
-        })
-        .style(move |_| {
-            flat_surface(p.bg_paper, 10.0.into()).border(Border {
-                color: rgba(p.ink_4).scale_alpha(0.28),
-                width: 1.0,
-                radius: 10.0.into(),
-            })
-        });
-
-    let canvas_area = container(
-        paper_scroll(
-            container(paper_sheet)
-                .width(Length::Fill)
-                .padding([20, 24])
-                .center_x(Length::Fill),
-            p,
-        )
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_| flat_surface(p.bg_tint_panel, 12.0.into()));
+    let objects = wd.document.blocks.iter().enumerate().filter_map(|(i, block)| {
+        render_object(app, i, block, p).map(|el| (i, el))
+    }).collect();
+    let canvas_area = container(paper_scroll(paper_view::view(wd, p, objects), p)
+        .id(paper_view::scroll_id()).width(Length::Fill).height(Length::Fill))
+        .width(Length::Fill).height(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_panel, 2.0.into()));
 
     let mut center = column![header, view_ribbon(app, p)]
         .spacing(10)

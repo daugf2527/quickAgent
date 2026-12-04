@@ -1463,6 +1463,7 @@ name = "excel-iced"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "excel-editor-engine",
  "iced",
  "quickagent-iced-sdk",
  "reqwest",

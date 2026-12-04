@@ -2,30 +2,20 @@
 //! interactive `FlowView` canvas, and detachable `BlueprintObserver` drawer —
 //! all in Pure Paper Flat style.
 
-use crate::icons::{UiIcon, brand_mark, material_file_icon, tool_icon_badge, ui_icon};
-use crate::kernel::{
-    FileOpenKind, classify_file_open_kind, compact_relative_time, workspace_basename,
-};
-use crate::markdown_view::{MarkdownMedia, render_markdown};
+use crate::icons::{UiIcon, brand_mark, ui_icon};
+use crate::kernel::{compact_relative_time, workspace_basename};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::{
-    bold_font, mono_font, semibold_font, ui_font,
+    bold_font, semibold_font, ui_font,
 };
 use crate::widgets::leaf_dot;
 use crate::workspace_columns::MIN_COMPANION_WIDTH;
 use iced::widget::{
-    button, column, container, image, row, scrollable, space, svg, text,
-    text_editor, text_input, tooltip,
+    button, column, container, row, space, text, text_input, tooltip,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
-
-use crate::views::ui::{
-    truncate_label as truncate_tab_label, view_model_trigger, view_permission_button,
-    view_permission_popover, view_queue_interject_btns, view_send_or_stop_btn,
-    view_studio_context_chip,
-};
+use iced::{Alignment, Color, Element, Length, Padding};
 
 // =========================================================================
 
@@ -39,11 +29,19 @@ pub fn view_code_chat_launcher<'a>(app: &'a AppRuntime, p: Palette) -> Element<'
         p.brand_deep[1],
         p.brand_deep[2],
     );
-    let tip_text = if let Some(ctx) = app.active_studio_context() {
-        format!("代码问答：问 AI（{}）", ctx.badge)
-    } else {
-        "代码问答：问 AI 当前页面".into()
+    let badge = match app.active_dock {
+        ActiveDock::Database => Some("数据库"),
+        ActiveDock::Word => Some("Word"),
+        ActiveDock::Excel => Some("Excel"),
+        ActiveDock::Pdf => Some("PDF"),
+        ActiveDock::Ppt => Some("PPT"),
+        ActiveDock::Markdown => Some("Markdown"),
+        _ => None,
     };
+    let badge = badge.map(str::to_owned).or_else(|| app.active_studio_context().map(|ctx| ctx.badge));
+    let tip_text = badge.map_or_else(|| "代码问答：问 AI 当前页面".into(), |badge| {
+        format!("代码问答：问 AI（{badge}）")
+    });
 
     let btn = tooltip(
         button(
@@ -87,60 +85,6 @@ pub fn view_code_chat_launcher<'a>(app: &'a AppRuntime, p: Palette) -> Element<'
 /// Full-height collapsible, drag-resizable companion AI chat dock for non-chat workbenches
 /// (matches React `CodeChatDock.tsx`: session switcher, Code/Chat mode toggle, live
 /// `StudioViewContext` badge, jump to main chat, compact transcript & composer).
-fn view_companion_user<'a>(
-    app: &AppRuntime,
-    body: &str,
-    studio_badge: Option<&str>,
-    attachments: &[crate::kernel::UserAttachmentInfo],
-    content_w: f32,
-    p: Palette,
-    cache: &MacTextCache,
-) -> Element<'a, Message> {
-    let (parsed_ctx, parsed_body) = if studio_badge.is_none() {
-        crate::kernel::split_studio_view_context(body)
-    } else {
-        (None, body.to_owned())
-    };
-    let effective_badge: Option<String> = studio_badge
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| parsed_ctx.map(|c| c.label));
-    let clean_body = parsed_body;
-
-    let mut bubble = column![].spacing(6);
-    let width = (content_w - 24.0).max(160.0);
-    let ws = app
-        .composer_task(PermissionTarget::CodeChat)
-        .and_then(|task| task.workspace.clone())
-        .unwrap_or_else(|| app.active_workspace());
-    if !attachments.is_empty() {
-        bubble = bubble.push(crate::views::chat::view_user_attachments(
-            app,
-            app.code_chat.task_id.as_deref(),
-            attachments,
-            width,
-            p,
-        ));
-    }
-    if !clean_body.trim().is_empty() || attachments.is_empty() {
-        bubble = bubble.push(crate::views::chat::view_user_text(&clean_body, width, p, cache, &ws));
-    }
-    let user_card = container(bubble)
-        .padding([9, 12])
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_user, 14.0.into()));
-
-    if let Some(badge) = effective_badge {
-        column![view_studio_context_chip(&badge, p), user_card]
-            .spacing(4)
-            .width(Length::Fill)
-            .into()
-    } else {
-        user_card.into()
-    }
-}
-
 pub fn view_code_chat_dock<'a>(
     app: &'a AppRuntime,
     p: Palette,
@@ -152,7 +96,6 @@ pub fn view_code_chat_dock<'a>(
     let ink4 = rgba(p.ink_4);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
-    let coral = rgba(p.coral);
 
     let panel_w = app.workspace_columns().right.max(MIN_COMPANION_WIDTH);
     let content_w = (panel_w - 44.0).max(240.0);
@@ -565,412 +508,34 @@ pub fn view_code_chat_dock<'a>(
         .padding(Padding::from([12, 14]))
         .into()
     } else {
-        let mut stream = column![].spacing(10).width(Length::Fill);
-        let start = app.code_chat.blocks.len().saturating_sub(36);
-        for blk in &app.code_chat.blocks[start..] {
-            match blk {
-                TranscriptBlock::User {
-                    text: body,
-                    studio_badge,
-                    attachments,
-                    ..
-                } => {
-                    stream = stream.push(view_companion_user(
-                        app,
-                        body,
-                        studio_badge.as_deref(),
-                        attachments,
-                        content_w,
-                        p,
-                        cache,
-                    ));
-                }
-                TranscriptBlock::Tool {
-                    meta,
-                    status,
-                    ..
-                } => {
-                    let is_err = status == "error";
-                    let short_sum: String = if meta.summary.chars().count() > 28 {
-                        format!("{}…", meta.summary.chars().take(27).collect::<String>())
-                    } else {
-                        meta.summary.clone()
-                    };
-                    stream = stream.push(
-                        container(
-                            row![
-                                tool_icon_badge(meta.icon, app.tone.is_dark(), is_err),
-                                text(meta.title.clone())
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(if is_err { coral } else { ink1 }),
-                                text(short_sum)
-                                    .size(11.0)
-                                    .font(mono_font())
-                                    .color(ink3),
-                            ]
-                            .spacing(6)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([5, 8])
-                        .width(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
-                    );
-                }
-                TranscriptBlock::Assistant { seq, question: Some(question), .. } => {
-                    stream = stream.push(crate::views::chat::view_user_question(app, PermissionTarget::CodeChat, *seq, question, p));
-                }
-                TranscriptBlock::Assistant { text: body, .. } if !body.trim().is_empty() => {
-                    stream = stream.push(render_markdown(
-                        body,
-                        content_w,
-                        p,
-                        cache,
-                        MarkdownMedia { workspace: &ws, document: None, visual_cache: Some(&app.visual_cache_paths), task_id: app.code_chat.task_id.as_deref() },
-                        |code| Message::CopyToClipboard(code, "已复制代码".into()),
-                        Message::OpenLink,
-                    ));
-                }
-                _ => {}
-            }
-        }
-        for pending in app.visible_pending(PermissionTarget::CodeChat) {
-            stream = stream.push(view_companion_user(
-                app,
-                &pending.body,
-                pending.badge.as_deref(),
-                &pending.attachments,
-                content_w,
-                p,
-                cache,
-            ));
-        }
-        if running {
-            stream = stream.push(
-                row![
-                    leaf_dot(6.0, brand),
-                    text("AI 正在思考并执行…")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
-        container(paper_scroll(stream, p).anchor_bottom().height(Length::Fill).width(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding::from([8, 14]))
+        crate::views::chat::view_chat_transcript(app, p, cache, PermissionTarget::CodeChat, content_w)
+    };
+
+    let context = app.active_studio_context().map(|ctx| {
+        let label = format!("{} · {}", ctx.badge, ctx.detail);
+        let max_units = ((panel_w - 90.0) / 6.4).max(20.0) as usize;
+        let label = crate::views::ui::truncate_display_units(&label, max_units);
+        let chip = crate::views::ui::view_studio_context_chip_label(label, p);
+        let dismiss = button(
+            container(ui_icon(UiIcon::Close, 11.5, brand_deep)).center(Length::Fill),
+        )
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(ghost_button(brand_deep, ink1))
+            .on_press(Message::CodeChatDismissContext(ctx.id));
+        let dismiss = container(dismiss).id(iced::widget::Id::new("code-chat-dismiss-context"));
+        row![container(chip).width(Length::Fill).clip(true), dismiss]
+            .spacing(6)
+            .align_y(Alignment::Center)
             .into()
-    };
-
-    // 4. Footer: Full Main-Composer Capabilities (shared `views::ui` components!)
-    let mut footer_col = column![].spacing(7).width(Length::Fill);
-    if let Some(queue) = crate::views::chat::view_prompt_queue(app, PermissionTarget::CodeChat, content_w, p, cache) {
-        footer_col = footer_col.push(queue);
-    }
-
-    if let Some(ctx) = app.active_studio_context() {
-        let ctx_id = ctx.id.clone();
-        let detail_short: String = if ctx.detail.chars().count() > 26 {
-            format!("{}…", ctx.detail.chars().take(25).collect::<String>())
-        } else {
-            ctx.detail.clone()
-        };
-        footer_col = footer_col.push(
-            container(
-                row![
-                    leaf_dot(5.5, brand),
-                    text(format!("{} · {}", ctx.badge, detail_short))
-                        .size(11.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                    space::horizontal(),
-                    button(ui_icon(UiIcon::Close, 11.5, brand_deep))
-                        .padding([2, 4])
-                        .style(ghost_button(brand_deep, ink1))
-                        .on_press(Message::CodeChatDismissContext(ctx_id)),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([5, 10])
-            .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-        );
-    }
-
-    // Popover A: Shared 3-Mode Permission Picker (single source of truth with Main Composer)
-    if app.code_chat.perm_menu_open {
-        footer_col = footer_col.push(view_permission_popover(
-            app,
-            PermissionTarget::CodeChat,
-            Message::CodeChatTogglePermMenu,
-            true,
-            p,
-        ));
-    }
-
-    // Popover B: Model & Per-Model Reasoning Effort now renders as floating top-level popover (`view_model_picker_overlay`)!
-
-    // Composer card inner column
-    let mut comp_inner = column![].spacing(7);
-
-    // Rich attachments strip (clickable image thumbnails -> ImageLightbox + file chips)
-    if !app.code_chat.attachments.is_empty() {
-        let ws_root = app.active_workspace();
-        let img_gallery: Vec<LightboxItem> = app
-            .code_chat
-            .attachments
-            .iter()
-            .filter_map(|ap| {
-                if matches!(classify_file_open_kind(ap), FileOpenKind::Image { .. }) {
-                    let pbuf = {
-                        let raw = std::path::PathBuf::from(ap);
-                        if raw.is_file() {
-                            raw
-                        } else {
-                            std::path::PathBuf::from(&ws_root).join(ap)
-                        }
-                    };
-                    if pbuf.is_file() {
-                        Some(LightboxItem {
-                            title: workspace_basename(ap),
-                            subtitle: ap.clone(),
-                            path: pbuf,
-                            task_id: None,
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        let mut arow = row![].spacing(6).align_y(Alignment::Center);
-        for (idx, path) in app.code_chat.attachments.iter().enumerate() {
-            if let Some(chip) = crate::views::chat::view_copied_file_link(path, Some(Message::CodeChatRemoveAttachment(idx)), p) {
-                arow = arow.push(chip);
-                continue;
-            }
-            let name = workspace_basename(path);
-            let chip: Element<'a, Message> = match classify_file_open_kind(path) {
-                FileOpenKind::Image { is_svg } => {
-                    let pbuf = {
-                        let raw = std::path::PathBuf::from(path);
-                        if raw.is_file() {
-                            Some(raw)
-                        } else {
-                            let j = std::path::PathBuf::from(&ws_root).join(path);
-                            j.is_file().then_some(j)
-                        }
-                    };
-                    let thumb: Element<'a, Message> = match &pbuf {
-                        Some(pb) if is_svg => svg(svg::Handle::from_path(pb))
-                            .width(Length::Fixed(40.0))
-                            .height(Length::Fixed(40.0))
-                            .content_fit(ContentFit::Contain)
-                            .into(),
-                        Some(pb) => image(image::Handle::from_path(pb))
-                            .width(Length::Fixed(42.0))
-                            .height(Length::Fixed(42.0))
-                            .content_fit(ContentFit::Contain)
-                            .into(),
-                        None => material_file_icon(path, 22.0),
-                    };
-                    let lb_idx = pbuf
-                        .as_ref()
-                        .and_then(|pb| img_gallery.iter().position(|g| &g.path == pb))
-                        .unwrap_or(0);
-                    let mut img_btn = button(
-                        container(thumb)
-                            .width(Length::Fixed(44.0))
-                            .height(Length::Fixed(44.0))
-                            .align_x(Alignment::Center)
-                            .align_y(Alignment::Center),
-                    )
-                    .padding(0)
-                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()));
-                    if !img_gallery.is_empty() {
-                        img_btn = img_btn.on_press(Message::OpenLightbox {
-                            items: img_gallery.clone(),
-                            index: lb_idx,
-                        });
-                    }
-                    row![
-                        img_btn,
-                        button(ui_icon(UiIcon::Close, 10.0, ink3))
-                            .padding(2)
-                            .style(ghost_button(ink3, coral))
-                            .on_press(Message::CodeChatRemoveAttachment(idx)),
-                    ]
-                    .spacing(2)
-                    .align_y(Alignment::Start)
-                    .into()
-                }
-                _ => container(
-                    row![
-                        material_file_icon(path, 16.0),
-                        text(truncate_tab_label(&name, 16))
-                            .size(11.0)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                        button(ui_icon(UiIcon::Close, 10.0, ink3))
-                            .padding(2)
-                            .style(ghost_button(ink3, coral))
-                            .on_press(Message::CodeChatRemoveAttachment(idx)),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([5, 8])
-                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()))
-                .into(),
-            };
-            arow = arow.push(chip);
-        }
-        comp_inner = comp_inner.push(
-            scrollable(arow)
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::new().width(3.0).scroller_width(3.0),
-                ))
-                .width(Length::Fill),
-        );
-    }
-
-    // Multi-line `text_editor` (Enter = Send, Shift+Enter = Newline, Ctrl+V = Paste images/files/text)
-    let line_count = app.code_chat.draft.lines().count().max(1);
-    let editor_h = (22.0 + (line_count as f32).min(4.5) * 19.0).clamp(42.0, 108.0);
-    let has_content =
-        !app.code_chat.draft.trim().is_empty() || !app.code_chat.attachments.is_empty();
-    let placeholder = if app.active_studio_context().is_some() {
-        "围绕当前视图上下文提问，Shift+Enter 换行，Enter 发送…"
-    } else {
-        "输入需求或粘贴图片/文件，Shift+Enter 换行，Enter 发送…"
-    };
-
-    let side_editor = text_editor(&app.code_chat.draft_editor)
-        .placeholder(placeholder)
-        .on_action(Message::CodeChatEditorAction)
-        .key_binding(move |kp| {
-            if matches!(
-                kp.key.as_ref(),
-                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-            ) && !kp.modifiers.shift()
-                && !kp.modifiers.control()
-                && !kp.modifiers.alt()
-                && !kp.modifiers.logo()
-            {
-                return Some(text_editor::Binding::Custom(if running && has_content {
-                    Message::CodeChatInterjectPrompt
-                } else {
-                    Message::CodeChatSend
-                }));
-            }
-            if matches!(
-                kp.key.as_ref(),
-                iced::keyboard::Key::Character("v" | "V")
-            ) && (kp.modifiers.control() || kp.modifiers.logo())
-                && !kp.modifiers.alt()
-            {
-                return Some(text_editor::Binding::Custom(Message::ComposerPaste));
-            }
-            text_editor::Binding::from_key_press(kp)
-        })
-        .height(Length::Fixed(editor_h))
-        .size(12.5)
-        .font(ui_font())
-        .padding([4, 2])
-        .style(move |_theme, _status| text_editor::Style {
-            background: Background::Color(Color::TRANSPARENT),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 0.0.into(),
-            },
-            placeholder: ink3,
-            value: ink1,
-            selection: p.brand_soft,
-        });
-    comp_inner = comp_inner.push(side_editor);
-
-    // Single-Row Footer Toolbar using shared `views::ui` components
-    let attach_btn = button(ui_icon(UiIcon::Plus, 13.5, ink2))
-        .padding([4, 6])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::CodeChatPickAttachment);
-
-    let perm_btn = view_permission_button(
-        app,
-        PermissionTarget::CodeChat,
-        Message::CodeChatTogglePermMenu,
-        true,
-        p,
-    );
-
-    let model_max_chars = if running && has_content {
-        9
-    } else if panel_w < 400.0 {
-        11
-    } else {
-        15
-    };
-    let model_btn = view_model_trigger(
-        app,
-        PermissionTarget::CodeChat,
-        ModelPickerTarget::CodeChat,
-        model_max_chars,
-        running && has_content,
-        true,
-        p,
-    );
-
-    let send_enabled = has_content && !app.code_chat.sending;
-    let mut toolbar_row = row![attach_btn, perm_btn, model_btn, space::horizontal()]
-        .spacing(5)
-        .align_y(Alignment::Center);
-
-    if running && has_content {
-        toolbar_row = toolbar_row.push(view_queue_interject_btns(
-            Message::CodeChatQueuePrompt,
-            Message::CodeChatInterjectPrompt,
-            p,
-        ));
-    }
-
-    toolbar_row = toolbar_row.push(view_send_or_stop_btn(
-        running,
-        send_enabled,
-        Message::CodeChatStop,
-        Message::CodeChatSend,
-        28.0,
-        p,
-    ));
-    comp_inner = comp_inner.push(toolbar_row);
-
-    let composer_card = container(comp_inner)
-        .width(Length::Fill)
-        .padding(Padding::from([10, 12]))
-        .style(move |_| flat_surface(p.bg_paper, composer_radius()));
-
-    footer_col = footer_col.push(composer_card);
-
-    let footer = container(footer_col)
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 4.0,
-            right: 14.0,
-            bottom: 14.0,
-            left: 14.0,
-        });
+    });
+    let footer = container(crate::views::chat::view_target_composer(
+        app, p, "输入消息，@ 引用源码或 / 唤醒技能…", cache,
+        PermissionTarget::CodeChat, content_w, context,
+    ))
+    .width(Length::Fill)
+    .padding(Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 14.0 });
 
     container(
         column![header, sub_bar, center_body, footer]

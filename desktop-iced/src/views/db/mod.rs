@@ -1,3 +1,4 @@
+mod browse_controls;
 mod editor;
 mod grid;
 mod modals;
@@ -489,6 +490,7 @@ pub fn view_db(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
             .shaping(text::Shaping::Advanced)
             .color(rgba(p.ink_1)),
         space::horizontal(),
+        control("诊断日志", Some(OpenDiagnostics), p),
         control("刷新连接", Some(Connections), p),
         button(
             text("独立窗口 ↗")

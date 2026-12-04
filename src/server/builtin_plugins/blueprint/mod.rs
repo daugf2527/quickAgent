@@ -1,3 +1,4 @@
+mod ast_patch;
 mod impact;
 mod js_modules;
 mod knowledge_graph;
@@ -117,8 +118,8 @@ pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
 
     let computed = (|| -> Option<String> {
         let store = Store::open(root).ok()?;
-        let (modules, _) = knowledge_graph::load_parsed_modules(&store);
-        js_modules::bundle_modules_for_vm(&modules).ok().flatten()
+        let (modules, errors) = knowledge_graph::load_parsed_modules(&store);
+        js_modules::bundle_modules_for_vm_with_diagnostics(&modules, errors).ok().flatten()
     })();
 
     if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
@@ -181,14 +182,14 @@ pub(crate) fn workspace_blueprint_hint(root: &Path) -> Option<String> {
     let pb_count = manifest.as_ref().map(|m| m.playbooks.len()).unwrap_or(0);
     let bp_sdk_note = if js_class_count > 0 {
         format!(
-            " Live executable JS Blueprint SDK (`BP`) is ALREADY preloaded in `run_js` with {js_class_count} classes across {} namespaces — BEFORE scanning the repo from scratch, run the relevant `new BP.<namespace>.<Class>().<method>()` directly in `run_js` (or call `blueprint.search({{ query }})`) to fetch live verified cross-module anchors, symbols, line ranges, and rules in one step.",
+            " Static JS Blueprint: {js_class_count} classes across {} namespaces. For modules loaded this turn, use `new BP.<namespace>.<Class>().<method>()` in `run_js`.",
             js_mods.len()
         )
     } else {
         String::new()
     };
     Some(format!(
-        "[Project Blueprint] Available (.quickagent/blueprint: {js_class_count} JS classes, {graph_count} graphs, {pb_count} playbooks).{bp_sdk_note} Search relations/playbooks with `blueprint.search({{ query }})` or trace chains via `const bp = blueprint.open({{}})`; discover full write schemas via `host.contracts({{ libraries: [\"blueprint\"] }})`."
+        "[Project Blueprint] Available (.quickagent/blueprint: {js_class_count} JS classes, {graph_count} graphs, {pb_count} playbooks).{bp_sdk_note} Use `blueprint.search({{ query }})` and `blueprint.graph_path({{ from, to }})`; maintain JS modules via `blueprint.read_module` and `blueprint.patch_class_metadata`. `blueprint.open` is for legacy JSON canvases only."
     ))
 }
 
@@ -282,7 +283,7 @@ fn compute_blueprint_tail(root: &Path) -> Option<String> {
 
     // Surface executable JS Blueprint SDK classes first (aggregate/entry classes first, with full parameter signatures).
     if !js_mods.is_empty() {
-        let _ = push_line("• Executable JS Blueprint SDK (preloaded in `run_js` as `globalThis.BP` — call top-level `[entry]` flow methods directly before blind repo scans):".into());
+        let _ = push_line("• Static JS Blueprint candidates (use `BP` for modules reported loaded this turn):".into());
         let mut ranked_classes: Vec<(&str, &js_modules::ParsedJsClass, bool, bool)> = Vec::new();
         for m in &js_mods {
             for cls in &m.classes {

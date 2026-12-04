@@ -707,7 +707,7 @@ fn observer_inbox_submit_dedup_status_and_delete() {
     assert_eq!(first.status, ObserverSubmissionStatus::Pending);
     assert_eq!(first.anchor_files, vec!["src/server/skill_packages.rs"]);
 
-    // Duplicate (source_task_id, source_seq) updates in place instead of creating duplicates.
+    // A same-sequence retry keeps the original proposal and does not create a duplicate.
     let updated = store
         .submit_observer_note(ObserverSubmissionCreate {
             id: None,
@@ -726,7 +726,7 @@ fn observer_inbox_submit_dedup_status_and_delete() {
         })
         .unwrap();
     assert_eq!(updated.id, first.id);
-    assert_eq!(updated.title, "201 端口 3002 升级完整避坑");
+    assert_eq!(updated.title, first.title);
     assert_eq!(store.inbox().unwrap().len(), 1);
 
     let merged = store
@@ -1684,4 +1684,315 @@ export default { version: 4, mode: 'turbo' };
     let bundle_3 = super::workspace_blueprint_vm_bundle(dir.path()).expect("rebuilt bundle");
     assert_ne!(bundle_1, bundle_3);
     assert!(bundle_3.contains("turbo"));
+}
+#[test]
+fn class_metadata_patch_preserves_bytes_and_rejects_stale_versions() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let old = concat!(
+        "// 蓝图\r\nexport default class Service {\r\n",
+        "  static rules = ['删' /* comma, comment */, '保留',];\r\n",
+        "  static summary = '旧';\r\n",
+        "  check() { return '原样'; }\r\n}\r\n",
+        "export class Other { static rules = ['不要改']; }\r\n",
+    );
+    store.upsert_js_module("app.core", old).unwrap();
+    let patch = |hash: &str| serde_json::from_value(json!({
+        "namespace": "app/core", "class_name": "Service", "expected_code_hash": hash,
+        "remove_rules": ["删"], "add_rules": ["新增", "新增"], "summary": "用户登录",
+    })).unwrap();
+    let old_hash = super::ast_patch::code_hash(old);
+    let result = store.patch_class_metadata(patch(&old_hash)).unwrap();
+    let saved = store.read_js_module("app.core").unwrap().unwrap().code;
+    let expected = old.replace("'删' /* comma, comment */,", " /* comma, comment */")
+        .replace("'保留',", "'保留', \"新增\",")
+        .replace("'旧'", "\"用户登录\"");
+    assert_eq!(saved, expected);
+    let result = serde_json::to_value(result).unwrap();
+    assert_eq!(result["changed"], true);
+    let fresh_hash = result["code_hash"].as_str().unwrap();
+    assert!(store.patch_class_metadata(patch(&old_hash)).is_err());
+    assert_eq!(serde_json::to_value(store.patch_class_metadata(patch(fresh_hash)).unwrap()).unwrap()["changed"], false);
+    let parsed = super::js_modules::parse_js_module("app.core", &saved).unwrap();
+    assert_eq!(parsed.classes[0].summary, "用户登录");
+    assert_eq!(parsed.classes[0].rules, ["保留", "新增"]);
+}
+
+#[test]
+fn class_metadata_patch_adds_missing_fields_and_never_rewrites_dynamic_values() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let code = "export class A { run() { return 1; } }\nexport class B { static rules = [...items]; }\n";
+    store.upsert_js_module("module", code).unwrap();
+    let patch = |name, hash| serde_json::from_value(json!({
+        "namespace": "module", "class_name": name, "expected_code_hash": hash,
+        "add_rules": ["a rule"], "add_anchors": ["src/main.rs"],
+    })).unwrap();
+    let hash = super::ast_patch::code_hash(code);
+    assert!(store.patch_class_metadata(patch("B", &hash)).is_err());
+    assert_eq!(store.read_js_module("module").unwrap().unwrap().code, code);
+    store.patch_class_metadata(patch("A", &hash)).unwrap();
+    let saved = store.read_js_module("module").unwrap().unwrap().code;
+    assert!(saved.contains("run() { return 1; }"));
+    assert!(saved.contains("export class B { static rules = [...items]; }"));
+    let parsed = super::js_modules::parse_js_module("module", &saved).unwrap();
+    assert_eq!(parsed.classes[0].rules, ["a rule"]);
+    assert_eq!(parsed.classes[0].anchors, ["src/main.rs"]);
+}
+
+#[test]
+fn search_ranks_exact_cjk_before_mixed_token_matches() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    store.upsert_js_module("auth", r#"
+        export class APartial { static summary = '用户登录与 Token 校验'; }
+        export class ZExact { static summary = '登录鉴权失败'; }
+        export class Irrelevant { static summary = '财务报告'; }
+    "#).unwrap();
+    let hits = |query| super::knowledge_graph::search_knowledge_graph(&store, Some(query), None, None, 10).unwrap();
+    let ranked = hits("登录鉴权失败");
+    let classes = ranked["classes"].as_array().unwrap();
+    assert_eq!(classes.iter().map(|class| class["name"].as_str().unwrap()).collect::<Vec<_>>(), ["ZExact", "APartial"]);
+    assert_eq!(hits("登录Token") ["classes"][0]["name"], "APartial");
+    assert_eq!(hits("账") ["classes"].as_array().unwrap().len(), 0);
+    assert_eq!(hits("登") ["classes"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn graph_resolves_import_exports_without_cross_namespace_bare_fallback() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    for (ns, code) in [
+        ("auth", "export default class Store {} export { Store as Backend };"),
+        ("order", "export class Store {} export class Missing {}"),
+        ("consumer", r#"
+            import DefaultStore from './auth.js';
+            import { Backend as NamedStore } from './auth.js';
+            import * as Order from './order.js';
+            export class Consumer extends DefaultStore { auth = new NamedStore(); orders = new Order.Store(); }
+            export class Unresolved { x = new BP.auth.Missing(); y = new Missing(); }
+        "#),
+    ] {
+        store.upsert_js_module(ns, code).unwrap();
+    }
+    let graph = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
+    let edges = graph.edges.iter().filter(|edge| edge.origin == "ast").collect::<Vec<_>>();
+    assert_eq!(edges.len(), 3);
+    assert!(edges.iter().any(|edge| edge.relation == Relation::Extends && edge.target_entity == "js:auth.Store"));
+    assert!(edges.iter().any(|edge| edge.source_port == "prop:auth" && edge.target_entity == "js:auth.Store"));
+    assert!(edges.iter().any(|edge| edge.source_port == "prop:orders" && edge.target_entity == "js:order.Store"));
+}
+
+fn ast_edit_args(namespace: &str, class: &str, old: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut args = json!({
+        "namespace": namespace, "class_name": class,
+        "expected_code_hash": super::ast_patch::code_hash(old),
+    });
+    args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    args
+}
+
+fn ast_module_code(store: &Store, namespace: &str) -> String {
+    store.read_js_module(namespace).unwrap().unwrap().code
+}
+
+#[test]
+fn class_metadata_patch_array_tail_and_remove_all_preserve_separators() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    for (before, remove, add, after) in [
+        (r#"["a", "b"]"#, json!(["b"]), json!([]), r#"["a"]"#),
+        (r#"["a", "b"]"#, json!(["b"]), json!(["c"]), r#"["a", "c"]"#),
+        (r#"["a", "b"]"#, json!(["a", "b"]), json!(["c"]), r#"["c"]"#),
+        (r#"["a", "b"]"#, json!(["a", "b"]), json!([]), "[]"),
+        (r#"["a", "b", "c"]"#, json!(["b", "c"]), json!([]), r#"["a"]"#),
+        (r#"["a", "b", "c"]"#, json!(["b"]), json!([]), r#"["a", "c"]"#),
+        (r#"["a" /* keep , */, "b",]"#, json!(["b"]), json!([]), r#"["a" /* keep , */]"#),
+    ] {
+        let old = format!("export class A {{ static rules = {before}; }}\n");
+        store.upsert_js_module("arrays", &old).unwrap();
+        let args = ast_edit_args("arrays", "A", &old, json!({"remove_rules": remove, "add_rules": add}));
+        store.patch_class_metadata(serde_json::from_value(args).unwrap()).unwrap();
+        assert_eq!(ast_module_code(&store, "arrays"), old.replace(before, after));
+    }
+}
+
+#[test]
+fn class_metadata_patch_normalizes_anchor_add_dedup_and_remove() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let before = "export class A { static anchors = []; }\n";
+    store.upsert_js_module("anchors", before).unwrap();
+    let patch = |source: &str, extra| {
+        let args = ast_edit_args("anchors", "A", source, extra);
+        serde_json::to_value(store.patch_class_metadata(serde_json::from_value(args).unwrap()).unwrap()).unwrap()
+    };
+    assert_eq!(patch(before, json!({"add_anchors": [r".\src\foo.rs"]}))["changed"], true);
+    let after = before.replace("[]", r#"["src/foo.rs"]"#);
+    assert_eq!(ast_module_code(&store, "anchors"), after);
+    assert_eq!(patch(&after, json!({"add_anchors": ["src/foo.rs"]}))["changed"], false);
+    let legacy = before.replace("[]", r#"[".\\src\\foo.rs"]"#);
+    store.upsert_js_module("anchors", &legacy).unwrap();
+    assert_eq!(patch(&legacy, json!({"add_anchors": ["src/foo.rs"]}))["changed"], false);
+    assert_eq!(patch(&legacy, json!({"remove_anchors": ["src/foo.rs"]}))["changed"], true);
+    assert_eq!(ast_module_code(&store, "anchors"), before);
+    for path in [r"C:\src\foo.rs", r"\\?\C:\src\foo.rs", "../foo.rs"] {
+        let args = ast_edit_args("anchors", "A", before, json!({"add_anchors": [path]}));
+        assert!(store.patch_class_metadata(serde_json::from_value(args).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn class_method_patch_inserts_and_replaces_only_targeted_bytes() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let old = concat!(
+        "// unchanged\r\nexport class A {\r\n",
+        "\t// old\r\n\tasync run /* keep */(x) { return x; }\r\n",
+        "\t/** other */\r\n\tother() { return 3; }\r\n}\r\n",
+    );
+    store.upsert_js_module("methods", old).unwrap();
+    let edit = |source: &str, extra| {
+        let args = ast_edit_args("methods", "A", source, extra);
+        store.upsert_class_method(serde_json::from_value(args).unwrap()).map(|r| serde_json::to_value(r).unwrap())
+    };
+    let run = json!({"method_name": "run", "body": "return 2;", "summary": "updated"});
+    assert_eq!(edit(old, run.clone()).unwrap()["changed"], true);
+    let replaced = old.replace("// old", "// updated").replace(
+        "async run /* keep */(x) { return x; }", "run /* keep */() {\r\n\t\treturn 2;\r\n\t}",
+    );
+    assert_eq!(ast_module_code(&store, "methods"), replaced);
+    assert_eq!(edit(&replaced, run.clone()).unwrap()["changed"], false);
+    assert!(edit(old, run).unwrap_err().to_string().contains("read it again"));
+    let add = json!({"method_name": "fetch", "is_static": true, "is_async": true,
+        "params": ["arg", "...rest"], "body": "return await arg;", "summary": "fetch it"});
+    assert_eq!(edit(&replaced, add).unwrap()["changed"], true);
+    let expected = replaced.replace("\r\n}\r\n", concat!(
+        "\r\n\t// fetch it\r\n\tstatic async fetch(arg, ...rest) {\r\n",
+        "\t\treturn await arg;\r\n\t}\r\n}\r\n",
+    ));
+    assert_eq!(ast_module_code(&store, "methods"), expected);
+    for extra in [
+        json!({"method_name": "run", "is_static": true, "body": ""}),
+        json!({"method_name": "bad-name", "body": ""}),
+        json!({"method_name": "constructor", "body": ""}),
+        json!({"method_name": "run", "body": "} } export class Escaped { run() {"}),
+        json!({"method_name": "run", "params": ["x, y"], "body": "return x;"}),
+        json!({"method_name": "run", "body": "", "summary": "summary\ncode"}),
+    ] {
+        assert!(edit(&expected, extra).is_err());
+        assert_eq!(ast_module_code(&store, "methods"), expected);
+    }
+}
+
+fn ast_relation_edit(store: &Store, ns: &str, code: &str, extra: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let args = ast_edit_args(ns, "Child", code, extra);
+    store.set_class_relation(serde_json::from_value(args)?).map(|result| serde_json::to_value(result).unwrap())
+}
+
+#[test]
+fn class_relation_patch_extends_add_replace_remove_and_refuse_dynamic() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let old = "class Base {}\nclass Second {}\nexport class Child /* keep */ {}\n";
+    store.upsert_js_module("usage", old).unwrap();
+    let edit = |source: &str, target| ast_relation_edit(&store, "usage", source, json!({"kind": "extends", "target_class": target}));
+    edit(old, json!("Base")).unwrap();
+    let added = old.replace("Child", "Child extends Base");
+    assert_eq!(ast_module_code(&store, "usage"), added);
+    assert!(edit(old, json!("Second")).unwrap_err().to_string().contains("read it again"));
+    edit(&added, json!("Second")).unwrap();
+    let changed = added.replace("extends Base", "extends Second");
+    assert_eq!(ast_module_code(&store, "usage"), changed);
+    edit(&changed, json!(null)).unwrap();
+    assert_eq!(ast_module_code(&store, "usage"), old);
+    assert_eq!(edit(old, json!("")).unwrap()["changed"], false);
+    let annotated = old.replace("Child", "Child /*a*/ extends /*b*/ Base");
+    store.upsert_js_module("usage", &annotated).unwrap();
+    edit(&annotated, json!(null)).unwrap();
+    assert_eq!(ast_module_code(&store, "usage"), annotated.replace("extends", "").replace("Base /* keep */", " /* keep */"));
+    let dynamic = old.replace("Child", "Child extends choose(Base)");
+    store.upsert_js_module("usage", &dynamic).unwrap();
+    assert!(edit(&dynamic, json!(null)).is_err());
+    assert_eq!(ast_module_code(&store, "usage"), dynamic);
+}
+
+#[test]
+fn class_relation_patch_adds_merges_reuses_and_preserves_imports_on_removal() {
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    store.upsert_js_module("xiaomi.battery", "export class Battery {}\nexport class Spare {}\n").unwrap();
+    let ns = "xiaomi.ev.car";
+    let old = "'use strict';\r\n// class docs\r\nexport class Child {\r\n  keep() {}\r\n}\r\n";
+    let merge = "import {\r\n  Spare, // keep }\r\n} from '../battery.js';\r\n";
+    let alias = "import { Battery as Power } from '../battery.js';\r\n";
+    let op = |source: &str, target, static_member| ast_relation_edit(&store, ns, source, json!({
+        "kind": "composition", "target_namespace": "xiaomi/battery", "target_class": target,
+        "property_name": "pack", "is_static": static_member,
+    }));
+    for (before, imported, binding) in [
+        (old.to_owned(), old.replace("// class docs", "import { Battery } from \"../battery.js\";\r\n// class docs"), "Battery"),
+        (format!("{merge}{old}"), format!("{}{old}", merge.replace("} from", "  Battery,\r\n} from")), "Battery"),
+        (format!("{alias}{old}"), format!("{alias}{old}"), "Power"),
+    ] {
+        store.upsert_js_module(ns, &before).unwrap();
+        op(&before, json!("Battery"), true).unwrap();
+        let expected = imported.replace("  keep() {}\r\n", &format!("  keep() {{}}\r\n  static pack = new {binding}();\r\n"));
+        assert_eq!(ast_module_code(&store, ns), expected);
+        assert_eq!(op(&expected, json!("Battery"), true).unwrap()["changed"], false);
+        assert_eq!(op(&expected, json!("Battery"), false).unwrap()["changed"], true);
+        let instance = expected.replace("static pack", "pack");
+        assert_eq!(ast_module_code(&store, ns), instance);
+        op(&instance, json!(null), false).unwrap();
+        assert_eq!(ast_module_code(&store, ns), imported);
+        assert_eq!(op(&imported, json!(null), false).unwrap()["changed"], false);
+    }
+    for member in ["pack() {}", "[key] = 0;", "pack = init();", "pack = new Battery(...args);"] {
+        let source = format!("export class Child {{ {member} }}");
+        store.upsert_js_module(ns, &source).unwrap();
+        assert!(op(&source, json!("Battery"), false).is_err());
+        assert_eq!(ast_module_code(&store, ns), source);
+    }
+}
+
+#[test]
+fn class_ast_patches_are_immediately_visible_to_graph_and_vm() {
+    use crate::runtime::agent_program::{Runtime, State, libraries, runtime::blueprint as runtime_blueprint};
+    use super::knowledge_graph::{search_knowledge_graph, shortest_path};
+    let workspace = Workspace::new();
+    let store = workspace.open();
+    let root = workspace.0.as_path();
+    let before = "class Base { base() { return 2; } }\nexport class Child {}\n";
+    store.upsert_js_module("app.entry", before).unwrap();
+    store.upsert_js_module("service.engine", "export class Engine { run() { return 40; } }\n").unwrap();
+    let original_bundle = super::workspace_blueprint_vm_bundle(root).unwrap();
+    let args = ast_edit_args("app.entry", "Child", before, json!({"summary": "Runtime proof"}));
+    store.patch_class_metadata(serde_json::from_value(args).unwrap()).unwrap();
+    let code = ast_module_code(&store, "app.entry");
+    ast_relation_edit(&store, "app.entry", &code, json!({"kind": "extends", "target_class": "Base"})).unwrap();
+    let code = ast_module_code(&store, "app.entry");
+    ast_relation_edit(&store, "app.entry", &code, json!({
+        "kind": "composition", "target_namespace": "service.engine", "target_class": "Engine", "property_name": "engine",
+    })).unwrap();
+    let code = ast_module_code(&store, "app.entry");
+    let args = ast_edit_args("app.entry", "Child", &code, json!({"method_name": "prove", "body": "return this.base() + this.engine.run();"}));
+    store.upsert_class_method(serde_json::from_value(args).unwrap()).unwrap();
+    let found = search_knowledge_graph(&store, Some("Runtime proof"), None, None, 10).unwrap();
+    assert_eq!(found["classes"][0]["name"], "Child");
+    let edges = found["edges"].as_array().unwrap();
+    for (relation, port, target) in [("extends", "__extends__", "js:app.entry.Base"),
+        ("composes", "prop:engine", "js:service.engine.Engine"), ("calls", "prove", "js:service.engine.Engine")]
+    {
+        assert!(edges.iter().any(|edge| edge["relation"] == relation && edge["source_port"] == port && edge["target_entity"] == target), "{relation}: {edges:?}");
+        assert_eq!(shortest_path(&store, "app.entry.Child", target, 3).unwrap()["found"], true);
+    }
+    let bundle = super::workspace_blueprint_vm_bundle(root).unwrap();
+    assert_ne!(bundle, original_bundle);
+    let libs = libraries::builtin();
+    let mut vm = Runtime::new_repl(libs.clone()).unwrap();
+    let report = runtime_blueprint::preload(&mut vm, &libs, &bundle);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.loaded, 2);
+    let state = vm.append_segment("return new BP.app.entry.Child().prove();", libs, true).unwrap();
+    assert!(matches!(state, State::Returned(value) if value == json!(42)));
 }

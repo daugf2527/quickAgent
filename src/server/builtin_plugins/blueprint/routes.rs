@@ -49,6 +49,7 @@ pub(crate) fn router() -> Router {
         .route("/api/blueprint/source", get(read_source))
         .route("/api/blueprint/kg", get(read_knowledge_graph))
         .route("/api/blueprint/search", get(search_kg))
+        .route("/api/blueprint/modules/class-metadata", axum::routing::patch(patch_class_metadata))
         .route(
             "/api/blueprint/modules",
             get(list_modules).put(upsert_module).delete(delete_module),
@@ -507,12 +508,21 @@ async fn list_modules(Query(q): Query<ModuleQuery>) -> Response {
         if let Some(ns) = q.namespace.as_deref().filter(|s| !s.trim().is_empty()) {
             let module = store.read_js_module(ns)?.context("module not found")?;
             let parsed = js_modules::parse_js_module(&module.namespace, &module.code)?;
-            return Ok(serde_json::to_value(parsed)?);
+            return super::ast_patch::module_value(parsed);
         }
         let (modules, errors) = knowledge_graph::load_parsed_modules(store);
         Ok(json!({ "modules": modules, "errors": errors }))
     })
     .await
+}
+
+async fn patch_class_metadata(
+    Query(root): Query<Root>,
+    Json(body): Json<super::ast_patch::MetadataPatch>,
+) -> Response {
+    run(root.workspace_root, move |store| {
+        Ok(serde_json::to_value(store.patch_class_metadata(body)?)?)
+    }).await
 }
 
 async fn upsert_module(

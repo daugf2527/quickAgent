@@ -1,4 +1,7 @@
-use crate::service::{Output, Service};
+use crate::{
+    diagnostics::{self, Category, Phase},
+    service::{Output, Service},
+};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
@@ -18,14 +21,35 @@ pub const TOOLS: [&str; 9] = [
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.chars().take(1024).collect::<String>()}})
 }
-async fn request(service: &Service, v: Value, expected: Option<&str>) -> Option<Value> {
+fn encode(value: Value) -> Result<Vec<u8>> {
+    diagnostics::phase(Phase::Encode);
+    let mut bytes = serde_json::to_vec(&value)?;
+    if bytes.len() + 1 > MAX_OUT {
+        diagnostics::fail(Category::Encoding);
+        diagnostics::counts(None, None);
+        let id = value["id"]
+            .as_str()
+            .filter(|s| s.len() > 1024)
+            .map_or_else(|| value["id"].clone(), |_| Value::Null);
+        bytes = serde_json::to_vec(&error(
+            id,
+            -32602,
+            "response exceeds 200 KiB; request a smaller page",
+        ))?;
+    }
+    diagnostics::response_bytes(Some(bytes.len() as u64));
+    Ok(bytes)
+}
+
+async fn request(service: &Service, v: Value, expected: Option<&str>) -> Result<Option<Vec<u8>>> {
     let id = v.get("id").cloned().unwrap_or(Value::Null);
     if v["jsonrpc"] != "2.0"
         || !matches!(id, Value::Null | Value::Number(_) | Value::String(_))
         || !v["method"].is_string()
     {
-        return Some(error(Value::Null, -32600, "invalid JSON-RPC request"));
+        return encode(error(Value::Null, -32600, "invalid JSON-RPC request")).map(Some);
     }
+    let responds = v.get("id").is_some();
     let response = if v["method"] != "tools/call" {
         error(id, -32601, "method not found")
     } else {
@@ -33,18 +57,25 @@ async fn request(service: &Service, v: Value, expected: Option<&str>) -> Option<
         let tool = p["name"].as_str().unwrap_or_default();
         if !TOOLS.contains(&tool) || expected.is_some_and(|e| e != tool) {
             error(id, -32602, "unknown or mismatched tool name")
-        } else if let Some(root) = p["workspace_root"].as_str() {
-            let input = p.get("arguments").cloned().unwrap_or(json!({}));
-            match service.call(&tool[4..], Some(root), input, true).await {
-                Ok(Output::Json(result)) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-                Ok(Output::Xlsx(_)) => error(id, -32602, "output_path required"),
-                Err(e) => error(id, -32602, &format!("{e:#}")),
-            }
         } else {
-            error(id, -32602, "workspace_root is required")
+            let action = &tool[4..];
+            return service.observe(action, None, async {
+                let response = if let Some(root) = p["workspace_root"].as_str() {
+                    let input = p.get("arguments").cloned().unwrap_or(json!({}));
+                    match service.call_inner(action, Some(root), input, true).await {
+                        Ok(Output::Json(result)) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+                        Ok(Output::Xlsx(_)) => error(id, -32602, "output_path required"),
+                        Err(e) => error(id, -32602, &format!("{e:#}")),
+                    }
+                } else {
+                    diagnostics::fail(Category::InvalidRequest);
+                    error(id, -32602, "workspace_root is required")
+                };
+                responds.then(|| encode(response)).transpose()
+            }).await;
         }
     };
-    v.get("id").map(|_| response)
+    responds.then(|| encode(response)).transpose()
 }
 pub async fn serve(expected: Option<&str>) -> Result<()> {
     ensure!(
@@ -62,26 +93,14 @@ pub async fn serve(expected: Option<&str>) -> Result<()> {
         }
         let too_long = n as u64 > MAX_IN;
         let answer = if too_long {
-            Some(error(Value::Null, -32600, "request exceeds 1 MiB"))
+            Some(encode(error(Value::Null, -32600, "request exceeds 1 MiB"))?)
         } else {
             match serde_json::from_slice(&line) {
-                Ok(v) => request(&service, v, expected).await,
-                Err(_) => Some(error(Value::Null, -32700, "parse error")),
+                Ok(v) => request(&service, v, expected).await?,
+                Err(_) => Some(encode(error(Value::Null, -32700, "parse error"))?),
             }
         };
-        if let Some(v) = answer {
-            let mut bytes = serde_json::to_vec(&v)?;
-            if bytes.len() + 1 > MAX_OUT {
-                let id = v["id"]
-                    .as_str()
-                    .filter(|s| s.len() > 1024)
-                    .map_or_else(|| v["id"].clone(), |_| Value::Null);
-                bytes = serde_json::to_vec(&error(
-                    id,
-                    -32602,
-                    "response exceeds 200 KiB; request a smaller page",
-                ))?;
-            }
+        if let Some(bytes) = answer {
             out.write_all(&bytes)?;
             out.write_all(b"\n")?;
             out.flush()?;

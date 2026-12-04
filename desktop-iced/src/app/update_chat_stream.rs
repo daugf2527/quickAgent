@@ -1,0 +1,474 @@
+//! Chat task selection, event synchronization, transcript history, and media loading.
+
+use crate::QuickAgentApp;
+use crate::kernel::*;
+use crate::state::*;
+use iced::Task;
+use crate::views;
+use iced::widget::{operation, scrollable};
+
+impl QuickAgentApp {
+    pub(super) fn update_chat_stream(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::SelectTask(task_id) => {
+                if self.state.active_task_id.as_deref() != Some(&task_id) {
+                    self.detach_new_send(PermissionTarget::Main);
+                }
+                let mode = self.state.tasks.iter().find(|task| task.task_id == task_id)
+                    .map(|task| if task.is_chat() { SidebarMode::Chat } else { SidebarMode::Code })
+                    .unwrap_or(self.state.sidebar_mode);
+
+                self.state.active_dock = ActiveDock::Home;
+                self.state.hero_mode = false;
+                self.state.open_row_menu = None;
+                self.state.workspace_menu_open = false;
+                if self.state.active_task_id.as_deref() != Some(&task_id) {
+                    self.state.expanded_process.clear();
+                }
+                self.state.switch_main_draft(mode, Some(task_id.clone()));
+                // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
+                self.state.loading_task = true;
+                self.state.reset_chat_history();
+                self.state.chat_history_start = None;
+                self.state.plan_expanded = None;
+                self.state.chat_scrolled_away = false;
+                self.state.observer.state = None;
+                self.state.observer.blocks.clear();
+                self.state.observer.cached_context = None;
+                self.state.observer.loading = false;
+                self.state.observer.sending = false;
+                self.state.observer.model_menu_open = false;
+                if !self.state.observer_enabled_for_active() {
+                    self.state.observer.open = false;
+                    if self.state.inspector_tab == InspectorTab::Observer {
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        self.state.right_open = false;
+                    }
+                }
+                self.state.active_diff = None;
+                self.state.selected_diff_path.clear();
+
+                let load_files = self.ensure_preview_catalog();
+                let Some(client) = self.state.client.clone() else {
+                    if self.state.connect_error.is_some() {
+                        self.state.loading_task = false;
+                    }
+                    return load_files;
+                };
+                let load_permission = self.load_permission_task(task_id.clone());
+                let obs_client = client.clone();
+                let obs_tid = task_id.clone();
+                let load_events = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let events = client.get_task_events(&task_id).unwrap_or_default();
+                            (task_id, events)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |(task_id, events)| Message::TaskEventsLoaded { task_id, events },
+                );
+                let load_obs = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            obs_client
+                                .get_observer_state(&obs_tid)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::ObserverStateLoaded,
+                );
+                Task::batch([load_events, load_obs, load_permission, load_files])
+            }
+            Message::TaskEventsLoaded { task_id, events } => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                self.state.loading_task = false;
+                self.state.reconcile_pending(&task_id, &events);
+                self.state.apply_chat_events(events);
+                if self.state.code_chat.open {
+                    self.state.sync_side_transcript_from_main(&task_id, false);
+                }
+                let max_seq = self.state.events.tail.unwrap_or(-1);
+                self.state.ssh.record_history_baseline(&task_id, max_seq);
+                let blocks_snapshot = self.state.transcript_blocks.clone();
+                let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                let mut tasks: Vec<Task<Message>> =
+                    vec![operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)];
+                tasks.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+                tasks.extend(self.fetch_missing_visual_artifacts());
+                tasks.extend(self.fetch_user_images(&task_id, false));
+                if self.state.code_chat.open {
+                    tasks.extend(self.fetch_user_images(&task_id, true));
+                }
+                if self.state.selected_diff_path.is_empty() {
+                    if let Some((turn, path)) = self
+                        .state
+                        .cached_changes
+                        .last()
+                        .and_then(|tc| tc.files.first().map(|f| (tc.turn, f.path.clone())))
+                    {
+                        self.state.selected_diff_path = path.clone();
+                        tasks.push(self.load_chat_diff(task_id.clone(), turn, path));
+                    }
+                }
+                Task::batch(tasks)
+            }
+            Message::TaskPolled {
+                task_id,
+                task,
+                events,
+            } => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                if let Some(mut t) = task {
+                    self.state.retain_newer_generation(&mut t);
+                    if let Some(slot) = self.state.tasks.iter_mut().find(|x| x.task_id == task_id) {
+                        *slot = t;
+                    } else {
+                        self.state.tasks.push(t);
+                    }
+                }
+                let Some(events) = events else { return Task::none(); };
+                let old_tail = self.state.events.tail;
+                let new_tail = events.last().map(|event| event.seq);
+                if new_tail < old_tail {
+                    return Task::none();
+                }
+                self.state.reconcile_pending(&task_id, &events);
+                if !self.state.apply_chat_events(events) {
+                    return Task::none();
+                }
+                self.state
+                    .ssh
+                    .record_history_baseline(&task_id, old_tail.unwrap_or(-1));
+                let blocks_snapshot = self.state.transcript_blocks.clone();
+                let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                if self.state.code_chat.open
+                    && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
+                {
+                    self.state.sync_side_transcript_from_main(&task_id, false);
+                }
+                let mut batch = self.fetch_missing_visual_artifacts();
+                batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+                batch.extend(self.fetch_user_images(&task_id, false));
+                if self.state.code_chat.open {
+                    batch.extend(self.fetch_user_images(&task_id, true));
+                }
+                if new_tail > old_tail && !self.state.chat_scrolled_away {
+                    batch.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
+                }
+                Task::batch(batch)
+            }
+            Message::TaskEventsDelta {
+                task_id,
+                task,
+                events,
+                reset,
+                high_water,
+            } => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                if let Some(mut t) = task {
+                    self.state.retain_newer_generation(&mut t);
+                    if let Some(slot) = self.state.tasks.iter_mut().find(|x| x.task_id == task_id) {
+                        *slot = t;
+                    } else {
+                        self.state.tasks.push(t);
+                    }
+                }
+                let old_tail = self.state.events.tail;
+                self.state.reconcile_pending(&task_id, &events);
+                if !self.state.apply_chat_events_delta(events, reset, high_water) {
+                    return Task::none();
+                }
+                let new_tail = self.state.events.tail;
+                self.state
+                    .ssh
+                    .record_history_baseline(&task_id, old_tail.unwrap_or(-1));
+                let blocks_snapshot = self.state.transcript_blocks.clone();
+                let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+                if self.state.code_chat.open
+                    && self.state.code_chat.task_id.as_deref() == Some(task_id.as_str())
+                {
+                    self.state.sync_side_transcript_from_main(&task_id, reset);
+                }
+                let mut batch = self.fetch_missing_visual_artifacts();
+                batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+                batch.extend(self.fetch_user_images(&task_id, false));
+                if self.state.code_chat.open {
+                    batch.extend(self.fetch_user_images(&task_id, true));
+                }
+                if new_tail > old_tail && !self.state.chat_scrolled_away {
+                    batch.push(operation::snap_to(
+                        views::chat::chat_scroll_id(),
+                        scrollable::RelativeOffset::START,
+                    ));
+                }
+                Task::batch(batch)
+            }
+            Message::TaskStreamEnded(task_id) => {
+                if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let refresh_tasks = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.list_tasks(120).unwrap_or_default()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::TasksRefreshed,
+                );
+                Task::batch([self.poll_main_chat(task_id), refresh_tasks])
+            }
+            Message::OpenUserAttachment { task_id, attachment } => {
+                let path = attachment.local_path.clone().or_else(|| {
+                    self.state.user_attachment_paths.get(&attachment.download_url(&task_id)?).cloned().flatten()
+                }).filter(|path| path.is_file());
+                if let Some(path) = path {
+                    if attachment.is_image {
+                        return self.update(Message::OpenLightbox { index: 0, items: vec![LightboxItem {
+                            title: attachment.name, subtitle: "消息附件图片".into(), path, task_id: Some(task_id),
+                        }] });
+                    }
+                    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+                    let displayable = matches!(extension.as_str(), "txt" | "md" | "csv" | "json" | "pdf" | "docx" | "xlsx" | "pptx");
+                    let target = if displayable { path.as_path() } else { path.parent().unwrap_or(path.as_path()) };
+                    if let Err(error) = open_path_in_os(target) {
+                        return self.notify_toast(format!("无法打开附件：{error}"), true);
+                    }
+                    return Task::none();
+                }
+                if self.state.client.is_none() || attachment.download_url(&task_id).is_none() {
+                    return self.notify_toast("附件当前不可用", true);
+                }
+                self.user_attachment_task(task_id, attachment, true)
+            }
+            Message::UserAttachmentLoaded { key, task_id, attachment, open, result } => {
+                match result {
+                    Ok(path) => {
+                        self.state.pending_thumbnail_paths.remove(&key);
+                        self.state.user_attachment_paths.insert(key, Some(path));
+                        if open {
+                            return self.update(Message::OpenUserAttachment { task_id, attachment });
+                        }
+                    }
+                    Err(error) if open => return self.notify_toast(format!("读取附件失败：{error}"), true),
+                    Err(_) => {}
+                }
+                Task::none()
+            }
+            Message::VisualArtifactCached { key, revision, path } => {
+                self.state.pending_visual_downloads.remove(&key);
+                if let Some(path) = path {
+                    self.state.failed_visual_downloads.remove(&key);
+                    self.state.visual_cache_paths.insert(key, path);
+                } else {
+                    self.state.failed_visual_downloads.insert(key, revision);
+                }
+                Task::batch(self.fetch_missing_visual_artifacts())
+            }
+            Message::SelectEditorAction(action) => {
+                // Keep transcript read-only while allowing full selection, cursor movement & scroll!
+                if !action.is_edit() {
+                    self.state.select_editor.perform(action);
+                }
+                Task::none()
+            }
+            Message::ChatScrolled { distance_from_bottom } => {
+                self.state.chat_scrolled_away = distance_from_bottom > 72.0;
+                Task::none()
+            }
+            Message::ChatScrollUp { near_top } => {
+                // Freeze the loaded window when the user begins reading back, never on a redraw.
+                self.state.chat_history_start = Some(self.state.chat_history_start());
+                if near_top {
+                    return self.update(Message::LoadEarlierChat);
+                }
+                Task::none()
+            }
+            Message::LoadEarlierChat => {
+                let start = self.state.chat_history_start();
+                if self.state.chat_history_start.is_none() && self.state.chat_scrolled_away {
+                    self.state.chat_history_start = Some(start);
+                }
+                if start == 0 {
+                    return Task::none();
+                }
+                self.state.chat_history_start = Some(earlier_chat_start(&self.state.transcript_blocks, start, 0));
+                // The viewport is anchored to the bottom: prepending doesn't move existing rows.
+                if let Some(task_id) = self.state.active_task_id.clone() {
+                    return Task::batch(self.fetch_user_images(&task_id, false));
+                }
+                Task::none()
+            }
+            Message::ScrollChatToBottom => {
+                self.state.chat_scrolled_away = false;
+                operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)
+            }
+            _ => unreachable!("message routed to wrong domain handler"),
+        }
+    }
+
+    pub(super) fn user_attachment_task(&self, task_id: String, attachment: UserAttachmentInfo, open: bool) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else {
+            return Task::none();
+        };
+        let Some(key) = attachment.download_url(&task_id) else {
+            return Task::none();
+        };
+        let remote = attachment.clone();
+        let task = task_id.clone();
+        Task::perform(async move {
+            tokio::task::spawn_blocking(move || client.fetch_user_attachment(&task, &remote).map_err(|e| format!("{e:#}")))
+                .await.unwrap_or_else(|e| Err(e.to_string()))
+        }, move |result| Message::UserAttachmentLoaded {
+            key: key.clone(), task_id: task_id.clone(), attachment: attachment.clone(), open, result,
+        })
+    }
+
+    pub(super) fn fetch_user_images(&mut self, task_id: &str, companion: bool) -> Vec<Task<Message>> {
+        let blocks = if companion { &self.state.code_chat.blocks } else { &self.state.transcript_blocks };
+        let target = if companion { PermissionTarget::CodeChat } else { PermissionTarget::Main };
+        if self.state.permission_task(target) != Some(task_id) {
+            return Vec::new();
+        }
+        let start = if companion { self.state.code_chat.history_start() } else { self.state.chat_history_start() };
+        if self.state.client.is_none() {
+            return Vec::new();
+        }
+        let mut pending = Vec::new();
+        for block in blocks[start..].iter().rev() {
+            if let TranscriptBlock::User { attachments, .. } = block {
+                for attachment in attachments.iter().filter(|a| a.is_image) {
+                    if let Some(key) = attachment.download_url(task_id)
+                        && let std::collections::hash_map::Entry::Vacant(entry) = self.state.user_attachment_paths.entry(key)
+                    {
+                        entry.insert(None);
+                        pending.push(attachment.clone());
+                    }
+                }
+            }
+        }
+        pending.into_iter().map(|attachment| self.user_attachment_task(task_id.to_owned(), attachment, false)).collect()
+    }
+
+    pub(super) fn fetch_missing_visual_artifacts(&mut self) -> Vec<Task<Message>> {
+        let Some(client) = self.state.client.clone() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let side = &self.state.code_chat;
+        let mut seen = std::collections::HashSet::new();
+        let side_items = side.evidence.visuals.iter().rev().filter(|_| side.open)
+            .map(|item| (item, side.events.fingerprint()));
+        let main_items = self.state.cached_visuals.iter().rev()
+            .map(|item| (item, self.state.events.fingerprint()));
+        for (item, revision) in main_items.chain(side_items) {
+            if self.state.pending_visual_downloads.len() >= 4 {
+                break;
+            }
+            let key = format!("{}/{}", item.task_id, item.artifact_id);
+            if !seen.insert(key.clone())
+                || self.state.visual_cache_paths.contains_key(&key)
+                || self.state.failed_visual_downloads.get(&key) == Some(&revision)
+                || std::path::Path::new(&item.artifact_id).is_file()
+                || !self.state.pending_visual_downloads.insert(key.clone())
+            {
+                continue;
+            }
+            let client = client.clone();
+            let task = item.task_id.clone();
+            let artifact = item.artifact_id.clone();
+            out.push(Task::perform(
+                async move {
+                    let path = tokio::task::spawn_blocking(move || {
+                        client.download_visual_artifact_to_cache(&task, &artifact).ok()
+                    }).await.ok().flatten();
+                    (key, revision, path)
+                },
+                |(key, revision, path)| Message::VisualArtifactCached { key, revision, path },
+            ));
+        }
+        out
+    }
+
+    pub(super) fn poll_main_chat(&self, task_id: String) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else { return Task::none(); };
+        let after_seq = if self.state.active_task_id.as_deref() == Some(task_id.as_str()) {
+            self.state.events.cursor()
+        } else {
+            None
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let task = client.get_task(&task_id).ok();
+                    let page = client.get_task_events_after(&task_id, after_seq).ok();
+                    (task_id, task, page)
+                }).await.unwrap_or_default()
+            },
+            |(task_id, task, page)| match page {
+                Some(page) => Message::TaskEventsDelta {
+                    task_id,
+                    task,
+                    events: page.events,
+                    reset: page.reset,
+                    high_water: page.high_water,
+                },
+                None => Message::TaskPolled {
+                    task_id,
+                    task,
+                    events: None,
+                },
+            },
+        )
+    }
+
+    pub(super) fn poll_code_chat(&self, task_id: String) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else { return Task::none(); };
+        let after_seq = if self.state.code_chat.task_id.as_deref() == Some(task_id.as_str()) {
+            self.state.code_chat.events.cursor()
+        } else {
+            None
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    client
+                        .get_task_events_after(&task_id, after_seq)
+                        .ok()
+                        .map(|page| (task_id, page))
+                })
+                .await
+                .ok()
+                .flatten()
+            },
+            |res| match res {
+                Some((task_id, page)) => Message::CodeChatEventsDelta {
+                    task_id,
+                    events: page.events,
+                    reset: page.reset,
+                    high_water: page.high_water,
+                },
+                None => Message::CodeChatEventsDelta {
+                    task_id: String::new(),
+                    events: Vec::new(),
+                    reset: false,
+                    high_water: None,
+                },
+            },
+        )
+    }
+}

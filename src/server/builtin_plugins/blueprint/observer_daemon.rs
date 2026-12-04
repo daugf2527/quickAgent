@@ -557,6 +557,8 @@ pub(super) fn parse_observer_blueprint_payload(
     observer_task_id: &str,
     source_seq: i64,
 ) -> Option<ObserverSubmissionCreate> {
+    // Daemon output has no stable logical proposal ID. The inbox uses the
+    // watched task, Observer session, and event sequence for exact retries.
     let fenced_modules = parse_blueprint_js_fences(text);
 
     let mut last_note: Option<Value> = None;
@@ -793,23 +795,27 @@ pub(crate) fn handle_observer_turn_finished_sync(
         if cfg.auto_apply_blueprint {
             match store.apply_observer_note(payload) {
                 Ok(res) => {
-                    let mod_count = res["updated_modules"]
-                        .as_array()
-                        .map(|a| a.len())
-                        .unwrap_or(0);
-                    notice = Some(if mod_count > 0 {
-                        format!("内核已自动应用纯 JS 蓝图（{mod_count} 个模块）：{title_for_notice}")
-                    } else {
-                        format!("内核已自动应用蓝图：{title_for_notice}")
-                    });
+                    // The workspace inbox is the final replay guard (for example,
+                    // if a previous apply succeeded before the SQLite cursor was saved).
                     link.last_applied_seq = seq;
-                    link.last_apply_notice = notice.clone();
-                    tracing::info!(
-                        watched_task_id,
-                        observer_task_id,
-                        mod_count,
-                        "kernel auto-applied observer blueprint"
-                    );
+                    if res["replayed"].as_bool() != Some(true) {
+                        let mod_count = res["updated_modules"]
+                            .as_array()
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        notice = Some(if mod_count > 0 {
+                            format!("内核已自动应用纯 JS 蓝图（{mod_count} 个模块）：{title_for_notice}")
+                        } else {
+                            format!("内核已自动应用蓝图：{title_for_notice}")
+                        });
+                        link.last_apply_notice = notice.clone();
+                        tracing::info!(
+                            watched_task_id,
+                            observer_task_id,
+                            mod_count,
+                            "kernel auto-applied observer blueprint"
+                        );
+                    }
                 }
                 Err(err) => {
                     let msg = format!("内核自动应用蓝图失败：{err}");

@@ -44,6 +44,13 @@ pub enum MainDraftKey {
     Session(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerOrigin {
+    pub target: PermissionTarget,
+    pub draft: MainDraftKey,
+    pub new_side_generation: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct ComposerDraft {
     pub text: String,

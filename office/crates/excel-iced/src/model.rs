@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use quickagent_iced_sdk::{
     cli::StudioLaunchArgs,
-    client::{KernelStudioClient, normalize_posix_path, strip_verbatim_prefix},
+    client::{normalize_posix_path, strip_verbatim_prefix},
 };
 use serde_json::{Value, json};
 use std::{
@@ -134,15 +134,15 @@ fn is_xlsx(path: &Path) -> bool {
 }
 
 pub fn workspace_file(root: &Path, raw: &str, exists: bool) -> Result<PathBuf> {
-    let root = root.canonicalize().context("Workspace is unavailable")?;
+    let root = root.canonicalize().context("无法访问工作区")?;
     let input = strip_verbatim_prefix(Path::new(raw.trim()));
     let input = PathBuf::from(input.to_string_lossy().replace('\\', "/"));
-    ensure!(is_xlsx(&input), "Choose an .xlsx file");
+    ensure!(is_xlsx(&input), "请选择 .xlsx 文件");
     ensure!(
         !input
             .components()
             .any(|c| c == std::path::Component::ParentDir),
-        "Parent traversal is not allowed"
+        "文件路径不能包含上级目录（..）"
     );
     let candidate = if input.is_absolute() {
         input
@@ -151,20 +151,18 @@ pub fn workspace_file(root: &Path, raw: &str, exists: bool) -> Result<PathBuf> {
     };
     let parent = candidate
         .parent()
-        .context("The file has no parent directory")?
-        .canonicalize()?;
+        .context("缺少文件所在目录")?
+        .canonicalize()
+        .context("无法访问文件所在目录")?;
     let root = strip_verbatim_prefix(&root);
     let parent = strip_verbatim_prefix(&parent);
-    ensure!(
-        parent.starts_with(&root),
-        "The file must be inside the workspace"
-    );
-    let file = parent.join(candidate.file_name().context("The file has no name")?);
+    ensure!(parent.starts_with(&root), "文件必须位于工作区内");
+    let file = parent.join(candidate.file_name().context("缺少文件名")?);
     if exists {
-        let meta = file.symlink_metadata()?;
+        let meta = file.symlink_metadata().context("无法访问文件")?;
         ensure!(
             meta.is_file() && !meta.file_type().is_symlink(),
-            "Choose a regular .xlsx file"
+            "请选择普通 .xlsx 文件，不能使用符号链接"
         );
     }
     Ok(file)
@@ -216,41 +214,10 @@ impl Backend {
         let actions = val["actions"].as_array().cloned().unwrap_or_default();
         (latest, actions)
     }
-    fn client(&self) -> Result<KernelStudioClient> {
-        KernelStudioClient::new(
-            self.kernel
-                .clone()
-                .context("QuickAgent backend is not connected")?,
-            self.plugin.clone(),
-            self.workspace.clone(),
-            self.token.clone(),
-        )
-    }
-    pub fn parse(&self, path: &Path) -> Result<Value> {
-        let file = fs::File::open(path)?;
-        ensure!(
-            file.metadata()?.len() <= 64 * 1024 * 1024,
-            "Workbook exceeds 64 MiB"
-        );
-        let res = self
-            .post("parse")?
-            .header(
-                "Content-Type",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-            .body(file)
-            .send()?;
-        validate(response(res)?.json()?)
-    }
-    fn post(&self, op: &str) -> Result<reqwest::blocking::RequestBuilder> {
-        let url = self.client()?.local_api_url(&format!("api/xlsx/{op}"));
-        let req = self.http()?.post(url);
-        Ok(self.auth(req))
-    }
     fn http(&self) -> Result<reqwest::blocking::Client> {
         Ok(reqwest::blocking::Client::builder()
             .no_proxy()
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(std::time::Duration::from_secs(10))
             .build()?)
     }
     fn auth(&self, req: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
@@ -260,34 +227,11 @@ impl Backend {
             req
         }
     }
-    pub fn mutate(&self, book: Value, operation: Option<Value>) -> Result<Value> {
-        let (op, body) = match operation {
-            Some(op) => ("operate", json!({"workbook":book,"operation":op})),
-            None => ("recalc", book),
-        };
-        validate(response(self.post(op)?.json(&body).send()?)?.json()?)
-    }
-    pub fn export(&self, book: Value, root: &Path, target: &str) -> Result<String> {
-        let path = workspace_file(root, target, false)?;
-        let bytes = response(self.post("export")?.json(&book).send()?)?.bytes()?;
-        ensure!(
-            bytes.starts_with(b"PK\x03\x04"),
-            "Backend did not return an XLSX package"
-        );
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(path.parent().context("Missing export directory")?)?;
-        use std::io::Write;
-        tmp.write_all(&bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(&path)
-            .context("Export did not replace an existing file")?;
-        Ok(normalize_posix_path(&path.to_string_lossy()))
-    }
     pub fn sync(&self, badge: &str, detail: &str, prompt: &str) -> Result<()> {
         let base = self
             .kernel
             .as_deref()
-            .context("QuickAgent backend is not connected")?
+            .context("尚未连接 QuickAgent")?
             .trim_end_matches('/');
         let id = urlencoding::encode(&self.plugin);
         let req = self
@@ -312,57 +256,6 @@ fn response(res: reqwest::blocking::Response) -> Result<reqwest::blocking::Respo
     }
     Ok(res)
 }
-fn validate(book: Value) -> Result<Value> {
-    ensure!(
-        book["sheets"].as_array().is_some_and(|s| !s.is_empty()
-            && s.iter()
-                .all(|v| v["name"].is_string() && v["cells"].is_object())),
-        "Invalid workbook response"
-    );
-    Ok(book)
-}
-
-pub fn edited_cell(mut old: Value, raw: &str) -> Result<Value> {
-    ensure!(
-        raw.encode_utf16().count() <= 32767,
-        "Cell content exceeds Excel's character limit"
-    );
-    ensure!(
-        !raw.chars()
-            .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')),
-        "Cell contains an unsupported control character"
-    );
-    let formula = raw.strip_prefix('=');
-    let value = if formula.is_some() || raw.is_empty() {
-        Value::Null
-    } else if let Some(text) = raw.strip_prefix('\'') {
-        json!(text)
-    } else if raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("false") {
-        json!(raw.eq_ignore_ascii_case("true"))
-    } else if let Ok(num) = raw.trim().parse::<f64>()
-        && num.is_finite()
-    {
-        json!(num)
-    } else {
-        json!(raw)
-    };
-    let display = match &value {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string().to_ascii_uppercase(),
-        Value::String(s) => s.clone(),
-        v => v.to_string(),
-    };
-    if !old.is_object() {
-        old = json!({"style": {}});
-    }
-    old["raw"] = json!(raw);
-    old["formula"] = json!(formula);
-    old["value"] = value;
-    old["display"] = json!(display);
-    old["error"] = Value::Null;
-    Ok(old)
-}
-
 pub fn demo() -> Value {
     fn cell(raw: &str) -> Value {
         let n = raw.parse::<f64>().ok();
@@ -432,19 +325,6 @@ fn commas(v: usize) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn edited_cell_sends_calculation_fields_without_losing_style() {
-        let old = json!({"raw":"5","value":5,"style":{"bold":true},"origin":{"key":"keep"}});
-        let f = edited_cell(old, "=SUM(A1:A2)").unwrap();
-        assert_eq!(f["formula"], "SUM(A1:A2)");
-        assert!(f["value"].is_null());
-        assert_eq!(f["style"]["bold"], true);
-        assert_eq!(f["origin"]["key"], "keep");
-        assert_eq!(edited_cell(f.clone(), "12.50").unwrap()["value"], 12.5);
-        assert_eq!(edited_cell(f.clone(), "'0042").unwrap()["value"], "0042");
-        assert_eq!(edited_cell(f.clone(), "true").unwrap()["display"], "TRUE");
-        assert!(edited_cell(f, "bad\0value").is_err());
-    }
     #[test]
     fn a1_validation_and_normalization() {
         assert_eq!(coord("$xfd$1048576"), Some((ROWS - 1, COLS - 1)));

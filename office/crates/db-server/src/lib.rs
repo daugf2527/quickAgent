@@ -1,5 +1,7 @@
 pub mod config;
+mod diagnostics;
 pub mod drivers;
+mod grid_patch;
 pub mod server;
 pub mod service;
 pub mod sql_guard;

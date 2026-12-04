@@ -47,6 +47,8 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "right_changes",
     "right_preview",
     "tool_json_and_table",
+    "shared_chat_main",
+    "shared_chat_side",
     "chat_process_tool",
     "chat_process_reasoning",
     "chat_visual_reasoning",
@@ -90,6 +92,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "ssh_server_modal",
     "office",
     "db_studio",
+    "db_studio_context",
     "interrupted",
     "office_g12",
     "warm_cotton",
@@ -1543,10 +1546,15 @@ mod tests {
             assert!(session.app.state.db.tab().unwrap().grid.editing.is_some());
             click(&mut session, "设为 NULL", 0).await;
             click(&mut session, "提交更改 (1)", 0).await;
-            assert!(!session.find_text_nodes("SQL 预览", true).is_empty());
+            assert!(!session.find_text_nodes("事务预览", true).is_empty());
             let commit = session.app.state.db.commit.as_ref().unwrap();
             assert!(commit.prod && !commit.confirmed);
-            assert!(commit.statements[0].contains("WHERE \"config_id\" = 2"));
+            assert_eq!(commit.patches.len(), 1);
+            let patch = &commit.patches[0];
+            assert_eq!(patch.keys["config_id"], serde_json::json!(2));
+            assert_eq!(patch.column, "config_value");
+            assert_eq!(patch.previous, serde_json::json!("QuickAgent"));
+            assert!(patch.value.is_null());
         });
     }
 
@@ -1614,7 +1622,7 @@ mod tests {
     }
 
     // Headless sessions share the process-wide text selection and clipboard mirror.
-    static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn ssh_ai_terminal_drags_and_copies_colored_output_across_lines() {
@@ -1869,3 +1877,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "headless_word_test.rs"]
+mod word_tests;

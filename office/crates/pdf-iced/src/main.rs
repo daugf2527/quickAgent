@@ -11,7 +11,10 @@ use iced::widget::{button, column, container, image, row, space, text, text_inpu
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Task};
 use quickagent_iced_sdk::{
     cli::{StudioLaunchArgs, parse_launch_args},
-    client::{KernelStudioClient, file_basename, normalize_posix_path, resolve_within_workspace},
+    client::{
+        KernelStudioClient, file_basename, normalize_posix_path, resolve_within_workspace,
+        strip_verbatim_prefix,
+    },
     headless::{HeadlessStudioApp, run_headless_cli},
     theme::{
         Palette, StudioTone, badge, bold_font, bordered_card, divider_h, divider_v, flat_surface,
@@ -96,6 +99,14 @@ enum Message {
     SetNavTab(NavTab),
     SetInspectorTab(InspectorTab),
     GoToPage(usize),
+    PageInput(String),
+    JumpToPage,
+    OpenInput(String),
+    OpenPath,
+    CopyExcerpt,
+    MergeInput(String),
+    MergeOutput(String),
+    RunMergeExport,
     PrevPage,
     NextPage,
     ZoomIn,
@@ -142,7 +153,10 @@ struct PdfStudio {
     render_lru: VecDeque<usize>,
     current_page: usize, // 1-based
     zoom_pct: u32,
-    rotation_deg: u16,
+    page_input: String,
+    open_input: String,
+    merge_input: String,
+    merge_output: String,
     show_excerpt: bool,
     outline: Vec<PdfOutlineItem>,
     search_query: String,
@@ -175,7 +189,12 @@ impl PdfStudio {
             .map(discover_pdf_files)
             .unwrap_or_default();
 
-        let mut app = Self::demo_state(args.theme, kernel, workspace_root.clone(), workspace_pdf_files);
+        let mut app = Self::demo_state(
+            args.theme,
+            kernel,
+            workspace_root.clone(),
+            workspace_pdf_files,
+        );
         let mut boot_task = Task::none();
 
         if let Some(ref raw_file) = args.file {
@@ -242,11 +261,31 @@ impl PdfStudio {
         ];
 
         let outline = vec![
-            PdfOutlineItem { title: "1. 架构总览与设计目标".into(), page: 1, level: 1 },
-            PdfOutlineItem { title: "1.1 外置双渲染视图模型".into(), page: 1, level: 2 },
-            PdfOutlineItem { title: "2. 本地服务代理与 SSE 总线".into(), page: 2, level: 1 },
-            PdfOutlineItem { title: "3. HiDPI 分页渲染与缓存".into(), page: 3, level: 1 },
-            PdfOutlineItem { title: "4. 批注、拆分与合并".into(), page: 4, level: 1 },
+            PdfOutlineItem {
+                title: "1. 架构总览与设计目标".into(),
+                page: 1,
+                level: 1,
+            },
+            PdfOutlineItem {
+                title: "1.1 外置双渲染视图模型".into(),
+                page: 1,
+                level: 2,
+            },
+            PdfOutlineItem {
+                title: "2. 本地服务代理与 SSE 总线".into(),
+                page: 2,
+                level: 1,
+            },
+            PdfOutlineItem {
+                title: "3. HiDPI 分页渲染与缓存".into(),
+                page: 3,
+                level: 1,
+            },
+            PdfOutlineItem {
+                title: "4. 批注、拆分与合并".into(),
+                page: 4,
+                level: 1,
+            },
         ];
 
         let annotations = vec![
@@ -280,7 +319,10 @@ impl PdfStudio {
             render_lru: VecDeque::new(),
             current_page: 1,
             zoom_pct: 100,
-            rotation_deg: 0,
+            page_input: "1".into(),
+            open_input: String::new(),
+            merge_input: String::new(),
+            merge_output: "合并.pdf".into(),
             show_excerpt: true,
             outline,
             search_query: String::new(),
@@ -297,15 +339,15 @@ impl PdfStudio {
     }
 
     fn begin_open_real_pdf(&mut self, label: String, abs_path: PathBuf) -> Task<Message> {
-        let (ws_root, rel_path) = split_workspace_and_rel(self.workspace_root.as_deref(), &abs_path);
-        self.file_path = label.clone();
-        self.active_abs_path = Some(abs_path.clone());
-        self.active_ws_root = Some(ws_root.clone());
-        self.active_rel_path = Some(rel_path.clone());
+        let (ws_root, rel_path) =
+            split_workspace_and_rel(self.workspace_root.as_deref(), &abs_path);
+        if self.busy {
+            return Task::none();
+        }
         self.busy = true;
         self.status_notice = format!("正在通过 pdf-server 解析：{}", file_basename(&label));
         self.status_is_error = false;
-        self.split_output = default_split_output_name(&rel_path);
+        self.open_input = label.clone();
         inspect_real_pdf_task(label, abs_path, ws_root, rel_path)
     }
 
@@ -347,7 +389,11 @@ impl PdfStudio {
             ws_root,
             rel_path,
             missing_pages,
-            if need_text { Some(self.current_page) } else { None },
+            if need_text {
+                Some(self.current_page)
+            } else {
+                None
+            },
             dpi,
         )
     }
@@ -363,6 +409,10 @@ impl PdfStudio {
                 slot.image_handle = None;
             }
         }
+    }
+
+    fn rotation(&self) -> i32 {
+        self.current_page_data().map_or(0, |p| p.rotation_deg)
     }
 
     fn current_page_data(&self) -> Option<&PdfPageData> {
@@ -425,13 +475,18 @@ impl PdfStudio {
                 self.current_page,
                 self.pages.len(),
                 self.zoom_pct,
-                self.rotation_deg,
-                if excerpt.is_empty() { "（无文本层/扫描页）" } else { &excerpt },
+                self.rotation(),
+                if excerpt.is_empty() {
+                    "（无文本层/扫描页）"
+                } else {
+                    &excerpt
+                },
                 notes_block
             );
             match client.report_studio_context("PDF Studio", &detail, &prompt) {
                 Ok(()) => {
-                    self.status_notice = format!("已同步第 {} 页上下文至主 Agent", self.current_page);
+                    self.status_notice =
+                        format!("已同步第 {} 页上下文至主 Agent", self.current_page);
                     self.status_is_error = false;
                 }
                 Err(err) => {
@@ -446,6 +501,19 @@ impl PdfStudio {
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
+        if self.busy
+            && matches!(
+                message,
+                Message::OpenPath
+                    | Message::SelectWorkspacePdf(_)
+                    | Message::RunSplitExport
+                    | Message::RunMergeExport
+                    | Message::RunRotatedExport
+                    | Message::SubmitSearch
+            )
+        {
+            return Task::none();
+        }
         match message {
             Message::SetNavTab(tab) => {
                 self.nav_tab = tab;
@@ -455,26 +523,91 @@ impl PdfStudio {
                 self.inspector_tab = tab;
                 Task::none()
             }
+            Message::PageInput(value) => {
+                self.page_input = value;
+                Task::none()
+            }
+            Message::JumpToPage => match self.page_input.trim().parse::<usize>() {
+                Ok(page) if (1..=self.pages.len()).contains(&page) => {
+                    self.update_inner(Message::GoToPage(page))
+                }
+                _ => {
+                    self.status_notice = format!("请输入 1 至 {} 之间的页码", self.pages.len());
+                    self.status_is_error = true;
+                    Task::none()
+                }
+            },
+            Message::OpenInput(value) => {
+                self.open_input = value;
+                Task::none()
+            }
+            Message::OpenPath => self.update_inner(Message::SelectWorkspacePdf(
+                self.open_input.trim().to_owned(),
+            )),
+            Message::CopyExcerpt => {
+                if let Some(page) = self
+                    .current_page_data()
+                    .filter(|page| !page.excerpt.trim().is_empty())
+                {
+                    let excerpt = page.excerpt.clone();
+                    self.status_notice = format!("已复制第 {} 页的文字摘录", self.current_page);
+                    self.status_is_error = false;
+                    iced::clipboard::write(excerpt)
+                } else {
+                    self.status_notice = "没有可复制的文字；扫描件需要先做 OCR".into();
+                    self.status_is_error = true;
+                    Task::none()
+                }
+            }
+            Message::MergeInput(value) => {
+                self.merge_input = value;
+                Task::none()
+            }
+            Message::MergeOutput(value) => {
+                self.merge_output = value;
+                Task::none()
+            }
+            Message::RunMergeExport => {
+                let (Some(ws), Some(first)) =
+                    (self.active_ws_root.clone(), self.active_rel_path.clone())
+                else {
+                    self.status_notice = "请先打开要合并的第一份 PDF".into();
+                    self.status_is_error = true;
+                    return Task::none();
+                };
+                let Some(second_path) = resolve_pdf_path(Some(&ws), &self.merge_input) else {
+                    self.status_notice = "请选择工作区里要追加的 PDF 文件".into();
+                    self.status_is_error = true;
+                    return Task::none();
+                };
+                if self.active_abs_path.as_ref() == Some(&second_path) {
+                    self.status_notice = "请选择另一份 PDF，不可与当前文件相同".into();
+                    self.status_is_error = true;
+                    return Task::none();
+                }
+                let (_, second) = split_workspace_and_rel(Some(&ws), &second_path);
+                let out = self.merge_output.trim().to_owned();
+                if !is_pdf(Path::new(&out)) {
+                    self.status_notice = "请输入以 .pdf 结尾的输出文件名".into();
+                    self.status_is_error = true;
+                    return Task::none();
+                }
+                self.busy = true;
+                self.status_notice = format!("正在合并 PDF：{out}…");
+                self.status_is_error = false;
+                export_pdf_task(ws, "pdf__merge", json!({ "paths": [first, second] }), out)
+            }
             Message::GoToPage(page) => {
                 self.current_page = page.clamp(1, self.pages.len().max(1));
+                self.page_input = self.current_page.to_string();
                 self.status_notice = format!("已跳转至第 {} 页", self.current_page);
                 self.status_is_error = false;
                 self.request_window_render()
             }
             Message::PrevPage => {
-                if self.current_page > 1 {
-                    self.current_page -= 1;
-                    return self.request_window_render();
-                }
-                Task::none()
+                self.update_inner(Message::GoToPage(self.current_page.saturating_sub(1)))
             }
-            Message::NextPage => {
-                if self.current_page < self.pages.len() {
-                    self.current_page += 1;
-                    return self.request_window_render();
-                }
-                Task::none()
-            }
+            Message::NextPage => self.update_inner(Message::GoToPage(self.current_page + 1)),
             Message::ZoomIn => {
                 self.zoom_pct = (self.zoom_pct + 20).min(250);
                 Task::none()
@@ -488,11 +621,11 @@ impl PdfStudio {
                 Task::none()
             }
             Message::RotateCw => {
-                self.rotation_deg = (self.rotation_deg + 90) % 360;
                 if let Some(pg) = self.pages.get_mut(self.current_page.saturating_sub(1)) {
                     pg.rotation_deg = (pg.rotation_deg + 90) % 360;
                 }
-                self.status_notice = format!("第 {} 页已旋转至 {}°（可在右侧「页面工具」导出固化）", self.current_page, self.rotation_deg);
+                self.status_notice =
+                    format!("第 {} 页已旋转 {}°", self.current_page, self.rotation());
                 self.status_is_error = false;
                 Task::none()
             }
@@ -561,7 +694,8 @@ impl PdfStudio {
             }
             Message::RunSplitExport => {
                 if !self.is_real_pdf {
-                    self.status_notice = "当前为示例文档，请先打开工作区真实 .pdf 再拆分导出".into();
+                    self.status_notice =
+                        "当前为示例文档，请先打开工作区真实 .pdf 再拆分导出".into();
                     self.status_is_error = true;
                     return Task::none();
                 }
@@ -580,11 +714,17 @@ impl PdfStudio {
                 self.busy = true;
                 self.status_notice = format!("正在调用 pdf-server 拆分页面 {ranges} -> {out}…");
                 self.status_is_error = false;
-                split_real_pdf_task(ws_root, rel_path, ranges, out)
+                export_pdf_task(
+                    ws_root,
+                    "pdf__split",
+                    json!({ "path": rel_path, "ranges": ranges }),
+                    out,
+                )
             }
             Message::RunRotatedExport => {
                 if !self.is_real_pdf {
-                    self.status_notice = "当前为示例文档，请先打开工作区真实 .pdf 再导出旋转副本".into();
+                    self.status_notice =
+                        "当前为示例文档，请先打开工作区真实 .pdf 再导出旋转副本".into();
                     self.status_is_error = true;
                     return Task::none();
                 }
@@ -602,21 +742,29 @@ impl PdfStudio {
                 self.busy = true;
                 self.status_notice = format!("正在固化旋转页序 -> {out}…");
                 self.status_is_error = false;
-                modify_pages_pdf_task(ws_root, rel_path, page_ops, out)
+                export_pdf_task(
+                    ws_root,
+                    "pdf__modify_pages",
+                    json!({ "path": rel_path, "page_ops": page_ops }),
+                    out,
+                )
             }
             Message::SelectWorkspacePdf(rel) => {
                 if let Some(resolved) = resolve_pdf_path(self.workspace_root.as_deref(), &rel) {
                     return self.begin_open_real_pdf(rel, resolved);
                 }
-                self.status_notice = format!("文件不存在：{rel}");
+                self.status_notice =
+                    format!("无法打开：请输入有效的 PDF 路径，并确保文件在当前工作区内（{rel}）");
                 self.status_is_error = true;
                 Task::none()
             }
             Message::RefreshWorkspacePdfs => {
                 if let Some(ref ws) = self.workspace_root {
                     self.workspace_pdf_files = discover_pdf_files(ws);
-                    self.status_notice =
-                        format!("已刷新工作区 PDF 列表（共 {} 个）", self.workspace_pdf_files.len());
+                    self.status_notice = format!(
+                        "已刷新工作区 PDF 列表（共 {} 个）",
+                        self.workspace_pdf_files.len()
+                    );
                     self.status_is_error = false;
                 }
                 Task::none()
@@ -636,6 +784,7 @@ impl PdfStudio {
                         self.file_path = info.file_label;
                         self.active_abs_path = Some(info.abs_path);
                         self.active_ws_root = Some(info.workspace_root);
+                        self.split_output = default_split_output_name(&info.rel_path);
                         self.active_rel_path = Some(info.rel_path);
                         self.doc_title = info.doc_title;
                         self.doc_author = info.author;
@@ -644,7 +793,10 @@ impl PdfStudio {
                         self.render_lru.clear();
                         self.server_search_hits.clear();
                         self.current_page = 1;
-                        self.rotation_deg = 0;
+                        self.page_input = "1".into();
+                        self.annotations.clear();
+                        self.note_draft.clear();
+                        self.merge_input.clear();
                         self.is_real_pdf = true;
                         self.status_notice = format!(
                             "已加载 {}（共 {} 页 · {} 条目录），正在按需渲染首页…",
@@ -663,7 +815,7 @@ impl PdfStudio {
                 Task::none()
             }
             Message::PageBatchLoaded(res) => {
-                self.busy = false;
+                // Rendering does not own the foreground operation state.
                 match res {
                     Ok(batch) => {
                         if batch.file_label != self.file_path {
@@ -681,7 +833,7 @@ impl PdfStudio {
                                 pg.excerpt = txt;
                             }
                         }
-                        if rendered_count > 0 {
+                        if rendered_count > 0 && !self.busy {
                             self.status_notice = format!(
                                 "{} · 第 {}/{} 页已高清渲染（缓存 {}/{} 页）",
                                 file_basename(&self.file_path),
@@ -795,6 +947,7 @@ impl PdfStudio {
         }
         if let Some(page) = params["page"].as_u64() {
             self.current_page = (page as usize).clamp(1, self.pages.len().max(1));
+            self.page_input = self.current_page.to_string();
             self.status_notice = format!("AI 已跳转至第 {} 页", self.current_page);
             self.status_is_error = false;
             tasks.push(self.request_window_render());
@@ -819,19 +972,38 @@ impl PdfStudio {
                     .shaping(text::Shaping::Advanced)
                     .color(p.ink_1),
                 badge(
-                    if self.is_real_pdf { "pdf-server" } else { "演示" },
-                    if self.is_real_pdf { p.brand_soft } else { p.bg_subtle },
-                    if self.is_real_pdf { p.brand_deep } else { p.ink_3 },
+                    if self.is_real_pdf { "本地" } else { "示例" },
+                    if self.is_real_pdf {
+                        p.brand_soft
+                    } else {
+                        p.bg_subtle
+                    },
+                    if self.is_real_pdf {
+                        p.brand_deep
+                    } else {
+                        p.ink_3
+                    },
                 ),
                 space::horizontal(),
                 button(text("上一页").size(11.0).shaping(text::Shaping::Advanced))
                     .padding([4, 9])
                     .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
                     .on_press(Message::PrevPage),
-                text(format!("{} / {}", self.current_page, self.pages.len().max(1)))
+                text_input("页码", &self.page_input)
+                    .on_input(Message::PageInput)
+                    .on_submit(Message::JumpToPage)
+                    .padding([4, 6])
+                    .size(11.5)
+                    .width(55)
+                    .style(studio_input_style(p)),
+                text(format!("/ {}", self.pages.len().max(1)))
                     .size(12.0)
                     .font(mono_font())
                     .color(p.ink_1),
+                button(text("跳转").size(11.0).shaping(text::Shaping::Advanced))
+                    .padding([4, 7])
+                    .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
+                    .on_press(Message::JumpToPage),
                 button(text("下一页").size(11.0).shaping(text::Shaping::Advanced))
                     .padding([4, 9])
                     .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
@@ -840,35 +1012,59 @@ impl PdfStudio {
                     .padding([4, 8])
                     .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_1, 6.0))
                     .on_press(Message::ZoomOut),
-                button(text(format!("{}%", self.zoom_pct)).size(11.0).font(mono_font()))
-                    .padding([4, 8])
-                    .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_1, 6.0))
-                    .on_press(Message::ZoomReset),
+                button(
+                    text(format!("{}%", self.zoom_pct))
+                        .size(11.0)
+                        .font(mono_font())
+                )
+                .padding([4, 8])
+                .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_1, 6.0))
+                .on_press(Message::ZoomReset),
                 button(text("+").size(12.0).font(mono_font()))
                     .padding([4, 8])
                     .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_1, 6.0))
                     .on_press(Message::ZoomIn),
-                button(text(format!("旋转 {}°", self.rotation_deg)).size(11.0).shaping(text::Shaping::Advanced))
-                    .padding([4, 9])
-                    .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
-                    .on_press(Message::RotateCw),
                 button(
-                    text(if self.show_excerpt { "隐藏文本" } else { "提取文本" })
+                    text(format!("旋转 {}°", self.rotation()))
                         .size(11.0)
-                        .shaping(text::Shaping::Advanced),
+                        .shaping(text::Shaping::Advanced)
+                )
+                .padding([4, 9])
+                .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
+                .on_press(Message::RotateCw),
+                button(
+                    text(if self.show_excerpt {
+                        "隐藏文本"
+                    } else {
+                        "提取文本"
+                    })
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced),
                 )
                 .padding([4, 9])
                 .style(pill_button(
-                    if self.show_excerpt { p.brand_soft } else { p.bg_subtle },
+                    if self.show_excerpt {
+                        p.brand_soft
+                    } else {
+                        p.bg_subtle
+                    },
                     p.bg_hover,
-                    if self.show_excerpt { p.brand_deep } else { p.ink_2 },
+                    if self.show_excerpt {
+                        p.brand_deep
+                    } else {
+                        p.ink_2
+                    },
                     6.0,
                 ))
                 .on_press(Message::ToggleTextExcerpt),
-                button(text(format!("主题·{}", self.tone.label())).size(11.0).shaping(text::Shaping::Advanced))
-                    .padding([4, 9])
-                    .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
-                    .on_press(Message::CycleTheme),
+                button(
+                    text(format!("主题·{}", self.tone.label()))
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                )
+                .padding([4, 9])
+                .style(pill_button(p.bg_subtle, p.bg_hover, p.ink_2, 6.0))
+                .on_press(Message::CycleTheme),
                 button(
                     text("同步当前页给 AI")
                         .size(11.5)
@@ -902,14 +1098,18 @@ impl PdfStudio {
                 text(self.status_notice.clone())
                     .size(11.0)
                     .shaping(text::Shaping::Advanced)
-                    .color(if self.status_is_error { p.coral } else { p.ink_2 }),
+                    .color(if self.status_is_error {
+                        p.coral
+                    } else {
+                        p.ink_2
+                    }),
                 space::horizontal(),
                 text(format!(
                     "第 {}/{} 页 · {}% · 旋转 {}° · {} 条批注{}",
                     self.current_page,
                     self.pages.len(),
                     self.zoom_pct,
-                    self.rotation_deg,
+                    self.rotation(),
                     self.annotations.len(),
                     if self.busy { " · 处理中…" } else { "" }
                 ))
@@ -946,7 +1146,11 @@ impl PdfStudio {
             )
             .padding([4, 7])
             .style(pill_button(
-                if active { p.brand_soft } else { Color::TRANSPARENT },
+                if active {
+                    p.brand_soft
+                } else {
+                    Color::TRANSPARENT
+                },
                 p.bg_hover,
                 if active { p.brand_deep } else { p.ink_2 },
                 6.0,
@@ -967,33 +1171,37 @@ impl PdfStudio {
                 let mut col = column![].spacing(10).width(Length::Fill);
                 for pg in &self.pages {
                     let active = pg.page == self.current_page;
-                    let thumb_inner: Element<'_, Message> = if let Some(ref handle) = pg.image_handle {
-                        image(handle.clone())
-                            .width(Length::Fill)
+                    let thumb_inner: Element<'_, Message> =
+                        if let Some(ref handle) = pg.image_handle {
+                            image(handle.clone())
+                                .width(Length::Fill)
+                                .rotation(iced::Rotation::Solid(iced::Radians(
+                                    (pg.rotation_deg as f32).to_radians(),
+                                )))
+                                .height(Length::Fixed(112.0))
+                                .content_fit(ContentFit::Contain)
+                                .into()
+                        } else {
+                            container(
+                                column![
+                                    text(format!("P{}", pg.page))
+                                        .size(16.0)
+                                        .font(bold_font())
+                                        .color(p.ink_3),
+                                    text("点击按需渲染")
+                                        .size(10.0)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(p.ink_3),
+                                ]
+                                .spacing(4)
+                                .align_x(Alignment::Center),
+                            )
                             .height(Length::Fixed(112.0))
-                            .content_fit(ContentFit::Contain)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
                             .into()
-                    } else {
-                        container(
-                            column![
-                                text(format!("P{}", pg.page))
-                                    .size(16.0)
-                                    .font(bold_font())
-                                    .color(p.ink_3),
-                                text("点击按需渲染")
-                                    .size(10.0)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(p.ink_3),
-                            ]
-                            .spacing(4)
-                            .align_x(Alignment::Center),
-                        )
-                        .height(Length::Fixed(112.0))
-                        .width(Length::Fill)
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center)
-                        .into()
-                    };
+                        };
                     let border = if active { p.brand } else { p.border };
                     col = col.push(
                         button(
@@ -1014,7 +1222,11 @@ impl PdfStudio {
                         .width(Length::Fill)
                         .padding(4)
                         .style(pill_button(
-                            if active { p.brand_mist } else { Color::TRANSPARENT },
+                            if active {
+                                p.brand_mist
+                            } else {
+                                Color::TRANSPARENT
+                            },
                             p.bg_hover,
                             p.ink_1,
                             10.0,
@@ -1062,7 +1274,11 @@ impl PdfStudio {
                                 left: indent,
                             })
                             .style(pill_button(
-                                if active { p.brand_soft } else { Color::TRANSPARENT },
+                                if active {
+                                    p.brand_soft
+                                } else {
+                                    Color::TRANSPARENT
+                                },
                                 p.bg_hover,
                                 p.ink_1,
                                 6.0,
@@ -1083,10 +1299,15 @@ impl PdfStudio {
                             .padding([6, 9])
                             .size(11.5)
                             .style(studio_input_style(p)),
-                        button(text("查").size(11.0).font(semibold_font()).shaping(text::Shaping::Advanced))
-                            .padding([6, 9])
-                            .style(primary_button(p))
-                            .on_press(Message::SubmitSearch),
+                        button(
+                            text("查")
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                        )
+                        .padding([6, 9])
+                        .style(primary_button(p))
+                        .on_press(Message::SubmitSearch),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
@@ -1112,7 +1333,11 @@ impl PdfStudio {
                         col = col.push(
                             button(
                                 column![
-                                    badge(format!("第 {} 页", hit.page), p.brand_soft, p.brand_deep),
+                                    badge(
+                                        format!("第 {} 页", hit.page),
+                                        p.brand_soft,
+                                        p.brand_deep
+                                    ),
                                     text(hit.snippet)
                                         .size(11.0)
                                         .line_height(1.4)
@@ -1133,6 +1358,20 @@ impl PdfStudio {
             }
             NavTab::Files => {
                 let mut col = column![
+                    row![
+                        text_input("工作区 PDF 路径", &self.open_input)
+                            .on_input(Message::OpenInput)
+                            .on_submit(Message::OpenPath)
+                            .padding([5, 8])
+                            .size(11.5)
+                            .style(studio_input_style(p)),
+                        button(text("打开").size(11.0).shaping(text::Shaping::Advanced))
+                            .padding([5, 9])
+                            .style(primary_button(p))
+                            .on_press_maybe((!self.busy).then_some(Message::OpenPath)),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
                     row![
                         text(format!("工作区 PDF ({})", self.workspace_pdf_files.len()))
                             .size(11.5)
@@ -1181,7 +1420,11 @@ impl PdfStudio {
                             .width(Length::Fill)
                             .padding([6, 8])
                             .style(pill_button(
-                                if active { p.brand_soft } else { Color::TRANSPARENT },
+                                if active {
+                                    p.brand_soft
+                                } else {
+                                    Color::TRANSPARENT
+                                },
                                 p.bg_hover,
                                 p.ink_1,
                                 6.0,
@@ -1225,17 +1468,21 @@ impl PdfStudio {
 
             let mut inner = column![
                 row![
-                    badge(format!("Page {}", pg.page), p.brand_soft, p.brand_deep),
+                    badge(format!("第 {} 页", pg.page), p.brand_soft, p.brand_deep),
                     text(pg.title.clone())
                         .size(14.0)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(p.ink_1),
                     space::horizontal(),
-                    text(format!("{}×{} pt", pg.width_pt.round() as i32, pg.height_pt.round() as i32))
-                        .size(10.5)
-                        .font(mono_font())
-                        .color(p.ink_3),
+                    text(format!(
+                        "{}×{} pt",
+                        pg.width_pt.round() as i32,
+                        pg.height_pt.round() as i32
+                    ))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(p.ink_3),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -1250,6 +1497,9 @@ impl PdfStudio {
                     container(
                         image(handle.clone())
                             .width(Length::Fill)
+                            .rotation(iced::Rotation::Solid(iced::Radians(
+                                (pg.rotation_deg as f32).to_radians(),
+                            )))
                             .height(Length::Fixed(img_h))
                             .content_fit(ContentFit::Contain),
                     )
@@ -1277,11 +1527,21 @@ impl PdfStudio {
                 inner = inner.push(
                     container(
                         column![
-                            text("页面文本层摘录")
-                                .size(10.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(p.ink_3),
+                            row![
+                                text("页面文字摘录")
+                                    .size(10.5)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(p.ink_3),
+                                space::horizontal(),
+                                button(
+                                    text("复制摘录").size(11.0).shaping(text::Shaping::Advanced)
+                                )
+                                .padding([3, 7])
+                                .style(pill_button(p.bg_card, p.bg_hover, p.ink_2, 5.0))
+                                .on_press(Message::CopyExcerpt),
+                            ]
+                            .align_y(Alignment::Center),
                             text(pg.excerpt.clone())
                                 .size(12.5)
                                 .line_height(1.55)
@@ -1312,11 +1572,15 @@ impl PdfStudio {
             .padding(24)
             .align_x(Alignment::Center);
 
-        container(studio_scroll(centered, p).width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| flat_surface(p.bg_subtle, 0.0))
-            .into()
+        container(
+            studio_scroll(centered, p)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| flat_surface(p.bg_subtle, 0.0))
+        .into()
     }
 
     fn view_right_inspector(&self, p: Palette) -> Element<'_, Message> {
@@ -1330,7 +1594,11 @@ impl PdfStudio {
             )
             .padding([4, 9])
             .style(pill_button(
-                if active { p.brand_soft } else { Color::TRANSPARENT },
+                if active {
+                    p.brand_soft
+                } else {
+                    Color::TRANSPARENT
+                },
                 p.bg_hover,
                 if active { p.brand_deep } else { p.ink_2 },
                 6.0,
@@ -1339,8 +1607,8 @@ impl PdfStudio {
         };
 
         let header = row![
-            tab_btn("页批注", InspectorTab::Annotations),
-            tab_btn("拆分与旋转", InspectorTab::Tools),
+            tab_btn("临时备注", InspectorTab::Annotations),
+            tab_btn("页面工具", InspectorTab::Tools),
         ]
         .spacing(4);
 
@@ -1348,7 +1616,7 @@ impl PdfStudio {
             InspectorTab::Annotations => {
                 let mut col = column![
                     row![
-                        text_input("添加本页批注说明…", &self.note_draft)
+                        text_input("添加备注（不写入 PDF）", &self.note_draft)
                             .on_input(Message::NoteDraftChanged)
                             .on_submit(Message::AddPageNote)
                             .padding([5, 8])
@@ -1384,10 +1652,17 @@ impl PdfStudio {
                                 row![
                                     badge(ann.label.clone(), p.ochre_soft, p.ochre),
                                     space::horizontal(),
-                                    button(text("删除").size(10.0).shaping(text::Shaping::Advanced))
-                                        .padding([2, 6])
-                                        .style(pill_button(Color::TRANSPARENT, p.coral_soft, p.coral, 5.0))
-                                        .on_press(Message::RemoveNote(idx)),
+                                    button(
+                                        text("删除").size(10.0).shaping(text::Shaping::Advanced)
+                                    )
+                                    .padding([2, 6])
+                                    .style(pill_button(
+                                        Color::TRANSPARENT,
+                                        p.coral_soft,
+                                        p.coral,
+                                        5.0
+                                    ))
+                                    .on_press(Message::RemoveNote(idx)),
                                 ]
                                 .align_y(Alignment::Center),
                                 text(ann.note.clone())
@@ -1427,10 +1702,17 @@ impl PdfStudio {
                                 .size(11.0)
                                 .shaping(text::Shaping::Advanced)
                                 .color(p.ink_2),
-                            text(format!("作者：{}", if self.doc_author.is_empty() { "未知" } else { &self.doc_author }))
-                                .size(11.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(p.ink_2),
+                            text(format!(
+                                "作者：{}",
+                                if self.doc_author.is_empty() {
+                                    "未知"
+                                } else {
+                                    &self.doc_author
+                                }
+                            ))
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(p.ink_2),
                             text(format!("总页数：{} 页", self.pages.len()))
                                 .size(11.0)
                                 .font(mono_font())
@@ -1443,12 +1725,12 @@ impl PdfStudio {
                     .style(move |_| bordered_card(p.bg_card, p.border, 8.0)),
                     container(
                         column![
-                            text("无损拆分提取（pdf__split）")
+                            text("提取页面")
                                 .size(11.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(p.ink_1),
-                            text("页码范围（1-based，例如 1-3,5）")
+                            text("页码范围，例如 1-3,5")
                                 .size(10.5)
                                 .shaping(text::Shaping::Advanced)
                                 .color(p.ink_3),
@@ -1484,7 +1766,7 @@ impl PdfStudio {
                     .style(move |_| bordered_card(p.bg_card, p.border, 8.0)),
                     container(
                         column![
-                            text("固化旋转导出（pdf__modify_pages）")
+                            text("保存页面旋转")
                                 .size(11.5)
                                 .font(semibold_font())
                                 .shaping(text::Shaping::Advanced)
@@ -1504,6 +1786,41 @@ impl PdfStudio {
                             .padding([6, 10])
                             .style(pill_button(p.brand_soft, p.bg_hover, p.brand_deep, 6.0))
                             .on_press(Message::RunRotatedExport),
+                        ]
+                        .spacing(6),
+                    )
+                    .width(Length::Fill)
+                    .padding(10)
+                    .style(move |_| bordered_card(p.bg_card, p.border, 8.0)),
+                    container(
+                        column![
+                            text("合并 PDF")
+                                .size(11.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(p.ink_1),
+                            text_input("追加的 PDF 路径", &self.merge_input)
+                                .on_input(Message::MergeInput)
+                                .padding([5, 8])
+                                .size(11.5)
+                                .style(studio_input_style(p)),
+                            text_input("输出 PDF 路径", &self.merge_output)
+                                .on_input(Message::MergeOutput)
+                                .on_submit(Message::RunMergeExport)
+                                .padding([5, 8])
+                                .size(11.5)
+                                .style(studio_input_style(p)),
+                            button(
+                                text("合并为新 PDF")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                            )
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(primary_button(p))
+                            .on_press_maybe(
+                                (self.is_real_pdf && !self.busy).then_some(Message::RunMergeExport)
+                            ),
                         ]
                         .spacing(6),
                     )
@@ -1532,7 +1849,11 @@ impl PdfStudio {
 }
 
 fn find_pdf_server_bin() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "pdf-server.exe" } else { "pdf-server" };
+    let exe_name = if cfg!(windows) {
+        "pdf-server.exe"
+    } else {
+        "pdf-server"
+    };
     if let Ok(cur_exe) = std::env::current_exe()
         && let Some(dir) = cur_exe.parent()
     {
@@ -1550,7 +1871,11 @@ fn find_pdf_server_bin() -> Option<PathBuf> {
     None
 }
 
-fn invoke_pdf_server_tool(workspace_root: &Path, tool_name: &str, args: Value) -> Result<Value, String> {
+fn invoke_pdf_server_tool(
+    workspace_root: &Path,
+    tool_name: &str,
+    args: Value,
+) -> Result<Value, String> {
     let server = find_pdf_server_bin().ok_or_else(|| "未找到 pdf-server 二进制".to_owned())?;
     let mut cmd = std::process::Command::new(&server);
     cmd.arg("--tool")
@@ -1640,13 +1965,13 @@ fn inspect_real_pdf_task(
                                     excerpt: String::new(),
                                     width_pt: pg["width"].as_f64().unwrap_or(612.0) as f32,
                                     height_pt: pg["height"].as_f64().unwrap_or(792.0) as f32,
-                                    rotation_deg: pg["rotation"].as_i64().unwrap_or(0) as i32,
+                                    rotation_deg: 0,
                                     image_handle: None,
                                 });
                             }
                         }
-                        if pages.is_empty() && page_count > 0 {
-                            for pnum in 1..=page_count {
+                        if pages.len() < page_count {
+                            for pnum in pages.len() + 1..=page_count {
                                 pages.push(PdfPageData {
                                     page: pnum,
                                     title: format!("第 {pnum} 页"),
@@ -1679,34 +2004,7 @@ fn inspect_real_pdf_task(
                             outline,
                         })
                     }
-                    Err(_) => {
-                        // Fallback when pdf-server binary is absent: probe page count via pdftoppm.
-                        let handles = render_pages_via_pdftoppm(&abs_path, &[1, 2, 3, 4], 120)?;
-                        let mut pnums: Vec<usize> = handles.keys().copied().collect();
-                        pnums.sort();
-                        let pages = pnums
-                            .into_iter()
-                            .map(|pnum| PdfPageData {
-                                page: pnum,
-                                title: format!("第 {pnum} 页"),
-                                excerpt: String::new(),
-                                width_pt: 612.0,
-                                height_pt: 792.0,
-                                rotation_deg: 0,
-                                image_handle: handles.get(&pnum).cloned(),
-                            })
-                            .collect();
-                        Ok(RealPdfInspection {
-                            doc_title: file_basename(&file_label),
-                            author: String::new(),
-                            file_label,
-                            abs_path,
-                            workspace_root,
-                            rel_path,
-                            pages,
-                            outline: Vec::new(),
-                        })
-                    }
+                    Err(error) => Err(error),
                 }
             })
             .await
@@ -1774,28 +2072,21 @@ fn render_pages_via_pdftoppm(
     pages: &[usize],
     dpi: u32,
 ) -> Result<HashMap<usize, image::Handle>, String> {
-    let out_dir = std::env::temp_dir().join(format!(
-        "quickagent-pdf-iced-{}-{}",
-        std::process::id(),
-        dpi
-    ));
-    let _ = std::fs::create_dir_all(&out_dir);
     let mut handles = HashMap::new();
-    for &pnum in pages {
-        let prefix = out_dir.join(format!("p{pnum}"));
+    for &page in pages {
         let mut cmd = std::process::Command::new("pdftoppm");
+        let page_arg = page.to_string();
         cmd.args([
             "-png",
             "-singlefile",
             "-r",
             &dpi.to_string(),
             "-f",
-            &pnum.to_string(),
+            &page_arg,
             "-l",
-            &pnum.to_string(),
+            &page_arg,
         ])
-        .arg(pdf_path)
-        .arg(&prefix);
+        .arg(pdf_path);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1803,15 +2094,12 @@ fn render_pages_via_pdftoppm(
         }
         let output = cmd
             .output()
-            .map_err(|e| format!("无法调用 pdftoppm 渲染第 {pnum} 页：{e}"))?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            .map_err(|e| format!("无法调用 pdftoppm 渲染第 {page} 页：{e}"))?;
+        if !output.status.success() || !output.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("无法渲染第 {page} 页：{}", reason.trim()));
         }
-        let png_path = out_dir.join(format!("p{pnum}.png"));
-        if let Ok(bytes) = std::fs::read(&png_path) {
-            handles.insert(pnum, image::Handle::from_bytes(bytes));
-            let _ = std::fs::remove_file(&png_path);
-        }
+        handles.insert(page, image::Handle::from_bytes(output.stdout));
     }
     Ok(handles)
 }
@@ -1856,25 +2144,18 @@ fn search_real_pdf_task(workspace_root: PathBuf, rel_path: String, query: String
     )
 }
 
-fn split_real_pdf_task(
+fn export_pdf_task(
     workspace_root: PathBuf,
-    rel_path: String,
-    ranges: String,
+    tool: &'static str,
+    mut args: Value,
     output_path: String,
 ) -> Task<Message> {
     Task::perform(
         async move {
-            tokio::task::spawn_blocking(move || -> Result<String, String> {
-                let _ = invoke_pdf_server_tool(
-                    &workspace_root,
-                    "pdf__split",
-                    json!({
-                        "path": rel_path,
-                        "ranges": ranges,
-                        "output_path": output_path,
-                        "overwrite": false,
-                    }),
-                )?;
+            tokio::task::spawn_blocking(move || {
+                args["output_path"] = json!(output_path);
+                args["overwrite"] = json!(false);
+                invoke_pdf_server_tool(&workspace_root, tool, args)?;
                 Ok(output_path)
             })
             .await
@@ -1884,43 +2165,22 @@ fn split_real_pdf_task(
     )
 }
 
-fn modify_pages_pdf_task(
-    workspace_root: PathBuf,
-    rel_path: String,
-    page_ops: Vec<Value>,
-    output_path: String,
-) -> Task<Message> {
-    Task::perform(
-        async move {
-            tokio::task::spawn_blocking(move || -> Result<String, String> {
-                let _ = invoke_pdf_server_tool(
-                    &workspace_root,
-                    "pdf__modify_pages",
-                    json!({
-                        "path": rel_path,
-                        "page_ops": page_ops,
-                        "output_path": output_path,
-                        "overwrite": false,
-                    }),
-                )?;
-                Ok(output_path)
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-        },
-        Message::ExportFinished,
-    )
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
 fn resolve_pdf_path(workspace: Option<&Path>, raw: &str) -> Option<PathBuf> {
-    if let Some(ws) = workspace
-        && let Ok(resolved) = resolve_within_workspace(ws, raw)
-        && resolved.is_file()
-    {
-        return Some(resolved);
-    }
-    let p = PathBuf::from(raw);
-    p.is_file().then_some(p)
+    let path = match workspace {
+        Some(ws) => resolve_within_workspace(ws, raw).ok()?,
+        None => strip_verbatim_prefix(
+            &Path::new(&raw.trim().replace('\\', "/"))
+                .canonicalize()
+                .ok()?,
+        ),
+    };
+    (is_pdf(&path) && path.is_file()).then_some(path)
 }
 
 fn split_workspace_and_rel(workspace: Option<&Path>, abs_path: &Path) -> (PathBuf, String) {
@@ -2121,6 +2381,7 @@ impl HeadlessStudioApp for PdfStudio {
                 self.current_page = 1;
             }
         }
+        self.page_input = self.current_page.to_string();
         Task::none()
     }
 
@@ -2148,6 +2409,9 @@ impl HeadlessStudioApp for PdfStudio {
             "page": self.current_page,
             "total_pages": self.pages.len(),
             "zoom_pct": self.zoom_pct,
+            "rotation_deg": self.rotation(),
+            "status": self.status_notice,
+            "page_rendered": self.current_page_data().is_some_and(|pg| pg.image_handle.is_some()),
             "theme": self.tone.as_str(),
         })
     }
@@ -2176,7 +2440,7 @@ fn main() -> iced::Result {
         PdfStudio::update_inner,
         PdfStudio::view_inner,
     )
-    .title(|app: &PdfStudio| format!("{} — QuickAgent PDF Studio", file_basename(&app.file_path)))
+    .title(|app: &PdfStudio| format!("{} — QuickAgent PDF 工作台", file_basename(&app.file_path)))
     .theme(|app: &PdfStudio| app.tone.iced_theme())
     .subscription(PdfStudio::subscription)
     .window_size(launch.size)
@@ -2201,6 +2465,24 @@ mod tests {
         let _ = app.update_inner(Message::NoteDraftChanged("新批注".into()));
         let _ = app.update_inner(Message::AddPageNote);
         assert_eq!(app.annotations.len(), 3);
+    }
+
+    #[test]
+    fn jump_rejects_out_of_range_and_rotation_follows_the_page() {
+        let args = StudioLaunchArgs::default_for("pdf");
+        let (mut app, _) = PdfStudio::from_args(&args);
+        let _ = app.update_inner(Message::PageInput("9".into()));
+        let _ = app.update_inner(Message::JumpToPage);
+        assert!(app.status_is_error);
+        assert_eq!(app.current_page, 1);
+        let _ = app.update_inner(Message::PageInput("3".into()));
+        let _ = app.update_inner(Message::JumpToPage);
+        let _ = app.update_inner(Message::RotateCw);
+        assert_eq!((app.current_page, app.rotation()), (3, 90));
+        let _ = app.update_inner(Message::PrevPage);
+        assert_eq!((app.page_input.as_str(), app.rotation()), ("2", 0));
+        let _ = app.update_inner(Message::NextPage);
+        assert_eq!((app.page_input.as_str(), app.rotation()), ("3", 90));
     }
 
     #[test]

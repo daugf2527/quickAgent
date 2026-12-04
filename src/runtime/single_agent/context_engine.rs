@@ -5,7 +5,7 @@ use super::{
     model_call,
 };
 use crate::{
-    runtime::agent_program::{Runtime, libraries::Libraries},
+    runtime::agent_program::{Runtime, libraries::Libraries, runtime::blueprint as blueprint_vm},
     server::agent_service::{self, AgentServiceState},
 };
 use anyhow::{Context, Result};
@@ -240,6 +240,10 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 .join("\n\n");
         let turn_user_text = match model_call::workspace_blueprint_hint(s, &libs) {
             Some(hint) => format!("{turn_user_text}\n\n{hint}"),
+            None => turn_user_text,
+        };
+        let turn_user_text = match preload.as_ref() {
+            Some(report) => format!("{turn_user_text}\n\n{}", blueprint_preload_status(report)),
             None => turn_user_text,
         };
         let turn_user_text = match model_call::chat_assets_hint(s) {

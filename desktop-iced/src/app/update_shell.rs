@@ -902,16 +902,18 @@ impl QuickAgentApp {
                     ),
                     ConfirmAction::UndoTurnChanges(tid, turn) => Task::perform(
                         async move {
-                            tokio::task::spawn_blocking(move || {
+                            let requested_task = tid.clone();
+                            let result = tokio::task::spawn_blocking(move || {
                                 client
-                                    .undo_turn_changes(&tid, turn)
+                                    .undo_turn_changes(&requested_task, turn)
                                     .map(|_| format!("已撤销第 {turn} 轮文件改动"))
                                     .map_err(|e| format!("{e:#}"))
                             })
                             .await
-                            .unwrap_or_else(|e| Err(format!("{e}")))
+                            .unwrap_or_else(|e| Err(format!("{e}")));
+                            (tid, result)
                         },
-                        Message::ApprovalDecided,
+                        |(task_id, result)| Message::TranscriptMutationDone(task_id, result),
                     ),
                 }
             }

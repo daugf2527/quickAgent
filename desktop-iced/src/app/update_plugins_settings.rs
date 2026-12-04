@@ -603,7 +603,8 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::CodeChatSetMode(mode) => {
-                self.state.code_chat.mode = Some(mode);
+                let task_id = self.state.code_chat.task_id.clone();
+                self.state.switch_side_draft(mode, task_id);
                 Task::none()
             }
             Message::CodeChatToggleSessions => {
@@ -620,7 +621,10 @@ impl QuickAgentApp {
             }
             Message::CodeChatNewSession => {
                 self.detach_new_send(PermissionTarget::CodeChat);
-                self.state.code_chat.task_id = None;
+                let mode = self.state.code_chat.mode.unwrap_or(SidebarMode::Code);
+                self.state.switch_side_draft(mode, None);
+                self.state.code_chat.new_draft_generation = self.state.code_chat.new_draft_generation.wrapping_add(1);
+                self.state.code_chat.session_drafts.retain(|key, _| matches!(key, MainDraftKey::Session(_)));
                 self.state.code_chat.new_chat_permission = None;
                 self.state.code_chat.reset_history();
                 self.state.code_chat.attachments.clear();
@@ -634,7 +638,8 @@ impl QuickAgentApp {
                 if self.state.code_chat.task_id.as_deref() != Some(task_id.as_str()) {
                     self.state.code_chat.reset_history();
                 }
-                self.state.code_chat.task_id = Some(task_id.clone());
+                let mode = self.state.code_chat.mode.unwrap_or(SidebarMode::Code);
+                self.state.switch_side_draft(mode, Some(task_id.clone()));
                 self.state.code_chat.sessions_open = false;
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
@@ -663,7 +668,8 @@ impl QuickAgentApp {
                     let ssh_act = self
                         .state
                         .mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
-                    let mut batch = self.fetch_user_images(&task_id, true);
+                    let mut batch = self.fetch_missing_visual_artifacts();
+                    batch.extend(self.fetch_user_images(&task_id, true));
                     if ssh_act.changed && self.state.active_dock == ActiveDock::Ssh {
                         if self.state.ssh.follow_ai {
                             if let Some((_, dir)) = ssh_act.follow_sftp_dir {
@@ -704,7 +710,8 @@ impl QuickAgentApp {
                     let ssh_act = self
                         .state
                         .mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
-                    let mut batch = self.fetch_user_images(&task_id, true);
+                    let mut batch = self.fetch_missing_visual_artifacts();
+                    batch.extend(self.fetch_user_images(&task_id, true));
                     if ssh_act.changed && self.state.active_dock == ActiveDock::Ssh {
                         if self.state.ssh.follow_ai {
                             if let Some((_, dir)) = ssh_act.follow_sftp_dir {
@@ -732,8 +739,10 @@ impl QuickAgentApp {
             }
             Message::CodeChatEditorAction(action) => {
                 self.state.code_chat.draft_editor.perform(action);
-                self.state.code_chat.draft = self.state.code_chat.draft_editor.text();
-                Task::none()
+                let next = self.state.code_chat.draft_editor.text();
+                if next == self.state.code_chat.draft { return Task::none(); }
+                self.state.code_chat.draft.clone_from(&next);
+                self.trigger_draft_autocomplete(PermissionTarget::CodeChat, &next)
             }
             Message::CodeChatTogglePermMenu => {
                 self.state.code_chat.perm_menu_open = !self.state.code_chat.perm_menu_open;
@@ -742,14 +751,7 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::CodeChatPickAttachment => Task::perform(
-                async {
-                    tokio::task::spawn_blocking(pick_local_files_dialog)
-                        .await
-                        .unwrap_or_default()
-                },
-                Message::AttachmentsPicked,
-            ),
+            Message::CodeChatPickAttachment => self.pick_composer_files(PermissionTarget::CodeChat),
             Message::CodeChatRemoveAttachment(idx) => {
                 if idx < self.state.code_chat.attachments.len() {
                     self.state.code_chat.attachments.remove(idx);

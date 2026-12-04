@@ -1,4 +1,6 @@
+mod cancel;
 mod mysql;
+mod pools;
 mod postgres;
 mod sqlite;
 
@@ -10,7 +12,11 @@ use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
+
+pub use cancel::ReadCancel;
+pub(crate) use cancel::{QueryCancelled, QueryRegistry};
+pub(crate) use pools::Pools;
 
 pub const MAX_DATABASE_VALUE: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +42,7 @@ pub struct Window {
     pub limit: usize,
     pub skip: usize,
     pub bytes: usize,
+    pub grid_snapshot: bool,
 }
 
 pub trait DbDriver {
@@ -53,6 +60,7 @@ pub trait DbDriver {
         sql: &str,
         params: &[Value],
         window: Window,
+        cancel: Option<&ReadCancel>,
     ) -> impl Future<Output = Result<Page>> + Send;
     fn execute_write(&self, commands: &[Command]) -> impl Future<Output = Result<u64>> + Send;
     fn explain(
@@ -66,17 +74,8 @@ pub trait DbDriver {
 
 pub enum Driver {
     Sqlite(sqlite::Sqlite),
-    Mysql(mysql::Mysql),
-    Postgres(postgres::PgDriver),
-}
-impl Driver {
-    pub fn open(workspace: &Workspace, profile: &Profile) -> Result<Self> {
-        Ok(match profile.driver {
-            Kind::Sqlite => Self::Sqlite(sqlite::Sqlite::new(workspace, profile)?),
-            Kind::Mysql => Self::Mysql(mysql::Mysql::new(profile)),
-            Kind::Postgres => Self::Postgres(postgres::PgDriver::new(profile)),
-        })
-    }
+    Mysql(Arc<mysql::Mysql>),
+    Postgres(Arc<postgres::PgDriver>),
 }
 macro_rules! dispatch {
     ($($method:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => { impl DbDriver for Driver { $(
@@ -90,7 +89,7 @@ dispatch! {
     list_schemas() -> Vec<String>;
     list_tables(schema: &str) -> Vec<Value>;
     describe_table(schema: &str, table: &str, ddl: bool) -> Value;
-    query_readonly(sql: &str, params: &[Value], window: Window) -> Page;
+    query_readonly(sql: &str, params: &[Value], window: Window, cancel: Option<&ReadCancel>) -> Page;
     execute_write(commands: &[Command]) -> u64;
     explain(sql: &str, params: &[Value], analyze: bool, window: Window) -> Page;
 }

@@ -3,6 +3,9 @@
 mod demo_presets;
 mod update_blueprint;
 mod update_chat;
+mod update_chat_actions;
+mod update_chat_send;
+mod update_chat_stream;
 mod update_db;
 mod update_excel;
 mod update_git_daily;
@@ -250,43 +253,47 @@ impl QuickAgentApp {
                 | Message::TaskPolled { .. }
                 | Message::TaskEventsDelta { .. }
                 | Message::TaskStreamEnded(..)
-                | Message::PinTask(..)
-                | Message::ArchiveTask(..)
-                | Message::NewProjectPathChanged(..)
-                | Message::NewProjectTitleChanged(..)
-                | Message::AddProjectSubmit
-                | Message::ToggleToolExpand(..)
-                | Message::ToolDetailLoaded { .. }
-                | Message::ToggleJsonNode(..)
                 | Message::OpenUserAttachment { .. }
                 | Message::UserAttachmentLoaded { .. }
                 | Message::VisualArtifactCached { .. }
-                | Message::ToggleProcessExpand(..)
-                | Message::TogglePlanExpand
                 | Message::SelectEditorAction(..)
                 | Message::ChatScrolled { .. }
                 | Message::ChatScrollUp { .. }
                 | Message::LoadEarlierChat
                 | Message::ScrollChatToBottom
+            ) => self.update_chat_stream(msg),
+            msg @ (
+                Message::DraftEditorAction(..)
+                | Message::PasteComposer(..)
+                | Message::ComposerPasteResolved { .. }
+                | Message::PickAttachment
+                | Message::ComposerFilesPicked(..)
+                | Message::AttachmentsPicked(..)
+                | Message::RemoveAttachment(..)
+                | Message::QueuePrompt
+                | Message::SendStarterPrompt(..)
+                | Message::SendPrompt
+                | Message::ResumeInterruptedTask
+                | Message::QueueAction(..)
+                | Message::ComposerSent { .. }
+                | Message::CancelRunningTask
+            ) => self.update_chat_send(msg),
+            msg @ (
+                Message::SideTranscript(..)
+                | Message::TranscriptMutationDone(..)
+                | Message::ToggleToolExpand(..)
+                | Message::ToolDetailLoaded { .. }
+                | Message::ToggleJsonNode(..)
+                | Message::ToggleProcessExpand(..)
+                | Message::TogglePlanExpand
                 | Message::DecideApproval { .. }
                 | Message::ApprovalDecided(..)
                 | Message::RewindToTurn(..)
                 | Message::RewindDone(..)
                 | Message::AcceptNoteProposal(..)
                 | Message::DismissNoteProposal(..)
-                | Message::DraftEditorAction(..)
-                | Message::ComposerPaste
-                | Message::ComposerPasteResolved { .. }
-                | Message::ToggleWorkspaceMenu
                 | Message::WorkspaceFileMatches(..)
-                | Message::ApplyAutocomplete(..)
-                | Message::OpenModelPicker(..)
-                | Message::CloseModelPicker
-                | Message::FocusModelInPicker(..)
-                | Message::CommitModelSelection { .. }
-                | Message::ToggleFastMode(..)
-                | Message::SelectModel(..)
-                | Message::ModelSaved { .. }
+                | Message::CompleteComposer(..)
                 | Message::TogglePermMenu
                 | Message::SelectPermissionMode(..)
                 | Message::PermissionSaved { .. }
@@ -294,19 +301,24 @@ impl QuickAgentApp {
                 | Message::ToggleRiskAcknowledge
                 | Message::CancelRiskConfirm
                 | Message::ConfirmFullAccess
-                | Message::PickAttachment
-                | Message::AttachmentsPicked(..)
-                | Message::RemoveAttachment(..)
-                | Message::QueuePrompt
-                | Message::SendStarterPrompt(..)
                 | Message::AnswerQuestion(..)
-                | Message::SendPrompt
-                | Message::ResumeInterruptedTask
-                | Message::QueueAction(..)
-                | Message::ComposerSent { .. }
-                | Message::CancelRunningTask
                 | Message::SelectDiffFile(..)
-                | Message::DiffLoaded(..)
+                | Message::DiffLoaded { .. }
+            ) => self.update_chat_actions(msg),
+            msg @ (
+                Message::PinTask(..)
+                | Message::ArchiveTask(..)
+                | Message::NewProjectPathChanged(..)
+                | Message::NewProjectTitleChanged(..)
+                | Message::AddProjectSubmit
+                | Message::ToggleWorkspaceMenu
+                | Message::OpenModelPicker(..)
+                | Message::CloseModelPicker
+                | Message::FocusModelInPicker(..)
+                | Message::CommitModelSelection { .. }
+                | Message::ToggleFastMode(..)
+                | Message::SelectModel(..)
+                | Message::ModelSaved { .. }
             ) => self.update_chat(msg),
             msg @ (
                 Message::LoadWorkspaceFiles

@@ -9,6 +9,7 @@ mod message;
 mod pdf_studio;
 mod ppt_studio;
 mod ssh;
+mod studio_context;
 mod substates;
 mod transcript;
 mod types;
@@ -53,16 +54,9 @@ pub fn merge_context_usage(
     let cache_write_tokens = base
         .cache_write_tokens
         .saturating_add(delta.cache_write_tokens);
-    let total_input_context = input_tokens.saturating_add(cache_read_tokens);
-    let cache_hit_rate = if total_input_context > 0 && cache_read_tokens > 0 {
-        Some(
-            ((cache_read_tokens as f64 / total_input_context as f64) * 100.0)
-                .round()
-                .clamp(0.0, 100.0) as u8,
-        )
-    } else {
-        base.cache_hit_rate.or(delta.cache_hit_rate)
-    };
+    let cache_hit_rate = crate::kernel::compute_cache_hit_rate(cache_read_tokens, input_tokens)
+        .or(base.cache_hit_rate)
+        .or(delta.cache_hit_rate);
     ContextUsageSummary {
         used,
         budget,
@@ -376,6 +370,56 @@ impl AppRuntime {
         self.model_menu_open = false;
     }
 
+    pub fn side_draft_key(&self) -> MainDraftKey {
+        self.code_chat.task_id.clone().map_or(
+            MainDraftKey::New(self.code_chat.mode.unwrap_or(SidebarMode::Code)),
+            MainDraftKey::Session,
+        )
+    }
+
+    pub fn composer_origin(&self, target: PermissionTarget) -> ComposerOrigin {
+        let draft = match target {
+            PermissionTarget::Main => self.main_draft_key(),
+            PermissionTarget::CodeChat => self.side_draft_key(),
+        };
+        let new_side_generation = if target == PermissionTarget::CodeChat && matches!(draft, MainDraftKey::New(_)) {
+            self.code_chat.new_draft_generation
+        } else {
+            0
+        };
+        ComposerOrigin { target, draft, new_side_generation }
+    }
+
+    pub fn switch_side_draft(&mut self, mode: SidebarMode, task_id: Option<String>) {
+        let previous = self.side_draft_key();
+        self.code_chat.mode = Some(mode);
+        self.code_chat.task_id = task_id;
+        let next = self.side_draft_key();
+        if previous != next {
+            let draft = ComposerDraft {
+                text: std::mem::take(&mut self.code_chat.draft),
+                attachments: std::mem::take(&mut self.code_chat.attachments),
+            };
+            if !draft.text.is_empty() || !draft.attachments.is_empty() {
+                self.code_chat.session_drafts.insert(previous, draft);
+            }
+            let draft = self.code_chat.session_drafts.remove(&next).unwrap_or_default();
+            self.set_code_chat_draft(draft.text);
+            self.code_chat.attachments = draft.attachments;
+        }
+        self.code_chat.file_suggestions.clear();
+        self.code_chat.perm_menu_open = false;
+        self.code_chat.model_menu_open = false;
+    }
+
+    pub fn composer_workspace(&self, target: PermissionTarget) -> String {
+        match target {
+            PermissionTarget::Main => self.active_workspace(),
+            PermissionTarget::CodeChat if self.code_chat.task_id.is_some() => self.transcript_workspace(target),
+            PermissionTarget::CodeChat => self.active_workspace(),
+        }
+    }
+
     pub fn estimate_composer_height(&self, composer_width: f32) -> f32 {
         let usable_w = (composer_width - 36.0).max(200.0);
         let chars_per_line = (usable_w / 10.5).max(20.0) as usize;
@@ -427,141 +471,7 @@ impl AppRuntime {
 
     /// Derive the live `StudioViewContext` badge & prompt snippet for the active non-chat workbench.
     pub fn active_studio_context(&self) -> Option<StudioContextTag> {
-        let ctx = match self.active_dock {
-            ActiveDock::Git => {
-                let ws_name = workspace_basename(&self.active_workspace());
-                let branch = self
-                    .git
-                    .snapshot
-                    .as_ref()
-                    .map(|s| s.branch.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("HEAD");
-                let changed = self
-                    .git
-                    .snapshot
-                    .as_ref()
-                    .map(|s| s.status.len())
-                    .unwrap_or(0);
-                let active_file = self.git.active_file_path.trim();
-                let detail = if !active_file.is_empty() {
-                    format!("{branch} · {active_file}")
-                } else {
-                    format!("{ws_name} ({branch} · {changed} 改动)")
-                };
-                StudioContextTag {
-                    id: format!("git:{ws_name}:{branch}:{active_file}:{changed}"),
-                    badge: "Git 工作台".into(),
-                    detail,
-                    prompt_text: format!(
-                        "当前处于 Git 工作台，仓库：{ws_name}，分支：{branch}，未提交改动：{changed} 项{}",
-                        if active_file.is_empty() {
-                            String::new()
-                        } else {
-                            format!("，当前选中文件：{active_file}")
-                        }
-                    ),
-                }
-            }
-            ActiveDock::Ssh => {
-                let srv = self.ssh.selected_id.as_deref().and_then(|id| {
-                    self.ssh.servers.iter().find(|s| s.id == id)
-                });
-                let (id, detail, prompt_text) = if let Some(s) = srv {
-                    (
-                        format!("ssh:{}:{}", s.id, self.ssh.sftp_dir),
-                        format!("{} ({})", s.name, s.host),
-                        format!(
-                            "当前处于 SSH 运维页，选中服务器：{} ({}@{}:{})，当前 SFTP 目录：{}",
-                            s.name, s.username, s.host, s.port, self.ssh.sftp_dir
-                        ),
-                    )
-                } else {
-                    (
-                        format!("ssh:list:{}", self.ssh.servers.len()),
-                        format!("{} 台服务器", self.ssh.servers.len()),
-                        format!("当前处于 SSH 运维页，共配置 {} 台服务器。", self.ssh.servers.len()),
-                    )
-                };
-                StudioContextTag {
-                    id,
-                    badge: "SSH 运维".into(),
-                    detail,
-                    prompt_text,
-                }
-            }
-            ActiveDock::Office => {
-                if let Some(ext) = self.visible_external_studio_context() {
-                    StudioContextTag {
-                        id: format!("ext:{}:{}", ext.plugin_id, ext.updated_at_ms),
-                        badge: ext.badge.clone(),
-                        detail: ext.detail.clone(),
-                        prompt_text: ext.prompt_text.clone(),
-                    }
-                } else {
-                    let ws_name = workspace_basename(&self.active_workspace());
-                    StudioContextTag {
-                        id: format!("office:{ws_name}:{}", self.office_recents.len()),
-                        badge: "Office Studio".into(),
-                        detail: format!("{ws_name} · {} 份文档", self.office_recents.len()),
-                        prompt_text: format!(
-                            "当前处于 Office Studio，工作区：{ws_name}，最近文档数：{}。",
-                            self.office_recents.len()
-                        ),
-                    }
-                }
-            }
-            ActiveDock::Plugins => {
-                if self.active_plugin_page.as_deref() == Some("daily-report") {
-                    let is_guide = self.daily.tab == Some(DailyReportTab::Guide);
-                    let date = if self.daily.draft_date.is_empty() {
-                        "今日"
-                    } else {
-                        self.daily.draft_date.as_str()
-                    };
-                    let proj = if self.daily.draft_project.trim().is_empty() {
-                        "未选项目"
-                    } else {
-                        self.daily.draft_project.trim()
-                    };
-                    StudioContextTag {
-                        id: format!(
-                            "daily:{}:{}:{}:{}",
-                            if is_guide { "guide" } else { "fill" },
-                            date,
-                            proj,
-                            self.daily.draft_work.len()
-                        ),
-                        badge: if is_guide { "日报规范".into() } else { "日报填报".into() },
-                        detail: format!("{date} · {proj}"),
-                        prompt_text: format!(
-                            "当前处于工作日报插件（{}），日期：{date}，项目：{proj}。\n当前草稿：\n{}",
-                            if is_guide { "写作规范" } else { "日报填报" },
-                            self.daily.draft_work.trim()
-                        ),
-                    }
-                } else {
-                    let pkg_cnt = self
-                        .plugins_inventory
-                        .as_ref()
-                        .map(|inv| inv.packages.len())
-                        .unwrap_or(0);
-                    StudioContextTag {
-                        id: format!("plugins:{pkg_cnt}"),
-                        badge: "技能与插件".into(),
-                        detail: format!("{pkg_cnt} 技能包"),
-                        prompt_text: format!("当前处于技能与插件管理页，已发现 {pkg_cnt} 个技能包。"),
-                    }
-                }
-            }
-            _ => return None,
-        };
-
-        if self.code_chat.dismissed_context_id.as_deref() == Some(ctx.id.as_str()) {
-            None
-        } else {
-            Some(ctx)
-        }
+        studio_context::derive_active_studio_context(self)
     }
 
     pub fn active_workspace(&self) -> String {
@@ -587,6 +497,39 @@ impl AppRuntime {
             .unwrap_or_else(|_| ".".into())
     }
 
+    /// The side transcript must never resolve a relative link against the main task.
+    pub fn transcript_workspace(&self, target: PermissionTarget) -> String {
+        match target {
+            PermissionTarget::Main => self.active_workspace(),
+            PermissionTarget::CodeChat => self.composer_task(target)
+                .and_then(|task| task.workspace.as_deref())
+                .filter(|ws| !ws.trim().is_empty())
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+
+    /// The main stream may feed both surfaces when they show the same session.
+    pub fn sync_side_transcript_from_main(&mut self, task_id: &str, reset: bool) {
+        if self.active_task_id.as_deref() != Some(task_id)
+            || self.code_chat.task_id.as_deref() != Some(task_id)
+            || (!reset && self.code_chat.events.tail > self.events.tail)
+        {
+            return;
+        }
+        if reset || !self.events.extends(&self.code_chat.events) {
+            self.code_chat.clear_transcript_disclosures();
+        }
+        self.code_chat.events = self.events.clone();
+        self.code_chat.transcript_cursor = self.transcript_cursor.clone();
+        self.code_chat.blocks = self.transcript_blocks.clone();
+        self.code_chat.cached_context = self.cached_context;
+        self.code_chat.evidence.changes.clone_from(&self.cached_changes);
+        self.code_chat.evidence.approvals.clone_from(&self.cached_approvals);
+        self.code_chat.evidence.plan.clone_from(&self.cached_plan);
+        self.code_chat.evidence.visuals.clone_from(&self.cached_visuals);
+    }
+
     pub fn chat_history_start(&self) -> usize {
         let total = self.transcript_blocks.len();
         self.chat_history_start
@@ -602,7 +545,7 @@ impl AppRuntime {
         for block in blocks.iter().rev() {
             match block {
                 TranscriptBlock::User { .. } => return None,
-                TranscriptBlock::Assistant { seq, text, question, .. } if !text.trim().is_empty() => {
+                TranscriptBlock::Assistant { seq, text, question, .. } if question.is_some() || !text.trim().is_empty() => {
                     return question.as_ref().map(|question| (*seq, question));
                 }
                 _ => {}
@@ -919,94 +862,10 @@ impl AppRuntime {
     }
 
     fn merge_derived_event_caches(&mut self, delta: &[AgentEventItem]) {
-        // 1. Per-turn file changes
-        let has_changes = delta.iter().any(|ev| {
-            matches!(
-                ev.event_type.as_str(),
-                "workspace/changes" | "changes/updated" | "turn/changes"
-            )
-        });
-        if has_changes {
-            let mut by_turn: std::collections::BTreeMap<usize, TurnChangeSummary> = self
-                .cached_changes
-                .drain(..)
-                .map(|c| (c.turn, c))
-                .collect();
-            let mut current_turn = self.transcript_cursor.turn.max(1);
-            for ev in delta {
-                if ev.event_type == "turn/start" || ev.event_type == "user/message" {
-                    if let Some(t) = ev.data["turn"].as_u64() {
-                        current_turn = (t as usize).max(1);
-                    }
-                }
-                if matches!(
-                    ev.event_type.as_str(),
-                    "workspace/changes" | "changes/updated" | "turn/changes"
-                ) {
-                    let turn = ev.data["turn"]
-                        .as_u64()
-                        .map(|v| (v as usize).max(1))
-                        .unwrap_or(current_turn);
-                    if let Some(arr) = ev.data["files"].as_array() {
-                        let files: Vec<_> = arr
-                            .iter()
-                            .filter_map(|file| {
-                                let path = file["path"].as_str()?;
-                                recorded_change_is_visible(path).then(|| FileChangeEntry {
-                                    path: path.to_owned(),
-                                    added: file["added"].as_u64().unwrap_or(0) as usize,
-                                    deleted: file["deleted"].as_u64().unwrap_or(0) as usize,
-                                    reverted: file["reverted"].as_bool().unwrap_or(false),
-                                })
-                            })
-                            .collect();
-                        if files.is_empty() {
-                            by_turn.remove(&turn);
-                        } else {
-                            let undo_available = ev.data["undo_available"].as_bool().unwrap_or(false);
-                            by_turn.insert(
-                                turn,
-                                TurnChangeSummary {
-                                    turn,
-                                    files,
-                                    undo_available,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            self.cached_changes = by_turn.into_values().collect();
-        }
-
-        // 2. Pending approvals
-        let decided: HashSet<&str> = delta
-            .iter()
-            .filter(|e| e.event_type == "approval/decision")
-            .filter_map(|e| e.data["call_id"].as_str())
-            .collect();
-        if !decided.is_empty() {
-            self.cached_approvals
-                .retain(|a| !decided.contains(a.call_id.as_str()));
-        }
-        for req in extract_pending_approvals(delta) {
-            if !self
-                .cached_approvals
-                .iter()
-                .any(|a| a.call_id == req.call_id)
-            {
-                self.cached_approvals.push(req);
-            }
-        }
-
-        // 3. Plan steps (scoped to current turn; a fresh turn/start clears stale completed plans)
-        let saw_turn_start = delta.iter().any(|ev| ev.event_type == "turn/start");
-        let plan = extract_latest_plan(delta);
-        if !plan.is_empty() {
-            self.cached_plan = plan;
-        } else if saw_turn_start {
-            self.cached_plan.clear();
-        }
+        merge_transcript_evidence(
+            delta, self.transcript_cursor.turn, self.active_task_id.as_deref().unwrap_or_default(),
+            &mut self.cached_changes, &mut self.cached_approvals, &mut self.cached_plan, &mut self.cached_visuals,
+        );
 
         // 4. Project note proposals
         for note in extract_note_proposals(delta) {
@@ -1020,18 +879,6 @@ impl AppRuntime {
             self.cached_context = Some(merge_context_usage(self.cached_context, delta_ctx));
         }
 
-        // 6. Visual evidence thumbnails
-        let tid = self.active_task_id.as_deref().unwrap_or("");
-        for item in extract_visual_evidence(delta, tid) {
-            let exists = self.cached_visuals.iter().any(|v| {
-                v.task_id == item.task_id
-                    && v.artifact_id == item.artifact_id
-                    && v.call_id == item.call_id
-            });
-            if !exists {
-                self.cached_visuals.push(item);
-            }
-        }
 
         if self.select_mode {
             self.sync_select_editor();

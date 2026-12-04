@@ -330,27 +330,7 @@ impl Store {
         code: &str,
     ) -> Result<super::js_modules::ParsedJsModule> {
         let parsed = super::js_modules::parse_js_module(namespace, code)?;
-        let mut dir = self.modules_dir(true)?.unwrap();
-        let parts: Vec<&str> = parsed.rel_file.split('/').collect();
-        for seg in &parts[..parts.len() - 1] {
-            dir = subdir(&dir, seg, true)?.unwrap();
-        }
-        let file_name = *parts.last().unwrap();
-        let temp = format!(".{}.tmp", crate::server::agent_service::uuid_like());
-        let bytes = code.as_bytes();
-        let result = (|| -> Result<()> {
-            let mut file =
-                dir.open_with(&temp, OpenOptions::new().write(true).create_new(true))?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            dir.rename(&temp, &dir, file_name)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = dir.remove_file(&temp);
-        }
-        result?;
+        self.write_js_module_file_unlocked(&parsed, None)?;
         // Ensure manifest exists so workspace_has_blueprint & workbench immediately see this project.
         let bp_dir = self.dir(true)?.unwrap();
         if read::<EntityStore>(&bp_dir, "entities.json")?.is_none() {
@@ -360,6 +340,50 @@ impl Store {
             self.save_manifest(Manifest::default(), None, None)?;
         }
         Ok(parsed)
+    }
+    pub(super) fn replace_existing_js_module_unlocked(
+        &self,
+        namespace: &str,
+        code: &str,
+        expected_code_hash: &str,
+    ) -> Result<()> {
+        let parsed = super::js_modules::parse_js_module(namespace, code)?;
+        self.write_js_module_file_unlocked(&parsed, Some(expected_code_hash))
+    }
+
+    fn write_js_module_file_unlocked(
+        &self,
+        parsed: &super::js_modules::ParsedJsModule,
+        expected_code_hash: Option<&str>,
+    ) -> Result<()> {
+        let create = expected_code_hash.is_none();
+        let mut dir = self.modules_dir(create)?.context("blueprint modules directory not found")?;
+        let parts: Vec<&str> = parsed.rel_file.split('/').collect();
+        for seg in &parts[..parts.len() - 1] {
+            dir = subdir(&dir, seg, create)?.context("blueprint module directory not found")?;
+        }
+        let file_name = *parts.last().unwrap();
+        let temp = format!(".{}.tmp", crate::server::agent_service::uuid_like());
+        let bytes = parsed.code.as_bytes();
+        let result = (|| -> Result<()> {
+            let mut file =
+                dir.open_with(&temp, OpenOptions::new().write(true).create_new(true))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            if let Some(expected) = expected_code_hash {
+                let current = self.read_js_module_unlocked(&parsed.namespace)?
+                    .context("blueprint module was removed before write")?;
+                ensure!(super::ast_patch::code_hash(&current.code) == expected,
+                    "blueprint module changed; read it again before patching");
+            }
+            dir.rename(&temp, &dir, file_name)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&temp);
+        }
+        result
     }
     pub fn upsert_js_module(
         &self,

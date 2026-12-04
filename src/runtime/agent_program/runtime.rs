@@ -7,6 +7,8 @@ use std::collections::{BTreeSet, VecDeque};
 mod timers;
 #[path = "runtime_generators.rs"]
 mod generators;
+#[path = "runtime_blueprint.rs"]
+pub(crate) mod blueprint;
 pub(super) use generators::Generator;
 
 /// Capture is program memory, independent of any AI's context budget.

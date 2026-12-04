@@ -809,12 +809,11 @@ impl QuickAgentApp {
             // Auto-open & link companion CodeChatDock to the triggering main session.
             self.state.code_chat.open = true;
             self.state.code_chat.sessions_open = false;
-            self.state.code_chat.task_id = Some(task_id.to_owned());
-            self.state.code_chat.mode = Some(self.state.sidebar_mode);
-            self.state.code_chat.events = self.state.events.clone();
-            self.state.code_chat.transcript_cursor = self.state.transcript_cursor.clone();
-            self.state.code_chat.blocks = self.state.transcript_blocks.clone();
-            self.state.code_chat.cached_context = self.state.cached_context.clone();
+            if self.state.code_chat.task_id.as_deref() != Some(task_id) {
+                self.state.code_chat.reset_history();
+            }
+            self.state.switch_side_draft(self.state.sidebar_mode, Some(task_id.to_owned()));
+            self.state.sync_side_transcript_from_main(task_id, false);
 
             tasks.push(self.update(Message::LoadSsh));
             if let Some((_, dir)) = ssh_act.follow_sftp_dir {

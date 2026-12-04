@@ -291,6 +291,130 @@ pub struct SkillWorkbenchState {
 }
 
 #[derive(Default)]
+pub struct TranscriptEvidence {
+    pub changes: Vec<TurnChangeSummary>,
+    pub approvals: Vec<PendingApproval>,
+    pub plan: Vec<PlanStepItem>,
+    pub visuals: Vec<VisualEvidenceItem>,
+}
+
+impl TranscriptEvidence {
+    fn from_events(events: &[AgentEventItem], task_id: &str) -> Self {
+        Self {
+            changes: extract_turn_changes(events),
+            approvals: extract_pending_approvals(events),
+            plan: extract_latest_plan(events),
+            visuals: extract_visual_evidence(events, task_id),
+        }
+    }
+}
+
+pub(super) fn merge_transcript_evidence(
+    delta: &[AgentEventItem], turn: usize, task_id: &str,
+    changes: &mut Vec<TurnChangeSummary>, approvals: &mut Vec<PendingApproval>,
+    plan_steps: &mut Vec<PlanStepItem>, visuals: &mut Vec<VisualEvidenceItem>,
+) {
+    // 1. Per-turn file changes
+    let has_changes = delta.iter().any(|ev| {
+        matches!(
+            ev.event_type.as_str(),
+            "workspace/changes" | "changes/updated" | "turn/changes"
+        )
+    });
+    if has_changes {
+        let mut by_turn: std::collections::BTreeMap<usize, TurnChangeSummary> = changes
+            .drain(..)
+            .map(|c| (c.turn, c))
+            .collect();
+        let mut current_turn = turn.max(1);
+        for ev in delta {
+            if ev.event_type == "turn/start" || ev.event_type == "user/message" {
+                if let Some(t) = ev.data["turn"].as_u64() {
+                    current_turn = (t as usize).max(1);
+                }
+            }
+            if matches!(
+                ev.event_type.as_str(),
+                "workspace/changes" | "changes/updated" | "turn/changes"
+            ) {
+                let turn = ev.data["turn"]
+                    .as_u64()
+                    .map(|v| (v as usize).max(1))
+                    .unwrap_or(current_turn);
+                if let Some(arr) = ev.data["files"].as_array() {
+                    let files: Vec<_> = arr
+                        .iter()
+                        .filter_map(|file| {
+                            let path = file["path"].as_str()?;
+                            recorded_change_is_visible(path).then(|| FileChangeEntry {
+                                path: path.to_owned(),
+                                added: file["added"].as_u64().unwrap_or(0) as usize,
+                                deleted: file["deleted"].as_u64().unwrap_or(0) as usize,
+                                reverted: file["reverted"].as_bool().unwrap_or(false),
+                            })
+                        })
+                        .collect();
+                    if files.is_empty() {
+                        by_turn.remove(&turn);
+                    } else {
+                        let undo_available = ev.data["undo_available"].as_bool().unwrap_or(false);
+                        by_turn.insert(
+                            turn,
+                            TurnChangeSummary {
+                                turn,
+                                files,
+                                undo_available,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        *changes = by_turn.into_values().collect();
+    }
+
+    // 2. Pending approvals
+    let decided: HashSet<&str> = delta
+        .iter()
+        .filter(|e| e.event_type == "approval/decision")
+        .filter_map(|e| e.data["call_id"].as_str())
+        .collect();
+    if !decided.is_empty() {
+        approvals
+            .retain(|a| !decided.contains(a.call_id.as_str()));
+    }
+    for req in extract_pending_approvals(delta) {
+        if !approvals
+            .iter()
+            .any(|a| a.call_id == req.call_id)
+        {
+            approvals.push(req);
+        }
+    }
+
+    // 3. Plan steps (scoped to current turn; a fresh turn/start clears stale completed plans)
+    let saw_turn_start = delta.iter().any(|ev| ev.event_type == "turn/start");
+    let plan = extract_latest_plan(delta);
+    if !plan.is_empty() {
+        *plan_steps = plan;
+    } else if saw_turn_start {
+        plan_steps.clear();
+    }
+
+    // 6. Visual evidence thumbnails
+    for item in extract_visual_evidence(delta, task_id) {
+        let exists = visuals.iter().any(|v| {
+            v.task_id == item.task_id
+                && v.artifact_id == item.artifact_id
+                && v.call_id == item.call_id
+        });
+        if !exists {
+            visuals.push(item);
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct CodeChatDockState {
     pub events: EventIndex,
     pub transcript_cursor: TranscriptCursor,
@@ -299,9 +423,21 @@ pub struct CodeChatDockState {
     pub task_id: Option<String>,
     pub blocks: Vec<TranscriptBlock>,
     pub cached_context: Option<ContextUsageSummary>,
+    pub evidence: TranscriptEvidence,
+    pub expanded_process: HashSet<i64>,
+    pub expanded_tools: HashSet<i64>,
+    pub tool_details: HashMap<i64, CompactText>,
+    pub pending_tool_details: HashSet<i64>,
+    pub toggled_json_paths: HashSet<String>,
+    pub plan_expanded: Option<bool>,
+    pub history_start: Option<usize>,
+    pub disclosure_revision: u64,
     pub draft: String,
     pub draft_editor: text_editor::Content,
     pub attachments: Vec<String>,
+    pub file_suggestions: Vec<String>,
+    pub session_drafts: HashMap<MainDraftKey, ComposerDraft>,
+    pub new_draft_generation: u64,
     pub perm_menu_open: bool,
     pub model_menu_open: bool,
     pub sending: bool,
@@ -318,6 +454,25 @@ impl CodeChatDockState {
         self.transcript_cursor = TranscriptCursor::default();
         self.blocks = Vec::new();
         self.cached_context = None;
+        self.evidence = TranscriptEvidence::default();
+        self.clear_transcript_disclosures();
+    }
+
+    pub(super) fn clear_transcript_disclosures(&mut self) {
+        self.expanded_process.clear();
+        self.expanded_tools.clear();
+        self.tool_details.clear();
+        self.pending_tool_details.clear();
+        self.toggled_json_paths.clear();
+        self.plan_expanded = None;
+        self.history_start = None;
+        self.disclosure_revision = self.disclosure_revision.wrapping_add(1);
+    }
+
+    pub fn history_start(&self) -> usize {
+        let end = self.blocks.len();
+        self.history_start.filter(|&start| start <= end)
+            .unwrap_or_else(|| earlier_chat_start(&self.blocks, end, 80))
     }
 
     pub fn apply_events(&mut self, events: Vec<AgentEventItem>) -> bool {
@@ -328,9 +483,11 @@ impl CodeChatDockState {
         if from == 0 {
             self.blocks = Vec::new();
             self.transcript_cursor = TranscriptCursor::default();
+            self.clear_transcript_disclosures();
         }
         super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &events[from..]);
         self.cached_context = extract_context_usage(&events);
+        self.evidence = TranscriptEvidence::from_events(&events, self.task_id.as_deref().unwrap_or_default());
         self.events = next;
         true
     }
@@ -366,6 +523,11 @@ impl CodeChatDockState {
         }
         super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &fresh);
         self.events.extend(&fresh, high_water);
+        merge_transcript_evidence(
+            &fresh, self.transcript_cursor.turn, self.task_id.as_deref().unwrap_or_default(),
+            &mut self.evidence.changes, &mut self.evidence.approvals, &mut self.evidence.plan,
+            &mut self.evidence.visuals,
+        );
         if let Some(delta_ctx) = extract_context_usage(&fresh) {
             self.cached_context = Some(merge_context_usage(self.cached_context, delta_ctx));
         }

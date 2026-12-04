@@ -844,8 +844,9 @@
         ];
         let usage = extract_context_usage(&ctx_events).expect("usage summary");
         assert_eq!(usage.percent, 20);
-        assert_eq!(usage.cache_read_tokens, 10000);
-        assert_eq!(usage.cache_hit_rate, Some(33)); // 10000 / (20000 + 10000)
+        assert_eq!(usage.input_tokens, 20_500);
+        assert_eq!(usage.cache_read_tokens, 10_000);
+        assert_eq!(usage.cache_hit_rate, Some(49)); // round(10000 / (10000 + 10000 + 500) * 100)
         assert!((usage.cost_usd - 0.0125).abs() < 1e-6);
         assert_eq!(usage.formatted_session_cost().as_deref(), Some("$0.0125"));
 
@@ -869,9 +870,91 @@
             },
         ];
         let cny_usage = extract_context_usage(&cny_events).expect("cny usage");
+        assert_eq!(cny_usage.input_tokens, 50_000);
+        assert_eq!(cny_usage.cache_read_tokens, 45_000);
+        assert_eq!(cny_usage.cache_hit_rate, Some(90));
         assert!((cny_usage.cost_cny - 0.145).abs() < 1e-6);
         assert_eq!(cny_usage.formatted_session_cost().as_deref(), Some("¥0.14"));
         assert_eq!(cny_usage.formatted_latest_cost().as_deref(), Some("¥0.14"));
+
+        // Incremental SSE merge must match full replay:
+        // 1) pre-request estimate events must never inflate input_tokens / cache denominator;
+        // 2) virtual sub-agent provider_usage deltas must still accumulate tokens & cost without changing main ring.
+        let stream_events = vec![
+            AgentEventItem {
+                seq: 1,
+                time: 0,
+                event_type: "context/usage".into(),
+                data: json!({
+                    "actor": "agent",
+                    "estimated_input_tokens": 60_000,
+                    "input_budget": 1_000_000
+                }),
+            },
+            AgentEventItem {
+                seq: 2,
+                time: 0,
+                event_type: "context/usage".into(),
+                data: json!({
+                    "actor": "agent",
+                    "source": "provider_usage",
+                    "estimated_input_tokens": 50_000,
+                    "uncached_input_tokens": 10_000,
+                    "cached_tokens": 40_000,
+                    "output_tokens": 500,
+                    "input_budget": 1_000_000,
+                    "cost_currency": "USD",
+                    "cost_amount": 0.05
+                }),
+            },
+            AgentEventItem {
+                seq: 3,
+                time: 0,
+                event_type: "context/usage".into(),
+                data: json!({
+                    "actor": "virtual",
+                    "source": "provider_usage",
+                    "estimated_input_tokens": 30_000,
+                    "uncached_input_tokens": 5_000,
+                    "cached_tokens": 25_000,
+                    "output_tokens": 300,
+                    "input_budget": 200_000,
+                    "cost_currency": "USD",
+                    "cost_amount": 0.03
+                }),
+            },
+            AgentEventItem {
+                seq: 4,
+                time: 0,
+                event_type: "context/usage".into(),
+                data: json!({
+                    "actor": "agent",
+                    "estimated_input_tokens": 70_000,
+                    "input_budget": 1_000_000
+                }),
+            },
+        ];
+        let full = extract_context_usage(&stream_events).expect("full replay");
+        let mut live: Option<ContextUsageSummary> = None;
+        for ev in &stream_events {
+            if let Some(delta) = extract_context_usage(std::slice::from_ref(ev)) {
+                live = Some(crate::state::merge_context_usage(live, delta));
+            }
+        }
+        let live = live.expect("live merged");
+        assert_eq!(full.input_tokens, 80_000);
+        assert_eq!(full.cache_read_tokens, 65_000);
+        assert_eq!(full.output_tokens, 800);
+        assert_eq!(full.cache_hit_rate, Some(81)); // round(65000 / 80000 * 100)
+        assert!((full.cost_usd - 0.08).abs() < 1e-9);
+        assert_eq!(live.input_tokens, full.input_tokens);
+        assert_eq!(live.cache_read_tokens, full.cache_read_tokens);
+        assert_eq!(live.output_tokens, full.output_tokens);
+        assert_eq!(live.cache_hit_rate, full.cache_hit_rate);
+        assert!((live.cost_usd - full.cost_usd).abs() < 1e-9);
+        // Main context ring was NOT overwritten by the virtual sub-agent's 200k budget.
+        assert_eq!(live.budget, 1_000_000);
+        assert_eq!(full.budget, 1_000_000);
 
         // Per-model reasoning_efforts & resolve_effort parity with React `reasoningEffort.ts`
         let raw_settings = json!({

@@ -128,68 +128,6 @@ fn update_runs_text(runs: &mut Vec<Run>, new_text: String) {
     }];
 }
 
-fn clone_block_with_fresh_ids(st: &mut WordStudioState, block: &Block) -> Block {
-    match block {
-        Block::Heading { level, align, runs, .. } => Block::Heading {
-            id: st.next_id("h"),
-            level: *level,
-            align: *align,
-            runs: runs.clone(),
-        },
-        Block::Paragraph { align, runs, .. } => Block::Paragraph {
-            id: st.next_id("p"),
-            align: *align,
-            runs: runs.clone(),
-        },
-        Block::ListItem { ordered, level, runs, .. } => Block::ListItem {
-            id: st.next_id("li"),
-            ordered: *ordered,
-            level: *level,
-            runs: runs.clone(),
-        },
-        Block::Table { rows, .. } => {
-            let new_rows = rows
-                .iter()
-                .map(|r| Row {
-                    id: st.next_id("tr"),
-                    cells: r
-                        .cells
-                        .iter()
-                        .map(|c| Cell {
-                            id: st.next_id("tc"),
-                            blocks: c
-                                .blocks
-                                .iter()
-                                .map(|b| clone_block_with_fresh_ids(st, b))
-                                .collect(),
-                        })
-                        .collect(),
-                })
-                .collect();
-            Block::Table {
-                id: st.next_id("tbl"),
-                rows: new_rows,
-            }
-        }
-        Block::Image {
-            media_id,
-            width_px,
-            height_px,
-            alt,
-            ..
-        } => Block::Image {
-            id: st.next_id("img"),
-            media_id: media_id.clone(),
-            width_px: *width_px,
-            height_px: *height_px,
-            alt: alt.clone(),
-        },
-        Block::PageBreak { .. } => Block::PageBreak {
-            id: st.next_id("pb"),
-        },
-    }
-}
-
 impl QuickAgentApp {
     pub(super) fn update_word(&mut self, msg: WordMessage) -> Task<Message> {
         use WordMessage::*;
@@ -249,7 +187,7 @@ impl QuickAgentApp {
             }
             FileLoaded(Ok((path, doc))) => {
                 self.state.word_studio.load_document(Some(path), doc);
-                self.state.word_studio.notice = Some("已无损加载 Word 文档".into());
+                self.state.word_studio.notice = Some("已打开 .docx".into());
                 Task::none()
             }
             FileLoaded(Err(err)) => {
@@ -337,23 +275,14 @@ impl QuickAgentApp {
                 self.state.word_studio.select_block(idx);
                 Task::none()
             }
-            BlockEditorAction(action) => {
-                let is_edit = action.is_edit();
-                self.state.word_studio.block_editor.perform(action);
-                if is_edit {
-                    let new_text = self.state.word_studio.block_editor.text();
-                    let st = &mut self.state.word_studio;
-                    if let Some(idx) = st.selected_block
-                        && let Some(block) = st.document.blocks.get_mut(idx)
-                        && let Some(runs) = block.runs_mut()
-                    {
-                        update_runs_text(runs, new_text);
-                        st.dirty = true;
-                        st.rebuild_derived();
-                    }
-                }
+            Paper(action) => {
+                self.state.word_studio.paper_action(action);
                 Task::none()
             }
+            ScrollPaper(dy) => iced::widget::operation::scroll_by(
+                iced::widget::Id::new("word-paper-scroll"),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: dy },
+            ),
             SelectTableCell(bidx, row, col) => {
                 self.state.word_studio.select_table_cell(bidx, row, col);
                 Task::none()
@@ -362,6 +291,7 @@ impl QuickAgentApp {
                 let is_edit = action.is_edit();
                 self.state.word_studio.cell_editor.perform(action);
                 if is_edit {
+                    self.state.word_studio.push_undo();
                     let new_text = self.state.word_studio.cell_editor.text();
                     let st = &mut self.state.word_studio;
                     if mutate_selected_runs(st, |runs| update_runs_text(runs, new_text)) {
@@ -573,37 +503,10 @@ impl QuickAgentApp {
                 st.select_block(insert_at);
                 Task::none()
             }
-            MoveBlock(delta) => {
+            DeleteTable => {
                 let st = &mut self.state.word_studio;
                 let Some(idx) = st.selected_block else { return Task::none(); };
-                let target = idx as isize + delta;
-                if target < 0 || target as usize >= st.document.blocks.len() {
-                    return Task::none();
-                }
-                let target = target as usize;
-                st.push_undo();
-                st.document.blocks.swap(idx, target);
-                st.dirty = true;
-                st.rebuild_derived();
-                st.select_block(target);
-                Task::none()
-            }
-            DuplicateBlock => {
-                let st = &mut self.state.word_studio;
-                let Some(idx) = st.selected_block else { return Task::none(); };
-                let Some(orig) = st.document.blocks.get(idx).cloned() else { return Task::none(); };
-                st.push_undo();
-                let dup = clone_block_with_fresh_ids(st, &orig);
-                st.document.blocks.insert(idx + 1, dup);
-                st.dirty = true;
-                st.rebuild_derived();
-                st.select_block(idx + 1);
-                Task::none()
-            }
-            DeleteBlock => {
-                let st = &mut self.state.word_studio;
-                let Some(idx) = st.selected_block else { return Task::none(); };
-                if idx >= st.document.blocks.len() {
+                if !matches!(st.document.blocks.get(idx), Some(Block::Table { .. })) {
                     return Task::none();
                 }
                 st.push_undo();
@@ -618,59 +521,7 @@ impl QuickAgentApp {
                 }
                 st.dirty = true;
                 st.rebuild_derived();
-                st.select_block(idx.min(st.document.blocks.len().saturating_sub(1)));
-                Task::none()
-            }
-            ToggleBold => {
-                let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    let next = !runs.first().and_then(|r| r.bold).unwrap_or(false);
-                    for r in runs.iter_mut() {
-                        r.bold = next.then_some(true);
-                    }
-                }) {
-                    st.dirty = true;
-                }
-                Task::none()
-            }
-            ToggleItalic => {
-                let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    let next = !runs.first().and_then(|r| r.italic).unwrap_or(false);
-                    for r in runs.iter_mut() {
-                        r.italic = next.then_some(true);
-                    }
-                }) {
-                    st.dirty = true;
-                }
-                Task::none()
-            }
-            ToggleUnderline => {
-                let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    let next = !runs.first().and_then(|r| r.underline).unwrap_or(false);
-                    for r in runs.iter_mut() {
-                        r.underline = next.then_some(true);
-                    }
-                }) {
-                    st.dirty = true;
-                }
-                Task::none()
-            }
-            ToggleStrike => {
-                let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    let next = !runs.first().and_then(|r| r.strike).unwrap_or(false);
-                    for r in runs.iter_mut() {
-                        r.strike = next.then_some(true);
-                    }
-                }) {
-                    st.dirty = true;
-                }
+                st.resync_selection();
                 Task::none()
             }
             SetAlign(new_align) => {
@@ -697,27 +548,30 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            SetFontSize(opt) => {
+            ToggleBold | ToggleItalic | ToggleUnderline | ToggleStrike | SetFontSize(_) | SetTextColor(_) => {
                 let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    for r in runs.iter_mut() {
-                        r.font_size_pt = Some(opt.pt());
+                let run = st.selected_primary_run();
+                let bold = !run.and_then(|r| r.bold).unwrap_or(false);
+                let italic = !run.and_then(|r| r.italic).unwrap_or(false);
+                let underline = !run.and_then(|r| r.underline).unwrap_or(false);
+                let strike = !run.and_then(|r| r.strike).unwrap_or(false);
+                let apply = |r: &mut Run| match &msg {
+                    ToggleBold => r.bold = Some(bold),
+                    ToggleItalic => r.italic = Some(italic),
+                    ToggleUnderline => r.underline = Some(underline),
+                    ToggleStrike => r.strike = Some(strike),
+                    SetFontSize(opt) => r.font_size_pt = Some(opt.pt()),
+                    SetTextColor(color) => r.color = color.clone(),
+                    _ => unreachable!(),
+                };
+                if st.selected_cell.is_some() {
+                    st.push_undo();
+                    if mutate_selected_runs(st, |runs| runs.iter_mut().for_each(apply)) {
+                        st.dirty = true;
                     }
-                }) {
-                    st.dirty = true;
-                }
-                Task::none()
-            }
-            SetTextColor(color) => {
-                let st = &mut self.state.word_studio;
-                st.push_undo();
-                if mutate_selected_runs(st, |runs| {
-                    for r in runs.iter_mut() {
-                        r.color = color.clone();
-                    }
-                }) {
-                    st.dirty = true;
+                } else {
+                    st.format_paper(apply);
+                    return iced::widget::operation::focus(iced::widget::Id::new("word-paper-editor"));
                 }
                 Task::none()
             }
@@ -799,6 +653,7 @@ impl QuickAgentApp {
             Save => {
                 let ws = self.state.active_workspace();
                 let st = &mut self.state.word_studio;
+                if st.saving { return Task::none(); }
                 let target = if let Some(existing) = st.file_path.as_deref() {
                     PathBuf::from(strip_verbatim_prefix(existing))
                 } else {
@@ -820,7 +675,9 @@ impl QuickAgentApp {
                 }
                 let doc = st.document.clone();
                 let display = strip_verbatim_prefix(&target.to_string_lossy()).replace('\\', "/");
+                let epoch = st.paper_epoch;
                 st.saving = true;
+                st.saving_document = Some(doc.clone());
                 st.error = None;
                 Task::perform(
                     async move {
@@ -832,20 +689,23 @@ impl QuickAgentApp {
                         })
                         .await
                         .unwrap_or_else(|e| Err(format!("保存异常：{e}")));
-                        Message::Word(Saved(res))
+                        Message::Word(Saved(epoch, res))
                     },
                     |m| m,
                 )
             }
-            Saved(Ok(path)) => {
+            Saved(epoch, _) if epoch != self.state.word_studio.paper_epoch => Task::none(),
+            Saved(_, Ok(path)) => {
                 self.state.word_studio.saving = false;
-                self.state.word_studio.dirty = false;
+                let snapshot = self.state.word_studio.saving_document.take();
+                self.state.word_studio.dirty = snapshot.as_ref() != Some(&self.state.word_studio.document);
                 self.state.word_studio.file_path = Some(path.clone());
-                self.state.word_studio.notice = Some("已无损保存 .docx".into());
+                self.state.word_studio.notice = Some("已保存 .docx".into());
                 self.update(Message::Word(RefreshFiles))
             }
-            Saved(Err(err)) => {
+            Saved(_, Err(err)) => {
                 self.state.word_studio.saving = false;
+                self.state.word_studio.saving_document = None;
                 self.state.word_studio.error = Some(err);
                 Task::none()
             }

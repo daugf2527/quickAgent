@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::bail;
-use std::{io::Write, ops::Range};
+use std::{collections::BTreeSet, io::Write, ops::Range};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const NOTES_MASTER: &str = "ppt/notesMasters/quickagentNotesMaster.xml";
@@ -10,7 +10,8 @@ const MIME: &str = "application/vnd.openxmlformats-officedocument.presentationml
 type Patches = Vec<(Range<usize>, String)>;
 fn patch(s: &str, mut edits: Patches) -> String {
     let mut out = s.to_owned();
-    edits.sort_by_key(|(r, _)| r.start);
+    // At the same offset, replace existing text before inserting in front of it.
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
     for (r, v) in edits.into_iter().rev() {
         out.replace_range(r, &v);
     }
@@ -35,7 +36,7 @@ fn esc(s: &str) -> String {
 fn inside(xml: &str, node: Node<'_, '_>) -> Option<Range<usize>> {
     let r = node.range();
     let tag = &xml[r.clone()];
-    let local = r.start + tag.find('>')? + 1;
+    let local = opening_end(xml, node)? + 1;
     let close = r.start + tag.rfind("</")?;
     (local <= close).then_some(local..close)
 }
@@ -63,7 +64,7 @@ fn attr_edit(
         .attributes()
         .find(|a| a.name() == name && a.namespace().is_none())
     {
-        Some((a.range_value(), esc(value)))
+        (a.value() != value).then(|| (a.range_value(), esc(value)))
     } else {
         let end = opening_end(xml, node)?;
         let at = end - usize::from(xml.as_bytes().get(end - 1) == Some(&b'/'));
@@ -151,9 +152,15 @@ fn tx_inner(text: &str, size: f32, align: Align, fg: u32, bold: bool, bullets: b
     text.split('\n').map(|line|format!("<a:p xmlns:a=\"{A}\"><a:pPr algn=\"{al}\">{bullet}</a:pPr><a:r><a:rPr sz=\"{sz}\" b=\"{b}\"><a:solidFill><a:srgbClr val=\"{fg:06X}\"/></a:solidFill></a:rPr><a:t xml:space=\"preserve\">{}</a:t></a:r></a:p>",esc(line))).collect()
 }
 fn patch_text(xml: &str, body: Node<'_, '_>, now: &Shape, old: &Shape, edits: &mut Patches) {
+    let text_changed = now.text != old.text;
+    let align = (now.align != old.align).then(|| now.align.xml());
+    let size = (now.size != old.size).then(|| ((now.size * 100.).round() as u32).to_string());
+    let bold = (now.bold != old.bold).then_some(if now.bold { "1" } else { "0" });
+    if !text_changed && align.is_none() && size.is_none() && bold.is_none() {
+        return;
+    }
     let pars: Vec<_> = body.children().filter(|n| named(*n, "p")).collect();
     let lines: Vec<_> = now.text.split('\n').collect();
-    let text_changed = now.text != old.text;
     if text_changed
         && (lines.len() != pars.len()
             || pars.iter().any(|p| {
@@ -189,13 +196,31 @@ fn patch_text(xml: &str, body: Node<'_, '_>, now: &Shape, old: &Shape, edits: &m
         return;
     }
     for (i, p) in pars.into_iter().enumerate() {
-        if now.align != old.align {
+        let Some(contents) = inside(xml, p) else {
+            if align.is_some() || bold.is_some() {
+                let range = p.range();
+                let tag = xml[range.start + 1..range.end]
+                    .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                    .next()
+                    .unwrap();
+                let mut inner = String::new();
+                if let Some(align) = align {
+                    inner.push_str(&format!("<a:pPr xmlns:a=\"{A}\" algn=\"{align}\"/>"));
+                }
+                if let Some(bold) = bold {
+                    inner.push_str(&format!("<a:endParaRPr xmlns:a=\"{A}\" b=\"{bold}\"/>"));
+                }
+                edits.push((range.end - 2..range.end, format!(">{inner}</{tag}>")));
+            }
+            continue;
+        };
+        if let Some(align) = align {
             if let Some(props) = child(p, "pPr") {
-                edits.extend(attr_edit(xml, props, "algn", now.align.xml()));
-            } else if let Some(r) = inside(xml, p) {
+                edits.extend(attr_edit(xml, props, "algn", align));
+            } else {
                 edits.push((
-                    r.start..r.start,
-                    format!("<a:pPr xmlns:a=\"{A}\" algn=\"{}\"/>", now.align.xml()),
+                    contents.start..contents.start,
+                    format!("<a:pPr xmlns:a=\"{A}\" algn=\"{align}\"/>"),
                 ));
             }
         }
@@ -217,30 +242,66 @@ fn patch_text(xml: &str, body: Node<'_, '_>, now: &Shape, old: &Shape, edits: &m
                     }
                     first = false;
                 }
-                if now.size != old.size {
-                    let sz = ((now.size * 100.).round() as u32).to_string();
-                    if let Some(props) = child(run, "rPr") {
-                        edits.extend(attr_edit(xml, props, "sz", &sz));
-                    } else if let Some(r) = inside(xml, run) {
-                        edits.push((
-                            r.start..r.start,
-                            format!("<a:rPr xmlns:a=\"{A}\" sz=\"{sz}\"/>"),
-                        ));
+                let attrs = [("sz", size.as_deref()), ("b", bold)];
+                if let Some(props) = child(run, "rPr") {
+                    for (name, value) in attrs {
+                        if let Some(value) = value {
+                            edits.extend(attr_edit(xml, props, name, value));
+                        }
                     }
+                } else if (size.is_some() || bold.is_some())
+                    && let Some(r) = inside(xml, run)
+                {
+                    let mut props = format!("<a:rPr xmlns:a=\"{A}\"");
+                    for (name, value) in attrs {
+                        if let Some(value) = value {
+                            props.push_str(&format!(" {name}=\"{value}\""));
+                        }
+                    }
+                    props.push_str("/>");
+                    edits.push((r.start..r.start, props));
                 }
+            }
+        }
+        if let Some(bold) = bold {
+            if let Some(props) = child(p, "endParaRPr") {
+                edits.extend(attr_edit(xml, props, "b", bold));
+            } else if !p.children().any(|r| child(r, "t").is_some()) {
+                edits.push((
+                    contents.end..contents.end,
+                    format!("<a:endParaRPr xmlns:a=\"{A}\" b=\"{bold}\"/>"),
+                ));
             }
         }
     }
 }
 fn edit_slide(xml: &str, now: &Slide, old: &Slide, deck: &Deck) -> Result<String> {
+    let mut added = now
+        .shapes
+        .iter()
+        .filter(|s| s.index.is_none() && s.text_box)
+        .peekable();
     let doc = Document::parse(xml)?;
     let Some(tree) = tree(doc.root_element()) else {
+        ensure!(added.peek().is_none(), "Missing slide shape tree");
         return Ok(xml.into());
     };
     let nodes: Vec<_> = tree.children().filter(Node::is_element).collect();
+    let current: BTreeMap<_, _> = now
+        .shapes
+        .iter()
+        .filter_map(|s| Some((s.index?, s)))
+        .collect();
     let mut edits = vec![];
-    for (shape, orig) in now.shapes.iter().zip(&old.shapes) {
-        let Some(n) = shape.index.and_then(|i| nodes.get(i).copied()) else {
+    for orig in &old.shapes {
+        let Some(index) = orig.index else { continue };
+        let Some(&n) = nodes.get(index) else {
+            continue;
+        };
+        let Some(&shape) = current.get(&index) else {
+            if orig.text_box {
+                edits.push((n.range(), String::new()));
+            }
             continue;
         };
         if shape.text_box
@@ -272,6 +333,26 @@ fn edit_slide(xml: &str, now: &Slide, old: &Slide, deck: &Deck) -> Result<String
             }
         }
     }
+    if added.peek().is_some() {
+        // Reserve IDs anywhere in the original slide, including nested and deleted shapes.
+        let used: BTreeSet<u32> = doc
+            .descendants()
+            .filter(|n| named(*n, "cNvPr"))
+            .filter_map(|n| n.attribute("id")?.parse().ok())
+            .collect();
+        let mut ids = (1..=u32::MAX).filter(|id| !used.contains(id));
+        let mut shapes = String::new();
+        for shape in added {
+            let id = ids.next().context("No unused shape ID")?;
+            shapes.push_str(&shape_xml(shape, deck, id));
+        }
+        let at = if let Some(ext) = child(tree, "extLst") {
+            ext.range().start
+        } else {
+            inside(xml, tree).context("Invalid slide shape tree")?.end
+        };
+        edits.push((at..at, shapes));
+    }
     Ok(patch(xml, edits))
 }
 fn group() -> &'static str {
@@ -287,30 +368,42 @@ fn slide_xml(slide: &Slide, deck: &Deck) -> String {
         group()
     );
     for (i, s) in slide.shapes.iter().enumerate() {
-        let ph = if s.title {
-            "<p:ph type=\"title\"/>"
-        } else {
-            ""
-        };
-        let fill = s.fill.map_or_else(
-            || "<a:noFill/>".into(),
-            |c| format!("<a:solidFill><a:srgbClr val=\"{c:06X}\"/></a:solidFill>"),
-        );
-        let geom = if matches!(s.visual, Visual::Oval) {
-            "ellipse"
-        } else {
-            "rect"
-        };
-        out.push_str(&format!("<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"{}\"/><p:cNvSpPr txBox=\"{}\"/><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr>{}<a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{fill}<a:ln><a:noFill/></a:ln></p:spPr>",i+2,esc(&s.name),u8::from(s.text_box),xfrm(s,deck)));
-        if s.text_box {
-            out.push_str(&format!("<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>{}</p:txBody>",tx_inner(&s.text,s.size,s.align,s.fg,s.bold,s.bullets)));
-        }
-        out.push_str("</p:sp>");
+        out.push_str(&shape_xml(s, deck, i as u32 + 2));
     }
     out.push_str(&format!(
         "</p:spTree></p:cSld>{}</p:sld>",
         default_mapping()
     ));
+    out
+}
+fn shape_xml(s: &Shape, deck: &Deck, id: u32) -> String {
+    let ph = if s.title {
+        "<p:ph type=\"title\"/>"
+    } else {
+        ""
+    };
+    let fill = s.fill.map_or_else(
+        || "<a:noFill/>".into(),
+        |c| format!("<a:solidFill><a:srgbClr val=\"{c:06X}\"/></a:solidFill>"),
+    );
+    let geom = if matches!(s.visual, Visual::Oval) {
+        "ellipse"
+    } else {
+        "rect"
+    };
+    let mut out = format!(
+        "<p:sp xmlns:p=\"{P}\" xmlns:a=\"{A}\"><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{}\"/><p:cNvSpPr txBox=\"{}\"/><p:nvPr>{ph}</p:nvPr></p:nvSpPr><p:spPr>{}<a:prstGeom prst=\"{geom}\"><a:avLst/></a:prstGeom>{fill}<a:ln><a:noFill/></a:ln></p:spPr>",
+        esc(&s.name),
+        u8::from(s.text_box),
+        xfrm(s, deck)
+    );
+    if s.text_box {
+        out.push_str(&format!(
+            "<p:txBody><a:bodyPr lIns=\"0\" rIns=\"0\" tIns=\"0\" bIns=\"0\"/><a:lstStyle/>{}</p:txBody>",
+            tx_inner(&s.text, s.size, s.align, s.fg, s.bold, s.bullets)
+        ));
+    }
+    out.push_str("</p:sp>");
     out
 }
 fn notes_shape(s: &str) -> String {
@@ -728,6 +821,192 @@ mod tests {
             assert_eq!(x, y, "{name}");
         }
     }
+    #[test]
+    fn blank_deck_and_centered_text_box_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.pptx");
+        Deck::new().export(&blank, false).unwrap();
+        let mut deck = Deck::open(&blank).unwrap();
+        assert_eq!(deck.slides.len(), 1);
+        assert!(deck.slides[0].shapes.is_empty());
+
+        let text_box = Shape::text_box();
+        assert_eq!(text_box.index, None);
+        deck.slides[0].shapes.push(text_box);
+        let with_box = dir.path().join("with-box.pptx");
+        deck.export(&with_box, false).unwrap();
+        let reopened = Deck::open(&with_box).unwrap();
+        let shapes = &reopened.slides[0].shapes;
+        assert_eq!(shapes.len(), 1);
+        let text_box = &shapes[0];
+        assert!(text_box.text_box);
+        assert!(text_box.text.is_empty());
+        assert_eq!(text_box.align, Align::Center);
+        let [x, y, w, h] = text_box.xywh;
+        assert!((x + w / 2. - 0.5).abs() < 0.0001);
+        assert!((y + h / 2. - 0.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn imported_text_box_edits_preserve_other_xml_on_original_and_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("seed.pptx");
+        Deck::new().export(&seed, false).unwrap();
+        let base = Deck::open(&seed).unwrap();
+        let slide_path = &base.source.as_ref().unwrap().slides[0].path;
+        let removed = r#"<s:sp><s:nvSpPr><s:cNvPr id="5" name="Remove"/><s:cNvSpPr txBox="1"/><s:nvPr/></s:nvSpPr><s:spPr/><s:txBody><d:bodyPr/><d:lstStyle/><d:p><d:r><d:t>Remove me</d:t></d:r></d:p></s:txBody></s:sp>"#;
+        let rich = r#"<s:sp><s:nvSpPr><s:cNvPr id="6" name="Rich"/><s:cNvSpPr txBox="1"/><s:nvPr/></s:nvSpPr><s:spPr/><s:txBody><d:bodyPr/><d:lstStyle/><d:p><d:r><d:rPr i="1"/><d:t>Rich </d:t></d:r><d:r><d:rPr u="sng"/><d:t>text</d:t></d:r></d:p></s:txBody></s:sp>"#;
+        let title = r#"<s:sp><s:nvSpPr><s:cNvPr id="7" name="Title"/><s:cNvSpPr/><s:nvPr><s:ph type="title"/></s:nvPr></s:nvSpPr><s:spPr/><s:txBody><d:bodyPr/><d:lstStyle/><d:p><d:r><d:rPr b='true' i='1' lang='en-US'><d:latin typeface='Arial'/></d:rPr><d:t>Keep </d:t></d:r><d:r><d:t>both runs</d:t></d:r></d:p></s:txBody></s:sp>"#;
+        let empty = r#"<s:sp><s:nvSpPr><s:cNvPr id="8" name="Empty"/><s:cNvSpPr txBox="1"/><s:nvPr/></s:nvSpPr><s:spPr/><s:txBody><d:bodyPr/><d:lstStyle/><d:p/></s:txBody></s:sp>"#;
+        let group = r#"<s:grpSp><s:nvGrpSpPr><s:cNvPr id="9" name="Group"/><s:cNvGrpSpPr/><s:nvPr/></s:nvGrpSpPr><s:grpSpPr/><s:sp><s:nvSpPr><s:cNvPr id="2" name="Nested"/><s:cNvSpPr/><s:nvPr/></s:nvSpPr><s:spPr/></s:sp></s:grpSp>"#;
+        let extension =
+            r#"<s:extLst><s:ext uri="{example}"><v:future xmlns:v="urn:test"/></s:ext></s:extLst>"#;
+        let markup = format!(
+            r#"<s:sld xmlns:s="{P}" xmlns:d="{A}"><s:cSld><s:spTree><s:nvGrpSpPr><s:cNvPr id="1" name=""/><s:cNvGrpSpPr/><s:nvPr/></s:nvGrpSpPr><s:grpSpPr/>{removed}<!-- keep this -->{rich}{title}{empty}{group}{extension}</s:spTree></s:cSld><s:clrMapOvr><d:masterClrMapping/></s:clrMapOvr></s:sld>"#,
+        );
+        let imported = dir.path().join("imported.pptx");
+        let mut input = ZipArchive::new(File::open(&seed).unwrap()).unwrap();
+        let mut output = ZipWriter::new(File::create(&imported).unwrap());
+        for i in 0..input.len() {
+            let entry = input.by_index_raw(i).unwrap();
+            if entry.name() != slide_path.as_str() {
+                output.raw_copy_file(entry).unwrap();
+            }
+        }
+        output
+            .start_file(slide_path.as_str(), SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(markup.as_bytes()).unwrap();
+        drop(output.finish().unwrap());
+
+        let mut deck = Deck::open(&imported).unwrap();
+        let slide = &mut deck.slides[0];
+        assert!(slide.shapes[2].bold);
+        let mut duplicate = slide.clone();
+        duplicate.primary = false;
+        duplicate.shapes.remove(1); // Remove Rich only from the duplicate.
+        duplicate.shapes[2].bold = true; // An empty paragraph with no run properties.
+        slide.shapes.remove(0); // Remove a different text box from the original.
+        slide.shapes[1].bold = false;
+        let mut added = Shape::text_box();
+        added.text = "First <new> & bold".into();
+        added.bold = true;
+        slide.shapes.insert(0, added);
+        slide.shapes.push(Shape::text_box());
+        duplicate.shapes.push(Shape::text_box());
+        deck.slides.push(duplicate);
+        let edited = dir.path().join("edited.pptx");
+        deck.export(&edited, false).unwrap();
+        let reopened = Deck::open(&edited).unwrap();
+        let shapes = &reopened.slides[0].shapes;
+        assert_eq!(shapes.len(), 6);
+        assert_eq!(shapes[0].text, "Rich text");
+        assert_eq!(shapes[1].text, "Keep both runs");
+        assert!(!shapes[1].bold);
+        assert_eq!(shapes[4].text, "First <new> & bold");
+        assert!(shapes[4].bold);
+        assert!(shapes[5].text.is_empty());
+        let dup_shapes = &reopened.slides[1].shapes;
+        assert_eq!(dup_shapes.len(), 5);
+        assert_eq!(dup_shapes[0].text, "Remove me");
+        assert!(dup_shapes[1].bold);
+        assert!(dup_shapes[2].bold && dup_shapes[2].text.is_empty());
+        assert!(dup_shapes[4].text.is_empty());
+
+        let source = reopened.source.as_ref().unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(source.bytes.clone())).unwrap();
+        let expected_title = title.replace("b='true'", "b='0'").replace(
+            "<d:r><d:t>both runs",
+            &format!(r#"<d:r><a:rPr xmlns:a="{A}" b="0"/><d:t>both runs"#),
+        );
+        let expected_empty = empty.replace(
+            "<d:p/>",
+            &format!(r#"<d:p><a:endParaRPr xmlns:a="{A}" b="1"/></d:p>"#),
+        );
+        for (i, expected, added_ids) in [
+            (
+                0,
+                markup.replace(removed, "").replace(title, &expected_title),
+                &["3", "4"][..],
+            ),
+            (
+                1,
+                markup.replace(rich, "").replace(empty, &expected_empty),
+                &["3"][..],
+            ),
+        ] {
+            let data = xml(&mut zip, &source.slides[i].path).unwrap();
+            let doc = Document::parse(&data).unwrap();
+            let tree = tree(doc.root_element()).unwrap();
+            let extension = child(tree, "extLst").unwrap();
+            let id_nodes: Vec<_> = doc
+                .descendants()
+                .filter(|n| named(*n, "cNvPr"))
+                .filter_map(|n| n.attribute("id"))
+                .collect();
+            assert_eq!(
+                id_nodes.len(),
+                id_nodes.iter().collect::<BTreeSet<_>>().len()
+            );
+            let inserted: Vec<_> = tree
+                .children()
+                .filter(|n| {
+                    descendant(*n, "cNvPr")
+                        .and_then(|p| p.attribute("id"))
+                        .is_some_and(|id| added_ids.contains(&id))
+                })
+                .collect();
+            assert_eq!(inserted.len(), added_ids.len());
+            assert_eq!(
+                inserted.last().unwrap().range().end,
+                extension.range().start
+            );
+            assert_eq!(
+                patch(
+                    &data,
+                    inserted
+                        .iter()
+                        .map(|n| (n.range(), String::new()))
+                        .collect()
+                ),
+                expected
+            );
+        }
+
+        let imported_source = deck.source.as_ref().unwrap();
+        let mut before = ZipArchive::new(Cursor::new(imported_source.bytes.clone())).unwrap();
+        for i in 0..before.len() {
+            let name = before.by_index(i).unwrap().name().to_owned();
+            if [PRES, "[Content_Types].xml", slide_path.as_str()].contains(&name.as_str())
+                || name == rel_name(PRES)
+            {
+                continue;
+            }
+            assert_eq!(
+                read_part(&mut before, &name, MAX_PACKAGE).unwrap(),
+                read_part(&mut zip, &name, MAX_PACKAGE).unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn bold_and_text_can_change_together_on_a_self_closing_text_node() {
+        let data = format!(r#"<body xmlns:a="{A}"><a:p><a:r><a:t/></a:r></a:p></body>"#);
+        let doc = Document::parse(&data).unwrap();
+        let old = Shape::text_box();
+        let mut now = old.clone();
+        now.text = "Added".into();
+        now.bold = true;
+        let mut edits = vec![];
+        patch_text(&data, doc.root_element(), &now, &old, &mut edits);
+        let updated = patch(&data, edits);
+        let doc = Document::parse(&updated).unwrap();
+        let body = doc.root_element();
+        assert_eq!(text_of(body), "Added");
+        assert_eq!(descendant(body, "rPr").unwrap().attribute("b"), Some("1"));
+    }
+
     #[test]
     fn part_resolution_is_package_local() {
         assert_eq!(

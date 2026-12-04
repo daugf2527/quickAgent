@@ -182,6 +182,47 @@ fn connection_row<'a>(c: &'a DbConnection, active: bool, p: Palette) -> Element<
     maybe_tooltip(btn, tip, name_truncated || meta_truncated, p)
 }
 
+fn sqlite_file_row<'a>(
+    path: &str,
+    active: bool,
+    label: &'static str,
+    p: Palette,
+) -> Element<'a, Message> {
+    let name = crate::kernel::workspace_basename(path);
+    let ink = rgba(if active { p.brand_deep } else { p.ink_1 });
+    let item = button(
+        row![
+            ui_icon(UiIcon::Database, 14.0, rgba(p.brand)),
+            column![
+                text(truncate_display_units(&name, 24))
+                    .size(12.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink),
+                text(label)
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.ink_3)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .style(flat_button(
+        if active { p.brand_soft } else { Color::TRANSPARENT },
+        p.bg_tint_hover,
+        ink,
+        8.0.into(),
+    ))
+    .on_press(Message::Db(DbMessage::Target(DbTarget::File(path.to_owned()))));
+    maybe_tooltip(item, path.to_owned(), true, p)
+}
+
 pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
     use DbMessage::*;
     let ink1 = rgba(p.ink_1);
@@ -239,7 +280,10 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
 
     // 2. Saved Connections + Local SQLite File
     let mut conn_col = column![].spacing(4).width(Length::Fill);
-    if db.connections.is_empty() && !matches!(db.target, Some(DbTarget::File(_))) {
+    if db.connections.is_empty()
+        && db.workspace_sqlite.is_empty()
+        && !matches!(db.target, Some(DbTarget::File(_)))
+    {
         conn_col = conn_col.push(
             container(
                 column![
@@ -264,38 +308,14 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
         let active = db.target.as_ref() == Some(&DbTarget::Saved(c.id.clone()));
         conn_col = conn_col.push(connection_row(c, active, p));
     }
-    if let Some(DbTarget::File(path)) = &db.target {
-        let fname = crate::kernel::workspace_basename(path);
-        conn_col = conn_col.push(
-            container(
-                row![
-                    ui_icon(UiIcon::Database, 14.0, brand),
-                    column![
-                        container(
-                            text(truncate_display_units(&fname, 22))
-                                .size(12.5)
-                                .font(semibold_font())
-                                .wrapping(text::Wrapping::None)
-                                .shaping(text::Shaping::Advanced)
-                                .color(brand_deep),
-                        )
-                        .width(Length::Fill)
-                        .clip(true),
-                        text("本地 SQLite 文件")
-                            .size(10.5)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 10])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_soft, 10.0.into())),
-        );
+    for path in &db.workspace_sqlite {
+        let active = matches!(&db.target, Some(DbTarget::File(selected)) if selected == path);
+        conn_col = conn_col.push(sqlite_file_row(path, active, "工作区 SQLite", p));
+    }
+    if let Some(DbTarget::File(path)) = &db.target
+        && !db.workspace_sqlite.contains(path)
+    {
+        conn_col = conn_col.push(sqlite_file_row(path, true, "本地 SQLite 文件", p));
     }
     content = content.push(conn_col);
 
@@ -328,7 +348,7 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
             .shaping(text::Shaping::Advanced)
             .color(ink3),
         space::horizontal(),
-        text(format!("{} 张表", filtered_tables.len()))
+        text(format!("{} 个对象", filtered_tables.len()))
             .size(10.5)
             .font(mono_font())
             .color(ink3),
@@ -457,7 +477,7 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
     // 4b. Pure-Paper Search Box
     let mut search_bar = row![
         ui_icon(UiIcon::Search, 13.0, ink3),
-        text_input("搜索表…", &db.search)
+        text_input("搜索对象…", &db.search)
             .style(borderless_input(p))
             .size(12.0)
             .padding([5, 2])
@@ -482,14 +502,19 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
     );
 
     // 4c. Table List with Active State & Subtle Integrated Structure Pill
-    let active_tab_info = db.tab().map(|t| (t.table.as_str(), t.kind));
+    let active_tab_info = db
+        .tab()
+        .filter(|t| {
+            t.target == db.target && t.workspace == db.workspace && t.schema == db.selected_schema
+        })
+        .map(|t| (t.table.as_str(), t.kind));
     let mut tables_col = column![].spacing(3).width(Length::Fill);
 
     if filtered_tables.is_empty() {
         let hint = if db.tables.is_empty() {
-            "当前模式暂无数据表"
+            "当前模式暂无对象"
         } else {
-            "没有匹配的数据表"
+            "没有匹配的对象"
         };
         tables_col = tables_col.push(
             container(
@@ -507,8 +532,40 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
             let is_struct_active = active_tab_info == Some((name.as_str(), DbTabKind::Structure));
             let is_row_active = is_table_active || is_struct_active;
 
+            let object = db.table_objects.get(name);
+            let kind = object
+                .and_then(|object| object.kind.as_deref())
+                .map(|kind| match kind {
+                    "table" => "表",
+                    "view" => "视图",
+                    "foreign_table" => "外部表",
+                    other => other,
+                });
+            let estimate = object.and_then(|object| object.estimated_rows);
+            let details = match (kind, estimate) {
+                (Some(kind), Some(count)) => Some(format!("{kind} · 约 {count} 行")),
+                (Some(kind), None) => Some(kind.to_owned()),
+                (None, Some(count)) => Some(format!("约 {count} 行")),
+                (None, None) => None,
+            };
             let display_table = truncate_display_units(name, 20);
             let table_truncated = display_table != *name;
+            let mut name_label = column![text(display_table)
+                .size(12.0)
+                .font(if is_row_active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if is_row_active { brand_deep } else { ink1 })]
+            .spacing(1);
+            if let Some(details) = &details {
+                name_label = name_label.push(
+                    text(truncate_display_units(details, 24))
+                        .size(10.5)
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+            }
             let open_table = button(
                 row![
                     ui_icon(
@@ -516,20 +573,7 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
                         13.0,
                         if is_row_active { brand } else { ink3 },
                     ),
-                    container(
-                        text(display_table)
-                            .size(12.0)
-                            .font(if is_row_active {
-                                semibold_font()
-                            } else {
-                                ui_font()
-                            })
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(if is_row_active { brand_deep } else { ink1 }),
-                    )
-                    .width(Length::Fill)
-                    .clip(true),
+                    container(name_label).width(Length::Fill).clip(true),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center)
@@ -591,7 +635,14 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
                 )
             });
 
-            tables_col = tables_col.push(maybe_tooltip(row_card, name.clone(), table_truncated, p));
+            let tooltip =
+                details.map_or_else(|| name.clone(), |details| format!("{name}\n{details}"));
+            tables_col = tables_col.push(maybe_tooltip(
+                row_card,
+                tooltip,
+                table_truncated || object.is_some(),
+                p,
+            ));
         }
     }
     content = content.push(tables_col);

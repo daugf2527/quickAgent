@@ -1,13 +1,10 @@
-use crate::package::{Align, Deck, Shape, Slide, Visual, local_path};
+use crate::package::{Align, Deck, Shape, Slide, local_path};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    Space, button, canvas, column, container, pick_list, responsive, row, scrollable, text,
+    Space, button, canvas, column, container, responsive, row, scrollable, stack, text,
     text_editor, text_input, tooltip,
 };
-use iced::{
-    Alignment, Color, Element, Event, Length, Pixels, Point, Rectangle, Renderer, Size,
-    Subscription, Task, Theme, alignment, mouse,
-};
+use iced::{Alignment, Color, Element, Event, Length, Size, Subscription, Task};
 use iced::{event, keyboard};
 use quickagent_iced_sdk::{
     cli::StudioLaunchArgs,
@@ -18,6 +15,10 @@ use quickagent_iced_sdk::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+mod slide_canvas;
+use slide_canvas::Paint;
+
+const SLIDE_EDITOR: &str = "ppt:slide-text";
 const CENTER: &str = "ppt:canvas-scroll";
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -35,12 +36,20 @@ pub enum Msg {
     Duplicate,
     Delete,
     Move(i32),
-    Shape(usize),
-    Title(String),
+    CanvasSelection(Option<usize>),
+    NewDeck,
+    AddText,
+    EditText,
+    EndText,
+    RemoveText,
+    Transform(usize, [f32; 4], bool),
+    Undo,
+    Redo,
+    ToggleNotes,
+    FontSize(f32),
+    Bold,
     Text(text_editor::Action),
     Notes(text_editor::Action),
-    Field(usize, String),
-    Apply,
     Align(Align),
     Tone,
     Zoom(i32),
@@ -122,7 +131,12 @@ pub struct Ppt {
     shape: Option<usize>,
     notes: text_editor::Content,
     body: text_editor::Content,
-    fields: [String; 5],
+    editing: bool,
+    edit_checkpoint: bool,
+    notes_open: bool,
+    notes_checkpoint: bool,
+    undo: Vec<(Vec<Slide>, usize)>,
+    redo: Vec<(Vec<Slide>, usize)>,
     zoom: Option<i32>,
     present: bool,
     dirty: bool,
@@ -203,20 +217,25 @@ impl Ppt {
                 workspace: args.workspace.clone(),
                 token: args.auth_token.clone(),
             },
-            deck: Deck::demo(),
+            deck: Deck::new(),
             path: None,
             input: args.file.clone().unwrap_or_default(),
-            target: "Fieldnotes.pptx".into(),
+            target: "演示文稿.pptx".into(),
             slide: 0,
             shape: None,
             notes: text_editor::Content::new(),
             body: text_editor::Content::new(),
-            fields: Default::default(),
+            editing: false,
+            edit_checkpoint: false,
+            notes_open: false,
+            notes_checkpoint: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
             zoom: None,
             present: false,
             dirty: false,
             busy: false,
-            status: "Demo deck · 16:9".into(),
+            status: "新建演示文稿".into(),
             last_action_seq: 0,
         };
         app.goto(0);
@@ -238,46 +257,74 @@ impl Ppt {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Fieldnotes.pptx".to_owned())
+            .unwrap_or_else(|| "演示文稿.pptx".to_owned())
     }
     fn goto(&mut self, i: usize) {
         self.slide = i.min(self.deck.slides.len() - 1);
         self.notes = text_editor::Content::with_text(&self.active().notes);
-        if let Some(i) = self.active().title_index() {
-            self.select_shape(i);
-        } else {
-            self.shape = None;
-            self.body = text_editor::Content::new();
-            self.fields = Default::default();
-        }
+        self.notes_checkpoint = false;
+        self.clear_selection();
     }
     fn select_shape(&mut self, i: usize) {
-        if let Some(s) = self.active().shapes.get(i) {
-            let body = text_editor::Content::with_text(&s.text);
-            let [x, y, w, h] = s.xywh;
-            let fields = [
-                format!("{:.1}", x * 100.),
-                format!("{:.1}", y * 100.),
-                format!("{:.1}", w * 100.),
-                format!("{:.1}", h * 100.),
-                format!("{:.1}", s.size),
-            ];
-            self.body = body;
-            self.fields = fields;
-            self.shape = Some(i);
+        if self.shape != Some(i) {
+            if let Some(shape) = self.active().shapes.get(i) {
+                self.body = text_editor::Content::with_text(&shape.text);
+                self.editing = false;
+                self.edit_checkpoint = false;
+                self.shape = Some(i);
+            }
         }
     }
+    fn clear_selection(&mut self) {
+        self.shape = None;
+        self.editing = false;
+        self.edit_checkpoint = false;
+    }
+
+    fn edit_text(&mut self) -> Task<Msg> {
+        if self.present || !self.selected().is_some_and(|s| s.text_box) {
+            return Task::none();
+        }
+        if !self.editing {
+            self.editing = true;
+            self.edit_checkpoint = false;
+        }
+        iced::widget::operation::focus(SLIDE_EDITOR)
+    }
+
+    fn record(&mut self) {
+        self.notes_checkpoint = false;
+        if self.undo.len() == 32 {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.deck.slides.clone(), self.slide));
+        self.redo.clear();
+    }
+
+    fn history(&mut self, redo: bool) {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some((slides, index)) = from.pop() {
+            to.push((std::mem::replace(&mut self.deck.slides, slides), self.slide));
+            self.goto(index);
+            self.mark();
+        }
+    }
+
     fn open(&mut self) -> Task<Msg> {
         if self.busy {
             return Task::none();
         }
         if self.dirty {
-            self.status = "Save or export the current deck before opening another file".into();
+            self.status = "请先保存当前演示文稿".into();
             return Task::none();
         }
         let (root, input) = (self.root.clone(), self.input.clone());
         self.busy = true;
-        self.status = "Opening presentation…".into();
+        self.status = "正在打开演示文稿…".into();
         work(
             move || {
                 let path = local_path(&root, &input)?.canonicalize()?;
@@ -294,7 +341,7 @@ impl Ppt {
         let path = self.path.clone().filter(|_| replace);
         let (root, target, deck) = (self.root.clone(), self.target.clone(), self.deck.clone());
         self.busy = true;
-        self.status = "Writing PPTX package…".into();
+        self.status = "正在保存 PPTX…".into();
         work(
             move || {
                 if let Some(path) = path {
@@ -313,12 +360,15 @@ impl Ppt {
     }
     fn mark(&mut self) {
         self.dirty = true;
-        self.status = "Unsaved changes".into();
+        self.status = "有未保存的更改".into();
     }
     fn resize_canvas(&self) -> Task<Msg> {
         iced::widget::operation::scroll_to(CENTER, scrollable::AbsoluteOffset { x: 0., y: 0. })
     }
     pub fn update_ui(&mut self, msg: Msg) -> Task<Msg> {
+        if self.present && matches!(msg, Msg::EditText | Msg::RemoveText | Msg::Undo | Msg::Redo) {
+            return Task::none();
+        }
         if self.busy
             && !matches!(
                 msg,
@@ -330,6 +380,7 @@ impl Ppt {
                     | Msg::Fit
                     | Msg::Present
                     | Msg::Escape
+                    | Msg::EndText
             )
         {
             return Task::none();
@@ -351,8 +402,10 @@ impl Ppt {
                         );
                         self.path = Some(p);
                         self.deck = d;
+                        self.undo.clear();
+                        self.redo.clear();
                         self.goto(0);
-                        self.status = "Presentation opened".into();
+                        self.status = "演示文稿已打开".into();
                     }
                     Err(e) => self.status = e,
                 }
@@ -365,7 +418,7 @@ impl Ppt {
                 match r {
                     Ok((p, d)) => {
                         self.status = format!(
-                            "Saved {}",
+                            "已保存 {}",
                             p.file_name().unwrap_or_default().to_string_lossy()
                         );
                         self.input = normalize_posix_path(&p.to_string_lossy());
@@ -377,6 +430,8 @@ impl Ppt {
                         self.dirty = false;
                         if let Some(d) = d {
                             self.deck = d;
+                            self.undo.clear();
+                            self.redo.clear();
                             self.goto(self.slide);
                         }
                     }
@@ -390,6 +445,7 @@ impl Ppt {
                     self.status = "The native editor is limited to 500 slides".into();
                     return Task::none();
                 }
+                self.record();
                 let mut s = if matches!(msg, Msg::New) {
                     Deck::blank()
                 } else {
@@ -402,11 +458,12 @@ impl Ppt {
             }
             Msg::Delete => {
                 if self.deck.slides.len() > 1 {
+                    self.record();
                     self.deck.slides.remove(self.slide);
                     self.goto(self.slide);
                     self.mark();
                 } else {
-                    self.status = "Keep at least one slide".into();
+                    self.status = "至少保留一张幻灯片".into();
                 }
             }
             Msg::Move(d) => {
@@ -415,33 +472,123 @@ impl Ppt {
                     .saturating_add_signed(d as isize)
                     .min(self.deck.slides.len() - 1);
                 if dest != self.slide {
+                    self.record();
                     self.deck.slides.swap(self.slide, dest);
                     self.goto(dest);
                     self.mark();
                 }
             }
-            Msg::Shape(i) => self.select_shape(i),
-            Msg::Title(s) => {
-                if let Some(i) = self.active().title_index() {
-                    if self.deck.slides[self.slide].shapes[i].text != s {
-                        self.deck.slides[self.slide].shapes[i].text = s.clone();
-                        if self.shape == Some(i) {
-                            self.body = text_editor::Content::with_text(&s);
-                        }
-                        self.mark();
-                    }
+            Msg::CanvasSelection(i) => {
+                if let Some(i) = i {
+                    self.select_shape(i);
+                } else {
+                    self.clear_selection();
                 }
             }
-            Msg::Text(a) => {
+            Msg::NewDeck => {
+                if self.dirty {
+                    self.status = "请先保存当前演示文稿".into();
+                    return Task::none();
+                }
+                self.deck = Deck::new();
+                self.path = None;
+                self.input.clear();
+                self.target = "演示文稿.pptx".into();
+                self.undo.clear();
+                self.redo.clear();
+                self.goto(0);
+                self.status = "新建演示文稿".into();
+            }
+            Msg::AddText => {
+                self.record();
+                self.deck.slides[self.slide].shapes.push(Shape::text_box());
+                self.select_shape(self.active().shapes.len() - 1);
+                self.edit_checkpoint = true;
+                self.editing = true;
+                self.mark();
+                return iced::widget::operation::focus(SLIDE_EDITOR);
+            }
+            Msg::EditText => return self.edit_text(),
+            Msg::EndText => {
+                self.editing = false;
+                self.edit_checkpoint = false;
+            }
+            Msg::RemoveText => {
                 if let Some(i) = self
                     .shape
                     .filter(|_| self.selected().is_some_and(|s| s.text_box))
                 {
+                    self.record();
+                    self.deck.slides[self.slide].shapes.remove(i);
+                    self.clear_selection();
+                    self.mark();
+                }
+            }
+            Msg::Transform(i, xywh, begin) => {
+                if self.shape == Some(i)
+                    && !self.present
+                    && !self.editing
+                    && self
+                        .selected()
+                        .is_some_and(|s| s.text_box && s.xywh != xywh)
+                {
+                    if begin {
+                        self.record();
+                    }
+                    self.deck.slides[self.slide].shapes[i].xywh = xywh;
+                    self.mark();
+                }
+            }
+            Msg::Undo => self.history(false),
+            Msg::Redo => self.history(true),
+            Msg::ToggleNotes => {
+                self.notes_open = !self.notes_open;
+                self.notes_checkpoint = false;
+                self.editing = false;
+                self.edit_checkpoint = false;
+            }
+            Msg::FontSize(delta) => {
+                if let Some(i) = self
+                    .shape
+                    .filter(|_| self.selected().is_some_and(|s| s.text_box))
+                {
+                    let size = (self.active().shapes[i].size + delta).clamp(8., 160.);
+                    if size != self.active().shapes[i].size {
+                        self.record();
+                        self.edit_checkpoint = false;
+                        self.deck.slides[self.slide].shapes[i].size = size;
+                        self.mark();
+                    }
+                }
+            }
+            Msg::Bold => {
+                if let Some(i) = self
+                    .shape
+                    .filter(|_| self.selected().is_some_and(|s| s.text_box))
+                {
+                    self.record();
+                    self.edit_checkpoint = false;
+                    let shape = &mut self.deck.slides[self.slide].shapes[i];
+                    shape.bold = !shape.bold;
+                    self.mark();
+                }
+            }
+            Msg::Text(a) => {
+                if self.editing
+                    && let Some(i) = self.shape
+                {
                     let edit = a.is_edit();
                     self.body.perform(a);
                     if edit {
-                        self.deck.slides[self.slide].shapes[i].text = editor_text(&self.body);
-                        self.mark();
+                        let value = editor_text(&self.body);
+                        if value != self.active().shapes[i].text {
+                            if !self.edit_checkpoint {
+                                self.record();
+                                self.edit_checkpoint = true;
+                            }
+                            self.deck.slides[self.slide].shapes[i].text = value;
+                            self.mark();
+                        }
                     }
                 }
             }
@@ -449,47 +596,24 @@ impl Ppt {
                 let edit = a.is_edit();
                 self.notes.perform(a);
                 if edit {
-                    self.deck.slides[self.slide].notes = editor_text(&self.notes);
-                    self.mark();
-                }
-            }
-            Msg::Field(i, s) => {
-                if let Some(f) = self.fields.get_mut(i) {
-                    *f = s;
-                }
-            }
-            Msg::Apply => {
-                if let Some(i) = self.shape {
-                    let v = self
-                        .fields
-                        .iter()
-                        .map(|s| s.parse::<f32>())
-                        .collect::<Result<Vec<_>, _>>();
-                    match v {
-                        Ok(v)
-                            if v.iter().all(|f| f.is_finite())
-                                && (-200. ..=200.).contains(&v[0])
-                                && (-200. ..=200.).contains(&v[1])
-                                && (0.1..=300.).contains(&v[2])
-                                && (0.1..=300.).contains(&v[3])
-                                && (1. ..=400.).contains(&v[4]) =>
-                        {
-                            let s = &mut self.deck.slides[self.slide].shapes[i];
-                            if s.text_box {
-                                s.xywh = [v[0] / 100., v[1] / 100., v[2] / 100., v[3] / 100.];
-                                s.size = v[4];
-                                self.mark();
-                            }
+                    let value = editor_text(&self.notes);
+                    if value != self.active().notes {
+                        if !self.notes_checkpoint {
+                            self.record();
+                            self.notes_checkpoint = true;
                         }
-                        _ => self.status = "Invalid position, dimensions or point size".into(),
+                        self.deck.slides[self.slide].notes = value;
+                        self.mark();
                     }
                 }
             }
             Msg::Align(align) => {
-                if let Some(i) = self
-                    .shape
-                    .filter(|_| self.selected().is_some_and(|s| s.text_box))
-                {
+                if let Some(i) = self.shape.filter(|_| {
+                    self.selected()
+                        .is_some_and(|s| s.text_box && s.align != align)
+                }) {
+                    self.record();
+                    self.edit_checkpoint = false;
                     self.deck.slides[self.slide].shapes[i].align = align;
                     self.mark();
                 }
@@ -504,11 +628,22 @@ impl Ppt {
                 return self.resize_canvas();
             }
             Msg::Present => {
+                self.editing = false;
+                self.edit_checkpoint = false;
                 self.present = !self.present;
                 self.zoom = None;
                 return self.resize_canvas();
             }
             Msg::Escape => {
+                if self.editing {
+                    self.editing = false;
+                    self.edit_checkpoint = false;
+                    return Task::none();
+                }
+                if !self.present {
+                    self.clear_selection();
+                    return Task::none();
+                }
                 self.present = false;
                 self.zoom = None;
                 return self.resize_canvas();
@@ -590,7 +725,8 @@ impl Ppt {
             }
         }
         if let Some(slide_no) = params["slide"].as_u64() {
-            let idx = (slide_no.saturating_sub(1) as usize).min(self.deck.slides.len().saturating_sub(1));
+            let idx =
+                (slide_no.saturating_sub(1) as usize).min(self.deck.slides.len().saturating_sub(1));
             self.goto(idx);
             self.status = format!("AI focused slide {}", self.slide + 1);
         }
@@ -623,6 +759,7 @@ impl Ppt {
             let thumb = canvas(Paint {
                 slide: s,
                 selected: None,
+                editing: None,
                 base_width: self.deck.width,
                 interactive: false,
             })
@@ -652,17 +789,17 @@ impl Ppt {
             );
         }
         let controls = row![
-            icon("+", "Add slide", Msg::New, p),
-            icon("⧉", "Duplicate slide", Msg::Duplicate, p),
-            icon("×", "Delete slide", Msg::Delete, p),
-            icon("↑", "Move slide up", Msg::Move(-1), p),
-            icon("↓", "Move slide down", Msg::Move(1), p)
+            icon("+", "新建幻灯片", Msg::New, p),
+            icon("⧉", "复制幻灯片", Msg::Duplicate, p),
+            icon("×", "删除幻灯片", Msg::Delete, p),
+            icon("↑", "上移幻灯片", Msg::Move(-1), p),
+            icon("↓", "下移幻灯片", Msg::Move(1), p)
         ]
         .spacing(2);
         container(
             column![
                 container(row![
-                    label("SLIDES", p),
+                    label("幻灯片", p),
                     Space::new().width(Length::Fill),
                     text(self.deck.slides.len()).size(12).color(p.ink_2)
                 ])
@@ -678,116 +815,70 @@ impl Ppt {
         .style(move |_| theme::flat_surface(p.bg_panel, 0.))
         .into()
     }
-    fn inspector(&self, p: Palette) -> Element<'_, Msg> {
-        let slide = self.active();
-        let title = slide
-            .title_index()
-            .and_then(|i| slide.shapes.get(i))
-            .map_or("", |s| s.text.as_str());
-        let mut body = column![
-            label("SLIDE TITLE", p),
-            if slide.title_index().is_some() {
-                Element::from(input("Title", title, Msg::Title, p))
-            } else {
-                Element::from(
-                    text("No editable title placeholder")
-                        .size(12)
-                        .color(p.ink_2),
-                )
-            },
-            theme::divider_h(p),
-            label("OUTLINE", p)
-        ]
-        .spacing(7);
-        let mut outline = column![].spacing(2);
-        for (i, s) in slide.shapes.iter().enumerate() {
-            if s.text_box || matches!(s.visual, Visual::Image(_) | Visual::Unsupported) {
-                let name = if s.text.trim().is_empty() {
-                    s.name.as_str()
+    fn editing_tools(&self, p: Palette) -> Element<'_, Msg> {
+        let selected = self.selected().filter(|s| s.text_box);
+        let tool = |symbol: &'static str, hint: &'static str, action, enabled: bool| {
+            let b = button(text(symbol).size(14))
+                .padding([5, 8])
+                .style(theme::pill_button(p.bg_panel, p.bg_hover, p.ink_1, 4.));
+            tooltip(
+                b.on_press_maybe(enabled.then_some(action)),
+                text(hint).size(12),
+                tooltip::Position::Bottom,
+            )
+            .style(move |_| theme::bordered_card(p.bg_card, p.border, 4.))
+        };
+        row![
+            tool("↶", "撤销", Msg::Undo, !self.undo.is_empty()),
+            tool("↷", "重做", Msg::Redo, !self.redo.is_empty()),
+            container(theme::divider_v(p)).height(22),
+            ctrl("＋ 文本框", Msg::AddText, p),
+            tool("✎", "编辑文本", Msg::EditText, selected.is_some()),
+            tool("⌫", "删除文本框", Msg::RemoveText, selected.is_some()),
+            container(theme::divider_v(p)).height(22),
+            tool("B", "粗体", Msg::Bold, selected.is_some()),
+            tool("−", "减小字号", Msg::FontSize(-2.), selected.is_some()),
+            container(
+                text(selected.map_or_else(|| "—".into(), |s| format!("{:.0}", s.size))).size(12)
+            )
+            .center_x(32)
+            .center_y(25),
+            tool("＋", "增大字号", Msg::FontSize(2.), selected.is_some()),
+            tool("≡", "左对齐", Msg::Align(Align::Left), selected.is_some()),
+            tool("☰", "居中", Msg::Align(Align::Center), selected.is_some()),
+            tool("≣", "右对齐", Msg::Align(Align::Right), selected.is_some()),
+            Space::new().width(Length::Fill),
+            ctrl(
+                if self.notes_open {
+                    "收起备注"
                 } else {
-                    s.text.lines().next().unwrap_or_default()
-                };
-                let current = self.shape == Some(i);
-                outline = outline.push(
-                    button(text(short(name, 29)).size(12))
-                        .padding([4, 6])
-                        .on_press(Msg::Shape(i))
-                        .width(Length::Fill)
-                        .style(theme::pill_button(
-                            if current { p.brand_soft } else { p.bg_card },
-                            p.bg_hover,
-                            p.ink_1,
-                            4.,
-                        )),
-                );
-            }
-        }
-        body = body.push(scrollable(outline).height(93).width(Length::Fill));
-        if let Some(s) = self.selected().filter(|s| s.text_box) {
-            body = body
-                .push(theme::divider_h(p))
-                .push(label("TEXT BOX", p))
-                .push(
-                    text_editor(&self.body)
-                        .on_action(Msg::Text)
-                        .padding(7)
-                        .height(66)
-                        .size(13)
-                        .style(theme::studio_editor_style(p)),
-                );
-            let field = |i: usize, l: &'static str| {
-                column![
-                    label(l, p),
-                    input(l, self.fields[i].as_str(), move |s| Msg::Field(i, s), p)
-                        .on_submit(Msg::Apply)
-                ]
-                .spacing(3)
-                .width(Length::Fill)
-            };
-            body = body.push(
-                row![
-                    field(0, "X %"),
-                    field(1, "Y %"),
-                    field(2, "W %"),
-                    field(3, "H %")
-                ]
-                .spacing(4),
-            );
-            body = body.push(
-                row![
-                    field(4, "Size (pt)"),
-                    column![
-                        label("ALIGN", p),
-                        pick_list(Align::ALL, Some(s.align), Msg::Align)
-                            .text_size(12)
-                            .padding([6, 8])
-                            .width(Length::Fill)
-                    ]
-                    .spacing(3)
-                    .width(Length::Fill),
-                    ctrl("Apply", Msg::Apply, p)
-                ]
-                .spacing(5)
-                .align_y(Alignment::End),
-            );
-        }
-        body = body
-            .push(theme::divider_h(p))
-            .push(label("SPEAKER NOTES", p))
-            .push(
+                    "备注"
+                },
+                Msg::ToggleNotes,
+                p
+            ),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn notes_view(&self, p: Palette) -> Element<'_, Msg> {
+        container(
+            column![
+                label("演讲者备注", p),
                 text_editor(&self.notes)
                     .on_action(Msg::Notes)
                     .padding(7)
-                    .height(92)
+                    .height(77)
                     .size(13)
                     .style(theme::studio_editor_style(p)),
-            );
-        container(scrollable(body).width(Length::Fill).height(Length::Fill))
-            .padding([11, 12])
-            .width(272)
-            .height(Length::Fill)
-            .style(move |_| theme::flat_surface(p.bg_panel, 0.))
-            .into()
+            ]
+            .spacing(4),
+        )
+        .padding([6, 12])
+        .width(Length::Fill)
+        .into()
     }
     fn center(&self, p: Palette) -> Element<'_, Msg> {
         let warning = self.active().unsupported;
@@ -800,15 +891,56 @@ impl Ppt {
                 avail.width.min(avail.height * aspect)
             };
             let h = (w / aspect).max(1.);
+            let editing = (!self.present && self.editing)
+                .then_some(self.shape)
+                .flatten();
             let paint = canvas(Paint {
                 slide: self.active(),
                 selected: (!self.present).then_some(self.shape).flatten(),
+                editing,
                 base_width: self.deck.width,
                 interactive: !self.present,
             })
             .width(w)
             .height(h);
-            let paper = container(paint)
+            let mut surface = stack![paint];
+            if let Some(shape) = editing.and_then(|i| self.active().shapes.get(i)) {
+                let area = Size::new(w, h);
+                if let Some(r) =
+                    slide_canvas::rect(shape, area).intersection(&iced::Rectangle::with_size(area))
+                {
+                    let editor = text_editor(&self.body)
+                        .id(SLIDE_EDITOR)
+                        .on_action(Msg::Text)
+                        .width(r.width.max(1.))
+                        .height(r.height.max(1.))
+                        .padding(0)
+                        .size(slide_canvas::font_px(shape, w, self.deck.width))
+                        .font(if shape.bold {
+                            theme::bold_font()
+                        } else {
+                            theme::ui_font()
+                        })
+                        .key_binding(slide_keys)
+                        .style(move |_, _| text_editor::Style {
+                            background: Color::TRANSPARENT.into(),
+                            border: iced::Border {
+                                color: p.brand,
+                                width: 1.,
+                                ..Default::default()
+                            },
+                            placeholder: p.ink_2,
+                            value: slide_canvas::rgb(shape.fg),
+                            selection: p.brand_soft,
+                        });
+                    surface = surface.push(column![
+                        Space::new().height(r.y),
+                        row![Space::new().width(r.x), editor]
+                    ]);
+                }
+            }
+            let paper = container(surface)
+                .clip(true)
                 .style(move |_| theme::bordered_card(Color::WHITE, p.border_strong, 0.));
             let inner = container(paper)
                 .center_x(size.width.max(w + 26.))
@@ -826,18 +958,18 @@ impl Ppt {
         let bar = row![
             label(
                 if self.present {
-                    "PRESENTATION"
+                    "放映"
                 } else {
-                    "SLIDE CANVAS"
+                    "幻灯片画布"
                 },
                 p
             ),
             Space::new().width(Length::Fill),
-            icon("‹", "Previous slide", Msg::Step(-1), p),
+            icon("‹", "上一张", Msg::Step(-1), p),
             text(format!("{} / {}", self.slide + 1, self.deck.slides.len()))
                 .size(12)
                 .color(p.ink_2),
-            icon("›", "Next slide", Msg::Step(1), p)
+            icon("›", "下一张", Msg::Step(1), p)
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -845,7 +977,14 @@ impl Ppt {
             .height(Length::Fill)
             .width(Length::Fill);
         if warning {
-            body=body.push(container(text("Approximate preview · Complex objects preserved. Use the host’s Web ↗ for full rendering.").size(12).color(p.ink_1)).padding([7,12]));
+            body = body.push(
+                container(
+                    text("复杂对象已保留，原生预览可能与 PowerPoint 不同。")
+                        .size(12)
+                        .color(p.ink_1),
+                )
+                .padding([7, 12]),
+            );
         }
         container(body)
             .width(Length::Fill)
@@ -860,7 +999,7 @@ impl Ppt {
             short(&self.file_name(), 28),
             if self.dirty { " •" } else { "" }
         );
-        let zoom = self.zoom.map_or_else(|| "Fit".into(), |n| format!("{n}%"));
+        let zoom = self.zoom.map_or_else(|| "适应".into(), |n| format!("{n}%"));
         let top = row![
             text("PPTX")
                 .size(12)
@@ -868,24 +1007,24 @@ impl Ppt {
                 .font(theme::bold_font()),
             text(file).size(19).font(theme::bold_font()),
             Space::new().width(Length::Fill),
-            icon("−", "Zoom out", Msg::Zoom(-10), p),
+            icon("−", "缩小", Msg::Zoom(-10), p),
             button(text(zoom).size(13))
                 .padding([7, 9])
                 .width(55)
                 .style(theme::pill_button(p.bg_subtle, p.bg_hover, p.ink_1, 5.))
                 .on_press(Msg::Fit),
-            icon("+", "Zoom in", Msg::Zoom(10), p),
+            icon("+", "放大", Msg::Zoom(10), p),
             ctrl(
                 if self.present {
-                    "Exit preview"
+                    "退出放映"
                 } else {
-                    "Present"
+                    "放映"
                 },
                 Msg::Present,
                 p
             ),
             ctrl(self.tone.label(), Msg::Tone, p),
-            button(text("Sync AI").size(13))
+            button(text("同步到 AI").size(13))
                 .padding([7, 12])
                 .style(theme::primary_button(p))
                 .on_press(Msg::Sync)
@@ -893,32 +1032,41 @@ impl Ppt {
         .spacing(7)
         .align_y(Alignment::Center);
         let paths = row![
-            input("Local or workspace .pptx", &self.input, Msg::Path, p)
+            ctrl("新建", Msg::NewDeck, p),
+            input("打开 .pptx 文件路径", &self.input, Msg::Path, p)
                 .on_submit(Msg::Open)
                 .width(Length::Fill),
-            ctrl("Open", Msg::Open, p),
-            ctrl("Save", Msg::Save, p),
-            input("Export path", &self.target, Msg::Target, p)
+            ctrl("打开", Msg::Open, p),
+            ctrl("保存", Msg::Save, p),
+            input("另存为路径", &self.target, Msg::Target, p)
                 .on_submit(Msg::Export)
                 .width(182),
-            ctrl("Export PPTX", Msg::Export, p)
+            ctrl("另存为", Msg::Export, p)
         ]
         .spacing(7)
         .align_y(Alignment::Center);
         let mut header = column![top].spacing(8);
         if !self.present {
-            header = header.push(paths);
+            header = header
+                .push(paths)
+                .push(theme::divider_h(p))
+                .push(self.editing_tools(p));
         }
-        let work = if self.present {
-            row![self.center(p)]
+        let work: Element<'_, Msg> = if self.present {
+            self.center(p)
         } else {
+            let main = if self.notes_open {
+                column![self.center(p), theme::divider_h(p), self.notes_view(p)]
+            } else {
+                column![self.center(p)]
+            };
             row![
                 self.sidebar(p),
                 theme::divider_v(p),
-                self.center(p),
-                theme::divider_v(p),
-                self.inspector(p)
+                main.width(Length::Fill)
             ]
+            .height(Length::Fill)
+            .into()
         };
         let footer = row![
             container(text(short(&self.status, 106)).size(12).color(p.ink_2))
@@ -937,7 +1085,7 @@ impl Ppt {
         container(column![
             container(header).padding([10, 14]),
             theme::divider_h(p),
-            work.height(Length::Fill),
+            work,
             theme::divider_h(p),
             container(footer).padding([6, 14])
         ])
@@ -954,172 +1102,14 @@ fn editor_text(editor: &text_editor::Content) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-fn rgb(c: u32) -> Color {
-    Color::from_rgb8((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-fn rect(s: &Shape, sz: Size) -> Rectangle {
-    Rectangle {
-        x: s.xywh[0] * sz.width,
-        y: s.xywh[1] * sz.height,
-        width: s.xywh[2] * sz.width,
-        height: s.xywh[3] * sz.height,
-    }
-}
-
-fn ellipse(r: Rectangle) -> canvas::Path {
-    canvas::Path::new(|p| {
-        let center = Point::new(r.center_x(), r.center_y());
-        for i in 0..48 {
-            let angle = i as f32 * std::f32::consts::TAU / 48.;
-            let point = Point::new(
-                center.x + angle.cos() * r.width / 2.,
-                center.y + angle.sin() * r.height / 2.,
-            );
-            if i == 0 {
-                p.move_to(point);
-            } else {
-                p.line_to(point);
-            }
-        }
-        p.close();
-    })
-}
-struct Paint<'a> {
-    slide: &'a Slide,
-    selected: Option<usize>,
-    base_width: f32,
-    interactive: bool,
-}
-impl canvas::Program<Msg> for Paint<'_> {
-    type State = ();
-    fn update(
-        &self,
-        _: &mut (),
-        event: &Event,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Msg>> {
-        if !self.interactive
-            || !matches!(
-                event,
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            )
-        {
-            return None;
-        }
-        let p = cursor.position_in(bounds)?;
-        self.slide
-            .shapes
-            .iter()
-            .rposition(|s| rect(s, bounds.size()).contains(p))
-            .map(|i| canvas::Action::publish(Msg::Shape(i)).and_capture())
-    }
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let sz = bounds.size();
-        let mut f = canvas::Frame::new(renderer, sz);
-        f.fill_rectangle(Point::ORIGIN, sz, rgb(self.slide.background));
-        for (i, s) in self.slide.shapes.iter().enumerate() {
-            let r = rect(s, sz);
-            let Some(clip) = r.intersection(&Rectangle::with_size(sz)) else {
-                continue;
-            };
-            if clip.width < 1. || clip.height < 1. {
-                continue;
-            }
-            let pos = Point::new(r.x, r.y);
-            match &s.visual {
-                Visual::Rect => {
-                    if let Some(c) = s.fill {
-                        f.fill_rectangle(pos, r.size(), rgb(c));
-                    }
-                }
-                Visual::Oval => {
-                    if let Some(c) = s.fill {
-                        f.fill(&ellipse(r), rgb(c));
-                    }
-                }
-                Visual::Image(h) => f.draw_image(r, h),
-                Visual::Unsupported => {
-                    f.fill_rectangle(clip.position(), clip.size(), rgb(0xe5e9ed));
-                    f.stroke_rectangle(
-                        clip.position(),
-                        clip.size(),
-                        canvas::Stroke::default().with_color(rgb(0x6f8396)),
-                    );
-                    if clip.width > 89. && clip.height > 18. {
-                        f.fill_text(canvas::Text {
-                            content: "Web preview".into(),
-                            position: Point::new(clip.x + 5., clip.y + 3.),
-                            size: Pixels(11.),
-                            color: rgb(0x2a4359),
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            if !s.text.is_empty() && s.text_box {
-                let px = (s.size * 12_700. / self.base_width * sz.width).clamp(1., 320.);
-                let (ax, x) = match s.align {
-                    Align::Left => (iced::widget::text::Alignment::Left, 0.),
-                    Align::Center => (iced::widget::text::Alignment::Center, r.width / 2.),
-                    Align::Right => (iced::widget::text::Alignment::Right, r.width),
-                };
-                let content = if s.bullets {
-                    s.text
-                        .lines()
-                        .map(|l| format!("•  {l}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    s.text.clone()
-                };
-                f.with_clip(clip, |f| {
-                    f.fill_text(canvas::Text {
-                        content,
-                        position: Point::new(r.x + x, r.y),
-                        max_width: r.width,
-                        size: Pixels(px),
-                        color: rgb(s.fg),
-                        align_x: ax,
-                        align_y: alignment::Vertical::Top,
-                        font: if s.bold {
-                            theme::bold_font()
-                        } else {
-                            theme::ui_font()
-                        },
-                        shaping: iced::widget::text::Shaping::Advanced,
-                        ..Default::default()
-                    });
-                });
-            }
-            if self.selected == Some(i) {
-                f.stroke_rectangle(
-                    clip.position(),
-                    clip.size(),
-                    canvas::Stroke::default()
-                        .with_width(1.)
-                        .with_color(rgb(0x15836e)),
-                );
-            }
-        }
-        vec![f.into_geometry()]
-    }
-}
 pub fn subscription(ppt: &Ppt) -> Subscription<Msg> {
     Subscription::batch([
-        event::listen_with(|e, _, _| match e {
+        event::listen_with(|e, status, _| match e {
             Event::Window(iced::window::Event::FileDropped(p)) => Some(Msg::Drop(p)),
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
-            }) => Some(Msg::Escape),
+            }) if status == event::Status::Ignored => Some(Msg::Escape),
             _ => None,
         }),
         if ppt.present {
@@ -1134,13 +1124,30 @@ pub fn subscription(ppt: &Ppt) -> Subscription<Msg> {
             })
         },
         if ppt.api.url.is_some() {
-            iced::time::every(std::time::Duration::from_millis(800))
-                .map(|_| Msg::PollStudioActions)
+            iced::time::every(std::time::Duration::from_millis(800)).map(|_| Msg::PollStudioActions)
         } else {
             Subscription::none()
         },
     ])
 }
+fn slide_keys(press: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>> {
+    use text_editor::Binding;
+    match &press.key {
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Binding::Custom(Msg::EndText)),
+        keyboard::Key::Character(c) if press.modifiers.command() && c.eq_ignore_ascii_case("s") => {
+            Some(Binding::Custom(Msg::Save))
+        }
+        keyboard::Key::Character(c) if press.modifiers.command() && c.eq_ignore_ascii_case("z") => {
+            Some(Binding::Custom(if press.modifiers.shift() {
+                Msg::Redo
+            } else {
+                Msg::Undo
+            }))
+        }
+        _ => Binding::from_key_press(press),
+    }
+}
+
 fn key(e: Event) -> Option<Msg> {
     use keyboard::key::Named::*;
     match e {
@@ -1152,6 +1159,22 @@ fn key(e: Event) -> Option<Msg> {
             PageDown => Some(Msg::Step(1)),
             ArrowLeft | ArrowUp => Some(Msg::Step(-1)),
             ArrowRight | ArrowDown => Some(Msg::Step(1)),
+            F2 => Some(Msg::EditText),
+            Delete | Backspace => Some(Msg::RemoveText),
+            _ => None,
+        },
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(c),
+            modifiers,
+            ..
+        }) if modifiers.command() => match c.to_ascii_lowercase().as_str() {
+            "s" => Some(Msg::Save),
+            "z" => Some(if modifiers.shift() {
+                Msg::Redo
+            } else {
+                Msg::Undo
+            }),
+            "y" => Some(Msg::Redo),
             _ => None,
         },
         _ => None,
@@ -1170,10 +1193,16 @@ impl HeadlessStudioApp for Ppt {
     }
     fn apply_preset(&mut self, name: &str) -> Task<Msg> {
         match name {
-            "light" => self.tone = StudioTone::PureWhite,
-            "dark" => self.tone = StudioTone::Dark,
-            "present" => self.present = true,
-            "milestones" => self.goto(2),
+            "light" | "dark" | "present" | "milestones" => {
+                self.deck = Deck::demo();
+                self.goto(if name == "milestones" { 2 } else { 0 });
+                self.present = name == "present";
+                self.tone = if name == "dark" {
+                    StudioTone::Dark
+                } else {
+                    StudioTone::PureWhite
+                };
+            }
             _ => {}
         }
         Task::none()
@@ -1191,7 +1220,7 @@ impl HeadlessStudioApp for Ppt {
         self.view_ui()
     }
     fn info_json(&self) -> Value {
-        json!({"studio":Self::studio_name(),"theme":self.tone.as_str(),"slide":self.slide+1,"slides":self.deck.slides.len(),"title":self.active().title(),"notes":self.active().notes,"present":self.present,"status":self.status})
+        json!({"studio":Self::studio_name(),"theme":self.tone.as_str(),"slide":self.slide+1,"slides":self.deck.slides.len(),"title":self.active().title(),"notes":self.active().notes,"present":self.present,"status":self.status,"editing":self.editing,"dirty":self.dirty,"selection":self.shape,"objects":self.active().shapes.iter().map(|s|json!({"text":s.text,"xywh":s.xywh,"bold":s.bold})).collect::<Vec<_>>()})
     }
 }
 
@@ -1201,7 +1230,16 @@ mod tests {
     #[test]
     fn edits_mark_dirty_and_navigation_keeps_slide_notes() {
         let (mut s, _) = Ppt::start(&StudioLaunchArgs::default_for("ppt"));
-        let _ = s.update_ui(Msg::Title("Quarter review".into()));
+        s.deck = Deck::demo();
+        s.goto(0);
+        let _ = s.update_ui(Msg::CanvasSelection(s.active().title_index()));
+        let _ = s.update_ui(Msg::EditText);
+        let _ = s.update_ui(Msg::Text(text_editor::Action::SelectAll));
+        for c in "Quarter review".chars() {
+            let _ = s.update_ui(Msg::Text(text_editor::Action::Edit(
+                text_editor::Edit::Insert(c),
+            )));
+        }
         assert!(s.dirty);
         let old = s.active().notes.clone();
         let _ = s.update_ui(Msg::Duplicate);
@@ -1211,5 +1249,30 @@ mod tests {
         let _ = s.update_ui(Msg::Delete);
         assert_eq!(s.deck.slides.len(), 4);
         assert_eq!(s.active().title(), "Quarter review");
+    }
+    #[test]
+    fn new_deck_creates_and_moves_a_text_box_with_undo() {
+        let (mut s, _) = Ppt::start(&StudioLaunchArgs::default_for("ppt"));
+        assert!(s.active().shapes.is_empty());
+        let _ = s.update_ui(Msg::AddText);
+        assert!(s.editing && s.dirty);
+        let _ = s.update_ui(Msg::Text(text_editor::Action::Edit(
+            text_editor::Edit::Insert('中'),
+        )));
+        assert_eq!(s.active().shapes[0].text, "中");
+        let _ = s.update_ui(Msg::EndText);
+        let original = s.active().shapes[0].xywh;
+        let final_rect = [0.13, 0.18, 0.57, 0.24];
+        let _ = s.update_ui(Msg::Transform(0, [0.15, 0.2, 0.5, 0.2], true));
+        let _ = s.update_ui(Msg::Transform(0, final_rect, false));
+        let _ = s.update_ui(Msg::Undo);
+        assert_eq!(s.active().shapes[0].xywh, original);
+        let _ = s.update_ui(Msg::Redo);
+        assert_eq!(s.active().shapes[0].xywh, final_rect);
+        let _ = s.update_ui(Msg::CanvasSelection(Some(0)));
+        let _ = s.update_ui(Msg::RemoveText);
+        assert!(s.active().shapes.is_empty());
+        let _ = s.update_ui(Msg::Undo);
+        assert_eq!(s.active().shapes[0].text, "中");
     }
 }

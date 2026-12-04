@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 iced.workspace = true
+excel-editor-engine = { path = "../excel-server" }
 quickagent-iced-sdk = { path = "../quickagent-iced-sdk" }
 reqwest.workspace = true
 serde_json.workspace = true

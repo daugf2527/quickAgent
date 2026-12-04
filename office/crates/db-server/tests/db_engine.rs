@@ -64,6 +64,45 @@ impl Fixture {
     }
 }
 #[test]
+fn diagnostics_persist_between_tool_calls_without_request_data() {
+    let f = Fixture::new();
+    f.write("CREATE TABLE private_table_name (x TEXT)");
+    let result = f.ok(
+        "query",
+        json!({"sql":"SELECT ? AS private_column_name", "params":["private_row_value"], "limit":3}),
+    );
+    assert_eq!(result["rows"][0][0], "private_row_value");
+    f.err("query", json!({"sql":"SELECT * FROM private_missing_table"}), "private_missing_table");
+    f.ok("list_connections", json!({"include_workspace_sqlite":false}));
+
+    let storage = f.private.path().join("credentials").join("diagnostics");
+    let text = std::fs::read_to_string(storage.join("db-service.jsonl")).unwrap();
+    for forbidden in ["private_", "main.db", "SELECT", "params", "no such table"] {
+        assert!(!text.contains(forbidden), "diagnostic log contains {forbidden:?}");
+    }
+    let events: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(events.len(), 6);
+    for pair in events.chunks_exact(2) {
+        assert_eq!(pair[0]["event"], "start");
+        assert_eq!(pair[1]["event"], "finish");
+        assert_eq!(pair[0]["diagnostic_id"], pair[1]["diagnostic_id"]);
+    }
+    assert_ne!(events[1]["diagnostic_id"], events[3]["diagnostic_id"]);
+    assert_eq!(events[3]["driver"], "sqlite");
+    assert_eq!(events[3]["ok"], true);
+    assert_eq!(events[3]["rows"], 1);
+    assert_eq!(events[3]["limit"], 3);
+    assert_eq!(events[3]["offset"], 0);
+    assert!(events[3]["connect_ms"].is_number());
+    assert!(events[3]["sql_ms"].is_number());
+    assert!(events[3]["encode_ms"].is_number());
+    assert!(events[3]["response_bytes"].as_u64().is_some_and(|size| size > 0));
+    assert_eq!(events[5]["ok"], false);
+    assert_eq!(events[5]["error_category"], "database");
+    assert_eq!(events[5]["error_phase"], "sql");
+}
+
+#[test]
 fn guard_has_dialect_and_nested_permissions() {
     for sql in [
         "SELECT 42",

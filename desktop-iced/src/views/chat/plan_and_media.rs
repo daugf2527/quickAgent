@@ -37,6 +37,7 @@ pub(super) fn view_plan_progress<'a>(
     p: Palette,
     is_dark: bool,
     content_w: f32,
+    toggle: impl FnOnce(bool) -> Message,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -223,7 +224,7 @@ pub(super) fn view_plan_progress<'a>(
     .width(Length::Fill)
     .padding([0, 0])
     .style(ghost_button(ink1, ink1))
-    .on_press(Message::TogglePlanExpand);
+    .on_press(toggle(!expanded));
 
     let mut card_col = column![header_btn].spacing(10).width(Length::Fill);
 

@@ -464,12 +464,21 @@ pub(super) fn extend_transcript(
         let et = ev.event_type.as_str();
         match et {
             "turn/start" => {
-                turn += 1;
+                turn = ev
+                    .data
+                    .get("turn")
+                    .and_then(|v| v.as_u64())
+                    .map(|t| (t as usize).max(1))
+                    .unwrap_or_else(|| turn + 1);
             }
             "user" | "user/message" | "user/interjection" => {
                 let is_interj = et == "user/interjection";
-                if !is_interj && turn == 0 {
-                    turn = 1;
+                if !is_interj {
+                    if let Some(t) = ev.data.get("turn").and_then(|v| v.as_u64()) {
+                        turn = (t as usize).max(1);
+                    } else if turn == 0 {
+                        turn = 1;
+                    }
                 }
                 let raw = {
                     let from_msg = ev.message_text();

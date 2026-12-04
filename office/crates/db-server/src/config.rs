@@ -135,6 +135,9 @@ impl Config {
         ensure!(dir.is_absolute(), "DB_STUDIO_DATA_DIR must be absolute");
         Ok(Self { dir })
     }
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.dir
+    }
     fn access<T>(
         &self,
         root: &Path,

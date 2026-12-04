@@ -1130,6 +1130,49 @@ impl ContextUsageSummary {
     }
 }
 
+pub fn compute_cache_hit_rate(cache_read_tokens: u64, total_input_tokens: u64) -> Option<u8> {
+    if cache_read_tokens > 0 && total_input_tokens > 0 {
+        Some(
+            ((cache_read_tokens as f64 / total_input_tokens as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8,
+        )
+    } else {
+        None
+    }
+}
+
+fn extract_nested_usage_tokens(u: &Value) -> (u64, u64, u64, u64) {
+    let read = u["cache_read_input_tokens"]
+        .as_u64()
+        .or_else(|| u["cached_tokens"].as_u64())
+        .or_else(|| u["cache_read_tokens"].as_u64())
+        .unwrap_or(0);
+    let write = u["cache_creation_input_tokens"]
+        .as_u64()
+        .or_else(|| u["cache_write_tokens"].as_u64())
+        .unwrap_or(0);
+    let out = u["output_tokens"]
+        .as_u64()
+        .or_else(|| u["completion_tokens"].as_u64())
+        .unwrap_or(0);
+    let is_anthropic_shape = u.get("cache_read_input_tokens").is_some()
+        || u.get("cache_creation_input_tokens").is_some();
+    let total_in = if is_anthropic_shape {
+        let uncached = u["input_tokens"].as_u64().unwrap_or(0);
+        u["prompt_tokens"]
+            .as_u64()
+            .unwrap_or_else(|| uncached.saturating_add(read).saturating_add(write))
+    } else {
+        u["input_tokens"]
+            .as_u64()
+            .or_else(|| u["prompt_tokens"].as_u64())
+            .unwrap_or(0)
+            .max(read.saturating_add(write))
+    };
+    (total_in, out, read, write)
+}
+
 pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSummary> {
     let mut actual: Option<(u64, u64)> = None;
     let mut estimate: Option<(u64, u64)> = None;
@@ -1164,34 +1207,36 @@ pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSu
                     }
                 }
                 if let Some(u) = ev.data.get("usage").filter(|v| v.is_object()) {
-                    input_tokens += u["input_tokens"]
-                        .as_u64()
-                        .or_else(|| u["prompt_tokens"].as_u64())
-                        .unwrap_or(0);
-                    output_tokens += u["output_tokens"]
-                        .as_u64()
-                        .or_else(|| u["completion_tokens"].as_u64())
-                        .unwrap_or(0);
-                    cache_read_tokens += u["cache_read_input_tokens"]
-                        .as_u64()
-                        .or_else(|| u["cached_tokens"].as_u64())
-                        .or_else(|| u["cache_read_tokens"].as_u64())
-                        .unwrap_or(0);
-                    cache_write_tokens += u["cache_creation_input_tokens"]
-                        .as_u64()
-                        .or_else(|| u["cache_write_tokens"].as_u64())
-                        .unwrap_or(0);
+                    let (req_in, req_out, req_read, req_write) = extract_nested_usage_tokens(u);
+                    input_tokens += req_in;
+                    output_tokens += req_out;
+                    cache_read_tokens += req_read;
+                    cache_write_tokens += req_write;
                 } else if ev.data["source"].as_str() == Some("provider_usage") {
-                    input_tokens += ev.data["input_tokens"]
-                        .as_u64()
-                        .or_else(|| ev.data["uncached_input_tokens"].as_u64())
-                        .unwrap_or(0);
-                    output_tokens += ev.data["output_tokens"].as_u64().unwrap_or(0);
-                    cache_read_tokens += ev.data["cache_read_tokens"]
+                    let read = ev.data["cache_read_tokens"]
                         .as_u64()
                         .or_else(|| ev.data["cached_tokens"].as_u64())
                         .unwrap_or(0);
-                    cache_write_tokens += ev.data["cache_write_tokens"].as_u64().unwrap_or(0);
+                    let write = ev.data["cache_write_tokens"].as_u64().unwrap_or(0);
+                    let req_total_in = if let Some(uncached) =
+                        ev.data["uncached_input_tokens"].as_u64()
+                    {
+                        let summed = uncached.saturating_add(read).saturating_add(write);
+                        used.map_or(summed, |reported| reported.max(summed))
+                    } else if let Some(reported) = used {
+                        // Legacy Messages events could report uncached input as estimated_input_tokens.
+                        if read > reported {
+                            reported.saturating_add(read).saturating_add(write)
+                        } else {
+                            reported
+                        }
+                    } else {
+                        read.saturating_add(write)
+                    };
+                    input_tokens += req_total_in;
+                    output_tokens += ev.data["output_tokens"].as_u64().unwrap_or(0);
+                    cache_read_tokens += read;
+                    cache_write_tokens += write;
                 }
                 // Match React `contextUsage.ts`: prefer `cost_currency` + `cost_amount`, with legacy `cost_usd` fallback.
                 if let (Some(cur), Some(amt)) = (
@@ -1219,18 +1264,11 @@ pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSu
                 turns_counted += 1;
                 if let Some(u) = ev.data.get("usage").filter(|v| v.is_object()) {
                     if input_tokens == 0 {
-                        input_tokens += u["input_tokens"]
-                            .as_u64()
-                            .or_else(|| u["prompt_tokens"].as_u64())
-                            .unwrap_or(0);
-                        output_tokens += u["output_tokens"]
-                            .as_u64()
-                            .or_else(|| u["completion_tokens"].as_u64())
-                            .unwrap_or(0);
-                        cache_read_tokens += u["cache_read_input_tokens"]
-                            .as_u64()
-                            .or_else(|| u["cached_tokens"].as_u64())
-                            .unwrap_or(0);
+                        let (req_in, req_out, req_read, req_write) = extract_nested_usage_tokens(u);
+                        input_tokens += req_in;
+                        output_tokens += req_out;
+                        cache_read_tokens += req_read;
+                        cache_write_tokens += req_write;
                     }
                     if let Some(c) = u["cost_usd"]
                         .as_f64()
@@ -1264,19 +1302,28 @@ pub fn extract_context_usage(events: &[AgentEventItem]) -> Option<ContextUsageSu
             _ => {}
         }
     }
-    let (used, budget) = actual.or(estimate)?;
-    let pct = ((used.saturating_mul(100)) / budget).min(100) as u8;
-    let total_in = input_tokens.max(used) + cache_read_tokens;
-    let cache_hit_rate = if cache_read_tokens > 0 && total_in > 0 {
-        Some(((cache_read_tokens.saturating_mul(100)) / total_in).min(100) as u8)
+    let ring = actual.or(estimate);
+    let has_totals = input_tokens > 0
+        || output_tokens > 0
+        || cache_read_tokens > 0
+        || cache_write_tokens > 0
+        || cost_cny > 0.0
+        || cost_usd > 0.0;
+    if ring.is_none() && !has_totals {
+        return None;
+    }
+    let (used, budget) = ring.unwrap_or((0, 0));
+    let pct = if budget > 0 {
+        ((used.saturating_mul(100)) / budget).min(100) as u8
     } else {
-        None
+        0
     };
+    let cache_hit_rate = compute_cache_hit_rate(cache_read_tokens, input_tokens);
     Some(ContextUsageSummary {
         used,
         budget,
         percent: pct,
-        input_tokens: if input_tokens > 0 { input_tokens } else { used },
+        input_tokens,
         output_tokens,
         cache_read_tokens,
         cache_write_tokens,

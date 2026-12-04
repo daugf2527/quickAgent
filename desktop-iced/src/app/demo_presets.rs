@@ -199,7 +199,7 @@ impl QuickAgentApp {
                             format!("[{}](file;file:///{})", workspace_basename(file), abs.trim_start_matches('/'))
                         };
                         tasks_out.push(self.update(Message::ComposerPasteResolved {
-                            main_draft: Some(self.state.main_draft_key()),
+                            origin: self.state.composer_origin(PermissionTarget::Main),
                             files: Vec::new(), fallback_text: Some(reference("desktop-iced/Cargo.toml")),
                         }));
                         let text = format!("请核对这份文件。\n\n{}", reference("AGENTS.md"));
@@ -332,6 +332,35 @@ impl QuickAgentApp {
                             }) },
                         ];
                         self.state.apply_chat_events(events.to_vec());
+                    }
+                    Some("shared_chat_main" | "shared_chat_side") => {
+                        const TASK: &str = "demo-shared-chat";
+                        let workspace = self.state.active_workspace();
+                        let task = serde_json::from_value(json!({
+                            "task_id": TASK, "status": "completed", "title": "共用聊天验收", "workspace": workspace,
+                        })).expect("shared chat mock task");
+                        self.state.tasks.push(task);
+                        self.state.slash_commands = vec![("review".into(), "检查当前改动".into())];
+                        let events: Vec<AgentEventItem> = [
+                            json!({"seq":1,"type":"turn/start","data":{"turn":1}}),
+                            json!({"seq":2,"type":"user/message","data":{"text":"请检查桌面聊天的代码和测试。"}}),
+                            json!({"seq":3,"type":"tool/call","data":{"name":"io.read","callId":"read","input":{"path":"desktop-iced/src/views/chat/mod.rs"}}}),
+                            json!({"seq":4,"type":"tool/result","data":{"callId":"read","output":"已读取聊天组件"}}),
+                            json!({"seq":5,"type":"assistant/message","data":{"text":"## 聊天组件检查完成\n\n工具和计划使用同一套显示方式。"}}),
+                            json!({"seq":6,"type":"workspace/changes","data":{"turn":1,"files":[{"path":"desktop-iced/src/views/chat/mod.rs","added":4,"removed":2}]}}),
+                            json!({"seq":7,"type":"plan/updated","data":{"steps":[{"id":"review","title":"核对聊天组件","status":"done"}]}}),
+                        ].into_iter().map(|event| serde_json::from_value(event).expect("shared chat mock event")).collect();
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.apply_chat_events(events);
+                        if shot_state.as_deref() == Some("shared_chat_side") {
+                            tasks_out.push(self.update(Message::SelectDock(ActiveDock::Git)));
+                            self.state.code_chat.open = true;
+                            self.state.right_panel_width = 350.0;
+                            self.state.switch_side_draft(SidebarMode::Code, Some(TASK.into()));
+                            self.state.sync_side_transcript_from_main(TASK, true);
+                        }
                     }
                     Some("chat_process_tool" | "chat_process_reasoning") => {
                         const TASK: &str = "demo-compact-process";
@@ -1594,9 +1623,13 @@ impl QuickAgentApp {
                         .map(str::to_owned)
                         .into();
                     }
-                    Some("db_studio") => {
+                    Some("db_studio" | "db_studio_context") => {
                         self.state.active_dock = ActiveDock::Database;
-                        self.state.code_chat.open = false;
+                        let context_preset = shot_state.as_deref() == Some("db_studio_context");
+                        self.state.code_chat.open = context_preset;
+                        if context_preset {
+                            self.state.right_panel_width = 320.0;
+                        }
                         let db = &mut self.state.db;
                         *db = DbStudioState::default();
                         db.connections = vec![
@@ -1628,12 +1661,16 @@ impl QuickAgentApp {
                             ).into()),
                             indexes: vec![json!({"name":"sys_config_pkey","columns":["config_id"],"unique":true})],
                         };
-                        let table = db.open(DbTabKind::Table, "sys_config".into(), db.selected_schema.clone(), "sys_config".into());
+                        let table_name = if context_preset { "cmdb_server" } else { "sys_config" };
+                        if context_preset {
+                            db.tables.insert(0, table_name.into());
+                        }
+                        let table = db.open(DbTabKind::Table, table_name.into(), db.selected_schema.clone(), table_name.into());
                         db.open(DbTabKind::Sql, "SQL 查询".into(), String::new(), String::new());
                         db.tab_mut().unwrap().sql = text_editor::Content::with_text(
                             "SELECT config_name, config_value\nFROM report_system.sys_config\nORDER BY config_id;",
                         );
-                        db.open(DbTabKind::Structure, "sys_config · 结构".into(), db.selected_schema.clone(), "sys_config".into());
+                        db.open(DbTabKind::Structure, format!("{table_name} · 结构"), db.selected_schema.clone(), table_name.into());
                         db.tab_mut().unwrap().structure = Some(structure.clone());
                         db.active_tab = Some(table);
                         let tab = db.tab_mut().unwrap();

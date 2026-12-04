@@ -8,7 +8,7 @@
 //! 3. Topological JS bundling for live execution inside `run_js` (`bp.<namespace>.<Class>`).
 
 use super::model::{PropertyKind, clean_anchor_path};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use swc_common::{
@@ -163,7 +163,7 @@ pub(super) fn normalize_namespace(raw: &str) -> Result<(String, String)> {
 }
 
 /// Resolve a relative import specifier like `../base/vehicle.js` or `./su7` from `from_ns`.
-fn resolve_import_namespace(from_ns: &str, spec: &str) -> Option<String> {
+pub(super) fn resolve_import_namespace(from_ns: &str, spec: &str) -> Option<String> {
     let raw = spec.trim().replace('\\', "/");
     if raw.is_empty() || raw.starts_with("host:") || raw.starts_with("node:") {
         return None;
@@ -203,7 +203,7 @@ fn resolve_import_namespace(from_ns: &str, spec: &str) -> Option<String> {
     }
 }
 
-fn prop_name_str(name: &ast::PropName) -> Option<String> {
+pub(super) fn prop_name_str(name: &ast::PropName) -> Option<String> {
     match name {
         ast::PropName::Ident(id) => Some(id.sym.to_string()),
         ast::PropName::Str(s) => Some(s.value.to_string_lossy().into_owned()),
@@ -212,7 +212,7 @@ fn prop_name_str(name: &ast::PropName) -> Option<String> {
     }
 }
 
-fn expr_to_static_str(expr: &ast::Expr) -> Option<String> {
+pub(super) fn expr_to_static_str(expr: &ast::Expr) -> Option<String> {
     match expr {
         ast::Expr::Lit(ast::Lit::Str(s)) => {
             let v = s.value.to_string_lossy().trim().to_owned();
@@ -637,6 +637,11 @@ fn qualify_symbol(
     local_classes: &BTreeSet<String>,
 ) -> String {
     if raw.contains('.') {
+        if let Some((head, rest)) = raw.split_once('.')
+            && let Some(namespace) = imports.get(head)
+        {
+            return format!("{namespace}.{rest}");
+        }
         return raw.to_owned();
     }
     if let Some(full) = imports.get(raw) {
@@ -729,7 +734,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
                             }
                             ast::ImportSpecifier::Default(def) => {
                                 let local = def.local.sym.to_string();
-                                import_map.insert(local.clone(), format!("{src_ns}.{local}"));
+                                import_map.insert(local.clone(), format!("{src_ns}.default"));
                                 imports.push(JsImportBinding {
                                     local,
                                     imported: "default".into(),
@@ -862,7 +867,13 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
         };
         let line_start = map.lookup_char_pos(decl_span.lo).line;
         let line_end = map.lookup_char_pos(decl_span.hi).line;
-        let summary = leading_comment(&comments, decl_span.lo);
+        let summary = cls_ref.body.iter().rev().find_map(|member| {
+            let ast::ClassMember::ClassProp(prop) = member else { return None };
+            if !prop.is_static || prop_name_str(&prop.key).as_deref() != Some("summary") {
+                return None;
+            }
+            prop.value.as_deref().and_then(super::ast_patch::literal_string)
+        }).unwrap_or_else(|| leading_comment(&comments, decl_span.lo));
         let extends = cls_ref
             .super_class
             .as_deref()
@@ -1089,10 +1100,15 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
     })
 }
 
-/// Strip ES `import` statements and `export` prefixes so a module runs cleanly inside an IIFE.
-fn strip_module_syntax(source: &str) -> Result<String> {
+/// Lower ES module syntax for execution inside an IIFE and collect all static imports,
+/// including side-effect imports (which do not appear in `ParsedJsModule::imports`).
+fn lower_module(module: &ParsedJsModule) -> Result<(String, BTreeSet<String>)> {
+    let source = &module.code;
     let map: Lrc<SourceMap> = Default::default();
-    let file = map.new_source_file(FileName::Custom("blueprint-bundle.js".into()).into(), source.to_owned());
+    let file = map.new_source_file(
+        FileName::Custom("blueprint-bundle.js".into()).into(),
+        source.clone(),
+    );
     let lexer = Lexer::new(
         Syntax::Es(EsSyntax::default()),
         Default::default(),
@@ -1100,219 +1116,313 @@ fn strip_module_syntax(source: &str) -> Result<String> {
         None,
     );
     let mut parser = Parser::new_from(lexer);
-    let module = parser
+    let ast = parser
         .parse_module()
         .map_err(|e| anyhow::anyhow!("module parse failed: {}", e.kind().msg()))?;
+    if let Some(err) = parser.take_errors().into_iter().next() {
+        bail!("module parse failed: {}", err.kind().msg());
+    }
 
     let offset = |pos: BytePos| (pos - file.start_pos).0 as usize;
-    // Each edit is `(start, end, replacement_prefix_on_last_line)`.
     let mut edits: Vec<(usize, usize, &'static str)> = Vec::new();
-    for item in &module.body {
-        match item {
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(imp)) => {
+    let mut dependencies = BTreeSet::new();
+    for item in &ast.body {
+        let ast::ModuleItem::ModuleDecl(decl) = item else {
+            continue;
+        };
+        match decl {
+            ast::ModuleDecl::Import(imp) => {
+                let spec = imp.src.value.to_string_lossy();
+                let dep = resolve_import_namespace(&module.namespace, &spec)
+                    .ok_or_else(|| anyhow::anyhow!("unsupported import specifier {spec:?}"))?;
+                dependencies.insert(dep);
                 edits.push((offset(imp.span.lo), offset(imp.span.hi), ""));
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(exp)) => {
-                let start = offset(exp.span.lo);
-                let decl_start = offset(exp.decl.span().lo);
-                if decl_start > start {
-                    edits.push((start, decl_start, ""));
-                }
+            ast::ModuleDecl::ExportDecl(exp) => {
+                edits.push((offset(exp.span.lo), offset(exp.decl.span().lo), ""));
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(exp)) => {
-                let start = offset(exp.span.lo);
-                let decl_start = offset(exp.decl.span().lo);
+            ast::ModuleDecl::ExportDefaultDecl(exp) => {
                 let is_named = match &exp.decl {
                     ast::DefaultDecl::Class(c) => c.ident.is_some(),
                     ast::DefaultDecl::Fn(f) => f.ident.is_some(),
                     _ => false,
                 };
-                if decl_start > start {
-                    edits.push((
-                        start,
-                        decl_start,
-                        if is_named { "" } else { "const __bp_default = " },
-                    ));
+                let prefix = if is_named { "" } else { "const __bp_default = " };
+                edits.push((offset(exp.span.lo), offset(exp.decl.span().lo), prefix));
+                if !is_named {
+                    let end = offset(exp.span.hi);
+                    edits.push((end, end, ";"));
                 }
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(exp)) => {
-                let start = offset(exp.span.lo);
-                let expr_start = offset(exp.expr.span().lo);
-                if expr_start > start {
-                    edits.push((start, expr_start, "const __bp_default = "));
-                }
+            ast::ModuleDecl::ExportDefaultExpr(exp) => {
+                edits.push((offset(exp.span.lo), offset(exp.expr.span().lo), "const __bp_default = "));
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(exp)) => {
+            ast::ModuleDecl::ExportNamed(exp) if exp.src.is_none() => {
                 edits.push((offset(exp.span.lo), offset(exp.span.hi), ""));
             }
-            _ => {}
+            _ => bail!("unsupported module declaration (including re-exports)"),
         }
     }
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut out = source.to_owned();
+
+    edits.sort_by_key(|&(start, end, _)| std::cmp::Reverse((start, end)));
+    let mut out = source.clone();
     for (start, end, prefix) in edits {
-        if start <= end && end <= out.len() {
-            let newlines: String = out[start..end].chars().filter(|&c| c == '\n').collect();
-            let replacement = if prefix.is_empty() {
-                out[start..end]
-                    .chars()
-                    .map(|c| if c == '\n' { '\n' } else { ' ' })
-                    .collect::<String>()
-            } else {
-                format!("{newlines}{prefix}")
-            };
-            out.replace_range(start..end, &replacement);
-        }
+        let old = out.get(start..end).context("invalid module rewrite span")?;
+        let replacement = if prefix.is_empty() {
+            old.chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect()
+        } else {
+            let newlines: String = old.chars().filter(|&c| c == '\n').collect();
+            format!("{newlines}{prefix}")
+        };
+        out.replace_range(start..end, &replacement);
     }
-    Ok(out)
+    Ok((out, dependencies))
 }
 
-/// Topologically bundle all pure-JS blueprint modules into one executable bootstrap script
-/// that binds `globalThis.bp` (and `const bp = ...`) inside `run_js`.
+fn has_named_export(module: &ParsedJsModule, name: &str) -> bool {
+    module.exported_names.iter().any(|export| export == name)
+        || module.export_aliases.iter().any(|(_, export)| export == name)
+}
+
+fn json_string(value: &str) -> String {
+    // String serialization cannot fail when the output is an in-memory string.
+    serde_json::to_string(value).expect("serialize JS string")
+}
+
+fn module_script(
+    module: &ParsedJsModule,
+    stripped: &str,
+    by_ns: &BTreeMap<&str, &ParsedJsModule>,
+) -> String {
+    let mut js = format!(
+        "\n// --- blueprint module: {} ---\n(() => {{\nObject.assign(__qa_blueprint_namespace({}), ((",
+        module.namespace,
+        json_string(&module.namespace),
+    );
+    let mut args = Vec::new();
+    for imp in &module.imports {
+        if !args.is_empty() {
+            js.push_str(", ");
+        }
+        js.push_str(&imp.local);
+        let ns = format!("__qa_blueprint_namespace({})", json_string(&imp.source_namespace));
+        let provider = by_ns[imp.source_namespace.as_str()];
+        args.push(match imp.imported.as_str() {
+            "*" => ns,
+            // Preserve Blueprint's legacy default-as-local-name fallback when there is
+            // no declared default. A declared default may legitimately be undefined.
+            "default" if provider.default_export.is_none() => {
+                format!("{ns}[{}]", json_string(&imp.local))
+            }
+            name => format!("{ns}[{}]", json_string(name)),
+        });
+    }
+    js.push_str(") => {\n");
+    js.push_str(stripped);
+    js.push_str("\n;\nreturn {\n");
+    for (local, exported) in module.exported_names.iter().map(|name| (name, name))
+        .chain(module.export_aliases.iter().map(|(local, exported)| (local, exported)))
+    {
+        js.push_str(&format!("  [{}]: {local},\n", json_string(exported)));
+    }
+    if let Some(local) = &module.default_export {
+        js.push_str(&format!("  [\"default\"]: {local},\n"));
+    }
+    js.push_str(&format!("}};\n}})({}));\n}})();\n", args.join(", ")));
+    js
+}
+
+/// Build an executable string, with segment boundaries and dependencies for isolated VM preload.
+#[cfg(test)]
 pub(super) fn bundle_modules_for_vm(modules: &[ParsedJsModule]) -> Result<Option<String>> {
-    if modules.is_empty() {
+    bundle_modules_for_vm_with_diagnostics(modules, Vec::new())
+}
+
+pub(super) fn bundle_modules_for_vm_with_diagnostics(
+    modules: &[ParsedJsModule],
+    mut diagnostics: Vec<String>,
+) -> Result<Option<String>> {
+    use crate::runtime::agent_program::runtime::blueprint::{ModuleSegment, encode_bundle};
+
+    if modules.is_empty() && diagnostics.is_empty() {
         return Ok(None);
     }
-
+    diagnostics.sort();
     let by_ns: BTreeMap<&str, &ParsedJsModule> = modules
         .iter()
         .map(|m| (m.namespace.as_str(), m))
         .collect();
-
-    // Build dependency graph between namespaces (imports + cross-namespace extends).
-    let mut indegree: BTreeMap<&str, usize> =
-        by_ns.keys().map(|ns| (*ns, 0)).collect();
-    let mut dependents: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-
-    for m in modules {
-        let mut deps = BTreeSet::<&str>::new();
-        for imp in &m.imports {
-            if imp.source_namespace != m.namespace && by_ns.contains_key(imp.source_namespace.as_str()) {
-                deps.insert(imp.source_namespace.as_str());
-            }
-        }
-        for cls in &m.classes {
-            if let Some(ext) = &cls.extends
-                && let Some((ext_ns, _)) = ext.rsplit_once('.')
-                && ext_ns != m.namespace
-                && by_ns.contains_key(ext_ns)
-            {
-                deps.insert(ext_ns);
-            }
-        }
-        for dep in deps {
-            if dependents.entry(dep).or_default().insert(m.namespace.as_str()) {
-                *indegree.get_mut(m.namespace.as_str()).unwrap() += 1;
-            }
-        }
-    }
-
-    let mut queue: VecDeque<&str> = indegree
-        .iter()
-        .filter(|(_, deg)| **deg == 0)
-        .map(|(ns, _)| *ns)
-        .collect();
-    let mut ordered: Vec<&ParsedJsModule> = Vec::with_capacity(modules.len());
-    while let Some(ns) = queue.pop_front() {
-        if let Some(m) = by_ns.get(ns) {
-            ordered.push(*m);
-        }
-        if let Some(next_list) = dependents.get(ns) {
-            for &child in next_list {
-                let d = indegree.get_mut(child).unwrap();
-                *d -= 1;
-                if *d == 0 {
-                    queue.push_back(child);
+    let mut lowered = BTreeMap::new();
+    for (&ns, module) in &by_ns {
+        let result = (|| -> Result<_> {
+            let (source, mut dependencies) = lower_module(module)?;
+            for class in &module.classes {
+                if let Some((dep, _)) = class.extends.as_deref().and_then(|ext| ext.rsplit_once('.'))
+                    && dep != ns && by_ns.contains_key(dep)
+                {
+                    dependencies.insert(dep.to_owned());
                 }
             }
+            for dep in &dependencies {
+                ensure!(by_ns.contains_key(dep.as_str()), "dependency `{dep}` is missing or could not be parsed");
+            }
+            for import in &module.imports {
+                let provider = by_ns[import.source_namespace.as_str()];
+                let found = match import.imported.as_str() {
+                    "*" => true,
+                    "default" => provider.default_export.is_some() || has_named_export(provider, &import.local),
+                    name => has_named_export(provider, name),
+                };
+                ensure!(found, "dependency `{}` has no export `{}`", import.source_namespace, import.imported);
+            }
+            Ok((source, dependencies))
+        })();
+        match result {
+            Ok(entry) => {
+                lowered.insert(ns, entry);
+            }
+            Err(error) => diagnostics.push(format!("{ns}: {error}")),
         }
     }
-    // Append any cyclic modules deterministically.
-    if ordered.len() < modules.len() {
-        let placed: BTreeSet<&str> = ordered.iter().map(|m| m.namespace.as_str()).collect();
-        for m in modules {
-            if !placed.contains(m.namespace.as_str()) {
-                ordered.push(m);
+
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut indegree: BTreeMap<&str, usize> = BTreeMap::new();
+    for (&ns, (_, dependencies)) in &lowered {
+        let mut count = 0;
+        for dep in dependencies {
+            if lowered.contains_key(dep.as_str()) {
+                dependents.entry(dep.as_str()).or_default().push(ns);
+                count += 1;
+            }
+        }
+        indegree.insert(ns, count);
+    }
+    let mut ready: VecDeque<_> = indegree
+        .iter()
+        .filter_map(|(&ns, &n)| (n == 0).then_some(ns))
+        .collect();
+    let mut emitted = BTreeSet::new();
+    let mut segments = Vec::new();
+    while let Some(ns) = ready.pop_front() {
+        let (source, dependencies) = &lowered[ns];
+        // Exclude consumers of statically rejected modules from the legacy full script as well.
+        if let Some(dep) = dependencies.iter().find(|dep| !emitted.contains(dep.as_str())) {
+            diagnostics.push(format!("{ns}: dependency `{dep}` did not load"));
+        } else {
+            emitted.insert(ns);
+            segments.push(ModuleSegment {
+                namespace: ns.to_owned(),
+                dependencies: dependencies.iter().cloned().collect(),
+                source: module_script(by_ns[ns], source, &by_ns),
+            });
+        }
+        for &child in dependents.get(ns).into_iter().flatten() {
+            let count = indegree.get_mut(child).expect("known dependent");
+            *count -= 1;
+            if *count == 0 {
+                ready.push_back(child);
             }
         }
     }
-
-    let mut js = String::from(
-        "const BP = (() => {\n\
-         const __root = {};\n\
-         const __ns = (path) => {\n\
-           let cur = __root;\n\
-           for (const seg of path.split('.')) {\n\
-             if (!cur[seg] || typeof cur[seg] !== 'object') cur[seg] = {};\n\
-             cur = cur[seg];\n\
-           }\n\
-           return cur;\n\
-         };\n",
-    );
-
-    let mut class_name_counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for m in &ordered {
-        for cls in &m.classes {
-            *class_name_counts.entry(cls.name.as_str()).or_default() += 1;
+    // The SDK binds imports as values, not ES module live bindings. Do not try to
+    // initialize a cycle (or its consumers) in arbitrary order.
+    for (ns, n) in indegree {
+        if n > 0 {
+            diagnostics.push(format!("{ns}: cyclic dependency or depends on a cycle"));
         }
     }
+    Ok(Some(encode_bundle(segments, diagnostics)?))
+}
 
-    for m in &ordered {
-        let stripped = strip_module_syntax(&m.code)?;
-        js.push_str(&format!("\n// --- blueprint module: {} ---\n(() => {{\n", m.namespace));
-        // Bind imported symbols from target namespaces (named, default, and namespace imports).
-        for imp in &m.imports {
-            let ns_json = serde_json::to_string(&imp.source_namespace)?;
-            if imp.imported == "*" {
-                js.push_str(&format!("  const {} = __ns({});\n", imp.local, ns_json));
-            } else if imp.imported == "default" {
-                let local_json = serde_json::to_string(&imp.local)?;
-                js.push_str(&format!(
-                    "  const {} = (__ns({})[\"default\"] !== undefined ? __ns({})[\"default\"] : __ns({})[{}]);\n",
-                    imp.local, ns_json, ns_json, ns_json, local_json
-                ));
-            } else {
-                let prop_json = serde_json::to_string(&imp.imported)?;
-                js.push_str(&format!(
-                    "  const {} = __ns({})[{}];\n",
-                    imp.local, ns_json, prop_json
-                ));
-            }
-        }
-        js.push_str(&stripped);
-        js.push('\n');
-        let ns_json = serde_json::to_string(&m.namespace)?;
-        js.push_str(&format!("  const __target = __ns({ns_json});\n"));
-        for name in &m.exported_names {
-            let key_json = serde_json::to_string(name)?;
-            js.push_str(&format!(
-                "  if (typeof {name} !== 'undefined') {{ __target[{key_json}] = {name}; }}\n"
-            ));
-        }
-        for (orig, exported) in &m.export_aliases {
-            let key_json = serde_json::to_string(exported)?;
-            js.push_str(&format!(
-                "  if (typeof {orig} !== 'undefined') {{ __target[{key_json}] = {orig}; }}\n"
-            ));
-        }
-        if let Some(def_sym) = &m.default_export {
-            js.push_str(&format!(
-                "  if (typeof {def_sym} !== 'undefined') {{ __target[\"default\"] = {def_sym}; }}\n"
-            ));
-        }
-        // Also expose unambiguous class names directly on `bp.<ClassName>` for ergonomic access.
-        for cls in &m.classes {
-            if class_name_counts.get(cls.name.as_str()).copied().unwrap_or(0) == 1 {
-                let key_json = serde_json::to_string(&cls.name)?;
-                js.push_str(&format!(
-                    "  if (typeof {} !== 'undefined' && !__root[{key_json}]) {{ __root[{key_json}] = {}; }}\n",
-                    cls.name, cls.name
-                ));
-            }
-        }
-        js.push_str("})();\n");
+#[cfg(test)]
+mod vm_preload_tests {
+    use super::*;
+    use crate::runtime::agent_program::{
+        Runtime, State, libraries::builtin, runtime::blueprint::preload,
+    };
+    use serde_json::json;
+
+    fn modules(fixtures: &[(&str, &str)]) -> Vec<ParsedJsModule> {
+        fixtures.iter().map(|(ns, src)| parse_js_module(ns, src).unwrap()).collect()
     }
 
-    js.push_str("return __root;\n})();\nglobalThis.BP = BP;\n");
-    Ok(Some(js))
+    #[test]
+    fn blueprint_vm_preload_isolates_compilation_throw_wait_and_host_action() {
+        let modules = modules(&[
+            ("a", "export const marker = { value: 7 };"),
+            ("bad.compilation", "export const url = import.meta.url;"),
+            ("bad.throw", "BP.a.marker.value = 0; throw new Error('module threw');"),
+            ("bad.action", "BP.a.marker.value = 1; io.read({path: 'not-dispatched'});"),
+            ("bad.async", "io.promises.read({path: 'not-dispatched'});"),
+            ("bad.waiting", "setTimeout(() => {}, 60000);"),
+            ("consumer", "import './bad/action.js'; throw new Error('consumer ran');"),
+            ("z", r#"
+import { marker } from './a.js';
+export class Healthy {
+    check() { return `${marker.value}:café`; }
+    readLater() { return io.read({path: 'only-on-invocation'}); }
+}
+"#),
+        ]);
+        let bundle = bundle_modules_for_vm(&modules).unwrap().unwrap();
+        let libs = builtin();
+        let mut repl = Runtime::new_repl(libs.clone()).unwrap();
+        let report = preload(&mut repl, &libs, &bundle);
+        assert_eq!(report.loaded, 2, "{:?}", report.diagnostics);
+        for (module, text) in [
+            ("bad.compilation", "could not compile"),
+            ("bad.throw", "module threw"),
+            ("bad.action", "host actions"),
+            ("bad.async", "host actions"),
+            ("bad.waiting", "waiting is not allowed"),
+            ("consumer", "dependency `bad.action` did not load"),
+        ] {
+            assert!(report.diagnostics.iter().any(|d| d.starts_with(module) && d.contains(text)),
+                    "missing {module}/{text}: {:?}", report.diagnostics);
+        }
+        assert!(repl.pending.is_none());
+        let value = repl.append_segment(
+            "return [new BP.z.Healthy().check(), typeof BP.bad, typeof BP.consumer, globalThis.BP === BP];",
+            libs.clone(), false,
+        ).unwrap();
+        assert!(matches!(value, State::Returned(v) if v == json!(["7:café", "undefined", "undefined", true])));
+        let action = repl.append_segment("new BP.z.Healthy().readLater();", libs, false).unwrap();
+        assert!(matches!(action, State::Action(_)));
+    }
+
+    #[test]
+    fn blueprint_vm_preload_handles_static_import_failures_and_cycles_deterministically() {
+        let mut modules = modules(&[
+            ("good", "export default class Good { value() { return 42; } }"),
+            ("also", "import Good from './good.js'; export class Also extends Good {}"),
+            ("missing", "import './absent.js'; export const marker = 0;"),
+            ("missing_export", "import { nope } from './good.js'; export const marker = 0;"),
+            ("cycle_a", "import './cycle_b.js';"),
+            ("cycle_b", "import './cycle_a.js';"),
+            ("self_cycle", "import './self_cycle.js';"),
+            ("blocked", "import './cycle_a.js';"),
+            ("blocked_missing", "import './missing.js';"),
+        ]);
+        let build = |modules: &[ParsedJsModule]| {
+            bundle_modules_for_vm_with_diagnostics(modules, vec!["invalid.js: parser error */".into()])
+                .unwrap().unwrap()
+        };
+        let bundle = build(&modules);
+        modules.reverse();
+        assert_eq!(bundle, build(&modules));
+        let libs = builtin();
+        let mut repl = Runtime::new_repl(libs.clone()).unwrap();
+        let report = preload(&mut repl, &libs, &bundle);
+        assert_eq!(report.loaded, 2, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics.len(), 8, "{:?}", report.diagnostics);
+        assert!(report.diagnostics.iter().any(|d| d == "invalid.js: parser error */"));
+        assert!(report.diagnostics.iter().any(|d| d.starts_with("missing_export:") && d.contains("no export")));
+        assert!(report.diagnostics.iter().any(|d| d.starts_with("blocked:") && d.contains("cycle")));
+
+        // The original full-string API remains executable for compatible modules.
+        let mut full_script = Runtime::new_repl(libs.clone()).unwrap();
+        assert!(matches!(full_script.append_segment(&bundle, libs.clone(), false).unwrap(), State::Returned(_)));
+        let state = full_script.append_segment("return new BP.also.Also().value();", libs, false).unwrap();
+        assert!(matches!(state, State::Returned(v) if v == json!(42)));
+    }
 }

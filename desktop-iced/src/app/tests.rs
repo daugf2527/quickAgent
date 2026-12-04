@@ -65,14 +65,42 @@ mod permission_tests {
     #[test]
     fn delayed_clipboard_attachment_returns_to_its_originating_draft() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
-        let main_draft = Some(app.state.main_draft_key());
+        let origin = app.state.composer_origin(PermissionTarget::Main);
         let _ = app.update(Message::SetSidebarMode(SidebarMode::Chat));
         let _ = app.update(Message::ComposerPasteResolved {
-            main_draft, files: vec!["late.png".into()], fallback_text: None,
+            origin, files: vec!["late.png".into()], fallback_text: None,
         });
         assert!(app.state.composer_attachments.is_empty());
         let _ = app.update(Message::SetSidebarMode(SidebarMode::Code));
         assert_eq!(app.state.composer_attachments, ["late.png"]);
+    }
+
+    #[test]
+    fn side_drafts_keep_their_attachments_and_autocomplete_separate() {
+        use PermissionTarget::{CodeChat, Main};
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.set_draft("main draft");
+        let _ = app.update(Message::CodeChatSelectTask("side-a".into()));
+        app.state.set_code_chat_draft("first line\n  @sr");
+        let origin = app.state.composer_origin(CodeChat);
+        let workspace = app.state.composer_workspace(CodeChat);
+        let suggestions = || Message::WorkspaceFileMatches(origin.clone(), workspace.clone(), "sr".into(), vec!["src/main.rs".into()]);
+        let _ = app.update(suggestions());
+        assert_eq!(app.state.code_chat.file_suggestions, ["src/main.rs"]);
+        let _ = app.update(Message::CompleteComposer(CodeChat, "@src/main.rs ".into()));
+        assert_eq!(app.state.code_chat.draft, "first line\n  @src/main.rs ");
+        assert!(app.state.code_chat.file_suggestions.is_empty());
+        let _ = app.update(Message::CodeChatSelectTask("side-b".into()));
+        let _ = app.update(suggestions());
+        let _ = app.update(Message::ComposerFilesPicked(origin, vec!["side.png".into()]));
+        let main = app.state.composer_origin(Main);
+        let _ = app.update(Message::ComposerFilesPicked(main, vec!["main.png".into()]));
+        assert!(app.state.code_chat.attachments.is_empty() && app.state.code_chat.file_suggestions.is_empty());
+        let _ = app.update(Message::CodeChatSelectTask("side-a".into()));
+        assert_eq!(app.state.code_chat.draft, "first line\n  @src/main.rs ");
+        assert_eq!(app.state.code_chat.attachments, ["side.png"]);
+        assert_eq!(app.state.draft, "main draft");
+        assert_eq!(app.state.composer_attachments, ["main.png"]);
     }
 
     #[test]
@@ -198,6 +226,100 @@ mod chat_continuation_tests {
         let _ = app.update(loaded());
         assert!(app.state.tool_details.is_empty() && app.state.expanded_tools.is_empty());
         assert!(app.state.transcript_blocks.is_empty());
+    }
+
+    #[test]
+    fn side_transcript_disclosures_and_lazy_results_do_not_leak_across_tasks() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let events = || vec![
+            event(1, "tool/call", json!({"name":"io.read", "callId":"read-1"})),
+            event(2, "tool/result", json!({"callId":"read-1", "output":"preview", "truncated":true, "detail_seq":2})),
+        ];
+        app.state.active_task_id = Some("main".into());
+        app.state.apply_chat_events(events());
+        let _ = app.update(Message::CodeChatSelectTask("side".into()));
+        let _ = app.update(Message::CodeChatEventsLoaded { task_id: "side".into(), events: events() });
+        let _ = app.update(Message::SideTranscript("side".into(), SideTranscriptAction::ToggleProcess(1)));
+        let _ = app.update(Message::SideTranscript("side".into(), SideTranscriptAction::ToggleTool(1)));
+        let _ = app.update(Message::SideTranscript("side".into(), SideTranscriptAction::ToggleJson("1.root".into())));
+        let _ = app.update(Message::SideTranscript("side".into(), SideTranscriptAction::TogglePlan(false)));
+        assert!(app.state.code_chat.expanded_process.contains(&1));
+        assert!(app.state.code_chat.expanded_tools.contains(&1));
+        assert!(app.state.code_chat.toggled_json_paths.contains("1.root"));
+        assert_eq!(app.state.code_chat.plan_expanded, Some(false));
+        assert!(app.state.expanded_process.is_empty() && app.state.expanded_tools.is_empty());
+        assert!(app.state.toggled_json_paths.is_empty() && app.state.plan_expanded.is_none());
+        assert_eq!(app.state.chat_disclosure_revision, 0);
+
+        let loaded = || SideTranscriptAction::ToolDetailLoaded { seq: 1, detail_seq: 2,
+            result: Ok(compact_tool_result(&event(2, "tool/result", json!({"output":"full"})))),
+        };
+        app.state.code_chat.pending_tool_details.insert(1);
+        let _ = app.update(Message::SideTranscript("side".into(), loaded()));
+        assert!(app.state.code_chat.tool_details.contains_key(&1));
+        assert!(app.state.tool_details.is_empty());
+
+        let _ = app.update(Message::CodeChatSelectTask("other".into()));
+        let _ = app.update(Message::CodeChatEventsLoaded { task_id: "other".into(), events: events() });
+        assert!(app.state.code_chat.expanded_process.is_empty() && app.state.code_chat.toggled_json_paths.is_empty());
+        let _ = app.update(Message::SideTranscript("other".into(), SideTranscriptAction::ToggleTool(1)));
+        app.state.code_chat.pending_tool_details.insert(1);
+        let _ = app.update(Message::SideTranscript("side".into(), loaded()));
+        assert!(app.state.code_chat.tool_details.is_empty());
+        assert!(app.state.code_chat.pending_tool_details.contains(&1));
+    }
+
+    #[test]
+    fn side_transcript_evidence_tracks_snapshot_delta_and_reset() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_task_id = Some("main".into());
+        app.state.code_chat.task_id = Some("side".into());
+        let events = vec![
+            event(1, "turn/start", json!({"turn":1})),
+            event(2, "plan/updated", json!({"steps":[{"title":"Read", "status":"running"}]})),
+            event(3, "workspace/changes", json!({"turn":1,"files":[{"path":"side.rs","added":3}]})),
+            event(4, "tool/result", json!({"callId":"image-1","artifact_id":"pic"})),
+        ];
+        let _ = app.update(Message::CodeChatEventsLoaded { task_id: "side".into(), events });
+        let side = &app.state.code_chat.evidence;
+        assert_eq!(side.plan.len(), 1);
+        assert_eq!(side.changes[0].files[0].path, "side.rs");
+        assert_eq!(side.visuals[0].task_id, "side");
+        assert!(app.state.cached_plan.is_empty() && app.state.cached_changes.is_empty() && app.state.cached_visuals.is_empty());
+
+        let _ = app.update(Message::CodeChatEventsDelta { task_id: "side".into(), reset: false, high_water: Some(6), events: vec![
+            event(5, "workspace/changes", json!({"turn":1,"files":[{"path":"side.rs","reverted":true}]})),
+            event(6, "turn/start", json!({"turn":2})),
+        ] });
+        let side = &app.state.code_chat.evidence;
+        assert!(side.changes[0].files[0].reverted && side.plan.is_empty());
+        assert_eq!(side.visuals.len(), 1);
+        let _ = app.update(Message::CodeChatEventsDelta {
+            task_id: "side".into(), reset: true, high_water: Some(0), events: vec![],
+        });
+        let side = &app.state.code_chat.evidence;
+        assert!(side.changes.is_empty() && side.visuals.is_empty());
+    }
+
+    #[test]
+    fn main_reset_replaces_mirrored_side_evidence_and_disclosures() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_task_id = Some("same".into());
+        app.state.code_chat.task_id = Some("same".into());
+        app.state.code_chat.open = true;
+        let _ = app.update(Message::TaskEventsLoaded { task_id: "same".into(), events: vec![
+            event(1, "workspace/changes", json!({"turn":1,"files":[{"path":"same.rs","added":3}]})),
+            event(2, "assistant/message", json!({"text":"before reset"})),
+        ] });
+        assert_eq!(app.state.code_chat.evidence.changes.len(), 1);
+        app.state.code_chat.expanded_process.insert(2);
+
+        let _ = app.update(Message::TaskEventsDelta { task_id: "same".into(), task: None,
+            reset: true, high_water: Some(1), events: vec![event(1, "turn/start", json!({"turn":1}))],
+        });
+        assert_eq!(app.state.code_chat.events.tail, Some(1));
+        assert!(app.state.code_chat.evidence.changes.is_empty());
+        assert!(app.state.code_chat.expanded_process.is_empty());
     }
 
     #[test]
@@ -343,7 +465,7 @@ mod chat_continuation_tests {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         let token = "[plan.md](file;file:///home/dev/plan.md)";
         let _ = app.update(Message::ComposerPasteResolved {
-            main_draft: Some(app.state.main_draft_key()),
+            origin: app.state.composer_origin(PermissionTarget::Main),
             files: Vec::new(), fallback_text: Some(format!("{token} 请核对")),
         });
         assert_eq!(app.state.draft.trim(), "请核对");

@@ -19,6 +19,11 @@ pub(super) fn view<'a>(
     let mut toolbar = row![
         selected("执行", Run(false), p).on_press_maybe(enabled.then_some(Message::Db(Run(false)))),
         control("Explain", enabled.then_some(Run(true)), p),
+        control(
+            "取消查询",
+            (tab.query_id.is_some() && !tab.cancelling).then_some(CancelQuery),
+            p
+        ),
         control("导出 .xlsx", (!tab.busy).then_some(ExportDialog), p),
     ]
     .spacing(6)

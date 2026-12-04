@@ -65,8 +65,13 @@ pub(super) fn playbook_view(store: &Store, id: &str) -> Result<Value> {
     Ok(json!({"playbook": playbook, "status": status}))
 }
 
+fn accepts_workspace_write(name: &str) -> bool {
+    name.starts_with("blueprint__upsert_")
+        || matches!(name, "blueprint__resolve_inbox" | "blueprint__patch_class_metadata" | "blueprint__set_class_relation")
+}
+
 fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
-    let writable = name.starts_with("blueprint__upsert_") || name == "blueprint__resolve_inbox";
+    let writable = accepts_workspace_write(name);
     ensure!(
         !writable || args.get("workspace_root").is_none(),
         "blueprint writes are limited to the current workspace"
@@ -116,7 +121,18 @@ fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
                 .read_js_module(ns)?
                 .with_context(|| format!("blueprint module `{ns}` not found"))?;
             let parsed = js_modules::parse_js_module(&module.namespace, &module.code)?;
-            serde_json::to_value(parsed)?
+            super::ast_patch::module_value(parsed)?
+        }
+        "blueprint__patch_class_metadata" => {
+            serde_json::to_value(store.patch_class_metadata(serde_json::from_value(args)?)?)?
+        }
+        "blueprint__upsert_class_method" => {
+            let patch: super::ast_patch::MethodPatch = serde_json::from_value(args)?;
+            serde_json::to_value(store.upsert_class_method(patch)?)?
+        }
+        "blueprint__set_class_relation" => {
+            let patch: super::ast_patch::RelationPatch = serde_json::from_value(args)?;
+            serde_json::to_value(store.set_class_relation(patch)?)?
         }
         "blueprint__upsert_module" => {
             let ns = args["namespace"].as_str().context("namespace is required")?;
@@ -236,7 +252,7 @@ pub(in crate::server::builtin_plugins) fn package() -> Result<Package> {
                 .expect("blueprint tool name")
                 .to_owned();
             let permission =
-                if name.starts_with("blueprint__upsert_") || name == "blueprint__resolve_inbox" {
+                if accepts_workspace_write(&name) {
                     ToolPermission::WorkspaceWrite
                 } else {
                     ToolPermission::ReadOnly
@@ -268,4 +284,32 @@ pub(in crate::server::builtin_plugins) fn package() -> Result<Package> {
             on_unmount: None,
         }),
     )
+}
+
+#[cfg(test)]
+mod metadata_tool_tests {
+    use super::*;
+
+    #[test]
+    fn blueprint_metadata_tool_uses_read_hash_and_is_workspace_scoped() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let root = workspace.path();
+        execute(root, "blueprint__upsert_module", json!({
+            "namespace": "app", "code": "export class App {}",
+        })).unwrap();
+        let before = execute(root, "blueprint__read_module", json!({"namespace": "app"})).unwrap();
+        let mut patch = json!({
+            "namespace": "app", "class_name": "App", "summary": "Application",
+            "expected_code_hash": before["code_hash"],
+        });
+        execute(root, "blueprint__patch_class_metadata", patch.clone()).unwrap();
+        let after = execute(root, "blueprint__read_module", json!({"namespace": "app"})).unwrap();
+        assert_ne!(after["code_hash"], before["code_hash"]);
+        assert_eq!(after["classes"][0]["summary"], "Application");
+        let stale = execute(root, "blueprint__patch_class_metadata", patch.clone()).unwrap_err();
+        assert!(stale.to_string().contains("read it again"));
+        patch["workspace_root"] = json!(root);
+        let denied = execute(root, "blueprint__patch_class_metadata", patch).unwrap_err();
+        assert!(denied.to_string().contains("current workspace"));
+    }
 }

@@ -1,5 +1,5 @@
 use super::{control, grid, selected};
-use crate::state::{DbMessage, DbStudioState, DbTab, Message, value_text};
+use crate::state::{DbMessage, DbStudioState, DbTab, Message, db_display_value, value_text};
 use crate::theme::{Palette, flat_surface, paper_scroll, rgba};
 use crate::views::semibold_font;
 use crate::views::ui::{paper_checkbox_style, paper_input_style};
@@ -8,14 +8,17 @@ use iced::{Element, Length};
 
 pub(super) fn structure(tab: &DbTab, p: Palette) -> Element<'_, Message> {
     let Some(meta) = &tab.structure else {
-        return text(if tab.busy {
+        let mut loading = column![text(if tab.busy {
             "正在读取表结构…"
         } else {
             "无结构信息"
         })
         .size(12)
-        .shaping(text::Shaping::Advanced)
-        .into();
+        .shaping(text::Shaping::Advanced)].spacing(6);
+        if tab.query_id.is_some() {
+            loading = loading.push(control("取消查询", (!tab.cancelling).then_some(DbMessage::CancelQuery), p));
+        }
+        return loading.into();
     };
     let heading = |label| {
         text(label)
@@ -74,33 +77,50 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
     if let Some(commit) = &db.commit {
         let t = db.tabs.iter().find(|t| t.id == commit.tab)?;
         let source = t.target.as_ref().map_or("未绑定", |target| target.label());
+        let mut preview = commit
+            .patches
+            .iter()
+            .map(|patch| {
+                format!(
+                    "{} (主键 {})\n  旧值: {}\n  新值: {}",
+                    patch.column,
+                    serde_json::json!(patch.keys),
+                    db_display_value(&patch.previous),
+                    db_display_value(&patch.value),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for row in &commit.inserts {
+            preview.push_str(&format!(
+                "\n\n新增行（未填写的列使用默认值）: {}",
+                serde_json::json!(row)
+            ));
+        }
+        for row in &commit.deletes {
+            preview.push_str(&format!(
+                "\n\n删除行（主键 {}）",
+                serde_json::json!(row.keys)
+            ));
+        }
         contents = contents
             .push(
-                text("SQL 预览")
+                text("事务预览")
                     .size(18)
                     .font(semibold_font())
                     .shaping(text::Shaping::Advanced),
             )
             .push(
                 text(format!(
-                    "{source} · {} · {} 条语句（逐条执行）",
+                    "{source} · {} · {} 项更改（同一事务）",
                     t.title,
-                    commit.statements.len()
+                    commit.len()
                 ))
                 .size(12)
                 .shaping(text::Shaping::Advanced),
             )
             .push(
-                paper_scroll(
-                    grid::rich(
-                        format!("{};", commit.statements.join(";\n\n")),
-                        590.0,
-                        p,
-                        true,
-                    ),
-                    p,
-                )
-                .height(Length::Fixed(185.0)),
+                paper_scroll(grid::rich(preview, 590.0, p, true), p).height(Length::Fixed(185.0)),
             );
         if commit.prod {
             contents = contents.push(
@@ -124,7 +144,12 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
         );
     } else if let Some(path) = &db.export_path {
         contents = contents
-            .push(text("导出 .xlsx").size(17).font(semibold_font()).shaping(text::Shaping::Advanced))
+            .push(
+                text("导出 .xlsx")
+                    .size(17)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced),
+            )
             .push(
                 text_input("工作区相对路径", path)
                     .size(12.5)

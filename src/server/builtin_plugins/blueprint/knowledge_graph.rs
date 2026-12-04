@@ -79,30 +79,42 @@ pub(super) struct KnowledgeGraphSnapshot {
     pub playbook_count: usize,
 }
 
+fn is_cjk(ch: char) -> bool {
+    matches!(ch as u32,
+        0x3040..=0x30ff | 0x31f0..=0x31ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff |
+        0xac00..=0xd7af | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
 fn tokenize(raw: &str) -> BTreeSet<String> {
     let mut tokens = BTreeSet::new();
-    let mut cur = String::new();
-    let mut prev_lower = false;
-    for ch in raw.chars() {
-        if ch.is_alphanumeric() {
-            if ch.is_uppercase() && prev_lower && !cur.is_empty() {
-                tokens.insert(cur.to_lowercase());
-                cur.clear();
-            }
-            cur.push(ch);
-            prev_lower = ch.is_lowercase();
-        } else {
-            if !cur.is_empty() {
-                tokens.insert(cur.to_lowercase());
-                cur.clear();
-            }
-            prev_lower = false;
+    let mut run = String::new();
+    let mut prev = None;
+    let mut cjk_run = false;
+    let flush = |run: &mut String, tokens: &mut BTreeSet<String>| {
+        if run.chars().count() >= 2 {
+            tokens.insert(run.to_lowercase());
         }
+        run.clear();
+    };
+    for ch in raw.chars() {
+        let cjk = is_cjk(ch);
+        if !ch.is_alphanumeric() && !cjk {
+            flush(&mut run, &mut tokens);
+            prev = None;
+            continue;
+        }
+        if cjk != cjk_run || (!cjk && ch.is_uppercase() && prev.is_some_and(char::is_lowercase)) {
+            flush(&mut run, &mut tokens);
+            prev = None;
+        }
+        if cjk && let Some(previous) = prev {
+            tokens.insert([previous, ch].into_iter().collect());
+        }
+        run.push(ch);
+        cjk_run = cjk;
+        prev = Some(ch);
     }
-    if !cur.is_empty() {
-        tokens.insert(cur.to_lowercase());
-    }
-    tokens.retain(|t| t.chars().count() >= 2);
+    flush(&mut run, &mut tokens);
     tokens
 }
 
@@ -251,6 +263,16 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
         }
     }
 
+    for module in &parsed_modules {
+        for (local, exported) in module.export_aliases.iter().map(|(local, exported)| (local.as_str(), exported.as_str()))
+            .chain(module.default_export.as_deref().map(|local| (local, "default")))
+        {
+            if let Some(class) = module.classes.iter().find(|class| class.name == local) {
+                by_qualified.insert(format!("{}.{exported}", module.namespace), class.id.clone());
+            }
+        }
+    }
+
     // 2. Ingest legacy JSON entities (avoid duplicates if already represented by same ID).
     let mut node_ids: BTreeSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
     for entity in &legacy_entities {
@@ -268,7 +290,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
             "default".into()
         };
         namespaces.insert(ns.clone());
-        by_qualified.insert(format!("{ns}.{}", entity.name), entity.id.clone());
+        by_qualified.entry(format!("{ns}.{}", entity.name)).or_insert_with(|| entity.id.clone());
         by_qualified.insert(entity.id.clone(), entity.id.clone());
         by_bare
             .entry(entity.name.clone())
@@ -314,13 +336,21 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
         if let Some(id) = by_qualified.get(raw) {
             return Some(id.clone());
         }
-        let bare = raw.rsplit_once('.').map(|(_, b)| b).unwrap_or(raw);
-        if let Some(list) = by_bare.get(bare)
+        if !raw.contains('.')
+            && let Some(list) = by_bare.get(raw)
             && list.len() == 1
         {
             return Some(list[0].clone());
         }
         None
+    };
+
+    let resolve_ast_target = |namespace: &str, raw: &str| -> Option<String> {
+        if raw.contains('.') || raw.starts_with("js:") {
+            resolve_target(raw)
+        } else {
+            by_qualified.get(&format!("{namespace}.{raw}")).cloned()
+        }
     };
 
     let mut edge_keys = BTreeSet::<String>::new();
@@ -342,7 +372,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
     for module in &parsed_modules {
         for cls in &module.classes {
             if let Some(ext) = &cls.extends
-                && let Some(target_id) = resolve_target(ext)
+                && let Some(target_id) = resolve_ast_target(&cls.namespace, ext)
             {
                 push_edge(KgEdge {
                     id: format!("ast-ext:{}:{}", cls.id, target_id),
@@ -359,7 +389,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
             }
             for prop in &cls.properties {
                 if let Some(target_cls) = &prop.target_class
-                    && let Some(target_id) = resolve_target(target_cls)
+                    && let Some(target_id) = resolve_ast_target(&cls.namespace, target_cls)
                 {
                     push_edge(KgEdge {
                         id: format!("ast-comp:{}:{}:{}", cls.id, prop.name, target_id),
@@ -378,7 +408,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
             for method in &cls.methods {
                 for call in &method.calls {
                     if let Some(target_cls) = &call.target_class
-                        && let Some(target_id) = resolve_target(target_cls)
+                        && let Some(target_id) = resolve_ast_target(&cls.namespace, target_cls)
                     {
                         if target_id == cls.id && call.target_method == method.name {
                             continue;
@@ -616,7 +646,7 @@ pub(super) fn search_knowledge_graph(
                 let h_tokens = tokenize(&haystack);
                 let overlap = q_tokens.intersection(&h_tokens).count();
                 if overlap > 0 {
-                    score += overlap * 15;
+                    score += (overlap * 5).min(19);
                 }
             }
         }

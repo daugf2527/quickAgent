@@ -15,7 +15,7 @@
   },
   {
     "name": "blueprint__open",
-    "description": "Open the live executable class-graph & relational memory handle (`const bp = blueprint.open({})`). Supports keyword lookup (`bp.find(keyword)` -> live classes + matching chains), class anchor properties (`bp.<Class>.props()`), chainable methods (`bp.<Class>.<method>().<nextMethod>()`) collecting `.trace()`, `.anchors()`, `.invariants()`, `.branches()`, and `bp.chains()`.",
+    "description": "Legacy JSON canvas compatibility only. Open the live executable class-graph & relational memory handle (`const bp = blueprint.open({})`). Supports keyword lookup (`bp.find(keyword)` -> live classes + matching chains), class anchor properties (`bp.<Class>.props()`), chainable methods (`bp.<Class>.<method>().<nextMethod>()`) collecting `.trace()`, `.anchors()`, `.invariants()`, `.branches()`, and `bp.chains()`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -194,7 +194,7 @@
   },
   {
     "name": "blueprint__upsert_entities",
-    "description": "Merge shared entities and ports by ID. Use replace_ports or remove_entity_ids explicitly to remove ports or entities and their graph references.",
+    "description": "Legacy JSON canvas compatibility only. Merge shared entities and ports by ID. Use replace_ports or remove_entity_ids explicitly to remove ports or entities and their graph references.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -376,7 +376,7 @@
   },
   {
     "name": "blueprint__upsert_graph",
-    "description": "Create or patch a trigger-first canvas. Omit unchanged fields; omit node x/y to preserve existing positions. New nodes are laid out automatically.",
+    "description": "Legacy JSON canvas compatibility only. Create or patch a trigger-first canvas. Omit unchanged fields; omit node x/y to preserve existing positions. New nodes are laid out automatically.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -660,7 +660,7 @@
   },
   {
     "name": "blueprint__read_module",
-    "description": "Read the pure-JS source code and AST metadata of an executable blueprint namespace module.",
+    "description": "Read JS source, AST metadata and SHA-256 code_hash for a Blueprint namespace module.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -680,7 +680,7 @@
   },
   {
     "name": "blueprint__upsert_module",
-    "description": "Validate with SWC and save a pure-JS executable blueprint class module under .quickagent/blueprint/modules/<namespace>.js. Preloaded into run_js as BP.<namespace>.<Class>.",
+    "description": "Validate with SWC and save a pure-JS executable blueprint class module under .quickagent/blueprint/modules/<namespace>.js. Available as BP.<namespace>.<Class> when that module loads successfully.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -697,6 +697,64 @@
         "namespace",
         "code"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__patch_class_metadata",
+    "description": "Patch literal anchors, rules or summary on one top-level class without rewriting unrelated source. Read the module first for its current code hash.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": { "type": "string" },
+        "class_name": { "type": "string" },
+        "expected_code_hash": { "type": "string", "description": "SHA-256 code_hash returned by blueprint.read_module" },
+        "add_anchors": { "type": "array", "items": { "type": "string" } },
+        "remove_anchors": { "type": "array", "items": { "type": "string" } },
+        "add_rules": { "type": "array", "items": { "type": "string" } },
+        "remove_rules": { "type": "array", "items": { "type": "string" } },
+        "summary": { "type": "string" }
+      },
+      "required": ["namespace", "class_name", "expected_code_hash"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__upsert_class_method",
+    "description": "Insert or replace one ordinary class method using byte spans. Read the module first for its current hash. Supply method body statements without the enclosing braces.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": { "type": "string" },
+        "class_name": { "type": "string" },
+        "expected_code_hash": { "type": "string", "description": "SHA-256 code_hash returned by blueprint.read_module" },
+        "method_name": { "type": "string" },
+        "params": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "body": { "type": "string" },
+        "is_async": { "type": "boolean", "default": false },
+        "is_static": { "type": "boolean", "default": false },
+        "summary": { "type": "string", "description": "Optional one-line method comment" }
+      },
+      "required": ["namespace", "class_name", "expected_code_hash", "method_name", "body"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "blueprint__set_class_relation",
+    "description": "Edit an extends clause or a simple composition field. Cross-module targets reuse or add an import; removing a relation keeps its imports.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "namespace": { "type": "string" },
+        "class_name": { "type": "string" },
+        "expected_code_hash": { "type": "string", "description": "SHA-256 code_hash returned by blueprint.read_module" },
+        "kind": { "type": "string", "enum": ["extends", "composition"] },
+        "target_class": { "type": ["string", "null"], "description": "The target class, or null or empty to remove the relation" },
+        "target_namespace": { "type": "string", "description": "Defaults to this module; supply the namespace for an external target" },
+        "property_name": { "type": "string", "description": "Required for composition" },
+        "is_static": { "type": "boolean", "default": false, "description": "Applies to composition only" }
+      },
+      "required": ["namespace", "class_name", "expected_code_hash", "kind"],
       "additionalProperties": false
     }
   },

@@ -21,6 +21,9 @@
     "blueprint__upsert_graph",
     "blueprint__upsert_playbook",
     "blueprint__upsert_module",
+    "blueprint__patch_class_metadata",
+    "blueprint__upsert_class_method",
+    "blueprint__set_class_relation",
     "blueprint__upsert_relations"
   ],
   "pages": [

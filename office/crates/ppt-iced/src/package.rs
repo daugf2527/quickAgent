@@ -31,7 +31,6 @@ pub enum Align {
     Right,
 }
 impl Align {
-    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
     fn read(s: Option<&str>) -> Self {
         match s {
             Some("ctr") => Self::Center,
@@ -79,6 +78,24 @@ pub struct Shape {
     pub title: bool,
     pub bullets: bool,
 }
+impl Shape {
+    /// Create an empty text box centered on the slide.
+    pub fn text_box() -> Self {
+        Self {
+            align: Align::Center,
+            ..shape(
+                "Text box",
+                "",
+                [0.25, 0.40, 0.50, 0.20],
+                24.,
+                0x182331,
+                None,
+                false,
+                false,
+            )
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Slide {
     pub source: Option<usize>,
@@ -89,6 +106,16 @@ pub struct Slide {
     pub unsupported: bool,
 }
 impl Slide {
+    fn empty() -> Self {
+        Self {
+            source: None,
+            primary: false,
+            shapes: vec![],
+            background: 0xffffff,
+            notes: String::new(),
+            unsupported: false,
+        }
+    }
     pub fn title_index(&self) -> Option<usize> {
         self.shapes.iter().position(|s| s.title).or_else(|| {
             self.shapes
@@ -100,7 +127,7 @@ impl Slide {
         self.title_index()
             .and_then(|i| self.shapes[i].text.lines().next())
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Untitled slide")
+            .unwrap_or("未命名幻灯片")
     }
 }
 #[derive(Debug, Clone)]
@@ -136,7 +163,21 @@ pub struct Deck {
     pub height: f32,
     source: Option<Arc<Source>>,
 }
+impl Default for Deck {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Deck {
+    /// Create a presentation with one blank slide.
+    pub fn new() -> Self {
+        Self {
+            slides: vec![Slide::empty()],
+            width: W,
+            height: H,
+            source: None,
+        }
+    }
     pub fn open(path: &Path) -> Result<Self> {
         let f = File::open(path)?;
         ensure!(f.metadata()?.len() <= MAX_PACKAGE, "PPTX exceeds 160 MiB");
@@ -330,7 +371,13 @@ impl Deck {
                         align: Align::read(ppr.and_then(|n| n.attribute("algn"))),
                         fg,
                         fill,
-                        bold: rpr.is_some_and(|r| r.attribute("b") == Some("1")) || title,
+                        bold: rpr
+                            .and_then(|r| r.attribute("b"))
+                            .or_else(|| {
+                                body.and_then(|b| descendant(b, "endParaRPr")?.attribute("b"))
+                            })
+                            .or_else(|| ppr.and_then(|p| child(p, "defRPr")?.attribute("b")))
+                            .map_or(title, |b| matches!(b, "1" | "true")),
                         visual,
                         text_box: body.is_some() && tag == "sp",
                         title,
@@ -365,35 +412,7 @@ impl Deck {
         write::export(self, path, replace)
     }
     pub fn blank() -> Slide {
-        Slide {
-            source: None,
-            primary: false,
-            shapes: vec![
-                shape(
-                    "Title",
-                    "New slide",
-                    [0.07, 0.08, 0.86, 0.18],
-                    39.,
-                    0x153547,
-                    None,
-                    true,
-                    true,
-                ),
-                shape(
-                    "Text box",
-                    "",
-                    [0.07, 0.31, 0.86, 0.52],
-                    24.,
-                    0x304455,
-                    None,
-                    false,
-                    false,
-                ),
-            ],
-            background: 0xffffff,
-            notes: String::new(),
-            unsupported: false,
-        }
+        Slide::empty()
     }
     pub fn demo() -> Self {
         let titles = [

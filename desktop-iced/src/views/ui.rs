@@ -64,12 +64,16 @@ pub fn truncate_display_units(name: &str, max_units: usize) -> String {
 /// Shared studio-context metadata chip rendered OUTSIDE/ABOVE user bubbles in both
 /// Main Chat and Side AI Chat so studio context never masquerades as user prose.
 pub fn view_studio_context_chip<'a>(badge: &str, p: Palette) -> Element<'a, Message> {
+    view_studio_context_chip_label(format!("已附带上下文 · {badge}"), p)
+}
+
+pub(super) fn view_studio_context_chip_label<'a>(label: String, p: Palette) -> Element<'a, Message> {
     let brand = rgba(p.brand);
     let ink3 = rgba(p.ink_3);
     container(
         row![
             leaf_dot(5.0, brand),
-            text(format!("已附带上下文 · {badge}"))
+            text(label)
                 .size(10.5)
                 .shaping(text::Shaping::Advanced)
                 .color(ink3),
@@ -322,102 +326,6 @@ pub fn view_model_trigger<'a>(
         btn = btn.on_press(Message::OpenModelPicker(picker_target));
     }
     btn.into()
-}
-
-/// Shared Send (`↑`) / Stop (`■`) primary action button for composers.
-pub fn view_send_or_stop_btn<'a>(
-    running: bool,
-    send_enabled: bool,
-    on_stop: Message,
-    on_send: Message,
-    size: f32,
-    p: Palette,
-) -> Element<'a, Message> {
-    let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
-    let coral = rgba(p.coral);
-    let ink3 = rgba(p.ink_3);
-
-    if running {
-        button(
-            container(ui_icon(UiIcon::StopSquare, (size * 0.42).max(11.0), p.brand_ink))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .padding(0)
-        .style(flat_button(coral, coral, p.brand_ink, 999.0.into()))
-        .on_press(on_stop)
-        .into()
-    } else if send_enabled {
-        button(
-            container(ui_icon(UiIcon::ArrowUp, (size * 0.48).max(12.5), p.brand_ink))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .padding(0)
-        .style(flat_button(brand, brand_deep, p.brand_ink, leaf_stamp_radius()))
-        .on_press(on_send)
-        .into()
-    } else {
-        container(ui_icon(UiIcon::ArrowUp, (size * 0.48).max(12.5), ink3))
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| flat_surface(p.bg_tint_hover, leaf_stamp_radius()))
-            .into()
-    }
-}
-
-/// Shared mid-turn `排队` & `插话` buttons when a task is running and draft is non-empty.
-pub fn view_queue_interject_btns<'a>(
-    on_queue: Message,
-    on_interject: Message,
-    p: Palette,
-) -> Element<'a, Message> {
-    let ink1 = rgba(p.ink_1);
-    let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
-    row![
-        button(
-            text("排队")
-                .size(10.5)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-        )
-        .padding([4, 7])
-        .style(flat_button(
-            p.bg_tint_solid,
-            p.bg_tint_hover,
-            ink1,
-            capsule_cut_radius(),
-        ))
-        .on_press(on_queue),
-        button(
-            text("插话")
-                .size(10.5)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(p.brand_ink),
-        )
-        .padding([4, 8])
-        .style(flat_button(brand, brand_deep, p.brand_ink, capsule_cut_radius()))
-        .on_press(on_interject),
-    ]
-    .spacing(5)
-    .align_y(Alignment::Center)
-    .into()
 }
 
 /// Pure-Paper styled `pick_list` trigger (rounded 8px, hairline border, brand open accent).

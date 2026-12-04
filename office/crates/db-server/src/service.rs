@@ -1,6 +1,8 @@
 use crate::{
     config::{Config, Environment, Kind, Profile},
-    drivers::{self, Command, DbDriver, Driver, Window},
+    diagnostics::{self, Diagnostics, Phase},
+    drivers::{self, Command, DbDriver, Driver, Pools, QueryRegistry, ReadCancel, Window},
+    grid_patch::{self, GridPatch, Patch},
     sql_guard,
     workspace::Workspace,
     xlsx_bridge,
@@ -18,9 +20,14 @@ use std::{
 };
 
 pub const JSON_BUDGET: usize = 185 * 1024;
+const TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub struct Service {
     config: Config,
+    diagnostics: Diagnostics,
+    pools: Arc<Pools>,
+    queries: Arc<QueryRegistry>,
+    touches: Arc<Mutex<HashMap<(PathBuf, String), Instant>>>,
     default_root: PathBuf,
     attachments: Arc<Mutex<HashMap<uuid::Uuid, Arc<tempfile::TempDir>>>>,
 }
@@ -58,14 +65,9 @@ struct Args {
     table_name: Option<String>,
     mode: Option<String>,
     patch: Vec<Patch>,
+    grid_patch: Option<GridPatch>,
+    grid_snapshot: bool,
     preview: bool,
-}
-#[derive(Deserialize)]
-struct Patch {
-    column: String,
-    keys: std::collections::BTreeMap<String, Value>,
-    previous: Value,
-    value: Value,
 }
 pub enum Output {
     Json(Value),
@@ -79,12 +81,23 @@ impl Service {
         let default_root = std::env::var_os("DB_STUDIO_WORKSPACE_ROOT")
             .map(PathBuf::from)
             .unwrap_or(std::env::current_dir()?);
+        let config = Config::from_env()?;
         Ok(Self {
-            config: Config::from_env()?,
+            diagnostics: Diagnostics::new(config.data_dir()),
+            pools: Default::default(),
+            queries: Default::default(),
+            touches: Default::default(),
+            config,
             default_root,
             attachments: Default::default(),
         })
     }
+    #[cfg(test)]
+    pub(crate) fn with_test_diagnostics(mut self, root: &std::path::Path) -> Self {
+        self.diagnostics = Diagnostics::new(root);
+        self
+    }
+
     pub fn attach(&self, bytes: &[u8]) -> Result<Value> {
         ensure!(
             bytes.len() <= 32 * 1024 * 1024 && bytes.starts_with(b"SQLite format 3\0"),
@@ -130,8 +143,33 @@ impl Service {
         }
     }
     pub fn delete(&self, root: Option<&str>, id: &str) -> Result<Value> {
-        self.config.delete(&self.workspace(root)?.root, id)?;
+        let workspace_root = self.workspace(root)?.root;
+        self.config.delete(&workspace_root, id)?;
+        self.pools.evict_profile(&workspace_root, id);
+        self.touches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(workspace_root, id.to_owned()));
         Ok(json!({"deleted":id}))
+    }
+    fn touch_if_stale(&self, root: &std::path::Path, id: &str) -> Result<()> {
+        let key = (root.to_path_buf(), id.to_owned());
+        {
+            let touches = self.touches.lock().unwrap_or_else(|e| e.into_inner());
+            if touches
+                .get(&key)
+                .is_some_and(|at| at.elapsed() < TOUCH_INTERVAL)
+            {
+                return Ok(());
+            }
+        }
+        self.config.touch(root, id)?;
+        let mut touches = self.touches.lock().unwrap_or_else(|e| e.into_inner());
+        if touches.len() >= 512 {
+            touches.retain(|_, at| at.elapsed() < TOUCH_INTERVAL);
+        }
+        touches.insert(key, Instant::now());
+        Ok(())
     }
     pub async fn call(
         &self,
@@ -140,12 +178,89 @@ impl Service {
         input: Value,
         rpc: bool,
     ) -> Result<Output> {
-        tokio::time::timeout(
-            Duration::from_secs(55),
-            self.dispatch(action, root, input, rpc),
-        )
-        .await
-        .context("database operation timed out")?
+        self.observe(action, None, self.call_inner(action, root, input, rpc))
+            .await
+    }
+    pub(crate) async fn observe<T>(
+        &self,
+        action: &str,
+        id: Option<uuid::Uuid>,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        self.diagnostics.run(action, id, future).await
+    }
+    pub(crate) async fn call_inner(
+        &self,
+        action: &str,
+        root: Option<&str>,
+        input: Value,
+        rpc: bool,
+    ) -> Result<Output> {
+        self.call_inner_with_id(action, root, input, rpc, None).await
+    }
+
+    pub(crate) fn cancel_query(&self, id: uuid::Uuid, early: bool) -> &'static str {
+        if self.queries.cancel(id) {
+            "registered"
+        } else if early && self.queries.cancel_early(id) {
+            "pending"
+        } else {
+            "finished"
+        }
+    }
+
+    pub(crate) async fn call_inner_with_id(
+        &self,
+        action: &str,
+        root: Option<&str>,
+        input: Value,
+        rpc: bool,
+        id: Option<uuid::Uuid>,
+    ) -> Result<Output> {
+        let mut query = match id.filter(|_| matches!(action, "query" | "inspect_schema")) {
+            Some(id) => match self.queries.register(id) {
+                Ok(query) => Some(query),
+                Err(e) => {
+                    diagnostics::fail(diagnostics::Category::InvalidRequest);
+                    diagnostics::complete();
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
+        let cancel = query.as_ref().map(|q| q.signal());
+        let request = async {
+            let dispatch = self.dispatch(action, root, input, rpc, cancel);
+            if action == "inspect_schema" {
+                tokio::select! {
+                    biased;
+                    _ = ReadCancel::wait(cancel) => Err(drivers::QueryCancelled.into()),
+                    result = dispatch => result,
+                }
+            } else {
+                dispatch.await
+            }
+        };
+        let result = diagnostics::deadline(Duration::from_secs(55), request).await?;
+        let result = if query.as_mut().is_some_and(|q| q.finish()) {
+            Err(drivers::QueryCancelled.into())
+        } else {
+            result
+        };
+        match &result {
+            Ok(Output::Json(value)) => {
+                let rows = value
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .or_else(|| value.get("rows")?.as_u64()?.try_into().ok());
+                diagnostics::counts(rows, value.get("rows_affected").and_then(Value::as_u64));
+            }
+            Ok(Output::Xlsx(data)) => diagnostics::response_bytes(Some(data.len() as u64)),
+            Err(error) => diagnostics::fail_from(error),
+        }
+        diagnostics::complete();
+        result
     }
     async fn dispatch(
         &self,
@@ -153,9 +268,15 @@ impl Service {
         root: Option<&str>,
         input: Value,
         rpc: bool,
+        cancel: Option<&ReadCancel>,
     ) -> Result<Output> {
+        diagnostics::phase(Phase::Resolve);
         let w = self.workspace(root)?;
+        diagnostics::phase(Phase::Request);
         let args: Args = parse(input.clone())?;
+        if matches!(action, "query" | "explain" | "inspect_schema") {
+            diagnostics::window(args.offset, args.limit);
+        }
         ensure!(args.offset <= 10_000_000, "offset exceeds 10000000");
         if action == "list_connections" {
             let profiles = self
@@ -212,19 +333,28 @@ impl Service {
         }
         if matches!(action, "save_connection" | "test_connection") {
             let requested: Profile = parse(input)?;
+            diagnostics::driver(requested.driver);
             let p = self.config.prepare(&w.root, requested)?;
+            if action == "save_connection" {
+                self.pools.evict_profile(&w.root, &p.id);
+            }
+            diagnostics::phase(Phase::Resolve);
             if p.driver == Kind::Sqlite {
                 w.sqlite(p.file_path.as_deref().unwrap_or_default(), !p.read_only)?;
             }
             let test = if args.test_connection || action == "test_connection" {
-                Some(match test(&w, &p).await {
+                Some(match self.test(&w, &p).await {
                     Ok(version) => json!({"ok":true,"version":version}),
-                    Err(e) => json!({"ok":false,"error":p.clean_error(e).to_string()}),
+                    Err(e) => {
+                        diagnostics::fail_from(&e);
+                        json!({"ok":false,"error":p.clean_error(e).to_string()})
+                    }
                 })
             } else {
                 None
             };
             let answer = if action == "save_connection" {
+                diagnostics::phase(Phase::Finalize);
                 let public = self.config.save(&w.root, p.clone())?.public();
                 json!({"connection":public,"test":test})
             } else {
@@ -269,6 +399,7 @@ impl Service {
             }
             return Ok(Output::Json(preview));
         }
+        diagnostics::phase(Phase::Resolve);
         let attachment = if let Some(id) = args.target.attachment_id {
             ensure!(
                 !rpc && args.target.connection_id.is_none() && args.target.sqlite_path.is_none(),
@@ -299,6 +430,7 @@ impl Service {
         } else {
             (self.profile(&w, &args.target)?, None)
         };
+        diagnostics::driver(p.driver);
         let result = self
             .on_driver(
                 action,
@@ -307,12 +439,18 @@ impl Service {
                 &p,
                 &args,
                 rpc,
+                cancel,
             )
             .await
-            .map_err(|e| p.clean_error(e))?;
+            .map_err(|e| {
+                diagnostics::fail_from(&e);
+                p.clean_error(e)
+            })?;
+        diagnostics::phase(Phase::Finalize);
         if action == "query" && !p.id.is_empty() {
-            self.config.touch(&w.root, &p.id)?;
+            self.touch_if_stale(&w.root, &p.id)?;
         }
+        diagnostics::phase(Phase::Encode);
         Ok(match result {
             Output::Json(v) => Output::Json(redact(v, p.password.as_deref())),
             other => other,
@@ -326,9 +464,12 @@ impl Service {
         p: &Profile,
         a: &Args,
         rpc: bool,
+        cancel: Option<&ReadCancel>,
     ) -> Result<Output> {
         let start = Instant::now();
-        let d = Driver::open(driver_root, p)?;
+        diagnostics::phase(Phase::Connect);
+        let d = self.pools.open(driver_root, p)?;
+        diagnostics::phase(Phase::Validate);
         let default_schema = match p.driver {
             Kind::Sqlite => "main",
             Kind::Mysql => p.database.as_deref().context("missing database")?,
@@ -336,6 +477,9 @@ impl Service {
         };
         let schema = a.schema.as_deref().unwrap_or(default_schema);
         let limit = limit(a, 200)?;
+        if matches!(action, "query" | "explain" | "inspect_schema") {
+            diagnostics::window(a.offset, Some(limit));
+        }
         let bytes = if rpc {
             JSON_BUDGET - 8192
         } else {
@@ -345,6 +489,7 @@ impl Service {
             limit,
             skip: a.offset,
             bytes,
+            grid_snapshot: false,
         };
         let json = match action {
             "inspect_schema" => match (&a.schema, &a.table) {
@@ -396,12 +541,21 @@ impl Service {
                 } else {
                     let (sql, skip) = sql_guard::paged(&stmt, limit + 1, a.offset);
                     let page = d
-                        .query_readonly(&sql, &a.params, Window { skip, ..window })
+                        .query_readonly(
+                            &sql, &a.params,
+                            Window { skip, grid_snapshot: a.grid_snapshot && !rpc, ..window },
+                            cancel,
+                        )
                         .await?;
                     let editable = if !p.read_only && !rpc {
                         if let Some((found, table)) = sql_guard::editable_source(&stmt, p.driver) {
                             let found = found.as_deref().unwrap_or(default_schema);
-                            if let Ok(detail) = d.describe_table(found, &table, false).await {
+                            let detail = tokio::select! {
+                                biased;
+                                _ = ReadCancel::wait(cancel) => return Err(drivers::QueryCancelled.into()),
+                                detail = d.describe_table(found, &table, false) => detail,
+                            };
+                            if let Ok(detail) = detail {
                                 let keys = detail["primary_key"]
                                     .as_array()
                                     .map(Vec::as_slice)
@@ -443,6 +597,7 @@ impl Service {
                     };
                     (page, editable)
                 };
+                diagnostics::phase(Phase::Encode);
                 let next = a.offset + page.rows.len();
                 let first = page.rows.first();
                 if rpc
@@ -470,27 +625,48 @@ impl Service {
                 } else {
                     p.require_write(a.confirm_prod)?;
                 }
-                let commands = if a.patch.is_empty() {
-                    vec![Command {
-                        sql: sql_guard::write(p.driver, &a.sql)?,
-                        params: a.params.clone(),
-                        expect_one: false,
-                    }]
+                if let Some(grid_patch) = &a.grid_patch {
+                    ensure!(
+                        a.patch.is_empty() && a.sql.is_empty() && a.params.is_empty(),
+                        "grid_patch cannot be combined with SQL, params or legacy patch"
+                    );
+                    let (commands, changes) = grid_patch
+                        .commands(
+                            &d,
+                            p.driver,
+                            schema,
+                            a.table.as_deref().context("grid patch requires table")?,
+                        )
+                        .await?;
+                    if a.preview {
+                        write_preview(&commands)
+                    } else {
+                        let rows = d.execute_write(&commands).await?;
+                        json!({"grid_patch_version":1,"operations_applied":changes,"rows_affected":rows,"elapsed_ms":start.elapsed().as_millis()})
+                    }
                 } else {
-                    ensure!(a.sql.is_empty(), "SQL and patch cannot be combined");
-                    patches(
-                        &d,
-                        p.driver,
-                        schema,
-                        a.table.as_deref().context("patch requires table")?,
-                        &a.patch,
-                    )
-                    .await?
-                };
-                if a.preview {
-                    json!({"statements":commands.iter().map(|c|json!({"sql":c.sql,"params":c.params})).collect::<Vec<_>>()})
-                } else {
-                    json!({"rows_affected":d.execute_write(&commands).await?,"elapsed_ms":start.elapsed().as_millis()})
+                    let commands = if a.patch.is_empty() {
+                        vec![Command {
+                            sql: sql_guard::write(p.driver, &a.sql)?,
+                            params: a.params.clone(),
+                            expect_one: false,
+                        }]
+                    } else {
+                        ensure!(a.sql.is_empty(), "SQL and patch cannot be combined");
+                        patches(
+                            &d,
+                            p.driver,
+                            schema,
+                            a.table.as_deref().context("patch requires table")?,
+                            &a.patch,
+                        )
+                        .await?
+                    };
+                    if a.preview {
+                        write_preview(&commands)
+                    } else {
+                        json!({"rows_affected":d.execute_write(&commands).await?,"elapsed_ms":start.elapsed().as_millis()})
+                    }
                 }
             }
             "export_xlsx" => {
@@ -506,7 +682,9 @@ impl Service {
                             limit: max,
                             skip,
                             bytes: 32 * 1024 * 1024,
+                            grid_snapshot: false,
                         },
+                        None,
                     )
                     .await?;
                 if let Some(secret) = p.password.as_deref().filter(|s| !s.is_empty()) {
@@ -519,6 +697,7 @@ impl Service {
                         }
                     }
                 }
+                diagnostics::phase(Phase::Encode);
                 let answer =
                     xlsx_bridge::export(&page, a.sheet_name.as_deref().unwrap_or("Query result"))?;
                 if let Some(path) = &a.output_path {
@@ -565,9 +744,10 @@ impl Service {
         };
         Ok(Output::Json(json))
     }
-}
-async fn test(w: &Workspace, p: &Profile) -> Result<String> {
-    Driver::open(w, p)?.test_conn().await
+    async fn test(&self, w: &Workspace, p: &Profile) -> Result<String> {
+        diagnostics::phase(Phase::Connect);
+        self.pools.open(w, p)?.test_conn().await
+    }
 }
 fn read_import(w: &Workspace, a: &Args, rpc: bool) -> Result<xlsx_bridge::Import> {
     let bytes = match (&a.xlsx_path, &a.xlsx_base64) {
@@ -634,8 +814,18 @@ fn redact(mut value: Value, secret: Option<&str>) -> Value {
                 }
             }
             Value::Object(o) => {
-                for x in o.values_mut() {
-                    walk(x, s);
+                if let Some(snapshot) = o.get_mut("$pg_binary_snapshot") {
+                    // An encoded snapshot must not bypass the normal response redaction.
+                    if drivers::bind_blob(snapshot).ok().flatten().is_none_or(|raw| {
+                        raw.windows(s.len()).any(|bytes| bytes == s.as_bytes())
+                    }) {
+                        *snapshot = Value::Null;
+                    }
+                }
+                for (key, x) in o {
+                    if key != "$pg_binary_snapshot" {
+                        walk(x, s);
+                    }
                 }
             }
             _ => {}
@@ -646,6 +836,19 @@ fn redact(mut value: Value, secret: Option<&str>) -> Value {
     }
     value
 }
+#[cfg(test)]
+#[test]
+fn binary_grid_snapshot_does_not_bypass_secret_redaction() {
+    let snapshot = drivers::blob(b"binary fixture secret marker".to_vec());
+    let result = redact(json!({"$pg_binary_snapshot": snapshot, "value": ["fixture secret"]}), Some("fixture secret"));
+    assert!(result["$pg_binary_snapshot"].is_null());
+    assert_eq!(result["value"][0], "[redacted]");
+}
+
+fn write_preview(commands: &[Command]) -> Value {
+    json!({"statements":commands.iter().map(|c|json!({"sql":c.sql,"params":c.params})).collect::<Vec<_>>()})
+}
+
 async fn patches(
     d: &Driver,
     kind: Kind,
@@ -653,6 +856,7 @@ async fn patches(
     table: &str,
     patches: &[Patch],
 ) -> Result<Vec<Command>> {
+    grid_patch::require_transactional_driver(kind)?;
     ensure!(patches.len() <= 1000, "too many pending changes");
     let detail = d.describe_table(schema, table, false).await?;
     ensure!(detail["kind"] == "table", "patch requires a base table");
@@ -664,6 +868,8 @@ async fn patches(
         .as_array()
         .context("missing column metadata")?;
     let table = drivers::qualified(kind, schema, table)?;
+    let action = if kind == Kind::Sqlite { " OR ABORT" } else { "" };
+    let collation = if kind == Kind::Sqlite { " COLLATE BINARY" } else { "" };
     let mut cmds = Vec::new();
     for change in patches {
         ensure!(
@@ -697,7 +903,7 @@ async fn patches(
                 .context("invalid primary key value")?;
             params.push(value.clone());
             filters.push(format!(
-                "{} = {}",
+                "{}{collation} = {}",
                 drivers::quote(kind, key)?,
                 drivers::placeholder(kind, params.len())
             ));
@@ -707,13 +913,13 @@ async fn patches(
         } else {
             params.push(change.previous.clone());
             filters.push(format!(
-                "{col} = {}",
+                "{col}{collation} = {}",
                 drivers::placeholder(kind, params.len())
             ));
         }
         cmds.push(Command {
             sql: format!(
-                "UPDATE {table} SET {col} = {assign} WHERE {}",
+                "UPDATE{action} {table} SET {col} = {assign} WHERE {}",
                 filters.join(" AND ")
             ),
             params,

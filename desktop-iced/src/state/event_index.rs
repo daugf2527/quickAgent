@@ -77,6 +77,10 @@ impl EventIndex {
         (self.fingerprints.len(), self.tail.unwrap_or(-1))
     }
 
+    pub(super) fn extends(&self, old: &Self) -> bool {
+        self.fingerprints.starts_with(&old.fingerprints)
+    }
+
     /// `None` is an unchanged or stale poll; `Some(0)` means rebuild.
     pub fn changed_from(&self, previous: &Self) -> Option<usize> {
         if self.tail < previous.tail || self.fingerprints == previous.fingerprints {
