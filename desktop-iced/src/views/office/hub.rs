@@ -146,8 +146,8 @@ fn render_module_card<'a>(
 
     button(content)
         .width(Length::Fill)
-        .height(Length::Fixed(100.0))
-        .padding(Padding::from([16, 18]))
+        .height(Length::Fixed(92.0))
+        .padding(Padding::from([12, 14]))
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
@@ -155,7 +155,7 @@ fn render_module_card<'a>(
                     if hovered {
                         p.brand_mist
                     } else {
-                        p.bg_tint_panel
+                        Color::TRANSPARENT
                     }
                     .into(),
                 ),
@@ -163,7 +163,7 @@ fn render_module_card<'a>(
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 14.0.into(),
+                    radius: 12.0.into(),
                 },
                 ..button::Style::default()
             }
@@ -381,18 +381,18 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
                         }),
                         button(
                             text("打开")
-                                .size(11.0)
+                                .size(11.5)
                                 .font(semibold_font())
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
                                 .color(brand_deep),
                         )
-                        .padding([5, 11])
+                        .padding([4, 9])
                         .style(flat_button(
+                            Color::TRANSPARENT,
                             p.brand_soft,
-                            p.bg_tint_hover,
                             brand_deep,
-                            8.0.into(),
+                            7.0.into(),
                         ))
                         .on_press(Message::OpenOfficeInWebEditor {
                             path: doc.path.clone(),
@@ -400,30 +400,39 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
                         }),
                         button(
                             text("定位目录")
-                                .size(11.0)
+                                .size(11.5)
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                                .color(ink3),
                         )
-                        .padding([5, 10])
-                        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
+                        .padding([4, 8])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_tint_hover,
+                            ink1,
+                            7.0.into(),
+                        ))
                         .on_press(Message::RevealOfficeFolder(doc.path.clone())),
                         button(
                             text("系统打开")
-                                .size(11.0)
+                                .size(11.5)
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
-                                .color(ink2),
+                                .color(ink3),
                         )
-                        .padding([5, 10])
-                        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 8.0.into()))
+                        .padding([4, 8])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_tint_hover,
+                            ink1,
+                            7.0.into(),
+                        ))
                         .on_press(Message::OpenOfficePath(doc.path.clone())),
                     ]
-                    .spacing(8)
+                    .spacing(4)
                     .align_y(Alignment::Center),
                 )
-                .padding(Padding::from([10, 14]))
-                .style(move |_| flat_surface(p.bg_tint_panel, 12.0.into())),
+                .padding(Padding::from([8, 8])),
             );
         }
     }

@@ -150,15 +150,11 @@ fn view_process_header<'a>(key: i64, items: &[TranscriptBlock], live: bool, cont
 
     if step_count >= 2 {
         header_row = header_row.push(
-            container(
-                text(format!("共 {step_count} 步"))
-                    .size(10.5)
-                    .font(mono_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            )
-            .padding([1, 7])
-            .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+            text(format!("· 共 {step_count} 步"))
+                .size(11.0)
+                .font(mono_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
         );
     }
 
@@ -249,17 +245,10 @@ fn view_process_header<'a>(key: i64, items: &[TranscriptBlock], live: bool, cont
         let trail_box = container(trail)
             .width(Length::Fill)
             .padding(Padding {
-                top: 5.0,
-                right: 10.0,
-                bottom: 6.0,
-                left: 12.0,
-            })
-            .style(move |_| {
-                flat_surface(p.bg_tint_solid.scale_alpha(0.45), 10.0.into()).border(Border {
-                    color: rgba(p.ink_4).scale_alpha(0.18),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                })
+                top: 2.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 16.0,
             });
         return column![
             header_el,
