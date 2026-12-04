@@ -87,10 +87,13 @@ pub fn extract_usage_counts(usage: &Value) -> UsageCounts {
     }
 }
 
+pub const CLIENT_USER_AGENT: &str = concat!("QuickAgent/", env!("CARGO_PKG_VERSION"));
+
 /// Streaming requests have no wall-clock deadline. The progress watchdog owns
 /// waiting limits; unrelated HTTP calls retain their existing client policy.
 pub fn client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
+        .user_agent(CLIENT_USER_AGENT)
         .connect_timeout(Duration::from_secs(30))
         .build()?)
 }
@@ -104,10 +107,26 @@ pub fn with_bearer(request: reqwest::RequestBuilder, key: &str) -> reqwest::Requ
     }
 }
 
-/// Stable per working window, independent of turn/request/prompt length. A
-/// replica router can preserve prefix-cache locality without seeing task IDs.
+/// Stable per working window, independent of turn/request/prompt length.
+/// Formatted as a canonical 36-char RFC 4122 UUID derived deterministically from
+/// SHA-256([task, scope]) so upstream routers (OpenAI Codex / Sub2API) preserve
+/// the session ID verbatim for KV-cache locality without ever exposing task IDs.
 pub fn affinity(task: &str, scope: &str) -> String {
-    crate::media::visual_artifacts::hash(json!([task, scope]).to_string().as_bytes())
+    let hex = crate::media::visual_artifacts::hash(json!([task, scope]).to_string().as_bytes());
+    let mut bytes = [0u8; 16];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or(0);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5],
+        bytes[6], bytes[7],
+        bytes[8], bytes[9],
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
 }
 
 #[derive(Debug)]
@@ -657,8 +676,12 @@ mod tests {
         assert_ne!(main, affinity("private-task", "delegate:child"));
         assert_ne!(main, affinity("private-task", "context:material"));
         assert_ne!(affinity("a:b", "c"), affinity("a", "b:c"));
-        assert_eq!(main.len(), 64);
-        assert!(main.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(main.len(), 36);
+        let parts: Vec<&str> = main.split('-').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
+        assert!(parts.iter().all(|p| p.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())));
+        assert!(parts[2].starts_with('5'));
+        assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
     }
 
     #[test]

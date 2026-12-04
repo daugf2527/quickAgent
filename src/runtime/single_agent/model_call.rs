@@ -815,7 +815,17 @@ pub(super) async fn call_model(
 ) -> Result<ModelReply> {
     let body = build_request_body(s, w, libs);
     let node = format!("step_{}_{}", s.turn, step);
-    send_model_request(s, w.task_node_id.as_deref(), body, &node, step, "agent", Some(&mut w.token_calibration)).await
+    send_model_request(
+        s,
+        w.task_node_id.as_deref(),
+        body,
+        &node,
+        step,
+        "agent",
+        Some(&mut w.token_calibration),
+        Some(&mut w.codex_turn_state),
+    )
+    .await
 }
 
 pub(super) async fn call_virtual_model(
@@ -825,12 +835,24 @@ pub(super) async fn call_virtual_model(
     parent_step: usize,
     sub_step: usize,
     action_id: &str,
+    turn_state: Option<&mut Option<String>>,
 ) -> Result<ModelReply> {
     let body = build_request_body_for_doc(s, doc, VIRTUAL_LEAF_SYSTEM_PROMPT, leaf_libs);
     let node = format!("virtual_{action_id}_{parent_step}_{sub_step}");
-    send_model_request(s, s.task_node_id.as_deref(), body, &node, sub_step, "virtual", None).await
+    send_model_request(
+        s,
+        s.task_node_id.as_deref(),
+        body,
+        &node,
+        sub_step,
+        "virtual",
+        None,
+        turn_state,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_model_request(
     s: &Session<'_>,
     frame: Option<&str>,
@@ -839,6 +861,7 @@ async fn send_model_request(
     step: usize,
     actor: &str,
     mut calibration: Option<&mut crate::context::context_window::TokenCalibration>,
+    mut turn_state: Option<&mut Option<String>>,
 ) -> Result<ModelReply> {
     let trace = crate::context::request_context::record(
         s.state.workspace.root(),
@@ -896,19 +919,47 @@ async fn send_model_request(
             permit = s.state.model_request_slots.acquire() => permit.context("model request queue closed")?,
         };
         diagnostics.sending();
+        let is_responses = s
+            .state
+            .provider_routes
+            .get(&s.state.provider_name)
+            .is_some_and(|route| route.responses);
+        let outgoing_turn_state = if is_responses {
+            turn_state
+                .as_deref()
+                .and_then(|slot| slot.as_deref())
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let attempt_res = async {
-            let request = crate::model::anthropic_messages::send(s.state, s.task, &s.scope, &body)
+            let mut request = crate::model::anthropic_messages::send(s.state, s.task, &s.scope, &body)
                 .header("x-client-request-id", node)
                 .header(
                     "x-agent-affinity",
                     crate::model::model_transport::affinity(s.task, &s.scope),
                 );
+            if let Some(ts) = outgoing_turn_state.as_deref() {
+                request = request.header("x-codex-turn-state", ts);
+            }
             let response = tokio::select! {
                 biased;
                 _ = s.cancel.cancelled() => anyhow::bail!("cancelled"),
                 result = request.send() => result?,
             };
             diagnostics.headers(&response);
+            let received_turn_state = if is_responses {
+                response
+                    .headers()
+                    .get("x-codex-turn-state")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            };
             let response = tokio::select! {
                 biased;
                 _ = s.cancel.cancelled() => anyhow::bail!("cancelled"),
@@ -934,12 +985,15 @@ async fn send_model_request(
                 stats["finish_reason"] != "content_filter",
                 "model response was filtered; no code was executed"
             );
-            Ok::<(Value, Value), anyhow::Error>((message, stats))
+            Ok::<(Value, Value, Option<String>), anyhow::Error>((message, stats, received_turn_state))
         }
         .await;
 
         match attempt_res {
-            Ok((message, stats)) => {
+            Ok((message, stats, received_turn_state)) => {
+                if let (Some(slot), Some(next_ts)) = (turn_state.as_deref_mut(), received_turn_state) {
+                    *slot = Some(next_ts);
+                }
                 let usage = &stats["usage"];
                 let counts = crate::model::model_transport::extract_usage_counts(usage);
                 let cost = usage.as_object().filter(|fields| !fields.is_empty()).and_then(|_| {

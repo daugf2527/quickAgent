@@ -321,6 +321,7 @@ async fn run_virtual_loop(
     let mut files_read = BTreeSet::new();
     let mut files_written = BTreeSet::new();
     let mut next_ref_id = 1usize;
+    let mut codex_turn_state: Option<String> = None;
     let started = std::time::Instant::now();
 
     for sub_step in 1usize.. {
@@ -335,6 +336,7 @@ async fn run_virtual_loop(
             parent_step,
             sub_step,
             &spec.action_id,
+            Some(&mut codex_turn_state),
         )
         .await?;
 

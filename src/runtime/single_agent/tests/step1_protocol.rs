@@ -493,6 +493,10 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
     let cap_ref = captured.clone();
     let captured_session_ids = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
     let sid_ref = captured_session_ids.clone();
+    let captured_turn_states = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let ts_ref = captured_turn_states.clone();
+    let captured_user_agents = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let ua_ref = captured_user_agents.clone();
 
     let app = Router::new().route(
         "/v1/responses",
@@ -501,6 +505,18 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
             sid_ref.lock().unwrap().push(
                 headers
                     .get("session_id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
+            );
+            ts_ref.lock().unwrap().push(
+                headers
+                    .get("x-codex-turn-state")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
+            );
+            ua_ref.lock().unwrap().push(
+                headers
+                    .get(header::USER_AGENT)
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned),
             );
@@ -525,10 +541,11 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
                     ),
                     other => panic!("unexpected responses round {other}"),
                 };
-                Response::builder()
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .body(Body::from(sse))
-                    .unwrap()
+                let mut builder = Response::builder().header(header::CONTENT_TYPE, "text/event-stream");
+                if idx == 0 {
+                    builder = builder.header("x-codex-turn-state", "enc-turn-state-step1");
+                }
+                builder.body(Body::from(sse)).unwrap()
             }
         }),
     );
@@ -572,12 +589,20 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
 
     let reqs = captured.lock().unwrap();
     assert_eq!(reqs.len(), 2);
-    // Verify standard `session_id` HTTP header matches `prompt_cache_key` across all steps!
+    // Verify standard `session_id` HTTP header matches 36-char UUID `prompt_cache_key` across all steps,
+    // `User-Agent` is explicitly populated, and `x-codex-turn-state` is echoed back on step 2!
     let sids = captured_session_ids.lock().unwrap();
     assert_eq!(sids.len(), 2);
     let expected_pck = reqs[0]["prompt_cache_key"].as_str().unwrap();
+    assert_eq!(expected_pck.len(), 36);
     assert_eq!(sids[0].as_deref(), Some(expected_pck));
     assert_eq!(sids[1].as_deref(), Some(expected_pck));
+    let uas = captured_user_agents.lock().unwrap();
+    assert!(uas[0].as_deref().is_some_and(|u| u.starts_with("QuickAgent/")));
+    assert_eq!(uas[0], uas[1]);
+    let tss = captured_turn_states.lock().unwrap();
+    assert_eq!(tss[0], None);
+    assert_eq!(tss[1].as_deref(), Some("enc-turn-state-step1"));
     let r1 = &reqs[1];
     assert_eq!(r1["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(r1["store"], json!(false));

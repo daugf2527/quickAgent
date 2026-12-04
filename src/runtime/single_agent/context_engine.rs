@@ -69,6 +69,39 @@ pub(crate) struct Window {
     pub(crate) last_model_request_at_ms: Option<u64>,
     #[serde(skip)]
     pub(crate) nudges: super::runtime_nudges::TurnNudgeTracker,
+    /// Encrypted per-turn sticky replica token (`x-codex-turn-state`) echoed back
+    /// on subsequent Responses API steps within the same turn.
+    #[serde(skip)]
+    pub(crate) codex_turn_state: Option<String>,
+}
+
+fn blueprint_preload_status(report: &blueprint_vm::PreloadReport) -> String {
+    use std::fmt::Write;
+
+    const MAX_DISPLAYED: usize = 8;
+    const MAX_CHARS: usize = 240;
+    let mut status = format!("[Blueprint VM] {} module(s) loaded into `BP` this turn.", report.loaded);
+    if report.diagnostics.is_empty() {
+        return status;
+    }
+    status.push_str(" Some modules are not executable in this turn:");
+    for (index, diagnostic) in report.diagnostics.iter().enumerate() {
+        let clean = diagnostic.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = clean.chars();
+        let mut summary: String = chars.by_ref().take(MAX_CHARS).collect();
+        if chars.next().is_some() {
+            summary.push_str("...");
+        }
+        tracing::warn!(diagnostic = %summary, "Blueprint VM preload diagnostic");
+        if index < MAX_DISPLAYED {
+            let _ = write!(status, "\n- {summary}");
+        }
+    }
+    if report.diagnostics.len() > MAX_DISPLAYED {
+        let _ = write!(status, "\n- {} additional diagnostics", report.diagnostics.len() - MAX_DISPLAYED);
+    }
+    status.push_str("\nUse `blueprint.search` for static Blueprint information about unavailable modules.");
+    status
 }
 
 const WINDOW_STATE_PREFIX: &str = "gz1:";
@@ -184,35 +217,17 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         )
         .await?;
 
-        // Every new user turn ALWAYS starts with a brand-new empty JS VM!
+        // A new turn always starts from a fresh VM. Only completed Blueprint modules
+        // are committed to it; no preload action is dispatched to the host.
         let mut repl = Runtime::new_repl(libs.clone())?;
-        // Preload executable JS Blueprint classes (`BP.<namespace>.<Class>`) if present.
-        if let Some(bp_root) = model_call::task_blueprint_root(s, &libs)
-            && let Some(bundle) =
-                crate::server::builtin_plugins::blueprint::workspace_blueprint_vm_bundle(&bp_root)
-        {
-            let preload_ok = (|| -> anyhow::Result<()> {
-                repl.prepare_segment(&bundle, libs.clone(), false)?;
-                loop {
-                    match repl.next() {
-                        crate::runtime::agent_program::State::Returned(_) => return Ok(()),
-                        crate::runtime::agent_program::State::Failed(err) => {
-                            anyhow::bail!("blueprint preload failed: {err}")
-                        }
-                        crate::runtime::agent_program::State::Action(_)
-                        | crate::runtime::agent_program::State::Waiting => {
-                            anyhow::bail!("blueprint preload cannot invoke host actions at top level")
-                        }
-                    }
-                }
-            })();
-            if let Err(err) = preload_ok {
-                tracing::warn!(error = %err, "skipping executable JS blueprint preload");
-                repl = Runtime::new_repl(libs.clone())?;
-            }
-        }
+        let preload = model_call::task_blueprint_root(s, &libs)
+            .and_then(|root| {
+                crate::server::builtin_plugins::blueprint::workspace_blueprint_vm_bundle(&root)
+            })
+            .map(|bundle| blueprint_vm::preload(&mut repl, &libs, &bundle));
         w.program = Some(repl);
         w.next_ref_id = 1;
+        w.codex_turn_state = None;
         // The model only sees text: an admitted image is registered as durable
         // image_artifact_id visual material and a file keeps its attachment_id with
         // read instructions, so a picture-only turn with an empty prompt still
@@ -1131,6 +1146,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 pinned_system_prompt: w.pinned_system_prompt.clone(),
                 last_model_request_at_ms: w.last_model_request_at_ms,
                 nudges: w.nudges.clone(),
+                codex_turn_state: None,
             };
             let placeholder_manifest = json!({
                 "kind": "frozen_prefix_snapshots",
