@@ -13,6 +13,11 @@ pub const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn run(mut cmd: Command, program: &str, deadline: Instant) -> Result<()> {
     cmd.env("LC_ALL", "C").stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = cmd
         .spawn()
         .with_context(|| format!("cannot start {program}; install poppler-utils"))?;

@@ -1431,6 +1431,34 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("pdf_studio") => {
+                        self.state.active_dock = ActiveDock::Pdf;
+                        self.state.code_chat.open = false;
+                        self.state.pdf_studio.files = vec![
+                            PdfFileEntry {
+                                name: "Q4-Security-Audit.pdf".into(),
+                                rel_path: "reports/Q4-Security-Audit.pdf".into(),
+                                abs_path: "reports/Q4-Security-Audit.pdf".into(),
+                            },
+                            PdfFileEntry {
+                                name: "Architecture-Whitepaper.pdf".into(),
+                                rel_path: "docs/Architecture-Whitepaper.pdf".into(),
+                                abs_path: "docs/Architecture-Whitepaper.pdf".into(),
+                            },
+                        ];
+                        if let Ok(bytes) = rust_pdf::sample::generate()
+                            && let Ok(payload) = inspect_pdf_bytes(
+                                Some("reports/Q4-Security-Audit.pdf".into()),
+                                bytes,
+                                true,
+                            )
+                        {
+                            self.state.pdf_studio.apply_loaded(payload, false);
+                            self.state.pdf_studio.add_reading_note(
+                                "第 1 页核心指标已核对，建议在季度评审会上同步。".into(),
+                            );
+                        }
+                    }
                     Some("excel_studio") => {
                         self.state.active_dock = ActiveDock::Excel;
                         self.state.code_chat.open = false;

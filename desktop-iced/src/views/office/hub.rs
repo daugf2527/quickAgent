@@ -2,7 +2,8 @@
 
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, DbMessage, ExcelMessage, MarkdownMessage, Message, WordMessage,
+    ActiveDock, AppRuntime, DbMessage, ExcelMessage, MarkdownMessage, Message, PdfMessage,
+    WordMessage,
 };
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, ghost_button,
@@ -52,10 +53,10 @@ const HUB_MODULES: [HubModuleSpec; 6] = [
     HubModuleSpec {
         slot_id: "pdf",
         title: "PDF 阅读与批注",
-        subtitle: "高清分页阅读、目录缩略图、批注与合并拆分",
+        subtitle: "本窗口高清分页阅读、目录缩略图、矢量批注、检索与合并拆分",
         formats: ".pdf",
-        embedded_ready: false,
-        status_tag: "原生工作台",
+        embedded_ready: true,
+        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "markdown",
@@ -81,6 +82,7 @@ fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
         "markdown" => Message::Markdown(MarkdownMessage::Enter(None)),
         "word" => Message::Word(WordMessage::Enter(None)),
         "excel" => Message::Excel(ExcelMessage::Enter(None)),
+        "pdf" => Message::Pdf(PdfMessage::Enter(None)),
         other => {
             if let Some(card) = app
                 .studio_catalog
@@ -404,7 +406,7 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         for doc in filtered_docs.iter().take(30) {
             let is_embedded = matches!(
                 doc.slot_id.as_str(),
-                "word" | "excel" | "markdown" | "database"
+                "word" | "excel" | "pdf" | "markdown" | "database"
             );
             let open_label = if is_embedded { "本窗口打开" } else { "打开" };
             recents_col = recents_col.push(

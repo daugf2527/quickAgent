@@ -1154,6 +1154,7 @@ fn parse_dock(raw: &str) -> Result<ActiveDock> {
         "md" | "markdown" => Ok(ActiveDock::Markdown),
         "word" | "docx" => Ok(ActiveDock::Word),
         "excel" | "xlsx" => Ok(ActiveDock::Excel),
+        "pdf" => Ok(ActiveDock::Pdf),
         other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins)"),
     }
 }

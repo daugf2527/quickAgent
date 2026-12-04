@@ -33,6 +33,7 @@ pub enum Message {
     Markdown(MarkdownMessage),
     Word(WordMessage),
     Excel(ExcelMessage),
+    Pdf(PdfMessage),
     SetOfficeFilter(String),
     SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),

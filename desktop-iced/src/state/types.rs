@@ -13,13 +13,14 @@ pub enum ActiveDock {
     Markdown,
     Word,
     Excel,
+    Pdf,
 }
 
 impl ActiveDock {
     pub fn is_office_family(self) -> bool {
         matches!(
             self,
-            Self::Office | Self::Database | Self::Markdown | Self::Word | Self::Excel
+            Self::Office | Self::Database | Self::Markdown | Self::Word | Self::Excel | Self::Pdf
         )
     }
 }

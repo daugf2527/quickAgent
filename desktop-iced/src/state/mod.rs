@@ -6,6 +6,7 @@ mod event_index;
 mod excel_studio;
 mod markdown_studio;
 mod message;
+mod pdf_studio;
 mod ssh;
 mod substates;
 mod transcript;
@@ -18,6 +19,7 @@ pub use event_index::EventIndex;
 pub use excel_studio::*;
 pub use markdown_studio::*;
 pub use message::*;
+pub use pdf_studio::*;
 pub use ssh::*;
 pub use substates::*;
 pub use transcript::*;
@@ -194,6 +196,7 @@ pub struct AppRuntime {
     pub markdown_studio: MarkdownStudioState,
     pub word_studio: WordStudioState,
     pub excel_studio: ExcelStudioState,
+    pub pdf_studio: PdfStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -402,6 +405,7 @@ impl AppRuntime {
                 | ActiveDock::Markdown
                 | ActiveDock::Word
                 | ActiveDock::Excel
+                | ActiveDock::Pdf
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }
