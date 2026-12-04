@@ -12,67 +12,52 @@ use crate::theme::{
 use crate::views::typography::{self as typo, TitleLevel};
 use crate::views::ui::truncate_display_units;
 use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font, ui_font};
-use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, row, space, text, text_input};
-use iced::{Alignment, Border, Element, Length, Padding};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 struct HubModuleSpec {
     slot_id: &'static str,
     title: &'static str,
     subtitle: &'static str,
     formats: &'static str,
-    embedded_ready: bool,
-    status_tag: &'static str,
 }
 
 const HUB_MODULES: [HubModuleSpec; 6] = [
     HubModuleSpec {
         slot_id: "word",
         title: "Word 文档",
-        subtitle: "本窗口 A4 排版编辑、标题大纲、样式与无损表格处理",
+        subtitle: "A4 连续排版编辑、大纲导航、样式与表格无损处理",
         formats: ".docx",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "excel",
         title: "Excel 表格",
-        subtitle: "本窗口多工作表网格、公式实时求值、排序筛选与无损导出",
+        subtitle: "多工作表网格、公式实时求值、排序筛选与无损导出",
         formats: ".xlsx",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "ppt",
         title: "PPT 演示文稿",
-        subtitle: "本窗口 16:9 幻灯片画布、元素排版、演示放映与无损导出",
+        subtitle: "16:9 矢量画布排版、演讲备注、全窗放映与无损导出",
         formats: ".pptx",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "pdf",
         title: "PDF 阅读与批注",
-        subtitle: "本窗口高清分页阅读、目录缩略图、矢量批注、检索与合并拆分",
+        subtitle: "高清分页阅读、目录缩略图、矢量批注、检索与合并拆分",
         formats: ".pdf",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
     },
     HubModuleSpec {
         slot_id: "markdown",
         title: "Markdown 文档",
-        subtitle: "本窗口分屏编辑、实时渲染、大纲与表格任务",
-        formats: ".md / .markdown",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
+        subtitle: "分屏实时预览、标题大纲、代码高亮与表格任务",
+        formats: ".md",
     },
     HubModuleSpec {
         slot_id: "database",
         title: "数据库工作台",
-        subtitle: "本窗口浏览数据表、SQL 编辑器、结构 DDL 与导出",
+        subtitle: "数据表浏览、SQL 查询编辑、结构 DDL 与结果导出",
         formats: ".db / SQL",
-        embedded_ready: true,
-        status_tag: "本窗口内置",
     },
 ];
 
@@ -112,139 +97,79 @@ fn render_module_card<'a>(
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
-    let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
 
-    let catalog_ready = spec.embedded_ready
-        || app
-            .studio_catalog
-            .iter()
-            .any(|c| c.slot_id == spec.slot_id && c.ready);
-
-    let badge_fg = if spec.embedded_ready {
-        brand_deep
-    } else if catalog_ready {
-        rgba(p.ink_2)
-    } else {
-        ink3
-    };
-    let badge_bg = if spec.embedded_ready {
-        p.brand_soft
-    } else {
-        p.bg_tint_solid
-    };
-
-    let top = row![
-        container(material_studio_icon(spec.slot_id, 28.0))
-            .width(Length::Fixed(42.0))
-            .height(Length::Fixed(42.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| flat_surface(p.bg_tint_solid, leaf_stamp_radius())),
-        column![
-            text(spec.title)
-                .size(15.0)
-                .font(bold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            container(
-                text(spec.formats)
-                    .size(10.5)
-                    .font(mono_font())
-                    .wrapping(text::Wrapping::None)
-                    .color(if spec.embedded_ready { brand_deep } else { ink3 }),
-            )
-            .padding([1, 7])
-            .style(move |_| flat_surface(
-                if spec.embedded_ready { p.brand_soft } else { p.bg_tint_solid },
-                999.0.into(),
-            )),
-        ]
-        .spacing(4)
-        .width(Length::Fill),
-        container(
-            row![
-                leaf_dot(6.0, if spec.embedded_ready { brand } else if catalog_ready { rgba(p.ochre) } else { rgba(p.ink_4) }),
-                text(spec.status_tag)
-                    .size(10.5)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(badge_fg),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([3, 8])
-        .style(move |_| flat_surface(badge_bg, 999.0.into())),
+    let title_row = row![
+        text(spec.title)
+            .size(15.5)
+            .font(bold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+        text(spec.formats)
+            .size(11.5)
+            .font(mono_font())
+            .wrapping(text::Wrapping::None)
+            .color(ink3),
+        space::horizontal(),
+        text("→")
+            .size(13.0)
+            .font(semibold_font())
+            .color(brand_deep.scale_alpha(0.75)),
     ]
-    .spacing(12)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
     let desc = text(spec.subtitle)
         .size(12.2)
         .font(ui_font())
+        .line_height(1.45)
         .shaping(text::Shaping::Advanced)
-        .color(ink3);
+        .color(ink2);
 
-    let cta_label = if spec.embedded_ready {
-        "进入本窗口工作台 →"
-    } else {
-        "打开工作台 →"
-    };
-    let footer = row![
-        space::horizontal(),
-        text(cta_label)
-            .size(11.5)
-            .font(semibold_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(if spec.embedded_ready { brand_deep } else { rgba(p.ink_2) }),
+    let content = row![
+        container(material_studio_icon(spec.slot_id, 28.0))
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        column![title_row, desc]
+            .spacing(6)
+            .width(Length::Fill),
     ]
-    .align_y(Alignment::Center)
+    .spacing(12)
+    .align_y(Alignment::Start)
     .width(Length::Fill);
 
-    let border_rest = rgba(p.ink_4).scale_alpha(0.24);
-    let border_hover = brand.scale_alpha(0.65);
-
-    button(
-        column![top, desc, space::vertical(), footer]
-            .spacing(10)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(138.0))
-    .padding(Padding::from([16, 18]))
-    .style(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(
-                if hovered {
-                    if spec.embedded_ready {
+    button(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(100.0))
+        .padding(Padding::from([16, 18]))
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(
+                    if hovered {
                         p.brand_mist
                     } else {
-                        p.bg_tint_solid
+                        p.bg_tint_panel
                     }
-                } else {
-                    p.bg_paper
-                }
-                .into(),
-            ),
-            text_color: ink1,
-            border: Border {
-                color: if hovered { border_hover } else { border_rest },
-                width: 1.0,
-                radius: 16.0.into(),
-            },
-            ..button::Style::default()
-        }
-    })
-    .on_press(module_press_message(app, spec.slot_id))
-    .into()
+                    .into(),
+                ),
+                text_color: ink1,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 14.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .on_press(module_press_message(app, spec.slot_id))
+        .into()
 }
 
 pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -405,11 +330,6 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         );
     } else {
         for doc in filtered_docs.iter().take(30) {
-            let is_embedded = matches!(
-                doc.slot_id.as_str(),
-                "word" | "excel" | "ppt" | "pdf" | "markdown" | "database"
-            );
-            let open_label = if is_embedded { "本窗口打开" } else { "打开" };
             recents_col = recents_col.push(
                 container(
                     row![
@@ -460,18 +380,18 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
                             slot_id: doc.slot_id.clone(),
                         }),
                         button(
-                            text(open_label)
+                            text("打开")
                                 .size(11.0)
                                 .font(semibold_font())
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
-                                .color(if is_embedded { p.brand_ink } else { brand_deep }),
+                                .color(brand_deep),
                         )
                         .padding([5, 11])
                         .style(flat_button(
-                            if is_embedded { brand } else { p.brand_soft },
-                            if is_embedded { brand_deep } else { p.bg_tint_hover },
-                            if is_embedded { p.brand_ink } else { brand_deep },
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            brand_deep,
                             8.0.into(),
                         ))
                         .on_press(Message::OpenOfficeInWebEditor {
@@ -503,13 +423,7 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
                     .align_y(Alignment::Center),
                 )
                 .padding(Padding::from([10, 14]))
-                .style(move |_| {
-                    flat_surface(p.bg_tint_solid, 13.0.into()).border(Border {
-                        color: rgba(p.ink_4).scale_alpha(0.16),
-                        width: 1.0,
-                        radius: 13.0.into(),
-                    })
-                }),
+                .style(move |_| flat_surface(p.bg_tint_panel, 12.0.into())),
             );
         }
     }
