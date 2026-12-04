@@ -2,6 +2,8 @@
 
 mod hub;
 mod markdown;
+mod word;
 
 pub use hub::view_office_hub;
 pub use markdown::view_markdown_studio;
+pub use word::view_word_studio;

@@ -9,6 +9,7 @@ mod ssh;
 mod substates;
 mod transcript;
 mod types;
+mod word_studio;
 
 pub use compact_text::CompactText;
 pub use db::*;
@@ -19,6 +20,7 @@ pub use ssh::*;
 pub use substates::*;
 pub use transcript::*;
 pub use types::*;
+pub use word_studio::*;
 
 use crate::kernel::*;
 use crate::theme::PaperTone;
@@ -188,6 +190,7 @@ pub struct AppRuntime {
     pub office_filter: String,
     pub office_search: String,
     pub markdown_studio: MarkdownStudioState,
+    pub word_studio: WordStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -394,6 +397,7 @@ impl AppRuntime {
                 | ActiveDock::Plugins
                 | ActiveDock::Database
                 | ActiveDock::Markdown
+                | ActiveDock::Word
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }

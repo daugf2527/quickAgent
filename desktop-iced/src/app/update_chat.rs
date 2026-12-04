@@ -52,6 +52,9 @@ impl QuickAgentApp {
 
                 let load_files = self.ensure_preview_catalog();
                 let Some(client) = self.state.client.clone() else {
+                    if self.state.connect_error.is_some() {
+                        self.state.loading_task = false;
+                    }
                     return load_files;
                 };
                 let load_permission = self.load_permission_task(task_id.clone());

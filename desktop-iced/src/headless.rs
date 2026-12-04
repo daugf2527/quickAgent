@@ -1152,6 +1152,7 @@ fn parse_dock(raw: &str) -> Result<ActiveDock> {
         "plugins" | "skills" => Ok(ActiveDock::Plugins),
         "db" | "database" => Ok(ActiveDock::Database),
         "md" | "markdown" => Ok(ActiveDock::Markdown),
+        "word" | "docx" => Ok(ActiveDock::Word),
         other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins)"),
     }
 }

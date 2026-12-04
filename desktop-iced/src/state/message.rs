@@ -31,6 +31,7 @@ pub enum Message {
     RefreshTick,
     Db(DbMessage),
     Markdown(MarkdownMessage),
+    Word(WordMessage),
     SetOfficeFilter(String),
     SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),

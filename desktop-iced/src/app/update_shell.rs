@@ -29,10 +29,17 @@ impl QuickAgentApp {
                 let plugins = startup_load(client, KernelClient::get_plugins_inventory, |r| Message::StartupPlugins(r.ok()));
                 let git = self.update(Message::LoadGit);
                 let memory = self.update(Message::RefreshMemoryDiagnostics);
-                Task::batch([sidebar, info, settings, commands, plugins, git, memory])
+                let mut batch = vec![sidebar, info, settings, commands, plugins, git, memory];
+                if self.state.loading_task
+                    && let Some(tid) = self.state.active_task_id.clone()
+                {
+                    batch.push(self.update(Message::SelectTask(tid)));
+                }
+                Task::batch(batch)
             }
             Message::KernelConnected(Err(err)) => {
                 self.state.connect_error = Some(err.clone());
+                self.state.loading_task = false;
                 if std::env::var_os("QUICKAGENT_SHOT_OUT").is_some() {
                     return self.update(Message::ApplyStartupPreset);
                 }
@@ -613,6 +620,7 @@ impl QuickAgentApp {
                     ActiveDock::Database if self.state.db.connections.is_empty() => self.update(Message::Db(DbMessage::Connections)),
                     ActiveDock::Database => Task::none(),
                     ActiveDock::Markdown => self.update(Message::Markdown(MarkdownMessage::RefreshFiles)),
+                    ActiveDock::Word => self.update(Message::Word(WordMessage::RefreshFiles)),
                     _ => Task::none(),
                 }
             }

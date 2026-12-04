@@ -11,6 +11,7 @@ mod update_preview;
 pub(crate) mod sidebar_cache;
 mod update_shell;
 mod update_ssh;
+mod update_word;
 #[cfg(test)]
 mod tests;
 
@@ -171,6 +172,7 @@ impl QuickAgentApp {
         match msg {
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
+            Message::Word(message) => self.update_word(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)

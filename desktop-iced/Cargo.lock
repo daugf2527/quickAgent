@@ -5083,6 +5083,7 @@ name = "quickagent-iced"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "cosmic-text 0.19.0",
  "flate2",
  "iced",
@@ -5095,6 +5096,7 @@ dependencies = [
  "quickagent-bridge",
  "reqwest",
  "resvg",
+ "rust-docx",
  "serde",
  "serde_json",
  "tempfile",
@@ -5731,6 +5733,25 @@ dependencies = [
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "rust-docx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
+ "fontdb",
+ "quick-xml 0.42.0",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

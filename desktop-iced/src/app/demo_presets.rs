@@ -1431,6 +1431,36 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("word_studio") => {
+                        self.state.active_dock = ActiveDock::Word;
+                        self.state.code_chat.open = false;
+                        self.state.word_studio.files = vec![
+                            WordFileEntry {
+                                name: "Q4-Architecture-Review.docx".into(),
+                                rel_path: "docs/Q4-Architecture-Review.docx".into(),
+                                abs_path: "docs/Q4-Architecture-Review.docx".into(),
+                            },
+                            WordFileEntry {
+                                name: "Product-Roadmap-2026.docx".into(),
+                                rel_path: "docs/Product-Roadmap-2026.docx".into(),
+                                abs_path: "docs/Product-Roadmap-2026.docx".into(),
+                            },
+                            WordFileEntry {
+                                name: "Weekly-Sync-Notes.docx".into(),
+                                rel_path: "notes/Weekly-Sync-Notes.docx".into(),
+                                abs_path: "notes/Weekly-Sync-Notes.docx".into(),
+                            },
+                        ];
+                        let doc = template_document(
+                            WordTemplate::TechSpec,
+                            "Q4 桌面端架构评审文档",
+                        );
+                        self.state.word_studio.load_document(
+                            Some("docs/Q4-Architecture-Review.docx".into()),
+                            doc,
+                        );
+                        self.state.word_studio.select_block(1);
+                    }
                     Some("markdown_studio") => {
                         self.state.active_dock = ActiveDock::Markdown;
                         self.state.code_chat.open = false;
