@@ -682,4 +682,22 @@ mod process_tests {
         })));
         assert_eq!(expanded.len(), collapsed.len() + blocks.len());
     }
+
+    #[test]
+    fn intermediate_assistant_text_stays_visible_between_tool_runs() {
+        let blocks = vec![
+            thought(1, "", "我先确认模块入口"),
+            tool(2, "a.rs", "done"),
+            tool(3, "b.rs", "done"),
+            thought(4, "", "已定位完成，开始修改"),
+            tool(5, "c.rs", "running"),
+        ];
+        let rows = transcript_rows(&blocks, &Default::default(), true);
+        // Opening progress message is visible directly as a Body row
+        assert!(matches!(rows[0], TranscriptRow::Body(TranscriptBlock::Assistant { seq: 1, .. })));
+        // Mid-turn progress message is ALSO visible as a Body row after the first folded tool group
+        assert!(rows.iter().any(|r| matches!(r, TranscriptRow::Body(TranscriptBlock::Assistant { seq: 4, .. }))));
+        // Final running tool chunk stays live
+        assert!(rows.iter().any(|r| matches!(r, TranscriptRow::Process { key: 5, live: true, .. })));
+    }
 }

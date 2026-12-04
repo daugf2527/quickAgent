@@ -32,15 +32,20 @@ pub(super) fn transcript_rows<'a>(
 ) -> Vec<TranscriptRow<'a>> {
     use TranscriptBlock::{Assistant, Subagent, Tool};
     let process = |block: &TranscriptBlock| matches!(block, Assistant { .. } | Tool { .. } | Subagent { .. });
+    let has_visible_body = |block: &TranscriptBlock| {
+        matches!(block, Assistant { text, question, .. } if !text.trim().is_empty() || question.is_some())
+    };
     let mut rows = Vec::new();
-    let mut sections = blocks.chunk_by(|a, b| process(a) && process(b)).peekable();
+    let mut sections = blocks
+        .chunk_by(|a, b| process(a) && process(b) && !has_visible_body(a))
+        .peekable();
     while let Some(items) = sections.next() {
         if !process(&items[0]) {
             rows.push(TranscriptRow::Body(&items[0]));
             continue;
         }
         let live = running && sections.peek().is_none();
-        let conclusion = items.last().filter(|block| matches!(block, Assistant { text, .. } if !text.trim().is_empty()));
+        let conclusion = items.last().filter(|block| has_visible_body(block));
         let has_detail = items.len() > 1 || match &items[0] {
             Assistant { reasoning, tool_progress, .. } => {
                 !reasoning.trim().is_empty() || tool_progress.is_some()
@@ -116,20 +121,159 @@ fn view_process_header<'a>(key: i64, items: &[TranscriptBlock], live: bool, cont
     app: &AppRuntime, p: Palette) -> Element<'a, Message> {
     let open = app.expanded_process.contains(&key);
     let (summary, active) = process_summary(items, live);
+    let step_count = items
+        .iter()
+        .filter(|b| matches!(b, TranscriptBlock::Tool { .. } | TranscriptBlock::Subagent { .. }))
+        .count();
     let ink = rgba(p.ink_2);
-    let toggle = button(row![
-        container(leaf_dot(6.0, if active { rgba(p.ink_3) } else { rgba(p.ink_4) }))
-            .padding(Padding { top: 6.0, ..Padding::ZERO }),
-        container(text(summary).size(12.0).font(semibold_font())
-            .shaping(text::Shaping::Advanced).wrapping(text::Wrapping::WordOrGlyph).color(ink))
-            .max_width((content_w - 54.0).max(12.0)),
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+
+    let mut header_row = row![
+        container(leaf_dot(
+            6.0,
+            if active || live { brand } else { rgba(p.ink_4) },
+        ))
+        .padding(Padding { top: 6.0, ..Padding::ZERO }),
+        container(
+            text(summary)
+                .size(12.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .color(ink),
+        )
+        .max_width((content_w - 118.0).max(12.0)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Start);
+
+    if step_count >= 2 {
+        header_row = header_row.push(
+            container(
+                text(format!("共 {step_count} 步"))
+                    .size(10.5)
+                    .font(mono_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([1, 7])
+            .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+        );
+    }
+
+    header_row = header_row.push(
         container(chevron_icon(open, app.tone.is_dark()))
             .padding(Padding { top: 2.0, ..Padding::ZERO }),
-    ].spacing(8).align_y(Alignment::Start))
-        .padding([3, 6]).style(ghost_button(ink, rgba(p.ink_1)))
+    );
+
+    let toggle = button(header_row)
+        .padding([3, 6])
+        .style(ghost_button(ink, rgba(p.ink_1)))
         .on_press(Message::ToggleProcessExpand(key));
-    container(header_tip(toggle, if open { "收起执行过程" } else { "展开执行过程" }, p))
-        .id(Id::from(format!("chat-process-{key}"))).into()
+    let header_el: Element<'a, Message> = container(header_tip(
+        toggle,
+        if open { "收起执行过程" } else { "展开执行过程" },
+        p,
+    ))
+    .id(Id::from(format!("chat-process-{key}")))
+    .into();
+
+    // While actively running and collapsed, surface the most recent 4 actions as a
+    // compact live trail so long multi-tool turns never leave a blank canvas; once
+    // the turn completes (`live == false`), it collapses cleanly back to the header.
+    if live && !open && step_count >= 1 {
+        let recent: Vec<&TranscriptBlock> = items
+            .iter()
+            .filter(|b| matches!(b, TranscriptBlock::Tool { .. } | TranscriptBlock::Subagent { .. }))
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let mut trail = column![].spacing(4).width(Length::Fill);
+        for blk in recent {
+            match blk {
+                TranscriptBlock::Tool { meta, status, .. } => {
+                    let dot_c = status_color(status, p);
+                    let line = if meta.summary.is_empty() {
+                        meta.title.clone()
+                    } else {
+                        format!("{} · {}", meta.title, meta.summary)
+                    };
+                    let mut r = row![
+                        container(leaf_dot(5.0, dot_c))
+                            .padding(Padding { top: 5.5, ..Padding::ZERO }),
+                        container(
+                            text(truncate_single_line(&line, 86))
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .wrapping(text::Wrapping::None)
+                                .color(if status == "running" { ink } else { ink3 }),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Start);
+                    if let Some(dur) = &meta.duration_label {
+                        r = r.push(
+                            text(dur.clone())
+                                .size(10.0)
+                                .font(mono_font())
+                                .color(rgba(p.ink_4)),
+                        );
+                    }
+                    trail = trail.push(r);
+                }
+                TranscriptBlock::Subagent { title, status, .. } => {
+                    let dot_c = status_color(status, p);
+                    trail = trail.push(
+                        row![
+                            container(leaf_dot(5.0, dot_c))
+                                .padding(Padding { top: 5.5, ..Padding::ZERO }),
+                            text(truncate_single_line(&format!("子代理 · {title}"), 86))
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .wrapping(text::Wrapping::None)
+                                .color(ink3),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Start),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let trail_box = container(trail)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 5.0,
+                right: 10.0,
+                bottom: 6.0,
+                left: 12.0,
+            })
+            .style(move |_| {
+                flat_surface(p.bg_tint_solid.scale_alpha(0.45), 10.0.into()).border(Border {
+                    color: rgba(p.ink_4).scale_alpha(0.18),
+                    width: 1.0,
+                    radius: 10.0.into(),
+                })
+            });
+        return column![
+            header_el,
+            container(trail_box).padding(Padding {
+                left: 14.0,
+                ..Padding::ZERO
+            }),
+        ]
+        .spacing(5)
+        .width(Length::Fixed(content_w))
+        .into();
+    }
+
+    header_el
 }
 
 pub(crate) fn view_copied_file_link<'a>(
