@@ -30,6 +30,9 @@ pub enum Message {
     ApplyStartupPreset,
     RefreshTick,
     Db(DbMessage),
+    Markdown(MarkdownMessage),
+    SetOfficeFilter(String),
+    SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),
     ProjectsRefreshed(Vec<ProjectItem>),
 

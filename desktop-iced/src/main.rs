@@ -184,6 +184,9 @@ impl QuickAgentApp {
             plugins_inventory: None,
             studio_catalog: build_studio_catalog(&[]),
             office_recents: Vec::new(),
+            office_filter: "all".into(),
+            office_search: String::new(),
+            markdown_studio: MarkdownStudioState::default(),
             external_studio_context: None,
             dismissed_external_studio_ctx: None,
 
@@ -484,9 +487,10 @@ impl QuickAgentApp {
             ActiveDock::Workbench => views::workbenches::view_workbench_shell(&self.state, p),
             ActiveDock::Git => views::workbenches::view_git(&self.state, p),
             ActiveDock::Ssh => views::ssh::view_ssh(&self.state, p),
-            ActiveDock::Office => views::extra_views::view_office_studio(&self.state, p),
+            ActiveDock::Office => views::office::view_office_hub(&self.state, p),
             ActiveDock::Plugins => views::extra_views::view_skills(&self.state, p),
             ActiveDock::Database => views::db::view_db(&self.state, p),
+            ActiveDock::Markdown => views::office::view_markdown_studio(&self.state, p, &self.text_cache),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);

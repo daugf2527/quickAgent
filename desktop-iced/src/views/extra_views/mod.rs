@@ -13,5 +13,5 @@ mod office_and_plugins;
 mod overlays;
 
 pub use modal_dialogs::view_modal_overlay;
-pub use office_and_plugins::{view_office_studio, view_skills, view_ssh_server_modal_overlay};
+pub use office_and_plugins::{view_skills, view_ssh_server_modal_overlay};
 pub use overlays::{view_confirm_overlay, view_image_lightbox_overlay, view_toasts};

@@ -1431,6 +1431,21 @@ impl QuickAgentApp {
                             },
                         ];
                     }
+                    Some("markdown_studio") => {
+                        self.state.active_dock = ActiveDock::Markdown;
+                        self.state.code_chat.open = false;
+                        self.state.markdown_studio.workspace_files = vec![
+                            "README.md".into(),
+                            "AGENTS.md".into(),
+                            "docs/PLAN_SUBSTEPS.md".into(),
+                            "office/README.md".into(),
+                            "prompts/single_agent.md".into(),
+                        ];
+                        let demo_md = "# QuickAgent 桌面端架构笔记\n\n本窗口内置 **Markdown 工作台**，支持三态视图切换、大纲导航与 GFM 表格实时渲染。\n\n## 核心模块\n\n| 模块 | 运行方式 | 状态 |\n| --- | --- | --- |\n| 数据库工作台 | 本窗口内置 | 已上线 |\n| Markdown 工作台 | 本窗口内置 | 已上线 |\n| Word / Excel / PDF / PPT | 本窗口重设计中 | 推进中 |\n\n## 待办清单\n\n- [x] Office 创作台升级为 3×2 卡片网格并去除 Web 入口\n- [x] Markdown 工作台收进本窗口\n- [ ] 重设计 Word / Excel / PDF / PPT 本窗口工作台\n\n```rust\npub fn hello_office() -> &'static str {\n    \"Pure Paper · In-Window First\"\n}\n```\n".to_owned();
+                        self.state
+                            .markdown_studio
+                            .load_document(Some("docs/ARCHITECTURE_NOTES.md".into()), demo_md);
+                    }
                     Some("db_studio_empty") => {
                         self.state.active_dock = ActiveDock::Database;
                         self.state.code_chat.open = false;

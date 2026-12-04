@@ -612,6 +612,7 @@ impl QuickAgentApp {
                     ActiveDock::Plugins => self.update(Message::LoadPluginsInventory),
                     ActiveDock::Database if self.state.db.connections.is_empty() => self.update(Message::Db(DbMessage::Connections)),
                     ActiveDock::Database => Task::none(),
+                    ActiveDock::Markdown => self.update(Message::Markdown(MarkdownMessage::RefreshFiles)),
                     _ => Task::none(),
                 }
             }

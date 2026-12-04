@@ -5,6 +5,7 @@ mod update_blueprint;
 mod update_chat;
 mod update_db;
 mod update_git_daily;
+mod update_markdown;
 mod update_plugins_settings;
 mod update_preview;
 pub(crate) mod sidebar_cache;
@@ -169,6 +170,7 @@ impl QuickAgentApp {
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::Db(message) => self.update_db(message),
+            Message::Markdown(message) => self.update_markdown(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)
@@ -475,6 +477,8 @@ impl QuickAgentApp {
             msg @ (
                 Message::LoadOfficeRecents
                 | Message::OfficeRecentsLoaded(..)
+                | Message::SetOfficeFilter(..)
+                | Message::SetOfficeSearch(..)
                 | Message::OpenOfficePath(..)
                 | Message::OpenOfficeInWebEditor { .. }
                 | Message::PickLocalOfficeFile

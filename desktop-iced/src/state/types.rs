@@ -10,6 +10,13 @@ pub enum ActiveDock {
     Office,
     Plugins,
     Database,
+    Markdown,
+}
+
+impl ActiveDock {
+    pub fn is_office_family(self) -> bool {
+        matches!(self, Self::Office | Self::Database | Self::Markdown)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -3,6 +3,7 @@
 mod compact_text;
 mod db;
 mod event_index;
+mod markdown_studio;
 mod message;
 mod ssh;
 mod substates;
@@ -12,6 +13,7 @@ mod types;
 pub use compact_text::CompactText;
 pub use db::*;
 pub use event_index::EventIndex;
+pub use markdown_studio::*;
 pub use message::*;
 pub use ssh::*;
 pub use substates::*;
@@ -183,6 +185,9 @@ pub struct AppRuntime {
     pub plugins_inventory: Option<PluginsInventory>,
     pub studio_catalog: Vec<StudioModuleCard>,
     pub office_recents: Vec<OfficeRecentDoc>,
+    pub office_filter: String,
+    pub office_search: String,
+    pub markdown_studio: MarkdownStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -383,7 +388,12 @@ impl AppRuntime {
     pub fn supports_code_chat_dock(&self) -> bool {
         matches!(
             self.active_dock,
-            ActiveDock::Git | ActiveDock::Ssh | ActiveDock::Office | ActiveDock::Plugins | ActiveDock::Database
+            ActiveDock::Git
+                | ActiveDock::Ssh
+                | ActiveDock::Office
+                | ActiveDock::Plugins
+                | ActiveDock::Database
+                | ActiveDock::Markdown
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }

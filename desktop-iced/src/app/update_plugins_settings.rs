@@ -32,6 +32,14 @@ impl QuickAgentApp {
                 self.state.office_recents = docs;
                 Task::none()
             }
+            Message::SetOfficeFilter(filter) => {
+                self.state.office_filter = filter;
+                Task::none()
+            }
+            Message::SetOfficeSearch(query) => {
+                self.state.office_search = query;
+                Task::none()
+            }
             Message::OpenOfficePath(path) => {
                 let clean = strip_verbatim_prefix(&path);
                 let _ = open_path_in_os(Path::new(&clean));
@@ -52,6 +60,11 @@ impl QuickAgentApp {
                 };
                 if slot_id == "database" {
                     return self.update(Message::Db(DbMessage::Enter(Some(abs_path))));
+                }
+                if slot_id == "markdown" {
+                    return self.update(Message::Markdown(MarkdownMessage::Enter(
+                        (!abs_path.trim().is_empty()).then_some(abs_path),
+                    )));
                 }
                 let Some(client) = self.state.client.as_ref() else {
                     // Offline fallback: still open via OS default app if file exists locally
@@ -166,7 +179,10 @@ impl QuickAgentApp {
                             },
                         );
                     }
-                    return self.update(Message::OpenOfficePath(clean));
+                    return self.update(Message::OpenOfficeInWebEditor {
+                        path: clean,
+                        slot_id,
+                    });
                 }
                 Task::none()
             }

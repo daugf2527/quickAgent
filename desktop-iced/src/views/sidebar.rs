@@ -79,7 +79,7 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
 
     for (tab, icon, label) in nav_items {
         let active = app.active_dock == tab
-            || (tab == ActiveDock::Office && app.active_dock == ActiveDock::Database);
+            || (tab == ActiveDock::Office && app.active_dock.is_office_family());
         let icon_color = if active { brand } else { ink3 };
         let bg = if active { p.brand_soft } else { Color::TRANSPARENT };
         let hover_bg = if active { p.brand_soft } else { p.bg_tint_solid };
