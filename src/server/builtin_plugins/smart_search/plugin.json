@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "smart-search",
+  "library": "smart_search",
+  "title": "智能搜索·持续学习蓝图",
+  "skill": "SKILL.md",
+  "tools": [
+    "smart_search__locate",
+    "smart_search__feedback",
+    "smart_search__learn",
+    "smart_search__train_from_blueprint",
+    "smart_search__index",
+    "smart_search__status"
+  ]
+}

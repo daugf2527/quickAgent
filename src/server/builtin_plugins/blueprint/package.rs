@@ -261,8 +261,15 @@ pub(in crate::server::builtin_plugins) fn package() -> Result<Package> {
             let handler: ToolHandler = Arc::new(move |workspace, _, args| {
                 let target = target.clone();
                 Box::pin(async move {
-                    tokio::task::spawn_blocking(move || execute(workspace.root(), &target, args))
-                        .await?
+                    #[cfg(not(test))]
+                    let (ws_root, target_for_hook) = (workspace.root().to_path_buf(), target.clone());
+                    let res = tokio::task::spawn_blocking(move || execute(workspace.root(), &target, args))
+                        .await??;
+                    #[cfg(not(test))]
+                    if accepts_workspace_write(&target_for_hook) {
+                        crate::server::builtin_plugins::smart_search::spawn_background_blueprint_train(ws_root);
+                    }
+                    Ok(res)
                 })
             });
             (

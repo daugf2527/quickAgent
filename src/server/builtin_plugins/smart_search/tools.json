@@ -1,0 +1,145 @@
+[
+  {
+    "name": "smart_search__locate",
+    "description": "Fast (~15-90 ms, pure CPU, 0 LLM tokens) Chinese/English feature-to-code smart search powered by a 0.32 KB 3x6 Code-Locator Attention Head with continual dynamic post-training memory. Automatically refreshes modified files via mtime and returns exact file:Lstart-Lend locations, entry points, call chains, and past learned bug/feature lessons.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Chinese or English description of the feature, bug symptom, or module to locate."
+        },
+        "top_k": {
+          "type": "integer",
+          "description": "Maximum candidate symbols to return (default 6)."
+        },
+        "auto_refresh": {
+          "type": "boolean",
+          "description": "Incrementally refresh modified files before searching (default true)."
+        },
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "smart_search__feedback",
+    "description": "Continual Dynamic Post-Training feedback loop: after locating/fixing a bug or adding a feature, confirm which file/symbol actually matched the query. Executes a ~2 ms pure-CPU EWC online weight update on code_locator_3x6.npz (zero catastrophic forgetting), persists the query->symbol lesson into SQLite, and incrementally re-indexes edited files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The user or agent query / bug symptom / feature phrase."
+        },
+        "hit_file": {
+          "type": "string",
+          "description": "Workspace-relative POSIX file path that actually implemented or fixed the feature (e.g. 'desktop-iced/src/views/chat/composer_popups.rs')."
+        },
+        "hit_symbol": {
+          "type": "string",
+          "description": "Exact symbol or function name (e.g. 'view_composer_permissions')."
+        },
+        "pos_chunk_id": {
+          "type": "integer",
+          "description": "Optional chunk_id returned by smart_search__locate for the correct hit."
+        },
+        "neg_chunk_id": {
+          "type": "integer",
+          "description": "Optional chunk_id returned by smart_search__locate for a distracting wrong hit."
+        },
+        "lesson": {
+          "type": "string",
+          "description": "Optional short engineering takeaway (bug root-cause or feature wiring note) to recall on future related queries."
+        },
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "smart_search__learn",
+    "description": "Record a durable engineering lesson, bug root-cause, or newly added feature note into the brain's continual post-training memory with active 0.65 KB 3x6 Contradiction Immune Screening, and refresh the workspace index.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Short topic title (e.g. '权限胶囊弹层状态同步')."
+        },
+        "lesson": {
+          "type": "string",
+          "description": "Clear factual note about the bug fix, invariant, or new feature implementation."
+        },
+        "hit_file": {
+          "type": "string",
+          "description": "Optional workspace-relative POSIX file path linked to this lesson."
+        },
+        "hit_symbol": {
+          "type": "string",
+          "description": "Optional symbol name linked to this lesson."
+        },
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        }
+      },
+      "required": ["topic", "lesson"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "smart_search__train_from_blueprint",
+    "description": "Reverse-train the 0.32 KB 3x6 Code-Locator Attention Head, dynamic CN-EN project bridge, and learned hints directly from verified `.quickagent/blueprint/` modules and playbooks (pure CPU, ~200 ms, EWC zero-forgetting).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        },
+        "blueprint_dir": {
+          "type": "string",
+          "description": "Optional explicit blueprint directory; defaults to `<workspace_root>/.quickagent/blueprint`."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "smart_search__index",
+    "description": "Incrementally refresh the mtime-aware Rust/Python/TS/JS AST code blueprint index for the current workspace. Read-only on project source files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "smart_search__status",
+    "description": "Inspect indexed repositories, symbol/call-edge counts, EWC continual post-training update count, and recently learned bug/feature hints.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace_root": {
+          "type": "string",
+          "description": "Optional workspace root; defaults to the current workspace."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]
