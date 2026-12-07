@@ -39,6 +39,7 @@ pub(super) fn page_allows(s: &Session<'_>, name: &str) -> bool {
             | "list_sessions"
             | "read_asset"
             | "snapshot"
+            | "session_diagnostics"
             | "list_context_assets"
             | "find_library_methods"
             | "ask_user"

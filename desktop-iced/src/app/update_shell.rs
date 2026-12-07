@@ -930,6 +930,16 @@ impl QuickAgentApp {
                 let toast = self.notify_toast(toast_msg, false);
                 Task::batch([copy, toast])
             }
+            Message::OpenRuntimeLogsDir => {
+                let logs_dir = crate::kernel::desktop_data_dir().join("workspace").join("logs");
+                if let Err(err) = std::fs::create_dir_all(&logs_dir)
+                    .map_err(|e| anyhow::anyhow!("创建日志目录失败: {e}"))
+                    .and_then(|_| crate::kernel::open_path_in_os(&logs_dir))
+                {
+                    return self.notify_toast(format!("打开日志目录失败：{err}"), true);
+                }
+                self.notify_toast("已打开运行日志目录", false)
+            }
             Message::OpenVisualLoaded { task, key, result } => {
                 if self.state.active_task_id.as_deref() != Some(&task)
                     && self.state.code_chat.task_id.as_deref() != Some(&task) {

@@ -165,3 +165,77 @@ fn inline_changes_card_hides_previous_turn_edits_after_readonly_turn() {
         Some(8)
     );
 }
+
+#[test]
+fn turn_end_nested_reason_error_surfaces_in_transcript_and_marks_running_tools_error() {
+    use crate::kernel::AgentEventItem;
+    use crate::state::{TranscriptBlock, TranscriptCursor, extend_transcript};
+    use serde_json::json;
+
+    let build = |events: &[AgentEventItem]| {
+        let mut blocks = Vec::new();
+        let mut cursor = TranscriptCursor::default();
+        extend_transcript(&mut blocks, &mut cursor, events);
+        blocks
+    };
+
+    let events = vec![
+        AgentEventItem {
+            seq: 1,
+            time: 1000,
+            event_type: "user/message".into(),
+            data: json!({"turn": 1, "content": "帮我检查一下服务"}),
+        },
+        AgentEventItem {
+            seq: 2,
+            time: 1001,
+            event_type: "tool/call".into(),
+            data: json!({"turn": 1, "callId": "c1", "name": "session_diagnostics", "arguments": "{}"}),
+        },
+        AgentEventItem {
+            seq: 3,
+            time: 7000,
+            event_type: "turn/end".into(),
+            data: json!({
+                "turn": 1,
+                "reason": {
+                    "kind": "error",
+                    "error": {
+                        "message": "model request failed: HTTP 404 Not Found: model `bad-model` does not exist",
+                        "code": "WORKER_FAILED"
+                    }
+                }
+            }),
+        },
+    ];
+    let blocks = build(&events);
+    let err_block = blocks.iter().find_map(|b| match b {
+        TranscriptBlock::TurnError { message, interrupted, .. } => Some((message.as_str(), *interrupted)),
+        _ => None,
+    });
+    assert_eq!(
+        err_block,
+        Some((
+            "model request failed: HTTP 404 Not Found: model `bad-model` does not exist",
+            false
+        ))
+    );
+    let tool_status = blocks.iter().find_map(|b| match b {
+        TranscriptBlock::Tool { status, .. } => Some(status.as_str()),
+        _ => None,
+    });
+    assert_eq!(tool_status, Some("error"));
+
+    // Even if `reason.kind == "error"` has no message field, a fallback TurnError must still appear.
+    let bare_fail = vec![AgentEventItem {
+        seq: 1,
+        time: 1000,
+        event_type: "turn/end".into(),
+        data: json!({"turn": 1, "reason": {"kind": "error"}}),
+    }];
+    let bare_blocks = build(&bare_fail);
+    assert!(bare_blocks.iter().any(|b| matches!(
+        b,
+        TranscriptBlock::TurnError { interrupted: false, message, .. } if message.contains("本轮执行失败")
+    )));
+}

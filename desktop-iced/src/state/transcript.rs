@@ -453,7 +453,7 @@ fn non_empty_str<'a>(v: Option<&'a Value>) -> &'a str {
     v.and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("")
 }
 
-pub(super) fn extend_transcript(
+pub(crate) fn extend_transcript(
     blocks: &mut Vec<TranscriptBlock>,
     cursor: &mut TranscriptCursor,
     events: &[AgentEventItem],
@@ -853,6 +853,12 @@ pub(super) fn extend_transcript(
                     *streaming = false;
                     *tool_progress = None;
                 }
+                let reason_kind = ev
+                    .data
+                    .get("reason")
+                    .and_then(|v| v.as_str().or_else(|| v.get("kind").and_then(|k| k.as_str())));
+                let is_error_reason = matches!(reason_kind, Some("error" | "failed"))
+                    || matches!(ev.event_type.as_str(), "task/error" | "error");
                 for blk in blocks.iter_mut() {
                     if let TranscriptBlock::Tool {
                         name,
@@ -863,37 +869,52 @@ pub(super) fn extend_transcript(
                     } = blk
                     {
                         if status == "running" {
-                            *status = "done".into();
-                            *meta = classify_tool(name, &full_args.value(), &Value::Null, "done", None);
+                            let terminal = if is_error_reason { "error" } else { "done" };
+                            *status = terminal.into();
+                            *meta = classify_tool(name, &full_args.value(), &Value::Null, terminal, None);
                         }
                     }
                 }
                 let err = ev
                     .data
-                    .get("error")
-                    .or_else(|| ev.data.get("message"))
+                    .pointer("/reason/error/message")
                     .and_then(|v| v.as_str())
+                    .or_else(|| ev.data.pointer("/reason/error").and_then(|v| v.as_str()))
+                    .or_else(|| ev.data.pointer("/reason/message").and_then(|v| v.as_str()))
+                    .or_else(|| ev.data.pointer("/error/message").and_then(|v| v.as_str()))
+                    .or_else(|| ev.data.get("error").and_then(|v| v.as_str()))
+                    .or_else(|| ev.data.get("message").and_then(|v| v.as_str()))
+                    .map(str::trim)
                     .unwrap_or("");
-                let reason_kind = ev
+                let err_code = ev
                     .data
-                    .get("reason")
-                    .and_then(|v| v.as_str().or_else(|| v.get("kind").and_then(|k| k.as_str())));
+                    .pointer("/reason/error/code")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| ev.data.get("code").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty() && *c != "WORKER_FAILED");
                 let interrupted = ev
                     .data
                     .get("interrupted")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                     || matches!(reason_kind, Some("interrupted" | "aborted"));
-                if !err.is_empty() || interrupted {
+                if !err.is_empty() || interrupted || is_error_reason {
+                    let message = if !err.is_empty() {
+                        match err_code {
+                            Some(code) if !err.contains(code) => format!("[{code}] {err}"),
+                            _ => err.to_string(),
+                        }
+                    } else if reason_kind == Some("aborted") {
+                        "本轮对话已停止".into()
+                    } else if is_error_reason {
+                        "本轮执行失败（未返回具体错误详情，可在诊断日志中查看）".into()
+                    } else {
+                        "本轮对话已中断".into()
+                    };
                     blocks.push(TranscriptBlock::TurnError {
                         seq: ev.seq,
-                        message: if !err.is_empty() {
-                            err.to_string()
-                        } else if reason_kind == Some("aborted") {
-                            "本轮对话已停止".into()
-                        } else {
-                            "本轮对话已中断".into()
-                        },
+                        message,
                         interrupted,
                     });
                 }

@@ -98,6 +98,7 @@ pub enum Message {
     DismissToast(u64),
     CopyToClipboard(String, String),
     CopyCompactText(super::CompactText, String),
+    OpenRuntimeLogsDir,
     OpenLink(String),
 
     // Sidebar & Session management

@@ -283,16 +283,82 @@ pub(super) fn view_message_block<'a>(
             } else {
                 p.coral_soft
             };
-            rendered = Some(
-                container(
+            let body: Element<'a, Message> = if *interrupted {
+                text(message.clone())
+                    .size(12.5)
+                    .shaping(text::Shaping::Advanced)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .color(ink1)
+                    .into()
+            } else {
+                column![
+                    row![
+                        text("执行失败")
+                            .size(12.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(coral),
+                        iced::widget::Space::new().width(Length::Fill),
+                        button(
+                            row![
+                                ui_icon(UiIcon::Folder, 12.0, coral),
+                                text("日志目录")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 8])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_paper,
+                            coral,
+                            6.0.into(),
+                        ))
+                        .on_press(Message::OpenRuntimeLogsDir),
+                        button(
+                            row![
+                                ui_icon(UiIcon::Copy, 12.0, coral),
+                                text("复制错误")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(coral),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([2, 8])
+                        .style(flat_button(
+                            Color::TRANSPARENT,
+                            p.bg_paper,
+                            coral,
+                            6.0.into(),
+                        ))
+                        .on_press(Message::CopyToClipboard(
+                            message.clone(),
+                            "已复制错误信息".into(),
+                        )),
+                    ]
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
                     text(message.clone())
                         .size(12.5)
                         .shaping(text::Shaping::Advanced)
-                        .color(if *interrupted { ink1 } else { coral }),
-                )
-                .padding(Padding::from([10, 14]))
-                .width(Length::Fixed(content_w))
-                .style(move |_| flat_surface(bg, 14.0.into())).into(),
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .color(coral),
+                ]
+                .spacing(6)
+                .width(Length::Fill)
+                .into()
+            };
+            rendered = Some(
+                container(body)
+                    .padding(Padding::from([10, 14]))
+                    .width(Length::Fixed(content_w))
+                    .style(move |_| flat_surface(bg, 14.0.into()))
+                    .into(),
             );
         }
     }

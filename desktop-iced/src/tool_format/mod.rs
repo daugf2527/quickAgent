@@ -178,6 +178,7 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "read_file" | "view_file" | "cat" => Some((ToolIcon::Read, "读取了文件")),
         "parallel_read_batch" => Some((ToolIcon::Read, "并行读取了文件")),
         "read_asset" => Some((ToolIcon::Read, "读取了资产")),
+        "session_diagnostics" => Some((ToolIcon::Context, "检查了自身运行诊断")),
         "refresh_asset" => Some((ToolIcon::Read, "刷新了资产")),
         "read_attachment" => Some((ToolIcon::Read, "读取了附件")),
         "ask_user" | "request_input" => Some((ToolIcon::Read, "向你提问")),

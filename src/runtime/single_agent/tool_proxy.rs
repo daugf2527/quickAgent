@@ -117,6 +117,10 @@ pub(super) async fn proxy_rust_tool(
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         },
+        "session_diagnostics" => match super::session_diagnostics::collect(s, &args) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
         "blueprint__inspect_session" => {
             let mut inspect_args = args.clone();
             if inspect_args["task_id"]

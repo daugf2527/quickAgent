@@ -1305,7 +1305,7 @@ fn spawn_supervised_task(
         ));
         let failure = match worker.await {
             Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
+            Ok(Err(error)) => Some(format!("{error:#}")),
             Err(error) => Some(format!("task worker stopped unexpectedly: {error}")),
         };
         if let Some(message) = failure {
@@ -1327,8 +1327,21 @@ fn spawn_supervised_task(
                 }
             } else {
                 tracing::error!(task_id = %task_id, error = %message, "agent task failed");
-                if let Err(error) = emit(root, &task_id, "turn/end",
-                    json!({"turn":turn,"reason":{"kind":"error","error":{"message":message,"code":"WORKER_FAILED"}}})).await {
+                if let Err(error) = emit(
+                    root,
+                    &task_id,
+                    "turn/end",
+                    json!({
+                        "turn": turn,
+                        "error": message,
+                        "reason": {
+                            "kind": "error",
+                            "error": { "message": message, "code": "WORKER_FAILED" }
+                        }
+                    }),
+                )
+                .await
+                {
                     tracing::error!(task_id = %task_id, error = %error, "could not record task failure");
                 }
                 if let Err(error) = finish(&state, &task_id, "failed").await {

@@ -850,6 +850,7 @@ pub(crate) fn is_parallel_safe_async_tool(name: &str) -> bool {
             | "read_session_history"
             | "read_asset"
             | "snapshot"
+            | "session_diagnostics"
             | "read_attachment"
             | "read_tool_contracts"
             | "find_library_methods"

@@ -232,6 +232,7 @@ impl QuickAgentApp {
                 | Message::DismissToast(..)
                 | Message::CopyToClipboard(..)
             | Message::CopyCompactText(..)
+                | Message::OpenRuntimeLogsDir
                 | Message::OpenLink(..)
                 | Message::OpenVisualLoaded { .. }
                 | Message::SidebarSearchChanged(..)

@@ -67,7 +67,11 @@ pub(crate) fn filter_libraries(libs: &mut Libraries) {
             methods.retain(|method, _| {
                 matches!(
                     method.as_str(),
-                    "read_session_history" | "list_sessions" | "read_asset" | "snapshot"
+                    "read_session_history"
+                        | "list_sessions"
+                        | "read_asset"
+                        | "snapshot"
+                        | "diagnostics"
                 )
             });
             !methods.is_empty()

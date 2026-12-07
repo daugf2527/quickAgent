@@ -29,6 +29,7 @@ mod model_call;
 mod model_gateway;
 pub(crate) mod modules;
 mod runtime_nudges;
+mod session_diagnostics;
 mod step_runner;
 mod task_frames;
 #[cfg(test)]
