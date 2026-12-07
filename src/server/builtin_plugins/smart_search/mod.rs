@@ -1,14 +1,12 @@
 //! Native built-in plugin integrating our pure-CPU 3x6 Smart Code Search & Continual
-//! Dynamic Post-Training engine (`bert-simple`) directly into QuickAgent.
+//! Dynamic Post-Training engine (`bert-simple` / `hermitCrab`) directly into QuickAgent.
 //!
 //! Multi-tier zero-friction transport (Linux / Windows / macOS):
-//!   1. Fast path: localhost HTTP to running `bert-simple` daemon (default `http://127.0.0.1:8765`, ~20 ms).
-//!   2. Bundled standalone executable daemon: auto-discovers `engines/smart_search/bin/smart-search-engine[.exe]`
-//!      next to `quickagent-iced`, silently launches `--serve --parent-pid <PID>` (with `CREATE_NO_WINDOW`
-//!      on Windows, zero Python required), seeds pretrained `3x6` weights (`0.97 KB`) into the user's
-//!      writable AppData directory, and exits automatically when QuickAgent closes.
-//!   3. Bundled standalone CLI fallback (`smart-search-engine --cli`).
-//!   4. Dev Python CLI fallback (`code_blueprint_cli.py`) when running from a source checkout.
+//!   1. Fast path: localhost HTTP to running daemon (default `http://127.0.0.1:8765`, ~20 ms).
+//!   2. Managed local daemon (auto-starts once, reaped on unmount & auto-exits via `--parent-pid`):
+//!      - Bundled standalone binary `engines/smart_search/bin/smart-search-engine[.exe]` (zero Python).
+//!      - Dev checkout `smart_search_engine_entry.py --serve` using repo `.venv` Python when present.
+//!   3. One-shot CLI fallback (`smart-search-engine --cli` or dev Python CLI).
 
 use crate::server::{
     builtin_plugins::ToolHandler,
@@ -27,9 +25,22 @@ use std::{
 use tokio::io::AsyncWriteExt;
 
 const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8765";
-const DEFAULT_CLI_SCRIPT: &str = "D:/project/bert-simple/examples/code_blueprint_cli.py";
+const STANDALONE_ENTRY_SCRIPT: &str = "smart_search_engine_entry.py";
+const LEGACY_CLI_SCRIPT: &str = "code_blueprint_cli.py";
+const SIBLING_REPO_NAMES: &[&str] = &["hermitCrab", "bert-simple"];
 
-static MANAGED_DAEMON: OnceLock<tokio::sync::Mutex<Option<String>>> = OnceLock::new();
+struct ManagedDaemon {
+    key: String,
+    endpoint: String,
+    transport: &'static str,
+    child: tokio::process::Child,
+}
+
+static MANAGED_DAEMON: OnceLock<tokio::sync::Mutex<Option<ManagedDaemon>>> = OnceLock::new();
+static HTTP_CLIENT_LOOPBACK_FAST: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_CLIENT_EXTERNAL_FAST: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_CLIENT_MANAGED: OnceLock<reqwest::Client> = OnceLock::new();
+static HTTP_CLIENT_HEALTH: OnceLock<reqwest::Client> = OnceLock::new();
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct SmartSearchConfig {
@@ -39,6 +50,7 @@ struct SmartSearchConfig {
     seed_dir: Option<String>,
     cli_script: Option<String>,
     python: Option<String>,
+    repo_dir: Option<String>,
 }
 
 fn load_config(workspace_root: &Path) -> SmartSearchConfig {
@@ -76,6 +88,11 @@ fn load_config(workspace_root: &Path) -> SmartSearchConfig {
         && !py.trim().is_empty()
     {
         cfg.python = Some(py.trim().to_owned());
+    }
+    if let Ok(repo) = std::env::var("SMART_SEARCH_REPO")
+        && !repo.trim().is_empty()
+    {
+        cfg.repo_dir = Some(repo.trim().to_owned());
     }
     cfg
 }
@@ -140,9 +157,28 @@ pub(crate) fn default_user_brain_dir() -> PathBuf {
     std::env::temp_dir().join("quickagent_smart_search_brain")
 }
 
-fn find_bundled_engine_bin(cfg: &SmartSearchConfig) -> Option<PathBuf> {
+fn resolve_config_path(raw: &str, workspace_root: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    let stripped = crate::tools::file_edit::strip_verbatim_prefix(Path::new(trimmed));
+    if stripped.is_absolute() {
+        stripped
+    } else {
+        crate::tools::file_edit::strip_verbatim_prefix(&workspace_root.join(stripped))
+    }
+}
+
+fn resolve_brain_dir(cfg: &SmartSearchConfig, workspace_root: &Path) -> PathBuf {
+    cfg.brain_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| resolve_config_path(s, workspace_root))
+        .unwrap_or_else(default_user_brain_dir)
+}
+
+fn find_bundled_engine_bin(cfg: &SmartSearchConfig, workspace_root: &Path) -> Option<PathBuf> {
     if let Some(explicit) = cfg.engine_bin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let p = crate::tools::file_edit::strip_verbatim_prefix(Path::new(explicit));
+        let p = resolve_config_path(explicit, workspace_root);
         if p.is_file() {
             return Some(p);
         }
@@ -171,9 +207,9 @@ fn find_bundled_engine_bin(cfg: &SmartSearchConfig) -> Option<PathBuf> {
     None
 }
 
-fn find_seed_brain_dir(cfg: &SmartSearchConfig, engine_bin: &Path) -> Option<PathBuf> {
+fn find_seed_brain_dir(cfg: &SmartSearchConfig, workspace_root: &Path, engine_bin: &Path) -> Option<PathBuf> {
     if let Some(explicit) = cfg.seed_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let p = crate::tools::file_edit::strip_verbatim_prefix(Path::new(explicit));
+        let p = resolve_config_path(explicit, workspace_root);
         if p.is_dir() {
             return Some(p);
         }
@@ -196,6 +232,160 @@ fn find_seed_brain_dir(cfg: &SmartSearchConfig, engine_bin: &Path) -> Option<Pat
         .join("brain");
     if res_seed.is_dir() {
         return Some(res_seed);
+    }
+    None
+}
+
+pub(crate) fn is_standalone_engine_script(path: &Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()) == Some(STANDALONE_ENTRY_SCRIPT)
+}
+
+fn candidate_dev_repos(cfg: &SmartSearchConfig, workspace_root: &Path) -> Vec<PathBuf> {
+    let mut repos: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        let clean = crate::tools::file_edit::strip_verbatim_prefix(&p);
+        if !repos.iter().any(|existing| existing == &clean) {
+            repos.push(clean);
+        }
+    };
+
+    if let Some(explicit_repo) = cfg.repo_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        push_unique(resolve_config_path(explicit_repo, workspace_root));
+    }
+
+    let mut parent_bases: Vec<PathBuf> = Vec::new();
+    if let Some(ws_parent) = workspace_root.parent() {
+        parent_bases.push(crate::tools::file_edit::strip_verbatim_prefix(ws_parent));
+    }
+    let res_root = crate::tools::file_edit::strip_verbatim_prefix(&crate::resources::root());
+    if let Some(res_parent) = res_root.parent() {
+        let clean = crate::tools::file_edit::strip_verbatim_prefix(res_parent);
+        if !parent_bases.iter().any(|b| b == &clean) {
+            parent_bases.push(clean);
+        }
+    }
+
+    for base in parent_bases {
+        for name in SIBLING_REPO_NAMES {
+            push_unique(base.join(name));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        push_unique(PathBuf::from("D:/project/bert-simple"));
+        push_unique(PathBuf::from("D:/project/hermitCrab"));
+    }
+
+    repos
+}
+
+fn find_dev_engine_script(cfg: &SmartSearchConfig, workspace_root: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = cfg.cli_script.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let p = resolve_config_path(explicit, workspace_root);
+        return p.is_file().then_some(p);
+    }
+
+    for repo in candidate_dev_repos(cfg, workspace_root) {
+        let standalone = repo.join("examples").join(STANDALONE_ENTRY_SCRIPT);
+        if standalone.is_file() {
+            return Some(standalone);
+        }
+        let legacy = repo.join("examples").join(LEGACY_CLI_SCRIPT);
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+    }
+    None
+}
+
+fn resolve_python_for_script(cfg: &SmartSearchConfig, workspace_root: &Path, script: &Path) -> PathBuf {
+    if let Some(explicit) = cfg.python.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let looks_like_path = explicit.contains('/') || explicit.contains('\\') || explicit.as_bytes().get(1) == Some(&b':');
+        if looks_like_path {
+            return resolve_config_path(explicit, workspace_root);
+        }
+        return PathBuf::from(explicit);
+    }
+
+    if let Some(repo_root) = script.parent().and_then(Path::parent) {
+        #[cfg(windows)]
+        let rel_candidates = [
+            Path::new(".venv").join("Scripts").join("python.exe"),
+            Path::new("venv").join("Scripts").join("python.exe"),
+        ];
+        #[cfg(not(windows))]
+        let rel_candidates = [
+            Path::new(".venv").join("bin").join("python3"),
+            Path::new(".venv").join("bin").join("python"),
+            Path::new("venv").join("bin").join("python3"),
+            Path::new("venv").join("bin").join("python"),
+        ];
+        for rel in rel_candidates {
+            let cand = repo_root.join(rel);
+            if cand.is_file() {
+                return crate::tools::file_edit::strip_verbatim_prefix(&cand);
+            }
+        }
+    }
+
+    if cfg!(windows) {
+        PathBuf::from("python")
+    } else {
+        PathBuf::from("python3")
+    }
+}
+
+fn find_dev_seed_dir(cfg: &SmartSearchConfig, workspace_root: &Path, script: &Path) -> Option<PathBuf> {
+    if let Some(explicit) = cfg.seed_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let p = resolve_config_path(explicit, workspace_root);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Some(repo_root) = script.parent().and_then(Path::parent) {
+        let out_tree = repo_root.join("outputs").join("big_chinese_tree");
+        if out_tree.is_dir() {
+            return Some(out_tree);
+        }
+    }
+    let res_seed = crate::tools::file_edit::strip_verbatim_prefix(&crate::resources::root())
+        .join("engines")
+        .join("smart_search")
+        .join("brain");
+    if res_seed.is_dir() {
+        return Some(res_seed);
+    }
+    None
+}
+
+enum ManagedEngineSpec {
+    BundledBinary {
+        bin: PathBuf,
+        seed_dir: Option<PathBuf>,
+    },
+    PythonStandalone {
+        python: PathBuf,
+        script: PathBuf,
+        seed_dir: Option<PathBuf>,
+    },
+}
+
+fn resolve_managed_engine_spec(cfg: &SmartSearchConfig, workspace_root: &Path) -> Option<ManagedEngineSpec> {
+    if let Some(bin) = find_bundled_engine_bin(cfg, workspace_root) {
+        let seed_dir = find_seed_brain_dir(cfg, workspace_root, &bin);
+        return Some(ManagedEngineSpec::BundledBinary { bin, seed_dir });
+    }
+    if let Some(script) = find_dev_engine_script(cfg, workspace_root)
+        && is_standalone_engine_script(&script)
+    {
+        let python = resolve_python_for_script(cfg, workspace_root, &script);
+        let seed_dir = find_dev_seed_dir(cfg, workspace_root, &script);
+        return Some(ManagedEngineSpec::PythonStandalone {
+            python,
+            script,
+            seed_dir,
+        });
     }
     None
 }
@@ -231,12 +421,61 @@ fn endpoint_for_method(base: &str, method: &str) -> Result<String> {
     Ok(format!("{b}{suffix}"))
 }
 
-async fn try_http_call(endpoint: &str, method: &str, payload: &Value, connect_ms: u64) -> Result<Value> {
+fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let lower = endpoint.trim().to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://[::1]")
+}
+
+fn http_client_for(endpoint: &str, managed: bool) -> &'static reqwest::Client {
+    if managed {
+        return HTTP_CLIENT_MANAGED.get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(800))
+                .timeout(Duration::from_secs(25))
+                .build()
+                .expect("smart_search managed http client")
+        });
+    }
+    if is_loopback_endpoint(endpoint) {
+        HTTP_CLIENT_LOOPBACK_FAST.get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_millis(350))
+                .timeout(Duration::from_secs(25))
+                .build()
+                .expect("smart_search loopback http client")
+        })
+    } else {
+        HTTP_CLIENT_EXTERNAL_FAST.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_millis(350))
+                .timeout(Duration::from_secs(25))
+                .build()
+                .expect("smart_search external http client")
+        })
+    }
+}
+
+fn health_http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT_HEALTH.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(300))
+            .timeout(Duration::from_millis(600))
+            .build()
+            .expect("smart_search health http client")
+    })
+}
+
+async fn try_http_call(endpoint: &str, method: &str, payload: &Value, managed: bool) -> Result<Value> {
     let url = endpoint_for_method(endpoint, method)?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(connect_ms))
-        .timeout(Duration::from_secs(25))
-        .build()?;
+    let client = http_client_for(endpoint, managed);
     let resp = client.post(&url).json(payload).send().await?;
     if !resp.status().is_success() {
         bail!("smart_search HTTP {} from {}", resp.status(), url);
@@ -247,44 +486,93 @@ async fn try_http_call(endpoint: &str, method: &str, payload: &Value, connect_ms
 
 async fn check_health(endpoint: &str) -> bool {
     let url = format!("{}/api/health", endpoint.trim_end_matches('/'));
-    let Ok(client) = reqwest::Client::builder()
-        .connect_timeout(Duration::from_millis(300))
-        .timeout(Duration::from_millis(600))
-        .build()
-    else {
-        return false;
-    };
-    match client.get(&url).send().await {
+    match health_http_client().get(&url).send().await {
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
 }
 
-async fn ensure_managed_bundled_daemon(cfg: &SmartSearchConfig) -> Result<String> {
+pub(crate) fn shutdown_managed_daemon() {
+    let Some(lock) = MANAGED_DAEMON.get() else {
+        return;
+    };
+    if let Ok(mut guard) = lock.try_lock() {
+        if let Some(mut d) = guard.take() {
+            let _ = d.child.start_kill();
+        }
+    } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let mut guard = lock.lock().await;
+            if let Some(mut d) = guard.take() {
+                let _ = d.child.start_kill();
+                let _ = d.child.wait().await;
+            }
+        });
+    }
+}
+
+async fn ensure_managed_daemon(cfg: &SmartSearchConfig, workspace_root: &Path) -> Result<(String, &'static str)> {
+    let spec = resolve_managed_engine_spec(cfg, workspace_root)
+        .context("no bundled smart-search-engine binary or standalone Python engine script found")?;
+    let brain_dir = resolve_brain_dir(cfg, workspace_root);
+    let (daemon_key, transport_label, seed_dir) = match &spec {
+        ManagedEngineSpec::BundledBinary { bin, seed_dir } => (
+            format!(
+                "bin|{}|{}|{}",
+                bin.display(),
+                brain_dir.display(),
+                seed_dir.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
+            ),
+            "bundled-daemon",
+            seed_dir.clone(),
+        ),
+        ManagedEngineSpec::PythonStandalone {
+            python,
+            script,
+            seed_dir,
+        } => (
+            format!(
+                "py|{}|{}|{}|{}",
+                python.display(),
+                script.display(),
+                brain_dir.display(),
+                seed_dir.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
+            ),
+            "python-daemon",
+            seed_dir.clone(),
+        ),
+    };
+
     let lock = MANAGED_DAEMON.get_or_init(|| tokio::sync::Mutex::new(None));
     let mut guard = lock.lock().await;
 
-    if let Some(ep) = guard.as_deref()
-        && check_health(ep).await
-    {
-        return Ok(ep.to_owned());
+    if let Some(existing) = guard.as_mut() {
+        let still_running = matches!(existing.child.try_wait(), Ok(None));
+        if existing.key == daemon_key && still_running && check_health(&existing.endpoint).await {
+            return Ok((existing.endpoint.clone(), existing.transport));
+        }
+        if let Some(mut stale) = guard.take() {
+            let _ = stale.child.start_kill();
+            let _ = stale.child.wait().await;
+        }
     }
-
-    let engine_bin = find_bundled_engine_bin(cfg).context("bundled smart-search-engine executable not found")?;
-    let brain_dir = cfg
-        .brain_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| crate::tools::file_edit::strip_verbatim_prefix(Path::new(s)))
-        .unwrap_or_else(default_user_brain_dir);
-    let seed_dir = find_seed_brain_dir(cfg, &engine_bin);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").context("failed to pick free local port")?;
     let port = listener.local_addr()?.port();
     drop(listener);
 
-    let mut cmd = tokio::process::Command::new(&engine_bin);
+    let (mut cmd, display_target) = match &spec {
+        ManagedEngineSpec::BundledBinary { bin, .. } => (
+            tokio::process::Command::new(bin),
+            crate::tools::file_edit::display_path(bin),
+        ),
+        ManagedEngineSpec::PythonStandalone { python, script, .. } => {
+            let mut c = tokio::process::Command::new(python);
+            c.arg(script);
+            (c, crate::tools::file_edit::display_path(script))
+        }
+    };
+
     cmd.arg("--serve")
         .arg("--host")
         .arg("127.0.0.1")
@@ -296,64 +584,72 @@ async fn ensure_managed_bundled_daemon(cfg: &SmartSearchConfig) -> Result<String
         .arg(std::process::id().to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     if let Some(sd) = &seed_dir {
         cmd.arg("--seed-dir").arg(sd);
     }
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW: never flash a console window!
 
-    let _child = cmd.spawn().with_context(|| {
-        format!(
-            "failed to spawn bundled smart-search daemon at {}",
-            crate::tools::file_edit::display_path(&engine_bin)
-        )
-    })?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to spawn smart-search daemon at {display_target}"))?;
 
     let ep = format!("http://127.0.0.1:{port}");
     for _ in 0..55 {
         tokio::time::sleep(Duration::from_millis(150)).await;
+        if let Ok(Some(status)) = child.try_wait() {
+            bail!("smart-search daemon at {display_target} exited early with {status}");
+        }
         if check_health(&ep).await {
-            *guard = Some(ep.clone());
-            return Ok(ep);
+            *guard = Some(ManagedDaemon {
+                key: daemon_key,
+                endpoint: ep.clone(),
+                transport: transport_label,
+                child,
+            });
+            return Ok((ep, transport_label));
         }
     }
-    bail!("bundled smart-search daemon did not become healthy within 8s on {ep}")
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    bail!("smart-search daemon at {display_target} did not become healthy within 8s on {ep}")
 }
 
-async fn run_cli_fallback(cfg: &SmartSearchConfig, method: &str, payload: &Value) -> Result<(Value, &'static str)> {
-    let (mut cmd, transport_label) = if let Some(engine_bin) = find_bundled_engine_bin(cfg) {
-        let brain_dir = cfg
-            .brain_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| crate::tools::file_edit::strip_verbatim_prefix(Path::new(s)))
-            .unwrap_or_else(default_user_brain_dir);
+async fn run_cli_fallback(
+    cfg: &SmartSearchConfig,
+    workspace_root: &Path,
+    method: &str,
+    payload: &Value,
+) -> Result<(Value, &'static str)> {
+    let brain_dir = resolve_brain_dir(cfg, workspace_root);
+    let (mut cmd, transport_label) = if let Some(engine_bin) = find_bundled_engine_bin(cfg, workspace_root) {
         let mut c = tokio::process::Command::new(&engine_bin);
         c.arg("--cli").arg("--brain-dir").arg(&brain_dir);
-        if let Some(sd) = find_seed_brain_dir(cfg, &engine_bin) {
+        if let Some(sd) = find_seed_brain_dir(cfg, workspace_root, &engine_bin) {
             c.arg("--seed-dir").arg(sd);
         }
         (c, "bundled-cli")
-    } else {
-        let cli_path = PathBuf::from(cfg.cli_script.as_deref().unwrap_or(DEFAULT_CLI_SCRIPT));
-        if !cli_path.is_file() {
-            bail!(
-                "smart_search daemon unreachable, bundled engine not found, and dev CLI bridge missing at {}",
-                crate::tools::file_edit::display_path(&cli_path)
-            );
-        }
-        let python_bin = cfg.python.clone().unwrap_or_else(|| {
-            if cfg!(windows) {
-                "python".to_owned()
-            } else {
-                "python3".to_owned()
-            }
-        });
+    } else if let Some(cli_path) = find_dev_engine_script(cfg, workspace_root) {
+        let python_bin = resolve_python_for_script(cfg, workspace_root, &cli_path);
         let mut c = tokio::process::Command::new(&python_bin);
         c.arg(&cli_path);
+        if is_standalone_engine_script(&cli_path) {
+            c.arg("--cli").arg("--brain-dir").arg(&brain_dir);
+            if let Some(sd) = find_dev_seed_dir(cfg, workspace_root, &cli_path) {
+                c.arg("--seed-dir").arg(sd);
+            }
+        }
         (c, "python-cli-fallback")
+    } else {
+        let hint = cfg
+            .cli_script
+            .as_deref()
+            .unwrap_or("sibling hermitCrab/bert-simple repo or .quickagent/smart-search.json");
+        bail!(
+            "smart_search daemon unreachable, bundled engine not found, and dev Python engine script not found (checked: {hint})"
+        );
     };
 
     cmd.stdin(std::process::Stdio::piped())
@@ -385,22 +681,27 @@ async fn run_cli_fallback(cfg: &SmartSearchConfig, method: &str, payload: &Value
     Ok((parsed, transport_label))
 }
 
-async fn dispatch_to_engine(cfg: &SmartSearchConfig, method: &str, payload: &Value) -> Result<(Value, &'static str)> {
+async fn dispatch_to_engine(
+    cfg: &SmartSearchConfig,
+    workspace_root: &Path,
+    method: &str,
+    payload: &Value,
+) -> Result<(Value, &'static str)> {
     // 1. Try external / user-configured HTTP daemon (fast 350 ms connect check)
     let endpoint = cfg.endpoint.as_deref().unwrap_or(DEFAULT_ENDPOINT);
-    if let Ok(res) = try_http_call(endpoint, method, payload, 350).await {
+    if let Ok(res) = try_http_call(endpoint, method, payload, false).await {
         return Ok((res, "http-fastpath"));
     }
 
-    // 2. Try managed bundled standalone `smart-search-engine.exe --serve` daemon (auto-starts once!)
-    if let Ok(managed_ep) = ensure_managed_bundled_daemon(cfg).await
-        && let Ok(res) = try_http_call(&managed_ep, method, payload, 800).await
+    // 2. Try managed local daemon (bundled standalone binary or dev smart_search_engine_entry.py --serve)
+    if let Ok((managed_ep, transport)) = ensure_managed_daemon(cfg, workspace_root).await
+        && let Ok(res) = try_http_call(&managed_ep, method, payload, true).await
     {
-        return Ok((res, "bundled-daemon"));
+        return Ok((res, transport));
     }
 
-    // 3. Fallback to bundled one-shot CLI or dev Python CLI
-    run_cli_fallback(cfg, method, payload).await
+    // 3. Fallback to one-shot bundled CLI or dev Python CLI
+    run_cli_fallback(cfg, workspace_root, method, payload).await
 }
 
 async fn execute(workspace: Arc<crate::tools::Workspace>, method: String, mut args: Value) -> Result<Value> {
@@ -419,7 +720,7 @@ async fn execute(workspace: Arc<crate::tools::Workspace>, method: String, mut ar
         obj.insert("hit_file".to_owned(), Value::String(hf));
     }
 
-    let (mut res, transport) = dispatch_to_engine(&cfg, &method, &args).await?;
+    let (mut res, transport) = dispatch_to_engine(&cfg, &root, &method, &args).await?;
     if let Some(map) = res.as_object_mut() {
         map.insert("transport".to_owned(), Value::String(transport.to_owned()));
     }
@@ -437,7 +738,7 @@ pub(crate) fn spawn_background_blueprint_train(workspace_root: PathBuf) {
         let payload = json!({
             "workspace_root": crate::tools::file_edit::display_path(&root)
         });
-        let _ = dispatch_to_engine(&cfg, "train_from_blueprint", &payload).await;
+        let _ = dispatch_to_engine(&cfg, &root, "train_from_blueprint", &payload).await;
     });
 }
 
@@ -471,7 +772,7 @@ pub fn package() -> Result<Package> {
         Arc::new(NativeContributions {
             tools,
             frontend_entries: vec![],
-            on_unmount: None,
+            on_unmount: Some(Arc::new(shutdown_managed_daemon)),
         }),
     )
 }
