@@ -169,6 +169,10 @@ impl TurnNudgeTracker {
         self.pending_tail.as_deref()
     }
 
+    pub(super) fn take_pending_tail(&mut self) -> Option<String> {
+        self.pending_tail.take()
+    }
+
     /// Record a completed or failed step and compute an optional one-shot
     /// advisory nudge for the next model request.
     pub(super) fn observe_step(&mut self, obs: &StepObservation, libs: &Libraries) {

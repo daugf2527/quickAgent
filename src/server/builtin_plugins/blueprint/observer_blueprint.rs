@@ -694,6 +694,7 @@ impl Store {
                         invariant: rel.invariant.clone(),
                         severity: rel.severity,
                         source: Some("observer_auto".into()),
+                        provenance: Vec::new(),
                     });
                     applied_relation_ids.push(rel_id);
                 }

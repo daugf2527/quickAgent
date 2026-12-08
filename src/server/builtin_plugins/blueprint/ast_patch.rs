@@ -30,6 +30,16 @@ pub(super) struct MetadataPatch {
     #[serde(default)]
     remove_rules: Vec<String>,
     summary: Option<String>,
+    #[serde(default)]
+    add_provenance: Option<super::model::TurnProvenance>,
+    #[serde(default)]
+    add_tags: Vec<String>,
+    #[serde(default)]
+    remove_tags: Vec<String>,
+    #[serde(default)]
+    entity_kind: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -291,7 +301,7 @@ fn array_edits(
     };
     let canonical = |value: &str| {
         if keys[0] == "anchors" {
-            super::model::clean_anchor_path(value)
+            super::model::clean_anchor_ref(value)
         } else {
             Some(value.to_owned())
         }
@@ -416,6 +426,25 @@ fn metadata_edits(
 ) -> Result<Vec<Edit>> {
     let mut edits = Vec::new();
     let mut insert = Vec::new();
+    array_edits(source, class, &["tags"], &patch.add_tags, &patch.remove_tags, &mut edits, &mut insert)?;
+    if let Some(kind) = &patch.entity_kind {
+        let encoded = serde_json::to_string(kind)?;
+        if let Some(prop) = field(class, &["kind"])? {
+            let value = prop.value.as_deref().context("kind field has no value")?;
+            if let Some(old) = literal_string(value) {
+                if old != *kind { edits.push((source.bounds(value.span())?, encoded)); }
+            } else { bail!("kind field must be a string literal"); }
+        } else { insert.push(format!("static kind = {encoded};")); }
+    }
+    if let Some(domain) = &patch.domain {
+        let encoded = serde_json::to_string(domain)?;
+        if let Some(prop) = field(class, &["domain"])? {
+            let value = prop.value.as_deref().context("domain field has no value")?;
+            if let Some(old) = literal_string(value) {
+                if old != *domain { edits.push((source.bounds(value.span())?, encoded)); }
+            } else { bail!("domain field must be a string literal"); }
+        } else { insert.push(format!("static domain = {encoded};")); }
+    }
     array_edits(
         source,
         class,
@@ -447,6 +476,22 @@ fn metadata_edits(
             }
         } else {
             insert.push(format!("static summary = {encoded};"));
+        }
+    }
+    if let Some(provenance) = &patch.add_provenance {
+        let mut entries = field(class, &["provenance"])?
+            .and_then(|prop| prop.value.as_deref())
+            .map(js_modules::provenance_from_expr)
+            .unwrap_or_default();
+        super::model::TurnProvenance::merge_recent(&mut entries, provenance.clone());
+        let encoded = serde_json::to_string(&entries)?;
+        if let Some(prop) = field(class, &["provenance"])? {
+            let value = prop.value.as_deref().context("provenance field has no value")?;
+            let bounds = source.bounds(value.span())?;
+            let current = source.code.get(bounds.clone()).context("invalid provenance span")?;
+            if current != encoded { edits.push((bounds, encoded)); }
+        } else {
+            insert.push(format!("static provenance = {encoded};"));
         }
     }
     if !insert.is_empty() {

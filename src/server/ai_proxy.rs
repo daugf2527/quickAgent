@@ -285,14 +285,31 @@ pub(crate) fn apply_agent_config(
                         }
                         windows
                     },
-                    model_costs: provider
-                        .model_metadata
-                        .iter()
-                        .filter_map(|(id, metadata)| {
-                            let cost = serde_json::from_value(metadata.get("cost")?.clone()).ok()?;
-                            Some((id.clone(), cost))
-                        })
-                        .collect(),
+                    model_costs: {
+                        let mut costs: HashMap<String, crate::model::model_settings::ModelCost> =
+                            provider
+                                .model_metadata
+                                .iter()
+                                .filter_map(|(id, metadata)| {
+                                    let cost =
+                                        serde_json::from_value(metadata.get("cost")?.clone())
+                                            .ok()?;
+                                    Some((id.clone(), cost))
+                                })
+                                .collect();
+                        for (id, upstream) in &provider.model_map {
+                            if !costs.contains_key(id) && !costs.contains_key(upstream) {
+                                if let Some(cost) =
+                                    crate::model::model_presets::lookup_preset(upstream)
+                                        .or_else(|| crate::model::model_presets::lookup_preset(id))
+                                        .and_then(|preset| preset.cost.clone())
+                                {
+                                    costs.insert(id.clone(), cost);
+                                }
+                            }
+                        }
+                        costs
+                    },
                     long_context_thresholds: {
                         let mut thresholds: HashMap<String, usize> = provider
                             .model_metadata

@@ -965,9 +965,16 @@ mod tests {
         assert_eq!(v["encoding"]["stdout"], if cfg!(windows) { "gbk" } else { "utf-8-lossy" }, "{v}");
         #[cfg(windows)]
         {
+            let wrapped = pwsh_command("Write-Output ok");
+            assert!(!wrapped.contains("Invoke-Expression"), "{wrapped}");
             let v = f.run("$value = '中文$literal'; Write-Output \"$value`\"quote\"\nWrite-Output 'next'").await?;
             assert_eq!(v["exit_code"], 0, "{v}");
             assert_eq!(v["stdout"], "中文$literal\"quote\nnext\n");
+            let v = f.run("Write-Output ok # trailing comment").await?;
+            assert_eq!(v["exit_code"], 0, "{v}");
+            assert_eq!(v["stdout"], "ok\n");
+            let v = f.run("Get-Item -LiteralPath '__definitely_missing_quickagent_path__' -ErrorAction Continue").await?;
+            assert_eq!(v["exit_code"], 1, "{v}");
         }
         Ok(())
     }

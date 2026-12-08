@@ -19,14 +19,17 @@ kind!(
     Custom
 );
 kind!(
-    EntityKind, Service, TriggerUi, TriggerApi, TriggerJob, Store, External, TestGuard
+    EntityKind, Service, TriggerUi, TriggerApi, TriggerJob, Store, External, TestGuard,
+    Concept, Document, Dataset, Person, Organization, Process, Policy, Decision, Asset, Host, Incident
 );
 kind!(Direction, Both, In, Out);
 kind!(
     PortKind, Method, Event, Route, Tool, Query, Mutation, State, Guard
 );
 kind!(
-    Relation, Calls, Triggers, Http, Reads, Writes, Emits, MustSync, Guards, Extends, Composes
+    Relation, Calls, Triggers, Http, Reads, Writes, Emits, MustSync, Guards, Extends, Composes,
+    RelatesTo, DependsOn, BelongsTo, PartOf, Defines, References, Owns, Produces, Consumes,
+    Causes, Mitigates, Supersedes, DerivedFrom
 );
 kind!(Severity, Info, Warning, Critical);
 kind!(PortStatus, Ok, Drifted, Missing);
@@ -58,6 +61,20 @@ pub(super) fn strip_line_suffix(raw: &str) -> &str {
 
 /// Clean and validate a workspace-relative anchor path across Windows/Linux/macOS.
 /// Rejects absolute paths, Windows drive letters, `..` traversal, and obvious temp artifacts.
+pub(super) fn clean_anchor_ref(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    let scheme = ["https://", "http://", "db://", "ssh://", "doc://", "session://"]
+        .iter().find(|prefix| value.to_ascii_lowercase().starts_with(*prefix));
+    if let Some(scheme) = scheme {
+        let rest = &value[scheme.len()..];
+        if rest.is_empty() || rest.split(['/', '?', '#']).any(|part| part == "..") {
+            return None;
+        }
+        return Some(value.to_owned());
+    }
+    clean_anchor_path(value)
+}
+
 pub(super) fn clean_anchor_path(raw: &str) -> Option<String> {
     let stripped = strip_line_suffix(raw);
     let stripped = stripped
@@ -398,6 +415,30 @@ pub(super) struct VerifyReport {
     pub playbooks: BTreeMap<String, PlaybookStatus>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct TurnProvenance {
+    pub task_id: String,
+    pub turn: usize,
+    #[serde(default)]
+    pub seq: Option<i64>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl TurnProvenance {
+    pub(super) fn merge_recent(target: &mut Vec<Self>, incoming: Self) {
+        if let Some(existing) = target.iter_mut().find(|item| item.task_id == incoming.task_id && item.turn == incoming.turn) {
+            *existing = incoming;
+        } else {
+            target.push(incoming);
+        }
+        target.sort_by(|a,b| a.updated_at.cmp(&b.updated_at).then(a.task_id.cmp(&b.task_id)).then(a.turn.cmp(&b.turn)));
+        if target.len() > 5 { target.drain(..target.len() - 5); }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SemanticRelation {
     pub id: String,
@@ -417,6 +458,8 @@ pub(super) struct SemanticRelation {
     pub severity: Severity,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub provenance: Vec<TurnProvenance>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -547,7 +547,9 @@ pub(super) fn build_request_body(
             if let Some(plan) = live_plan.as_deref() {
                 parts.push(plan);
             }
-            if let Some(nudge) = w.nudges.pending_tail() {
+            if !is_responses
+                && let Some(nudge) = w.nudges.pending_tail()
+            {
                 parts.push(nudge);
             }
             if parts.is_empty() {
@@ -1458,6 +1460,25 @@ mod tests {
         assert!(step2_input.len() > step1_input.len());
         assert_eq!(&step2_input[..step1_input.len()], step1_input.as_slice());
         assert!(!step2.to_string().contains("[Current Task Plan"));
+
+        // Even if a runtime self-check nudge fires, Responses route never appends an ephemeral
+        // trailing `developer` block; appending it onto the immutable segment output keeps the
+        // wire prefix strictly append-only across subsequent steps.
+        let mut obs = super::super::runtime_nudges::StepObservation::new(2);
+        obs.record_tool_call("exec_command", &json!({"cmd": "rg foo src/"}), false);
+        w.nudges.observe_step(&obs, &libs);
+        if let Some(nudge) = w.nudges.take_pending_tail() {
+            w.context_doc.append_note_to_last_segment(nudge);
+        }
+        let step3 = build_request_body(&s, &w, &libs);
+        let step3_input = step3["input"].as_array().unwrap();
+        assert!(step3.to_string().contains("[Runtime Self-Check — Advisory]"));
+        assert_eq!(
+            step3_input.iter().filter(|m| m["role"] == "developer").count(),
+            1,
+            "Responses route must keep only the single pinned system developer prompt, never a transient tail"
+        );
+        assert_ne!(step3_input.last().unwrap()["role"], "developer");
         std::fs::remove_dir_all(root).unwrap();
     }
 

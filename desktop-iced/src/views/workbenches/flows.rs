@@ -27,7 +27,7 @@ use super::blueprint::view_blueprint;
 // =========================================================================
 
 /// Dock #2 top-level shell mirroring React `App.tsx:452-510`:
-/// Top 46px segmented switcher (`历史编排与技能` | `架构蓝图与最短路径`) + body.
+/// Top 46px segmented switcher (`历史编排与技能` | `通用知识图谱与最短路径`) + body.
 pub fn view_workbench_shell<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
@@ -57,7 +57,7 @@ pub fn view_workbench_shell<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     let tabs = container(
         row![
             mode_btn("历史编排与技能", WorkbenchMode::Flows),
-            mode_btn("架构蓝图与最短路径", WorkbenchMode::Blueprint),
+            mode_btn("通用知识图谱与最短路径", WorkbenchMode::Blueprint),
         ]
         .spacing(2),
     )
@@ -65,8 +65,8 @@ pub fn view_workbench_shell<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into()));
 
     let hint = match mode {
-        WorkbenchMode::Flows => "查看历史会话编排代码，或一键提炼为架构蓝图最短路径",
-        WorkbenchMode::Blueprint => "代码表示蓝图 · 架构画布 + 从历史会话提炼的可复用最短路径",
+        WorkbenchMode::Flows => "查看历史会话编排代码，或沉淀为带来源的知识图谱决策",
+        WorkbenchMode::Blueprint => "跨领域知识图谱 · 代码、文档、数据、决策与运营关系",
     };
 
     let top_bar = container(
@@ -429,13 +429,13 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                             .font(bold_font())
                             .shaping(text::Shaping::Advanced)
                             .color(ink1),
-                        text("直接回答或在对话里直接用工具完成的工作不会留下流程代码；也可以直接一键提炼到架构蓝图。")
+                        text("直接回答或在对话里使用工具的工作不一定留下流程代码；可将稳定知识沉淀到个人图谱。")
                             .size(12.0)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
                         row![
                             leaf_primary_btn(
-                                "提炼到架构蓝图 ↗",
+                                "",
                                 p,
                                 Message::SkillWbDistillToBlueprint(task_id.clone()),
                             ),
@@ -792,7 +792,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                     .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
                 typo::title("选择一个历史会话", TitleLevel::H3, p),
                 typo::secondary(
-                    "查看它运行过的编排流程代码与改动差异，或一键创建技能草稿、提炼为架构蓝图最短路径。",
+                    "查看编排流程与改动差异，或创建技能草稿并沉淀可复用知识。",
                     p,
                 ),
             ]

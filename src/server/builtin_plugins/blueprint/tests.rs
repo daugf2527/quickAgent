@@ -1469,7 +1469,7 @@ fn kernel_observer_daemon_persists_config_parses_pure_js_and_auto_applies_withou
     let default_cfg = super::observer_daemon::load_config(state_dir.path()).unwrap();
     assert!(!default_cfg.enabled);
     assert!(default_cfg.auto_inspect);
-    assert!(default_cfg.auto_apply_blueprint);
+    assert!(!default_cfg.auto_apply_blueprint);
 
     let updated_cfg = super::observer_daemon::update_config(
         state_dir.path(),
@@ -1540,27 +1540,28 @@ export class KernelFlow {
     .unwrap();
     drop(conn);
 
-    // 3. Kernel processes finished Observer turn directly (ZERO browser/UI!)
+    // 3. Kernel processes finished Observer turn directly:
+    //    persists observer-suggestion for live interjection, while NOT applying or
+    //    submitting blueprint-js payloads (blueprint summarization is decoupled from Observer).
     let notice = super::observer_daemon::handle_observer_turn_finished_sync(
         state_dir.path(),
         "task_obs_1",
         "task_main_1",
     )
     .unwrap();
-    assert!(notice.as_deref().unwrap_or("").contains("内核已自动应用纯 JS 蓝图"));
+    assert!(notice.is_none());
 
-    // Verify .quickagent/blueprint/modules/kernel/demo.js exists & KG has comment edge!
+    // Verify observer reply did NOT write .quickagent/blueprint/modules/kernel/demo.js or inbox notes
     let store = Store::open(project_dir.path()).unwrap();
-    assert!(store.read_js_module("kernel.demo").unwrap().is_some());
-    let kg = super::knowledge_graph::build_knowledge_graph(&store).unwrap();
-    assert!(kg.edges.iter().any(|e| e.label == "#1 追踪主入口源码"));
+    assert!(store.read_js_module("kernel.demo").unwrap().is_none());
+    assert!(store.inbox().unwrap().is_empty());
 
-    // Verify suggestion & dedup seq persisted in SQLite
+    // Verify suggestion still persisted in SQLite
     let link = super::observer_daemon::load_link(state_dir.path(), "task_main_1").unwrap();
-    assert_eq!(link.last_applied_seq, 12);
+    assert_eq!(link.last_applied_seq, 0);
     assert_eq!(link.latest_suggestion.as_ref().unwrap().title, "检查并发锁");
 
-    // Re-running on same seq deduplicates cleanly (returns None)
+    // Re-running on same seq remains a clean no-op
     let second = super::observer_daemon::handle_observer_turn_finished_sync(
         state_dir.path(),
         "task_obs_1",

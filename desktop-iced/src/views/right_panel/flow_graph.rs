@@ -6,7 +6,7 @@ use crate::icons::{UiIcon, ui_icon};
 use crate::state::*;
 use crate::theme::*;
 use crate::views::{
-    bold_font, mono_font, panel_resizer, semibold_font, ui_font,
+    bold_font, mono_font, panel_resizer, semibold_font,
 };
 use crate::widgets::leaf_dot;
 use iced::widget::{
@@ -337,22 +337,32 @@ pub fn view_flow_canvas<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         let mut picker = row![].spacing(4).align_y(Alignment::Center);
         for g in &turns {
             let active = shown.is_some_and(|s| s.turn == g.turn);
+            let archive = app.flow.turn_statuses.iter().find(|item| item.turn == g.turn);
+            let mut picker_label = row![text(format!("第 {} 轮", g.turn))]
+                .spacing(5).align_y(Alignment::Center);
+            if let Some(archive) = archive {
+                let status_color = match archive.status.as_str() {
+                    "applied" | "completed" => brand,
+                    "failed" => coral,
+                    "queued" | "summarizing" => ochre,
+                    _ => ink4,
+                };
+                picker_label = picker_label.push(leaf_dot(5.0, status_color));
+                let touched = archive.touched_nodes.len() + archive.touched_edges.len();
+                if touched > 0 {
+                    picker_label = picker_label.push(text(touched.to_string()).size(10.0).font(mono_font()).color(status_color));
+                }
+            }
             picker = picker.push(
-                button(
-                    text(format!("第 {} 轮", g.turn))
-                        .size(11.5)
-                        .font(if active { semibold_font() } else { ui_font() })
-                        .shaping(text::Shaping::Advanced)
-                        .color(if active { p.brand_ink } else { ink2 }),
-                )
-                .padding([4, 10])
-                .style(flat_button(
-                    if active { brand } else { p.bg_tint_solid },
-                    p.bg_tint_hover,
-                    ink1,
-                    capsule_cut_radius(),
-                ))
-                .on_press(Message::SelectFlowTurn(Some(g.turn))),
+                button(picker_label)
+                    .padding([4, 10])
+                    .style(flat_button(
+                        if active { brand } else { p.bg_tint_solid },
+                        p.bg_tint_hover,
+                        if active { p.brand_ink } else { ink2 },
+                        capsule_cut_radius(),
+                    ))
+                    .on_press(Message::SelectFlowTurn(Some(g.turn))),
             );
         }
         top_bar = top_bar.push(picker);
@@ -376,6 +386,31 @@ pub fn view_flow_canvas<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .shaping(text::Shaping::Advanced)
                 .color(ink3),
         );
+        if let Some(archivist) = app.flow.turn_statuses.iter().find(|item| item.turn == g.turn) {
+            let status = match archivist.status.as_str() {
+                "queued" | "summarizing" => "处理中",
+                "completed" | "applied" => "已归档",
+                "failed" => "归档失败",
+                "skipped" => "无需归档",
+                _ => "待归档",
+            };
+            top_bar = top_bar.push(
+                text(format!("知识图谱：{status}"))
+                    .size(11.0)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if archivist.status == "failed" { coral } else { ink3 }),
+            );
+            if (!archivist.touched_nodes.is_empty() || !archivist.touched_edges.is_empty())
+                && let Some(task_id) = app.flow.task_id.clone()
+            {
+                top_bar = top_bar.push(
+                    button(text("查看图谱").size(11.0).font(semibold_font()))
+                        .padding([4, 9])
+                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+                        .on_press(Message::OpenBlueprintTurn { task_id, turn: g.turn }),
+                );
+            }
+        }
     }
 
     top_bar = top_bar.push(space::horizontal());
@@ -555,6 +590,39 @@ pub fn view_flow_canvas<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .align_x(Alignment::Center),
             );
         }
+    }
+
+    if let Some(archive) = app.flow.turn_statuses.iter().find(|item| item.turn == turn_group.turn) {
+        let (label, color) = match archive.status.as_str() {
+            "queued" | "summarizing" => ("图谱归档处理中", ochre),
+            "applied" | "completed" => ("图谱已归档", brand),
+            "failed" => ("图谱归档失败", coral),
+            "skipped" => ("本轮无需更新图谱", ink3),
+            _ => ("等待图谱归档", ink3),
+        };
+        let touched = archive.touched_nodes.len() + archive.touched_edges.len();
+        let summary = plain_snippet(&archive.summary, 96);
+        let mut result_row = row![
+            leaf_dot(6.0, color),
+            text(label).size(11.5).font(semibold_font()).color(color),
+            text(format!("{} 节点 · {} 关系", archive.touched_nodes.len(), archive.touched_edges.len()))
+                .size(10.5).color(ink3),
+            space::horizontal(),
+        ].spacing(7).align_y(Alignment::Center);
+        if archive.status == "applied" && touched > 0 {
+            if let Some(task_id) = app.flow.task_id.clone().or_else(|| app.active_task_id.clone()) {
+                result_row = result_row.push(button(text("查看图谱").size(10.5).font(semibold_font()))
+                    .padding([4, 8])
+                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
+                    .on_press(Message::OpenBlueprintTurn { task_id, turn: turn_group.turn }));
+            }
+        }
+        let mut result_content = column![result_row].spacing(5).width(Length::Fill);
+        if !summary.is_empty() {
+            result_content = result_content.push(text(summary).size(10.5).shaping(text::Shaping::Advanced).color(ink3));
+        }
+        flow_col = flow_col.push(container(result_content).width(Length::Fill)
+            .padding([9, 12]).style(move |_| flat_surface(p.bg_paper, 8.0.into())));
     }
 
     let stage = container(

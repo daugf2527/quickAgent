@@ -7,6 +7,11 @@ use std::{
     process::Command,
 };
 
+fn is_resource_ref(value: &str) -> bool {
+    ["https://", "http://", "db://", "ssh://", "doc://", "session://"]
+        .iter().any(|prefix| value.to_ascii_lowercase().starts_with(prefix))
+}
+
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
@@ -143,15 +148,19 @@ pub(super) fn verify(
         let mut status = EntityStatus::default();
         let file_norm = e.file_path.as_deref().map(normalize_rel_path);
         let file = file_norm.as_deref().and_then(&mut load_source);
-        let mut modified = file_norm
-            .as_deref()
-            .is_some_and(|norm| changed.contains(norm));
-        if file_norm.is_some() && file.is_none() {
+        let file_is_local = file_norm.as_deref().is_some_and(|path| !is_resource_ref(path));
+        let mut modified = file_is_local
+            && file_norm.as_deref().is_some_and(|norm| changed.contains(norm));
+        if file_is_local && file.is_none() {
             status.status = PortStatus::Missing;
         }
         // Check coarse-grained class properties (anchors: file / path#symbol).
         for prop in &e.properties {
             let anchor = match prop.kind {
+                PropertyKind::File if is_resource_ref(&prop.value) => Anchor {
+                    status: PortStatus::Ok,
+                    suggested_line: None,
+                },
                 PropertyKind::File => {
                     let norm = normalize_rel_path(&prop.value);
                     let src = load_source(&norm);

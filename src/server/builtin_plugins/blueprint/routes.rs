@@ -106,6 +106,16 @@ struct Root {
     workspace_root: PathBuf,
 }
 #[derive(Deserialize)]
+struct TurnEvidenceQuery {
+    #[serde(default)]
+    workspace_root: Option<PathBuf>,
+    task_id: String,
+    turn: usize,
+}
+#[derive(Deserialize)]
+struct TaskTurnsQuery { #[serde(default)] workspace_root: Option<PathBuf>, task_id: String }
+
+#[derive(Deserialize)]
 struct SourceQuery {
     workspace_root: PathBuf,
     file_path: String,
@@ -477,6 +487,43 @@ struct DeleteRelationQuery {
     id: String,
 }
 
+async fn turn_evidence(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Query(query): Query<TurnEvidenceQuery>,
+) -> Response {
+    let state_root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || -> Result<Value> {
+        let conn = crate::server::agent_service::open_db(&state_root)?;
+        let workspace = crate::context::session_browser::task_workspace(&state_root, &query.task_id)
+            .or_else(|_| query.workspace_root.clone().filter(|path| path.is_absolute())
+                .ok_or_else(|| anyhow::anyhow!("task workspace is not registered")))?;
+        let card = super::turn_evidence::read_or_extract(&conn, &workspace, &query.task_id, query.turn)?;
+        Ok(serde_json::to_value(card)?)
+    }).await {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, Json(json!({"error":error.to_string()}))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"turn evidence lookup failed"}))).into_response(),
+    }
+}
+
+async fn task_turns(
+    State(state): State<crate::server::agent_service::AgentServiceState>,
+    Query(query): Query<TaskTurnsQuery>,
+) -> Response {
+    let state_root = state.workspace.root().to_path_buf();
+    match tokio::task::spawn_blocking(move || -> Result<Value> {
+        let _workspace = crate::context::session_browser::task_workspace(&state_root, &query.task_id)
+            .or_else(|_| query.workspace_root.clone().filter(|path| path.is_absolute())
+                .ok_or_else(|| anyhow::anyhow!("task workspace is not registered")))?;
+        let conn = crate::server::agent_service::open_db(&state_root)?;
+        super::turn_evidence::task_turns(&conn, &query.task_id)
+    }).await {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, Json(json!({"error":error.to_string()}))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"task turn lookup failed"}))).into_response(),
+    }
+}
+
 async fn read_knowledge_graph(Query(root): Query<Root>) -> Response {
     run(root.workspace_root, |store| {
         let kg = knowledge_graph::build_knowledge_graph(store)?;
@@ -607,6 +654,8 @@ pub(crate) fn observer_router(state: crate::server::agent_service::AgentServiceS
         .route("/api/blueprint/observer/chat", post(post_observer_chat))
         .route("/api/blueprint/observer/dismiss", post(post_observer_dismiss))
         .route("/api/blueprint/observer/reset", post(post_observer_reset))
+        .route("/agent/blueprint/turn-evidence", get(turn_evidence))
+        .route("/agent/blueprint/task-turns", get(task_turns))
         .with_state(state)
         .layer(DefaultBodyLimit::max(512 * 1024))
         .layer(middleware::from_fn(local_browser))
@@ -749,5 +798,47 @@ async fn post_observer_reset(
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "observer reset failed" }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod turn_evidence_route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn evidence_endpoints_use_host_state_db_and_enforce_same_origin() {
+        let state_dir = tempfile::TempDir::new().unwrap();
+        let project_dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(project_dir.path().join("src")).unwrap();
+        std::fs::write(project_dir.path().join("src/lib.rs"), "pub struct ProjectCode;\n").unwrap();
+        {
+            let conn = crate::server::agent_service::open_db(state_dir.path()).unwrap();
+            conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES('route-task','p','m','completed',0,0)", []).unwrap();
+            conn.execute("INSERT INTO agent_session_meta(task_id,workspace,kind) VALUES('route-task',?1,'code')", [project_dir.path().to_string_lossy().as_ref()]).unwrap();
+            conn.execute("INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data,node_id) VALUES('route-task',1,1,'user/message',?1,'request')", [json!({"turn":1,"message":{"content":"inspect project source"}}).to_string()]).unwrap();
+            conn.execute("INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data,node_id) VALUES('route-task',2,2,'tool/call',?1,'request')", [json!({"turn":1,"name":"io.read","arguments":{"path":"src/lib.rs"}}).to_string()]).unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = crate::server::agent_service::tests::test_state(state_dir.path(), address);
+        let server = tokio::spawn(async move { axum::serve(listener, observer_router(state)).await.unwrap(); });
+        let client = reqwest::Client::new();
+        let base = format!("http://{address}/agent/blueprint");
+        for endpoint in [
+            format!("{base}/turn-evidence?task_id=route-task&turn=1"),
+            format!("{base}/task-turns?task_id=route-task"),
+        ] {
+            let denied = client.get(&endpoint).send().await.unwrap();
+            assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+            let allowed = client.get(endpoint)
+                .header("origin", format!("http://{address}"))
+                .header("sec-fetch-site", "same-origin")
+                .send().await.unwrap();
+            assert_eq!(allowed.status(), reqwest::StatusCode::OK);
+            let body: Value = allowed.json().await.unwrap();
+            assert!(body.get("turns").is_some() || body["read_files"].as_array().unwrap().iter().any(|path| path == "src/lib.rs"));
+        }
+        assert!(!project_dir.path().join(".codex-workspace-mcp").exists());
+        server.abort();
     }
 }

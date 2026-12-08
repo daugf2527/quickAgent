@@ -337,21 +337,50 @@ impl QuickAgentApp {
                 else {
                     return Task::none();
                 };
+                let workspace = self.state.active_workspace();
                 self.state.flow.loading = true;
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client.get_task_frames(&tid).unwrap_or_default()
-                        })
-                        .await
-                        .unwrap_or_default()
-                    },
-                    Message::TaskFramesLoaded,
-                )
+                self.state.flow.task_id = Some(tid.clone());
+                self.state.flow.turn_statuses.clear();
+                self.state.flow.turn_status_error = None;
+                let frame_client = client.clone();
+                let frame_task = tid.clone();
+                let turn_task = tid.clone();
+                Task::batch([
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                frame_client.get_task_frames(&frame_task).unwrap_or_default()
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        Message::TaskFramesLoaded,
+                    ),
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                client.get_blueprint_task_turns(&workspace, &turn_task)
+                                    .map_err(|error| format!("{error:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|error| Err(format!("{error}")))
+                        },
+                        |result| Message::BlueprintTaskTurnsLoaded { task_id: tid, result },
+                    ),
+                ])
             }
             Message::TaskFramesLoaded(frames) => {
                 self.state.flow.loading = false;
                 self.state.flow.frames = frames;
+                Task::none()
+            }
+            Message::BlueprintTaskTurnsLoaded { task_id, result } => {
+                if self.state.active_task_id.as_deref() == Some(task_id.as_str()) {
+                    match result {
+                        Ok(turns) => self.state.flow.turn_statuses = turns,
+                        Err(error) => self.state.flow.turn_status_error = Some(error),
+                    }
+                }
                 Task::none()
             }
             Message::SelectFlowTurn(t) => {

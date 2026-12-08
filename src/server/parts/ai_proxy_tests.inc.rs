@@ -454,7 +454,13 @@
         assert_eq!(serde_json::to_value(cost).unwrap()["cost_currency"], "CNY");
         let mut subapi = state.clone();
         subapi.provider_name = "subapi".into();
-        assert!(crate::model::model_settings::request_cost(&subapi, "gpt-6.1-sol", counts, at).is_none());
+        // Known models without an explicit `cost` block automatically inherit built-in
+        // pricing from `config/model-presets.json` (while explicit `providers.yml` cost
+        // above still wins), and unknown local models remain unpriced (`None`).
+        let sub_cost = crate::model::model_settings::request_cost(&subapi, "gpt-6.1-sol", counts, at).unwrap();
+        assert!((sub_cost.cost_amount - 0.20).abs() < 1e-12, "expected 1M cache_read * $0.10 * 2x long_context = $0.20, got {}", sub_cost.cost_amount);
+        assert_eq!(sub_cost.pricing_tier, "long_context");
+        assert!(crate::model::model_settings::request_cost(&subapi, "custom-unpriced-model", counts, at).is_none());
         // An entry that names its levels is selectable without repeating them;
         // `false` and `minimal` fold onto levels the host can save.
         assert_eq!(

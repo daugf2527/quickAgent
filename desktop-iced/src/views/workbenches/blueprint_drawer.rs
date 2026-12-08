@@ -4,6 +4,7 @@
 //! 3. Daily Report Workbench (Monthly Calendar + History Load/Update + 3-Part Editor + Guide + Auth)
 
 use crate::icons::{UiIcon, ui_icon};
+use crate::kernel::BlueprintProvenance;
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo};
@@ -42,6 +43,30 @@ pub(super) fn bp_input<'a>(
     .into()
 }
 
+
+fn provenance_links<'a>(items: &'a [BlueprintProvenance], p: Palette) -> Element<'a, Message> {
+    let mut links = column![].spacing(3);
+    for item in items.iter().rev().take(5) {
+        let note = item.note.trim();
+        let label = if note.is_empty() {
+            format!("第 {} 轮 · 查看流程", item.turn)
+        } else {
+            format!("第 {} 轮 · {}", item.turn, note)
+        };
+        links = links.push(
+            button(text(label).size(10.5).shaping(text::Shaping::Advanced))
+                .width(Length::Fill)
+                .padding([4, 7])
+                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, rgba(p.brand_deep), 7.0.into()))
+                .on_press(Message::ShowBlueprintTurn {
+                    task_id: item.task_id.clone(),
+                    turn: item.turn,
+                }),
+        );
+    }
+    links.into()
+}
+
 /// G10 · 9-mode Pure-Paper `InspectorDrawer` for Blueprint Workbench.
 pub(super) fn view_blueprint_inspector_drawer<'a>(
     app: &'a AppRuntime,
@@ -68,8 +93,13 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
         (BlueprintInspectorMode::ModuleCode, "模块"),
     ];
 
+    let mut mode_rows = column![].spacing(4);
     let mut mode_row = row![].spacing(4).align_y(Alignment::Center);
-    for (m, label) in modes {
+    for (index, (m, label)) in modes.into_iter().enumerate() {
+        if index == 5 {
+            mode_rows = mode_rows.push(mode_row);
+            mode_row = row![].spacing(4).align_y(Alignment::Center);
+        }
         let active = mode == m;
         mode_row = mode_row.push(
             button(
@@ -90,6 +120,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
             .on_press(Message::BlueprintSetInspectorMode(m)),
         );
     }
+    mode_rows = mode_rows.push(mode_row);
 
     let body: Element<'a, Message> = match mode {
         BlueprintInspectorMode::Entities => {
@@ -107,6 +138,9 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                                 .shaping(text::Shaping::Advanced)
                                 .color(if sel { ink1 } else { ink2 }),
                             space::horizontal(),
+                            text(crate::kernel::kg_kind_label(n.entity_kind.as_deref().unwrap_or(&n.kind)))
+                                .size(9.5)
+                                .color(brand_deep),
                             text(n.namespace.clone())
                                 .size(10.0)
                                 .font(mono_font())
@@ -225,8 +259,18 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                 }
 
                 detail_col = detail_col.push(quick_actions);
+                if !node.provenance.is_empty() {
+                    detail_col = detail_col.push(provenance_links(&node.provenance, p));
+                }
 
-                // Structured JS class summary / properties / methods card
+                let kind = node.entity_kind.as_deref().unwrap_or(&node.kind);
+                let mut graph_meta = column![text(format!("{} · {}", crate::kernel::kg_kind_label(kind), if node.domain.is_empty() { node.namespace.split('.').next().unwrap_or("") } else { &node.domain }))
+                    .size(10.8).font(semibold_font()).color(brand_deep)];
+                if !node.tags.is_empty() { graph_meta = graph_meta.push(text(format!("标签：{}", node.tags.join(" · "))).size(10.2).color(ink2)); }
+                if !node.anchors.is_empty() { graph_meta = graph_meta.push(text(format!("来源：{}", node.anchors.join(" · "))).size(9.8).font(mono_font()).shaping(text::Shaping::Advanced).color(ink3)); }
+                detail_col = detail_col.push(container(graph_meta).padding([7, 9]).width(Length::Fill).style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())));
+
+                // Structured class summary / properties / methods card
                 if !node.summary.is_empty()
                     || node.extends.is_some()
                     || !node.properties.is_empty()
@@ -399,8 +443,12 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                     );
                 }
 
+                let mut edge_card = column![erow].spacing(5);
+                if !e.provenance.is_empty() {
+                    edge_card = edge_card.push(provenance_links(&e.provenance, p));
+                }
                 ecol = ecol.push(
-                    container(erow)
+                    container(edge_card)
                         .padding([7, 9])
                         .width(Length::Fill)
                         .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
@@ -717,7 +765,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
     container(
         column![
             row![
-                text("蓝图检查器")
+                text("图谱检查器")
                     .size(12.0)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
@@ -729,14 +777,12 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                     .color(ink3),
             ]
             .align_y(Alignment::Center),
-            paper_scroll_x(
-                mode_row.padding(Padding {
+            mode_rows
+                .padding(Padding {
                     bottom: 4.0,
                     ..Padding::ZERO
-                }),
-                p,
-            )
-            .width(Length::Fill),
+                })
+                .width(Length::Fill),
             body,
         ]
         .spacing(8)
@@ -811,7 +857,7 @@ pub(super) fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> 
         .padding([4, 9])
         .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, capsule_cut_radius()))
         .on_press(Message::BlueprintAgentSend(Some(
-            "对当前项目执行全项目架构蓝图分析，梳理核心实体、调用链与业务红线。".into()
+            "梳理当前知识空间中的代码、文档、数据和决策，并补全带来源的知识关系。".into()
         ))),
         button(
             text("校验锚点")
@@ -822,7 +868,7 @@ pub(super) fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> 
         .padding([4, 9])
         .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
         .on_press(Message::BlueprintAgentSend(Some(
-            "校验当前蓝图所有源码锚点与 Playbook 是否存在漂移，并修复失效引用。".into()
+            "核对当前知识图谱的源码锚点与引用是否有效，并修复失效关系。".into()
         ))),
     ]
     .spacing(6);

@@ -69,7 +69,7 @@ impl QuickAgentApp {
                             let created = client
                                 .add_project(&path, t)
                                 .map_err(|e| format!("{e:#}"))?;
-                            let projects = client.list_projects().unwrap_or_default();
+                            let projects = client.list_projects().unwrap_or_else(|_| vec![created.clone()]);
                             Ok((created, projects))
                         })
                         .await
@@ -88,6 +88,7 @@ impl QuickAgentApp {
                     self.state.projects = projects;
                     self.state.new_project_path.clear();
                     self.state.new_project_title.clear();
+                    self.state.collapsed_projects.remove(&created.path);
                     self.state.selected_workspace = Some(created.path);
                     self.state.workspace_menu_open = false;
                     self.state.active_modal = None;

@@ -360,7 +360,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             let mut fail_obs = runtime_nudges::StepObservation::new(step);
             fail_obs.failed = true;
             fail_obs.llm_ms = llm_ms;
-            w.nudges.observe_step(&fail_obs, libs);
+            record_step_nudge(w, &fail_obs, libs);
             context.save_window(w).await?;
             return Ok(StepFlow::Continue);
         }
@@ -448,7 +448,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                         call_id,
                     );
                     w.program = Some(runtime);
-                    w.nudges.observe_step(&step_obs, libs);
+                    record_step_nudge(w, &step_obs, libs);
                     context.save_window(w).await?;
                     return Ok(StepFlow::Continue);
                 }
@@ -468,7 +468,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     call_id,
                 );
                 w.program = Some(runtime);
-                w.nudges.observe_step(&step_obs, libs);
+                record_step_nudge(w, &step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)
             }
@@ -494,5 +494,19 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                 .await
             }
         }
+    }
+}
+
+/// Observe step metrics and permanently append any triggered advisory nudge onto the
+/// step's immutable tool output rather than inserting/deleting an ephemeral trailing
+/// `developer` block across steps (keeps KV-cache prefix strictly append-only).
+fn record_step_nudge(
+    w: &mut Window,
+    obs: &runtime_nudges::StepObservation,
+    libs: &Libraries,
+) {
+    w.nudges.observe_step(obs, libs);
+    if let Some(nudge) = w.nudges.take_pending_tail() {
+        w.context_doc.append_note_to_last_segment(nudge);
     }
 }

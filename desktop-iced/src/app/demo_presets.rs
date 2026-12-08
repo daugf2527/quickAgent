@@ -116,6 +116,36 @@ impl QuickAgentApp {
                         }
                         tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
                     }
+                    Some("flow_blueprint") => {
+                        const TASK: &str = "demo-blueprint-archive-flow";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "梳理认证与会话存储的调用链".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":"梳理认证与会话存储的调用链"})),
+                            event(2, "assistant/message", json!({"turn":1,"text":"认证边界由 AuthService 校验后写入 SessionStore。"})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                        self.state.flow.task_id = Some(TASK.into());
+                        self.state.flow.turn_statuses = vec![BlueprintTurnStatus {
+                            turn: 1,
+                            status: "applied".into(),
+                            worth_archiving: true,
+                            touched_nodes: vec!["app.Auth".into(), "storage.Session".into()],
+                            touched_edges: vec!["auth->session".into()],
+                            undo_id: Some("undo-demo".into()),
+                            summary: "合并并验证身份校验与会话持久化边界".into(),
+                        }];
+                    }
                     Some("perm_menu") => {
                         self.state.perm_menu_open = true;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
@@ -976,6 +1006,8 @@ impl QuickAgentApp {
                             drifted_playbooks: 0,
                             drifted_ports: 0,
                         });
+                        self.state.blueprint.selected_node_id = Some("concept-pricing".into());
+                        self.state.blueprint.node_source.clear();
                         self.state.blueprint.kg = Some(BlueprintKgResponse {
                             primary_graph_id: Some("core-arch".into()),
                             kg: KgGraph {
@@ -991,6 +1023,9 @@ impl QuickAgentApp {
                                         name: "AgentService".into(),
                                         namespace: "server.routes".into(),
                                         kind: "service".into(),
+                                        entity_kind: Some("service".into()),
+                                        tags: vec!["runtime".into()],
+                                        domain: "code".into(),
                                         source_kind: "js".into(),
                                         module_file: Some("server/routes.js".into()),
                                         extends: None,
@@ -1012,6 +1047,7 @@ impl QuickAgentApp {
                                             line_start: 12,
                                             line_end: 28,
                                         }],
+                                        provenance: Vec::new(),
                                         x: Some(36.0),
                                         y: Some(36.0),
                                     },
@@ -1020,6 +1056,9 @@ impl QuickAgentApp {
                                         name: "BlueprintStore".into(),
                                         namespace: "plugin.blueprint".into(),
                                         kind: "store".into(),
+                                        entity_kind: Some("service".into()),
+                                        tags: vec!["storage".into()],
+                                        domain: "code".into(),
                                         source_kind: "js".into(),
                                         module_file: Some("plugin/blueprint.js".into()),
                                         extends: Some("WorkspaceStore".into()),
@@ -1063,6 +1102,7 @@ impl QuickAgentApp {
                                                 line_end: 30,
                                             },
                                         ],
+                                        provenance: Vec::new(),
                                         x: Some(346.0),
                                         y: Some(92.0),
                                     },
@@ -1071,6 +1111,9 @@ impl QuickAgentApp {
                                         name: "ObserverDaemon".into(),
                                         namespace: "plugin.observer".into(),
                                         kind: "service".into(),
+                                        entity_kind: Some("service".into()),
+                                        tags: vec!["runtime".into()],
+                                        domain: "code".into(),
                                         source_kind: "js".into(),
                                         module_file: Some("plugin/observer.js".into()),
                                         extends: None,
@@ -1092,6 +1135,7 @@ impl QuickAgentApp {
                                             line_start: 10,
                                             line_end: 22,
                                         }],
+                                        provenance: Vec::new(),
                                         x: Some(36.0),
                                         y: Some(218.0),
                                     },
@@ -1100,6 +1144,9 @@ impl QuickAgentApp {
                                         name: "KnowledgeGraph".into(),
                                         namespace: "plugin.kg".into(),
                                         kind: "module".into(),
+                                        entity_kind: Some("service".into()),
+                                        tags: vec!["knowledge-graph".into()],
+                                        domain: "code".into(),
                                         source_kind: "js".into(),
                                         module_file: Some("plugin/kg.js".into()),
                                         extends: None,
@@ -1116,9 +1163,13 @@ impl QuickAgentApp {
                                             line_start: 8,
                                             line_end: 19,
                                         }],
+                                        provenance: Vec::new(),
                                         x: Some(346.0),
                                         y: Some(274.0),
                                     },
+                                    KgNode { id: "concept-pricing".into(), name: "折扣规则".into(), namespace: "decision.pricing".into(), kind: "concept".into(), entity_kind: Some("policy".into()), tags: vec!["pricing".into(), "approval".into()], domain: "decision".into(), summary: "折扣超过阈值时需要负责人审批".into(), anchors: vec!["https://docs.example.test/discount-policy".into()], x: Some(36.0), y: Some(402.0), ..Default::default() },
+                                    KgNode { id: "doc-contract".into(), name: "客户合同".into(), namespace: "docs.sales".into(), kind: "document".into(), entity_kind: Some("document".into()), tags: vec!["sales".into()], domain: "docs".into(), anchors: vec!["doc://contracts/customer-v2".into()], summary: "客户续约条款与折扣上限".into(), x: Some(346.0), y: Some(402.0), ..Default::default() },
+                                    KgNode { id: "decision-discount".into(), name: "季度定价决策".into(), namespace: "decision.q4".into(), kind: "decision".into(), entity_kind: Some("decision".into()), tags: vec!["q4".into()], domain: "decision".into(), summary: "采用分级折扣并每季度复核".into(), anchors: vec!["https://example.test/pricing".into()], x: Some(36.0), y: Some(532.0), ..Default::default() },
                                 ],
                                 edges: vec![
                                     KgEdge {
@@ -1132,6 +1183,7 @@ impl QuickAgentApp {
                                         invariant: None,
                                         severity: "info".into(),
                                         origin: "semantic".into(),
+                                        provenance: Vec::new(),
                                     },
                                     KgEdge {
                                         id: "e-comp-1".into(),
@@ -1144,6 +1196,13 @@ impl QuickAgentApp {
                                         invariant: None,
                                         severity: "info".into(),
                                         origin: "ast".into(),
+                                        provenance: Vec::new(),
+                                    },
+                                    KgEdge {
+                                        id: "e-knowledge-1".into(), source_entity: "concept-pricing".into(), target_entity: "doc-contract".into(), relation: "references".into(), label: String::new(), ..Default::default()
+                                    },
+                                    KgEdge {
+                                        id: "e-knowledge-2".into(), source_entity: "decision-discount".into(), target_entity: "concept-pricing".into(), relation: "defines".into(), label: String::new(), ..Default::default()
                                     },
                                     KgEdge {
                                         id: "e-guard-1".into(),
@@ -1156,6 +1215,7 @@ impl QuickAgentApp {
                                         invariant: Some("SWC 校验后才重建索引".into()),
                                         severity: "warn".into(),
                                         origin: "ast".into(),
+                                        provenance: Vec::new(),
                                     },
                                 ],
                                 similar_pairs: vec![SimilarClassHint {

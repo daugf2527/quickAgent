@@ -617,8 +617,31 @@ pub struct KgPort {
     pub line_end: usize,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BlueprintTurnStatus {
+    pub turn: usize,
+    pub status: String,
+    pub worth_archiving: bool,
+    pub touched_nodes: Vec<String>,
+    pub touched_edges: Vec<String>,
+    pub undo_id: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BlueprintProvenance {
+    pub task_id: String,
+    pub turn: usize,
+    pub seq: Option<i64>,
+    pub note: String,
+    pub updated_at: String,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct KgNode {
     pub id: String,
     pub name: String,
@@ -626,6 +649,12 @@ pub struct KgNode {
     pub namespace: String,
     #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub entity_kind: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub domain: String,
     #[serde(default)]
     pub source_kind: String,
     #[serde(default)]
@@ -642,10 +671,53 @@ pub struct KgNode {
     pub properties: Vec<KgProperty>,
     #[serde(default)]
     pub ports: Vec<KgPort>,
-    #[serde(default)]
+    pub provenance: Vec<BlueprintProvenance>,
     pub x: Option<f32>,
     #[serde(default)]
     pub y: Option<f32>,
+}
+
+pub fn kg_kind_label(kind: &str) -> &'static str {
+    match kind.to_ascii_lowercase().as_str() {
+        "concept" => "概念",
+        "document" => "文档",
+        "dataset" => "数据",
+        "person" => "人物",
+        "organization" => "组织",
+        "process" => "流程",
+        "policy" | "rule" => "规则",
+        "decision" => "决策",
+        "asset" => "资源",
+        "host" | "incident" => "运维",
+        "service" | "module" | "store" | "trigger_api" | "trigger_ui" | "trigger_job" => "代码服务",
+        _ => "知识实体",
+    }
+}
+
+pub fn kg_relation_label(relation: &str) -> &'static str {
+    match relation.to_ascii_lowercase().as_str() {
+        "calls" => "调用",
+        "reads" => "读取",
+        "writes" => "写入",
+        "composes" | "part_of" => "组成",
+        "extends" | "depends_on" => "依赖",
+        "guards" | "must_sync" => "约束",
+        "triggers" => "触发",
+        "http" => "请求",
+        "relates_to" => "相关",
+        "belongs_to" => "属于",
+        "defines" => "定义",
+        "references" => "引用",
+        "owns" => "负责",
+        "produces" => "产出",
+        "consumes" => "消费",
+        "causes" => "导致",
+        "mitigates" => "缓解",
+        "supersedes" => "取代",
+        "derived_from" => "派生",
+        "emits" => "发布",
+        _ => "关联",
+    }
 }
 
 #[allow(dead_code)]
@@ -669,6 +741,8 @@ pub struct KgEdge {
     pub severity: String,
     #[serde(default)]
     pub origin: String,
+    #[serde(default)]
+    pub provenance: Vec<BlueprintProvenance>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -768,6 +842,9 @@ pub fn parse_blueprint_kg_response(
                         name,
                         namespace: n["namespace"].as_str().unwrap_or("").to_owned(),
                         kind: n["kind"].as_str().unwrap_or("service").to_owned(),
+                        entity_kind: n["entity_kind"].as_str().map(ToOwned::to_owned),
+                        tags: str_vec(&n["tags"]),
+                        domain: n["domain"].as_str().unwrap_or("").to_owned(),
                         source_kind: n["source_kind"].as_str().unwrap_or("entity").to_owned(),
                         module_file: n["module_file"]
                             .as_str()
@@ -782,6 +859,7 @@ pub fn parse_blueprint_kg_response(
                         rules: str_vec(&n["rules"]),
                         properties,
                         ports,
+                        provenance: serde_json::from_value(n["provenance"].clone()).unwrap_or_default(),
                         x: coord.map(|(x, _)| x),
                         y: coord.map(|(_, y)| y),
                     })
@@ -811,6 +889,7 @@ pub fn parse_blueprint_kg_response(
                             .map(ToOwned::to_owned),
                         severity: e["severity"].as_str().unwrap_or("info").to_owned(),
                         origin: e["origin"].as_str().unwrap_or("graph").to_owned(),
+                        provenance: serde_json::from_value(e["provenance"].clone()).unwrap_or_default(),
                     })
                 })
                 .collect()

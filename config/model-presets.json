@@ -13,7 +13,16 @@
           "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 8.0,
+            "output": 40.0,
+            "cacheRead": 0.4,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-6.2-sol": {
           "context_window": 1050000,
@@ -21,7 +30,16 @@
           "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 2.0,
+            "output": 10.0,
+            "cacheRead": 0.1,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-6.1-terra": {
           "context_window": 1050000,
@@ -29,7 +47,13 @@
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 1.0,
+            "output": 5.0,
+            "cacheRead": 0.05,
+            "currency": "USD"
+          }
         },
         "gpt-6.1-sol": {
           "context_window": 1050000,
@@ -37,7 +61,16 @@
           "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 2.0,
+            "output": 10.0,
+            "cacheRead": 0.1,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-6-luna": {
           "context_window": 1050000,
@@ -45,7 +78,13 @@
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 0.1,
+            "output": 0.5,
+            "cacheRead": 0.01,
+            "currency": "USD"
+          }
         },
         "gpt-6-astra": {
           "context_window": 1050000,
@@ -53,7 +92,16 @@
           "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 8.0,
+            "output": 40.0,
+            "cacheRead": 0.4,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-5.6-luna": {
           "context_window": 1050000,
@@ -61,7 +109,13 @@
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 0.1,
+            "output": 0.5,
+            "cacheRead": 0.01,
+            "currency": "USD"
+          }
         },
         "gpt-5.6-sol": {
           "context_window": 1050000,
@@ -69,7 +123,16 @@
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "max"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 2.0,
+            "output": 10.0,
+            "cacheRead": 0.1,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-5.4": {
           "context_window": 1050000,
@@ -77,7 +140,16 @@
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"],
           "default_effort": "none",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 2.5,
+            "output": 15.0,
+            "cacheRead": 0.25,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-5.4-pro": {
           "context_window": 1050000,
@@ -85,175 +157,325 @@
           "reasoning_efforts": ["medium", "high", "xhigh"],
           "default_effort": "medium",
           "fast_mode": true,
-          "long_context_threshold": 272000
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 30.0,
+            "output": 180.0,
+            "cacheRead": 3.0,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gpt-5.4-mini": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"],
           "default_effort": "none",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 0.75,
+            "output": 4.5,
+            "cacheRead": 0.075,
+            "currency": "USD"
+          }
         },
         "gpt-5.4-nano": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"],
           "default_effort": "none",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 0.2,
+            "output": 1.25,
+            "cacheRead": 0.02,
+            "currency": "USD"
+          }
         },
         "gpt-5.3-codex": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high", "xhigh"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.75,
+            "output": 14.0,
+            "cacheRead": 0.175,
+            "currency": "USD"
+          }
         },
         "gpt-5.2-codex": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high", "xhigh"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.75,
+            "output": 14.0,
+            "cacheRead": 0.175,
+            "currency": "USD"
+          }
         },
         "gpt-5.2": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["none", "low", "medium", "high", "xhigh"],
           "default_effort": "none",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.75,
+            "output": 14.0,
+            "cacheRead": 0.175,
+            "currency": "USD"
+          }
         },
         "gpt-5.2-pro": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["medium", "high", "xhigh"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 21.0,
+            "output": 168.0,
+            "currency": "USD"
+          }
         },
         "gpt-5.1": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["none", "low", "medium", "high"],
           "default_effort": "none",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD"
+          }
         },
         "gpt-5.1-codex-max": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high", "xhigh"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD"
+          }
         },
         "gpt-5.1-codex": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD"
+          }
         },
         "gpt-5.1-codex-mini": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 0.25,
+            "output": 2.0,
+            "cacheRead": 0.025,
+            "currency": "USD"
+          }
         },
         "gpt-5": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD"
+          }
         },
         "gpt-5-mini": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 0.25,
+            "output": 2.0,
+            "cacheRead": 0.025,
+            "currency": "USD"
+          }
         },
         "gpt-5-nano": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 0.05,
+            "output": 0.4,
+            "cacheRead": 0.005,
+            "currency": "USD"
+          }
         },
         "gpt-5-codex": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": true
+          "fast_mode": true,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD"
+          }
         },
         "gpt-5-pro": {
           "context_window": 400000,
           "max_output_tokens": 128000,
           "reasoning_efforts": ["high"],
           "default_effort": "high",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 15.0,
+            "output": 120.0,
+            "currency": "USD"
+          }
         },
         "gpt-4.1": {
           "context_window": 1047576,
           "max_output_tokens": 32768,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.5,
+            "currency": "USD"
+          }
         },
         "gpt-4.1-mini": {
           "context_window": 1047576,
           "max_output_tokens": 32768,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.4,
+            "output": 1.6,
+            "cacheRead": 0.1,
+            "currency": "USD"
+          }
         },
         "gpt-4.1-nano": {
           "context_window": 1047576,
           "max_output_tokens": 32768,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.1,
+            "output": 0.4,
+            "cacheRead": 0.025,
+            "currency": "USD"
+          }
         },
         "gpt-4o": {
           "context_window": 128000,
           "max_output_tokens": 16384,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.5,
+            "output": 10.0,
+            "cacheRead": 1.25,
+            "currency": "USD"
+          }
         },
         "gpt-4o-mini": {
           "context_window": 128000,
           "max_output_tokens": 16384,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.15,
+            "output": 0.6,
+            "cacheRead": 0.075,
+            "currency": "USD"
+          }
         },
         "o3": {
           "context_window": 200000,
           "max_output_tokens": 100000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.5,
+            "currency": "USD"
+          }
         },
         "o3-pro": {
           "context_window": 200000,
           "max_output_tokens": 100000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 20.0,
+            "output": 80.0,
+            "currency": "USD"
+          }
         },
         "o3-mini": {
           "context_window": 200000,
           "max_output_tokens": 100000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 1.1,
+            "output": 4.4,
+            "cacheRead": 0.275,
+            "currency": "USD"
+          }
         },
         "o4-mini": {
           "context_window": 200000,
           "max_output_tokens": 100000,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 1.1,
+            "output": 4.4,
+            "cacheRead": 0.275,
+            "currency": "USD"
+          }
         }
       }
     },
@@ -268,28 +490,56 @@
           "max_output_tokens": 393216,
           "reasoning_efforts": ["none", "low", "high", "max"],
           "default_effort": "high",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.04,
+            "currency": "CNY",
+            "timeOfUse": "deepseek-cn",
+            "offPeakMultiplier": 0.5
+          }
         },
         "deepseek-v4-pro": {
           "context_window": 1048576,
           "max_output_tokens": 393216,
           "reasoning_efforts": ["none", "low", "high", "max"],
           "default_effort": "high",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 9.0,
+            "output": 27.0,
+            "cacheRead": 0.3,
+            "currency": "CNY",
+            "timeOfUse": "deepseek-cn",
+            "offPeakMultiplier": 0.5
+          }
         },
         "deepseek-reasoner": {
           "context_window": 131072,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["low", "high", "max"],
           "default_effort": "high",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.2,
+            "currency": "CNY"
+          }
         },
         "deepseek-chat": {
           "context_window": 131072,
           "max_output_tokens": 8192,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.2,
+            "currency": "CNY"
+          }
         }
       }
     },
@@ -304,49 +554,91 @@
           "max_output_tokens": 131072,
           "reasoning_efforts": ["low", "high", "max"],
           "default_effort": "max",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 3.0,
+            "output": 15.0,
+            "cacheRead": 0.3,
+            "currency": "USD"
+          }
         },
         "kimi-k3.1-pro": {
           "context_window": 1048576,
           "max_output_tokens": 131072,
           "reasoning_efforts": ["low", "high", "max"],
           "default_effort": "max",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 3.0,
+            "output": 15.0,
+            "cacheRead": 0.3,
+            "currency": "USD"
+          }
         },
         "kimi-k2.6": {
           "context_window": 262144,
           "max_output_tokens": 65536,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 6.5,
+            "output": 27.0,
+            "cacheRead": 1.1,
+            "currency": "CNY"
+          }
         },
         "kimi-k2.5": {
           "context_window": 262144,
           "max_output_tokens": 65536,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.6,
+            "output": 2.5,
+            "cacheRead": 0.1,
+            "currency": "USD"
+          }
         },
         "kimi-k2-thinking": {
           "context_window": 262144,
           "max_output_tokens": 65536,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.6,
+            "output": 2.5,
+            "cacheRead": 0.15,
+            "currency": "USD"
+          }
         },
         "kimi-k2-0905-preview": {
           "context_window": 262144,
           "max_output_tokens": 65536,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.6,
+            "output": 2.5,
+            "cacheRead": 0.15,
+            "currency": "USD"
+          }
         },
         "kimi-k2-turbo-preview": {
           "context_window": 262144,
           "max_output_tokens": 65536,
           "reasoning_efforts": [],
           "default_effort": null,
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 1.15,
+            "output": 8.0,
+            "cacheRead": 0.15,
+            "currency": "USD"
+          }
         }
       }
     },
@@ -377,7 +669,17 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 5.0,
+            "output": 25.0,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "claude-sonnet-4-6": {
           "context_window": 1000000,
@@ -385,7 +687,17 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 3.0,
+            "output": 15.0,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "claude-opus-4-5": {
           "context_window": 200000,
@@ -393,7 +705,14 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 5.0,
+            "output": 25.0,
+            "cacheRead": 0.5,
+            "cacheWrite": 6.25,
+            "currency": "USD"
+          }
         },
         "claude-sonnet-4-5": {
           "context_window": 200000,
@@ -401,7 +720,14 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 3.0,
+            "output": 15.0,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75,
+            "currency": "USD"
+          }
         },
         "claude-opus-4-1": {
           "context_window": 200000,
@@ -409,7 +735,14 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 15.0,
+            "output": 75.0,
+            "cacheRead": 1.5,
+            "cacheWrite": 18.75,
+            "currency": "USD"
+          }
         },
         "claude-opus-4": {
           "context_window": 200000,
@@ -417,7 +750,14 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 15.0,
+            "output": 75.0,
+            "cacheRead": 1.5,
+            "cacheWrite": 18.75,
+            "currency": "USD"
+          }
         },
         "claude-sonnet-4": {
           "context_window": 200000,
@@ -425,7 +765,14 @@
           "reasoning_efforts": ["low", "medium", "high", "max"],
           "default_effort": "high",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 3.0,
+            "output": 15.0,
+            "cacheRead": 0.3,
+            "cacheWrite": 3.75,
+            "currency": "USD"
+          }
         },
         "claude-haiku-4-5": {
           "context_window": 200000,
@@ -433,7 +780,14 @@
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
           "fast_mode": false,
-          "long_context_threshold": 200000
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 1.0,
+            "output": 5.0,
+            "cacheRead": 0.1,
+            "cacheWrite": 1.25,
+            "currency": "USD"
+          }
         }
       }
     },
@@ -443,47 +797,142 @@
       "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
       "default_api_type": "openai-completions",
       "models": {
-        "gemini-2.5-pro": {
+        "gemini-3.1-pro": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 2.0,
+            "output": 12.0,
+            "cacheRead": 0.2,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
+        },
+        "gemini-3.1-pro-preview": {
+          "context_window": 1048576,
+          "max_output_tokens": 65536,
+          "reasoning_efforts": ["low", "medium", "high"],
+          "default_effort": "medium",
+          "fast_mode": false,
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 2.0,
+            "output": 12.0,
+            "cacheRead": 0.2,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gemini-3-pro": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 2.0,
+            "output": 12.0,
+            "cacheRead": 0.2,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
         "gemini-3-pro-preview": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 2.0,
+            "output": 12.0,
+            "cacheRead": 0.2,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
         },
-        "gemini-2.5-flash": {
+        "gemini-2.5-pro": {
+          "context_window": 1048576,
+          "max_output_tokens": 65536,
+          "reasoning_efforts": ["low", "medium", "high"],
+          "default_effort": "medium",
+          "fast_mode": false,
+          "long_context_threshold": 200000,
+          "cost": {
+            "input": 1.25,
+            "output": 10.0,
+            "cacheRead": 0.125,
+            "currency": "USD",
+            "longContextThreshold": 200000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
+        },
+        "gemini-3.5-flash": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["none", "low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 1.5,
+            "output": 9.0,
+            "cacheRead": 0.15,
+            "currency": "USD"
+          }
         },
         "gemini-3-flash": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["none", "low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "currency": "USD"
+          }
         },
         "gemini-3-flash-preview": {
           "context_window": 1048576,
           "max_output_tokens": 65536,
           "reasoning_efforts": ["none", "low", "medium", "high"],
           "default_effort": "medium",
-          "fast_mode": false
+          "fast_mode": false,
+          "cost": {
+            "input": 0.75,
+            "output": 3.75,
+            "cacheRead": 0.075,
+            "currency": "USD"
+          }
+        },
+        "gemini-2.5-flash": {
+          "context_window": 1048576,
+          "max_output_tokens": 65536,
+          "reasoning_efforts": ["none", "low", "medium", "high"],
+          "default_effort": "medium",
+          "fast_mode": false,
+          "cost": {
+            "input": 0.3,
+            "output": 2.5,
+            "cacheRead": 0.03,
+            "currency": "USD"
+          }
         }
       }
     }

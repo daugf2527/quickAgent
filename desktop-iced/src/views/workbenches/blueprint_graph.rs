@@ -24,6 +24,7 @@ use iced::{
 pub(super) struct BlueprintCanvas<'a> {
     pub(super) graph: &'a KgGraph,
     pub(super) selected_id: Option<&'a str>,
+    pub(super) highlight_turn: Option<&'a FlowBlueprintHighlight>,
     pub(super) zoom: f32,
     pub(super) pan_x: f32,
     pub(super) pan_y: f32,
@@ -58,6 +59,14 @@ impl<'a> BlueprintCanvas<'a> {
         None
     }
 
+    fn provenance_matches(&self, entries: &[crate::kernel::BlueprintProvenance]) -> bool {
+        self.highlight_turn.is_some_and(|highlight| {
+            entries.iter().any(|item| {
+                item.task_id == highlight.task_id && item.turn == highlight.turn
+            })
+        })
+    }
+
     fn node_matches_scope(&self, n: &crate::kernel::KgNode) -> bool {
         let q = self.scope_query.trim().to_ascii_lowercase();
         let ns = self.scope_namespace.trim().to_ascii_lowercase();
@@ -66,6 +75,9 @@ impl<'a> BlueprintCanvas<'a> {
             || n.name.to_ascii_lowercase().contains(&q)
             || n.id.to_ascii_lowercase().contains(&q)
             || n.namespace.to_ascii_lowercase().contains(&q)
+            || n.entity_kind.as_deref().unwrap_or(&n.kind).to_ascii_lowercase().contains(&q)
+            || n.domain.to_ascii_lowercase().contains(&q)
+            || n.tags.iter().any(|tag| tag.to_ascii_lowercase().contains(&q))
             || n.anchors.iter().any(|a| a.to_ascii_lowercase().contains(&q));
         ns_ok && q_ok
     }
@@ -210,15 +222,16 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 coords.get(e.source_entity.as_str()),
                 coords.get(e.target_entity.as_str()),
             ) {
-                let connected = self.selected_id.is_some_and(|sid| {
+                let turn_match = self.provenance_matches(&e.provenance);
+                let connected = turn_match || self.selected_id.is_some_and(|sid| {
                     sid == e.source_entity.as_str() || sid == e.target_entity.as_str()
                 });
-                let base_alpha = if self.selected_id.is_none() || connected {
-                    0.84
+                let focused = self.selected_id.is_some() || self.highlight_turn.is_some();
+                let base_alpha = if !focused || connected { 0.92 } else { 0.12 };
+                let edge_color = if turn_match {
+                    Color::from_rgba8(self.p.ochre[0], self.p.ochre[1], self.p.ochre[2], base_alpha)
                 } else {
-                    0.22
-                };
-                let edge_color = match e.relation.to_ascii_lowercase().as_str() {
+                    match e.relation.to_ascii_lowercase().as_str() {
                     "extends" => Color::from_rgba8(0x6D, 0x5A, 0xCD, base_alpha),
                     "guards" | "must_sync" => Color::from_rgba8(
                         self.p.coral[0],
@@ -233,6 +246,7 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                         self.p.brand[2],
                         base_alpha,
                     ),
+                    }
                 };
 
                 let vertical_flow = (tx - sx).abs() < nw * 0.7 && (ty - sy).abs() > nh * 0.8;
@@ -283,11 +297,9 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 frame.fill(&Path::circle(p1, 3.3 * z), edge_color);
 
                 // Midpoint relation label
-                let rel_label = if !e.label.trim().is_empty() {
+                let rel_label = if !e.label.trim().is_empty() && e.label.to_ascii_lowercase() != e.relation.to_ascii_lowercase() {
                     e.label.as_str()
-                } else {
-                    e.relation.as_str()
-                };
+                } else { crate::kernel::kg_relation_label(&e.relation) };
                 if !rel_label.is_empty() && z >= 0.65 {
                     let mid_x = (p0.x + p1.x) * 0.5 - 26.0 * z;
                     let mid_y = (p0.y + p1.y) * 0.5 - 10.0 * z;
@@ -314,9 +326,12 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
         for n in &self.graph.nodes {
             if let Some(&(x, y)) = coords.get(n.id.as_str()) {
                 let sel = self.selected_id == Some(n.id.as_str());
+                let turn_match = self.provenance_matches(&n.provenance);
                 let in_scope = self.node_matches_scope(n);
                 let is_js = n.source_kind == "js";
-                let bg = if sel {
+                let bg = if turn_match {
+                    self.p.ochre_soft
+                } else if sel {
                     self.p.brand_soft
                 } else if !in_scope {
                     self.p.bg_tint_solid
@@ -330,13 +345,12 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 );
                 frame.fill(&card, bg);
 
-                // Subtle selected outline
-                if sel {
+                if sel || turn_match {
                     frame.stroke(
                         &card,
                         Stroke::default()
-                            .with_width(1.6)
-                            .with_color(rgba(self.p.brand)),
+                            .with_width(if turn_match { 2.2 } else { 1.6 })
+                            .with_color(if turn_match { rgba(self.p.ochre) } else { rgba(self.p.brand) }),
                     );
                 }
 
@@ -388,7 +402,7 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                     });
                 }
 
-                // Row 2: namespace + optional extends
+                // Row 2: entity kind and namespace; tags stay on a separate scan line.
                 let clip_text = |s: &str, max_chars: usize| -> String {
                     if s.chars().count() <= max_chars {
                         s.to_owned()
@@ -398,22 +412,22 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                         out
                     }
                 };
+                let kind = n.entity_kind.as_deref().unwrap_or(&n.kind);
+                let kind_label = crate::kernel::kg_kind_label(kind);
+                let kind_color = match kind.to_ascii_lowercase().as_str() {
+                    "document" | "dataset" => rgba(self.p.brand_deep),
+                    "policy" | "decision" => rgba(self.p.ochre),
+                    "host" | "incident" => rgba(self.p.coral),
+                    _ => rgba(self.p.brand),
+                };
+                let pill_w = (kind_label.chars().count() as f32 * 9.0 + 13.0) * z;
+                frame.fill(&Path::rounded_rectangle(Point::new(x + 18.0 * z, y + 30.0 * z), Size::new(pill_w, 16.0 * z), (5.0 * z).into()), self.p.bg_tint_solid);
+                frame.fill_text(canvas::Text { content: kind_label.into(), position: Point::new(x + 21.0 * z, y + 32.0 * z), color: kind_color, size: (9.2 * z).into(), font: semibold_font(), ..canvas::Text::default() });
                 let ns_line = match n.extends.as_deref().filter(|s| !s.is_empty()) {
-                    Some(ext) => format!("{}  ◆ {}", n.namespace, ext),
+                    Some(ext) => format!("{} ◆ {}", n.namespace, ext),
                     None => n.namespace.clone(),
                 };
-                frame.fill_text(canvas::Text {
-                    content: clip_text(&ns_line, 32),
-                    position: Point::new(x + 18.0 * z, y + 31.0 * z),
-                    color: if n.extends.is_some() {
-                        rgba(self.p.brand_deep)
-                    } else {
-                        rgba(self.p.ink_3)
-                    },
-                    size: (9.8 * z).into(),
-                    font: mono_font(),
-                    ..canvas::Text::default()
-                });
+                frame.fill_text(canvas::Text { content: clip_text(&ns_line, 24), position: Point::new(x + (24.0 + pill_w) * z, y + 32.0 * z), color: rgba(self.p.ink_3), size: (8.8 * z).into(), font: mono_font(), ..canvas::Text::default() });
 
                 // Row 3: Class internals preview (properties / methods) or summary
                 let detail_line = if !n.properties.is_empty() || !n.ports.is_empty() {
@@ -443,7 +457,11 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                     });
                 }
 
-                // Row 4: Bottom meta pill strip
+                if !n.tags.is_empty() {
+                    frame.fill_text(canvas::Text { content: clip_text(&n.tags.join(" · "), 30), position: Point::new(x + 18.0 * z, y + 67.0 * z), color: kind_color, size: (9.0 * z).into(), font: mono_font(), ..canvas::Text::default() });
+                }
+
+                // Row 4: Bottom metadata
                 let mut meta_parts = vec![format!("{} 锚点", n.anchors.len())];
                 if !n.ports.is_empty() {
                     meta_parts.push(format!("{} 方法", n.ports.len()));
@@ -453,7 +471,7 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 }
                 frame.fill_text(canvas::Text {
                     content: meta_parts.join(" · "),
-                    position: Point::new(x + 18.0 * z, y + 81.0 * z),
+                    position: Point::new(x + 18.0 * z, y + 87.0 * z),
                     color: if sel {
                         rgba(self.p.brand_deep)
                     } else if !n.rules.is_empty() {
@@ -500,6 +518,8 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                     &Path::rounded_rectangle(Point::new(nx, ny), Size::new(11.0, 6.0), 2.0.into()),
                     if is_sel {
                         rgba(self.p.brand_deep)
+                    } else if self.provenance_matches(&n.provenance) {
+                        rgba(self.p.ochre)
                     } else {
                         rgba(self.p.brand)
                     },

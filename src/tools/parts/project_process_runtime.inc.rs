@@ -12,7 +12,75 @@ pub(crate) fn prepare_process_group(command: &mut Command) {
 }
 
 #[cfg(windows)]
-pub(crate) struct ProcessGroup(std::os::windows::io::OwnedHandle);
+pub(crate) struct ProcessGroup {
+    job: std::os::windows::io::OwnedHandle,
+    root_pid: u32,
+    root_created_100ns: Option<u64>,
+}
+#[cfg(windows)]
+fn filetime_to_u64(ft: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+#[cfg(windows)]
+fn process_creation_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+    unsafe {
+        let (mut created, mut exit, mut kernel, mut user) = (
+            std::mem::zeroed::<FILETIME>(),
+            std::mem::zeroed::<FILETIME>(),
+            std::mem::zeroed::<FILETIME>(),
+            std::mem::zeroed::<FILETIME>(),
+        );
+        (GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) != 0)
+            .then(|| filetime_to_u64(created))
+    }
+}
+#[cfg(windows)]
+fn snapshot_descendants(root_pid: u32) -> Vec<u32> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Diagnostics::ToolHelp::*,
+    };
+    if root_pid == 0 {
+        return Vec::new();
+    }
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let snapshot = std::os::windows::io::OwnedHandle::from_raw_handle(snapshot);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut children: std::collections::BTreeMap<u32, Vec<u32>> =
+            std::collections::BTreeMap::new();
+        let mut found = Process32FirstW(snapshot.as_raw_handle(), &mut entry) != 0;
+        while found {
+            if entry.th32ProcessID != 0 && entry.th32ParentProcessID != entry.th32ProcessID {
+                children
+                    .entry(entry.th32ParentProcessID)
+                    .or_default()
+                    .push(entry.th32ProcessID);
+            }
+            found = Process32NextW(snapshot.as_raw_handle(), &mut entry) != 0;
+        }
+        let mut result = Vec::new();
+        let mut queue = std::collections::VecDeque::from([root_pid]);
+        let mut seen = std::collections::BTreeSet::from([root_pid]);
+        while let Some(pid) = queue.pop_front() {
+            if let Some(kids) = children.get(&pid) {
+                for &kid in kids {
+                    if seen.insert(kid) {
+                        result.push(kid);
+                        queue.push_back(kid);
+                    }
+                }
+            }
+        }
+        result
+    }
+}
 #[cfg(windows)]
 impl ProcessGroup {
     pub(crate) fn attach(child: &Child) -> Result<Self> {
@@ -21,6 +89,8 @@ impl ProcessGroup {
             Foundation::STILL_ACTIVE,
             System::{JobObjects::*, Threading::GetExitCodeProcess},
         };
+        // Attach the running child directly to a kill-on-close Job Object without
+        // CREATE_SUSPENDED + OpenThread/ResumeThread (which triggers AV/HIPS hollowing alerts).
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             ensure!(
@@ -41,33 +111,64 @@ impl ProcessGroup {
                 "SetInformationJobObject failed: {}",
                 std::io::Error::last_os_error()
             );
-            let process_handle = child.raw_handle().context("missing process handle")?;
-            if AssignProcessToJobObject(handle, process_handle) == 0 {
+            let raw_child = child.raw_handle().context("missing process handle")?;
+            let root_pid = child.id().unwrap_or(0);
+            let root_created_100ns = process_creation_time(raw_child);
+            if AssignProcessToJobObject(handle, raw_child) == 0 {
                 let err = std::io::Error::last_os_error();
                 let mut exit_code: u32 = 0;
-                // A very short-lived child may have already exited before job assignment.
-                if GetExitCodeProcess(process_handle, &mut exit_code) != 0
-                    && exit_code != STILL_ACTIVE as u32
-                {
-                    return Ok(Self(owned));
+                let exited = GetExitCodeProcess(raw_child, &mut exit_code) != 0
+                    && exit_code != STILL_ACTIVE as u32;
+                if !exited {
+                    anyhow::bail!("AssignProcessToJobObject failed: {err}");
                 }
-                anyhow::bail!("AssignProcessToJobObject failed: {err}");
             }
-            Ok(Self(owned))
+            Ok(Self {
+                job: owned,
+                root_pid,
+                root_created_100ns,
+            })
         }
     }
     pub(crate) fn terminate(&self) -> Result<()> {
-        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+        };
+        // Snapshot descendants before terminating the job so Store/MSIX-packaged shells
+        // (whose unpackaged children can break away from the parent job) are also reaped.
+        let descendants = snapshot_descendants(self.root_pid);
         ensure!(
             unsafe {
                 windows_sys::Win32::System::JobObjects::TerminateJobObject(
-                    self.0.as_raw_handle(),
+                    self.job.as_raw_handle(),
                     1,
                 )
             } != 0,
             "TerminateJobObject failed: {}",
             std::io::Error::last_os_error()
         );
+        for pid in descendants.into_iter().rev() {
+            unsafe {
+                let handle = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
+                if handle.is_null() {
+                    continue;
+                }
+                let handle = std::os::windows::io::OwnedHandle::from_raw_handle(handle);
+                if let (Some(root_ts), Some(child_ts)) = (
+                    self.root_created_100ns,
+                    process_creation_time(handle.as_raw_handle()),
+                ) && child_ts < root_ts
+                {
+                    continue;
+                }
+                let _ = TerminateProcess(handle.as_raw_handle(), 1);
+            }
+        }
         Ok(())
     }
 }

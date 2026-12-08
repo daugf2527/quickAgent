@@ -257,6 +257,10 @@ pub enum Message {
     // FlowView
     LoadTaskFrames,
     TaskFramesLoaded(Vec<TaskFrameItem>),
+    BlueprintTaskTurnsLoaded { task_id: String, result: Result<Vec<BlueprintTurnStatus>, String> },
+    OpenBlueprintTurn { task_id: String, turn: usize },
+    ShowBlueprintTurn { task_id: String, turn: usize },
+    ToggleBlueprintTurnHighlight,
     SelectFlowTurn(Option<usize>),
     SelectFlowFrame(Option<String>),
 
@@ -281,6 +285,7 @@ pub enum Message {
     LoadBlueprint,
     BlueprintLoaded(Result<(BlueprintStateSummary, BlueprintKgResponse), String>),
     BlueprintSelectKg(String),
+    BlueprintSelectWorkspace(String),
     SelectBlueprintGraph(String),
     BlueprintGraphLoaded(Result<KgGraph, String>),
     SelectBlueprintNode(Option<String>),

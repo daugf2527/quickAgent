@@ -260,6 +260,10 @@ pub(super) async fn business_tool_inner(
         {
             crate::tools::tool_approvals::wait(s.state, s.task, s.model, s.delegate_id(), call_id, name, &args, s.cancel).await?;
         }
+        let mut args = args;
+        if crate::server::builtin_plugins::blueprint::archivist::is_archivist_session(s.state.workspace.root(), &s.scope, s.task) {
+            crate::server::builtin_plugins::blueprint::archivist::enforce_write_provenance(s.state.workspace.root(), s.task, name, &mut args)?;
+        }
         return tokio::select! {
             biased;
             _ = s.cancel.cancelled() => anyhow::bail!("MCP tool call cancelled"),

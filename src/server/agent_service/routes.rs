@@ -1278,6 +1278,78 @@ pub(crate) async fn dispatch_internal_turn(
     Ok(())
 }
 
+fn insert_archivist_session_meta(
+    tx: &rusqlite::Transaction<'_>,
+    child_task: &str,
+    project_workspace: &str,
+    parent_task: &str,
+) -> anyhow::Result<()> {
+    let workspace = project_workspace.to_owned();
+    tx.execute(
+        "INSERT INTO agent_session_meta(task_id,title,archived,workspace,kind,watched_task_id) VALUES(?1,?2,1,?3,'archivist',?4)",
+        params![child_task, "Blueprint Archivist", workspace, parent_task],
+    )?;
+    Ok(())
+}
+
+pub(crate) async fn run_blueprint_archivist_child(
+    state: AgentServiceState,
+    parent_task: String,
+    turn: usize,
+    project_workspace: std::path::PathBuf,
+    prompt: String,
+) -> anyhow::Result<(String, String)> {
+    let mut child_state = state.with_latest_config().await;
+    let settings = child_state.delegate_agent_settings.clone();
+    if settings.provider.is_some() || settings.model.is_some() || settings.reasoning_effort.is_some() || settings.context_window.is_some() {
+        if let Ok(resolved) = settings.resolve(&child_state, &child_state.default_model) { child_state = resolved; }
+    }
+    anyhow::ensure!(!child_state.provider_url.is_empty() && !child_state.default_model.is_empty(), "delegate model is not configured");
+    child_state.permission_mode = PermissionMode::WorkspaceWrite;
+    let root = child_state.workspace.root().to_path_buf();
+    let child_task = format!("task_archivist_{}", uuid_like());
+    let model = child_state.default_model.clone();
+    let provider = child_state.provider_name.clone();
+    let effort = child_state.reasoning_effort.clone();
+    let fast = child_state.fast_mode;
+    tokio::task::spawn_blocking({
+        let child=child_task.clone(); let parent=parent_task.clone(); let prompt=prompt.clone(); let root=root.clone(); let db_model=model.clone();
+        move || -> anyhow::Result<()> {
+            let conn=open_db(&root)?;
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS blueprint_archivist_tasks(child_task_id TEXT PRIMARY KEY,parent_task_id TEXT NOT NULL,turn INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")?;
+            let project_workspace = crate::tools::file_edit::display_path(&project_workspace).replace('\\', "/");
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,parent_task_id,provider_name,reasoning_effort,fast_mode,permission_mode) VALUES(?1,?2,?3,'running',?4,?4,?5,?6,?7,?8,'workspace_write')", params![child,prompt,db_model,now(),parent,provider,effort,fast])?;
+            insert_archivist_session_meta(&tx, &child, &project_workspace, &parent)?;
+            tx.execute("INSERT INTO blueprint_archivist_tasks(child_task_id,parent_task_id,turn) VALUES(?1,?2,?3)",params![child,parent,turn as i64])?;
+            tx.commit()?;
+            Ok(())
+        }
+    }).await??;
+    let cancel=child_state.plugin_cancel.child_token();
+    let run_id=uuid_like();
+    child_state.cancellations.lock().await.insert(child_task.clone(),ActiveTask{run_id:run_id.clone(),token:cancel.clone()});
+    spawn_supervised_task(child_state.clone(),child_task.clone(),run_id,model,prompt,cancel.clone(),1,true,None);
+    for _ in 0..900 {
+        if child_state.plugin_cancel.is_cancelled() { cancel.cancel(); anyhow::bail!("archivist cancelled"); }
+        let root=root.clone(); let id=child_task.clone();
+        let finished=tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String,String)>> {
+            let conn=open_db(&root)?;
+            let status:String=conn.query_row("SELECT status FROM agent_tasks WHERE id=?1",[&id],|row|row.get(0))?;
+            if matches!(status.as_str(),"running"|"cancelling") { return Ok(None); }
+            let answer:String=conn.query_row("SELECT COALESCE(json_extract(data,'$.message.content'),'') FROM agent_task_events WHERE task_id=?1 AND kind='assistant/message' ORDER BY seq DESC LIMIT 1",[&id],|row|row.get(0)).unwrap_or_default();
+            Ok(Some((status,answer)))
+        }).await??;
+        if let Some((status,answer))=finished {
+            anyhow::ensure!(status=="completed", "archivist child ended with {status}: {}", answer.chars().take(300).collect::<String>());
+            return Ok((child_task, answer));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    cancel.cancel();
+    anyhow::bail!("archivist child timed out")
+}
+
 fn spawn_supervised_task(
     state: AgentServiceState,
     task_id: String,
@@ -1353,6 +1425,9 @@ fn spawn_supervised_task(
             tracing::warn!(task_id = %task_id, error = %error, "could not clean terminal task execution data");
         }
         clear_active_task(&state, &task_id, &run_id).await;
+        crate::server::builtin_plugins::blueprint::archivist::on_main_turn_finished(
+            state.clone(), task_id.clone(),
+        );
         crate::server::builtin_plugins::blueprint::observer_daemon::on_task_turn_finished(
             state.clone(),
             task_id.clone(),
@@ -1448,5 +1523,30 @@ mod workspace_file_save_tests {
                     .expect_err("intermediate directory symlink must be rejected");
             assert_eq!(sym_err.0, StatusCode::FORBIDDEN);
         }
+    }
+}
+#[cfg(test)]
+mod archivist_session_meta_tests {
+    use super::*;
+
+    #[test]
+    fn child_metadata_binds_archived_task_to_separate_project_workspace() {
+        let state_dir = tempfile::TempDir::new().unwrap();
+        let project_dir = tempfile::TempDir::new().unwrap();
+        let conn = open_db(state_dir.path()).unwrap();
+        conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES('parent','p','m','completed',0,0)", []).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at,parent_task_id) VALUES('child','p','m','running',0,0,'parent')", []).unwrap();
+        let project_workspace = crate::tools::file_edit::display_path(project_dir.path()).replace('\\', "/");
+        insert_archivist_session_meta(&tx, "child", &project_workspace, "parent").unwrap();
+        tx.commit().unwrap();
+
+        let metadata: (i64, String, String, String) = conn.query_row(
+            "SELECT archived,workspace,kind,watched_task_id FROM agent_session_meta WHERE task_id='child'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).unwrap();
+        let expected_workspace = crate::tools::file_edit::display_path(project_dir.path()).replace('\\', "/");
+        assert_eq!(metadata, (1, expected_workspace, "archivist".into(), "parent".into()));
+        assert!(!project_dir.path().join(".codex-workspace-mcp").exists());
     }
 }

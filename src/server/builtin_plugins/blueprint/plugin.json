@@ -2,7 +2,7 @@
   "version": 1,
   "id": "blueprint",
   "library": "blueprint",
-  "title": "架构蓝图",
+  "title": "通用知识图谱",
   "skill": "SKILL.md",
   "tools": [
     "blueprint__overview",
@@ -13,6 +13,7 @@
     "blueprint__read_graph",
     "blueprint__read_playbook",
     "blueprint__inspect_session",
+      "blueprint__recall_turn",
     "blueprint__list_inbox",
     "blueprint__resolve_inbox",
     "blueprint__impact",

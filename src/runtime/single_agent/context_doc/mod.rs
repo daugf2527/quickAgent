@@ -539,6 +539,21 @@ impl ContextDocument {
         }
     }
 
+    /// Permanently append an advisory note onto the most recent segment's immutable
+    /// tool output so the wire prefix stays 100% strictly append-only (zero KV-cache branching).
+    pub fn append_note_to_last_segment(&mut self, note: impl Into<String>) {
+        let note = note.into();
+        if note.trim().is_empty() {
+            return;
+        }
+        if let Some(seg) = self
+            .active_turn_mut()
+            .and_then(|turn| turn.segments.last_mut())
+        {
+            seg.inline_receipts.push(note);
+        }
+    }
+
     /// Seal the active turn with the final user-facing Markdown reply.
     pub fn finish_turn(&mut self, assistant_markdown: impl Into<String>) {
         if let Some(turn) = self.active_turn_mut() {

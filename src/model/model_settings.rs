@@ -74,7 +74,7 @@ pub fn long_context_threshold(state: &AgentServiceState, model: &str) -> Option<
     declared(&route.long_context_thresholds, &route.models, model).copied()
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCost {
     pub input: f64,

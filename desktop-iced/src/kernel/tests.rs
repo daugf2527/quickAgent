@@ -1015,6 +1015,37 @@
         assert_eq!(plan[0].substeps[0].title, "子步骤 A");
     }
 
+
+    #[test]
+    fn blueprint_parser_preserves_node_edge_turn_provenance() {
+        let raw = json!({
+            "kg": {
+                "namespaces": ["app"],
+                "nodes": [{
+                    "id": "app.Auth", "name": "Auth", "namespace": "app", "source_kind": "js",
+                    "entity_kind":"policy", "tags":["pricing","security"], "domain":"decision",
+                    "provenance": [{"task_id":"task-a","turn":3,"seq":17,"note":"auth flow"}]
+                }],
+                "edges": [{
+                    "id":"auth-store","source_entity":"app.Auth","target_entity":"app.Store",
+                    "relation":"depends_on", "label":"依赖",
+                    "provenance": [{"task_id":"task-a","turn":3,"seq":18,"note":"storage relation"}]
+                }]
+            }
+        });
+        let parsed = parse_blueprint_kg_response(&raw, &std::collections::HashMap::new(), None);
+        assert_eq!(parsed.kg.nodes[0].entity_kind.as_deref(), Some("policy"));
+        assert_eq!(parsed.kg.nodes[0].tags, ["pricing", "security"]);
+        assert_eq!(parsed.kg.nodes[0].domain, "decision");
+        assert_eq!(parsed.kg.nodes[0].provenance[0].turn, 3);
+        assert_eq!(parsed.kg.nodes[0].provenance[0].seq, Some(17));
+        assert_eq!(parsed.kg.edges[0].relation, "depends_on");
+        assert_eq!(parsed.kg.edges[0].label, "依赖");
+        assert_eq!(kg_kind_label(parsed.kg.nodes[0].entity_kind.as_deref().unwrap()), "规则");
+        assert_eq!(kg_relation_label(&parsed.kg.edges[0].relation), "依赖");
+        assert_eq!(parsed.kg.edges[0].provenance[0].task_id, "task-a");
+    }
+
     #[test]
     fn blueprint_auto_layout_git_stash_ahead_behind_and_ui_prefs_work() {
         // 1. Topological layered auto-layout: A -> B -> C should place y(A) < y(B) < y(C)
@@ -1341,5 +1372,3 @@
         }
         assert_eq!(workspace_basename(r"D:\中文目录\behance项目"), "behance项目");
     }
-
-

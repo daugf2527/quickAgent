@@ -604,7 +604,7 @@
   },
   {
     "name": "blueprint__search",
-    "description": "Search across all blueprint namespaces, executable JS classes, methods, properties, anchors, knowledge-graph relations, and playbooks; also returns similar-class merge hints.",
+    "description": "Search the general knowledge graph across code classes, concepts, documents, datasets, policies, decisions, operations, tags, domains, semantic relations, and playbooks.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -702,7 +702,7 @@
   },
   {
     "name": "blueprint__patch_class_metadata",
-    "description": "Patch literal anchors, rules or summary on one top-level class without rewriting unrelated source. Read the module first for its current code hash.",
+    "description": "Incrementally patch literal kind, tags, domain, anchors, rules, summary, and provenance on a graph entity without rewriting unrelated source. Read the module first for its current code hash.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -713,7 +713,19 @@
         "remove_anchors": { "type": "array", "items": { "type": "string" } },
         "add_rules": { "type": "array", "items": { "type": "string" } },
         "remove_rules": { "type": "array", "items": { "type": "string" } },
-        "summary": { "type": "string" }
+        "summary": { "type": "string" },
+        "add_tags": { "type": "array", "items": { "type": "string" } },
+        "remove_tags": { "type": "array", "items": { "type": "string" } },
+        "entity_kind": { "type": "string" },
+        "domain": { "type": "string" },
+        "add_provenance": {
+          "type": "object",
+          "properties": {
+            "task_id": { "type": "string" }, "turn": { "type": "integer", "minimum": 1 },
+            "seq": { "type": ["integer", "null"] }, "note": { "type": "string" }, "updated_at": { "type": "string" }
+          },
+          "required": ["task_id", "turn"], "additionalProperties": false
+        }
       },
       "required": ["namespace", "class_name", "expected_code_hash"],
       "additionalProperties": false
@@ -759,6 +771,19 @@
     }
   },
   {
+    "name": "blueprint__recall_turn",
+    "description": "Read a compact evidence card for a historical main-agent turn, extracting and caching it from agent_task_events when needed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": { "type": "string" },
+        "turn": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["task_id", "turn"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "blueprint__upsert_relations",
     "description": "Add or replace explicit cross-class knowledge-graph semantic relations (calls, extends, composes, must_sync, guards, triggers, reads, writes).",
     "inputSchema": {
@@ -780,7 +805,11 @@
               },
               "label": { "type": "string" },
               "invariant": { "type": "string" },
-              "severity": { "type": "string", "enum": ["info", "warning", "critical"] }
+              "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+              "provenance": { "type": "array", "items": { "type": "object", "properties": {
+                "task_id": { "type": "string" }, "turn": { "type": "integer" }, "seq": { "type": ["integer", "null"] },
+                "note": { "type": "string" }, "updated_at": { "type": "string" }
+              }, "required": ["task_id", "turn"], "additionalProperties": false } }
             },
             "required": ["source_entity", "target_entity"]
           }

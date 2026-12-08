@@ -1,3 +1,4 @@
+pub(crate) mod archivist;
 mod ast_patch;
 mod impact;
 mod js_modules;
@@ -11,8 +12,11 @@ pub(crate) mod routes;
 mod runtime_graph;
 pub(crate) mod session_dossier;
 mod store;
+pub(crate) mod turn_evidence;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod general_tests;
 mod verify;
 
 pub(super) use package::package;

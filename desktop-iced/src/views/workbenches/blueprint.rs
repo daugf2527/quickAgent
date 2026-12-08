@@ -33,10 +33,18 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     let coral = rgba(p.coral);
     let tab = app.blueprint.tab.unwrap_or(BlueprintTab::Canvas);
     let ws = app.active_workspace();
-    let ws_name = if ws.trim().is_empty() {
-        "未选择工作区".to_string()
+    let chat_graph_workspace = app.tasks.iter().find(|task| task.is_chat()).and_then(|task| task.workspace.clone());
+    let graph_workspace = if !app.blueprint.workspace_root.trim().is_empty() {
+        app.blueprint.workspace_root.clone()
+    } else if matches!(app.sidebar_mode, SidebarMode::Chat) {
+        chat_graph_workspace.clone().unwrap_or_else(|| ws.clone())
+    } else { ws.clone() };
+    let ws_name = if matches!(app.sidebar_mode, SidebarMode::Chat) && graph_workspace == chat_graph_workspace.clone().unwrap_or_default() {
+        "个人知识图谱".to_string()
+    } else if graph_workspace.trim().is_empty() {
+        "未选择知识空间".to_string()
     } else {
-        workspace_basename(&ws)
+        workspace_basename(&graph_workspace)
     };
 
     let playbooks_count = app
@@ -80,10 +88,10 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     let mut rail_col = column![].spacing(14);
 
     // Opened Projects section
-    if !app.projects.is_empty() {
+    if !app.projects.is_empty() || chat_graph_workspace.is_some() {
         let mut pcol = column![
             row![
-                typo::eyebrow("已打开项目", p),
+                typo::eyebrow("知识空间", p),
                 space::horizontal(),
                 container(
                     text(app.projects.len().to_string())
@@ -98,8 +106,14 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         ]
         .spacing(4);
 
+        if let Some(chat_root) = chat_graph_workspace.as_ref() {
+            let active = *chat_root == graph_workspace;
+            pcol = pcol.push(button(text("个人 / 聊天图谱").size(12.0).font(if active { semibold_font() } else { ui_font() }).color(if active { ink1 } else { ink2 }))
+                .width(Length::Fill).padding([6, 9]).style(flat_button(if active { p.bg_paper } else { Color::TRANSPARENT }, p.bg_tint_hover, ink1, 8.0.into()))
+                .on_press(Message::BlueprintSelectWorkspace(chat_root.clone())));
+        }
         for prj in &app.projects {
-            let active = prj.path == ws;
+            let active = prj.path == graph_workspace;
             let name = if prj.title.trim().is_empty() {
                 workspace_basename(&prj.path)
             } else {
@@ -128,7 +142,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                     ink1,
                     9.0.into(),
                 ))
-                .on_press(Message::SelectWorkspace(Some(prj.path.clone()))),
+                .on_press(Message::BlueprintSelectWorkspace(prj.path.clone())),
             );
         }
         rail_col = rail_col.push(pcol);
@@ -161,7 +175,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             button(
                 row![
                     leaf_dot(6.5, if kg_all_active { brand } else { rgba(p.ink_4) }),
-                    text("全部类与实体")
+                    text("全部知识实体")
                         .size(13.0)
                         .line_height(1.45)
                         .font(if kg_all_active { semibold_font() } else { ui_font() })
@@ -462,7 +476,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             container(
                 row![
                     dock_icon(DockIcon::Workbench, 16.0, brand),
-                    text("架构蓝图")
+                    text("通用知识图谱")
                         .size(14.0)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
@@ -521,140 +535,97 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     .padding(3)
     .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
 
-    let top_header = container(
-        row![
-            row![
-                ui_icon(UiIcon::Folder, 14.5, brand_deep),
-                text(ws_name)
-                    .size(13.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center),
-            mode_switch,
-            space::horizontal(),
-            button(
-                text("自动排版")
-                    .size(11.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-            )
-            .padding([5, 11])
-            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+    let top_title = row![
+        ui_icon(UiIcon::Folder, 14.5, brand_deep),
+        text(ws_name.clone()).size(13.0).font(semibold_font())
+            .shaping(text::Shaping::Advanced).color(ink1),
+    ].spacing(7).align_y(Alignment::Center);
+    let header_actions = row![
+        button(text("自动排版").size(11.5).shaping(text::Shaping::Advanced).color(ink2))
+            .padding([5, 11]).style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
             .on_press(Message::BlueprintAutoLayout),
-            button(
-                text("校验蓝图")
-                    .size(11.5)
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-            )
-            .padding([5, 11])
-            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+        button(text("校验图谱").size(11.5).wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced).color(ink2))
+            .padding([5, 11]).style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
             .on_press(Message::BlueprintVerify),
-            button(
-                row![
-                    ui_icon(
-                        UiIcon::Chat,
-                        12.5,
-                        if app.blueprint.agent.open {
-                            p.brand_ink
-                        } else {
-                            brand_deep
-                        },
-                    ),
-                    text("蓝图助手")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(if app.blueprint.agent.open {
-                            p.brand_ink
-                        } else {
-                            brand_deep
-                        }),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 12])
-            .style(flat_button(
-                if app.blueprint.agent.open {
-                    brand
-                } else {
-                    p.brand_soft
-                },
-                if app.blueprint.agent.open {
-                    brand_deep
-                } else {
-                    p.bg_tint_hover
-                },
-                if app.blueprint.agent.open {
-                    p.brand_ink
-                } else {
-                    brand_deep
-                },
-                capsule_cut_radius(),
-            ))
-            .on_press(Message::BlueprintToggleAgentDock),
-            leaf_primary_btn("刷新", p, Message::LoadBlueprint),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .height(Length::Fixed(52.0))
-    .width(Length::Fill)
-    .padding(Padding::from([0, 18]))
-    .align_y(Alignment::Center);
+        button(row![
+            ui_icon(UiIcon::Chat, 12.5, if app.blueprint.agent.open { p.brand_ink } else { brand_deep }),
+            text("图谱助手").size(11.5).font(semibold_font()).wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if app.blueprint.agent.open { p.brand_ink } else { brand_deep }),
+        ].spacing(5).align_y(Alignment::Center))
+            .padding([5, 12]).style(flat_button(
+                if app.blueprint.agent.open { brand } else { p.brand_soft },
+                if app.blueprint.agent.open { brand_deep } else { p.bg_tint_hover },
+                if app.blueprint.agent.open { p.brand_ink } else { brand_deep }, capsule_cut_radius(),
+            )).on_press(Message::BlueprintToggleAgentDock),
+        leaf_primary_btn("刷新", p, Message::LoadBlueprint),
+    ].spacing(8).align_y(Alignment::Center);
+    let top_header_body: Element<'a, Message> = if app.window_width < 1100.0 {
+        column![
+            row![top_title, space::horizontal(), mode_switch].align_y(Alignment::Center),
+            row![space::horizontal(), header_actions].align_y(Alignment::Center),
+        ].spacing(2).width(Length::Fill).into()
+    } else {
+        row![top_title, mode_switch, space::horizontal(), header_actions]
+            .spacing(10).align_y(Alignment::Center).width(Length::Fill).into()
+    };
+    let top_header = container(top_header_body)
+        .height(Length::Fixed(if app.window_width < 1100.0 { 72.0 } else { 52.0 }))
+        .width(Length::Fill)
+        .padding(Padding::from([0, 18]))
+        .align_y(Alignment::Center);
 
     // 3. Main Content Body per Tab
     let body: Element<'a, Message> = match tab {
         BlueprintTab::Canvas => {
             if let Some(kg) = app.blueprint.kg.as_ref().filter(|k| !k.kg.nodes.is_empty()) {
-                let zoom_bar = row![
-                    text(format!(
-                        "{} 个实体 · {} 条关系 · 拖拽节点或空白平移 · 滚轮缩放",
-                        kg.kg.nodes.len(),
-                        kg.kg.edges.len()
-                    ))
-                    .size(11.2)
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-                    space::horizontal(),
-                    button(
-                        text("重置视角")
-                            .size(11.0)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                    )
-                    .padding([3, 9])
-                    .style(flat_button(
-                        p.bg_tint_solid,
-                        p.bg_tint_hover,
-                        ink1,
-                        capsule_cut_radius(),
-                    ))
-                    .on_press(Message::BlueprintResetView),
-                    button(text("−").size(13.0).color(ink2))
-                        .padding([3, 9])
-                        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                        .on_press(Message::BlueprintZoom((app.blueprint.zoom - 0.15).max(0.45))),
-                    text(format!("{:.0}%", app.blueprint.zoom * 100.0))
-                        .size(11.0)
-                        .font(mono_font())
-                        .color(ink3),
-                    button(text("+").size(13.0).color(ink2))
-                        .padding([3, 9])
-                        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
-                        .on_press(Message::BlueprintZoom((app.blueprint.zoom + 0.15).min(2.0))),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center);
+                let highlight_toggle: Element<'a, Message> =
+                    if let Some(highlight) = &app.blueprint.highlight_turn {
+                        let label = if app.blueprint.highlight_enabled {
+                            format!("清除第 {} 轮高亮", highlight.turn)
+                        } else {
+                            format!("高亮第 {} 轮", highlight.turn)
+                        };
+                        button(text(label).size(10.8).font(semibold_font()))
+                            .padding([4, 8])
+                            .style(flat_button(
+                                if app.blueprint.highlight_enabled { p.ochre_soft } else { p.bg_tint_solid },
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::ToggleBlueprintTurnHighlight)
+                            .into()
+                    } else {
+                        space().into()
+                    };
+                let zoom_summary = text(format!("{} 个实体 · {} 条关系", kg.kg.nodes.len(), kg.kg.edges.len()))
+                    .size(11.2).wrapping(text::Wrapping::None).shaping(text::Shaping::Advanced).color(ink3);
+                let scope_filter = text_input("筛选类型 / 领域 / 标签", &app.blueprint.scope_query)
+                    .on_input(|value| Message::BlueprintFieldChanged(BlueprintField::ScopeQuery, value))
+                    .size(10.5).padding([3, 7]).width(Length::Fixed(178.0));
+                let reset_view = button(text("重置视角").size(11.0).wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced).color(ink2))
+                    .padding([3, 9]).style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                    .on_press(Message::BlueprintResetView);
+                let zoom_out = button(text("−").size(13.0).color(ink2)).padding([3, 9])
+                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                    .on_press(Message::BlueprintZoom((app.blueprint.zoom - 0.15).max(0.45)));
+                let zoom_label = text(format!("{:.0}%", app.blueprint.zoom * 100.0)).size(11.0).font(mono_font()).color(ink3);
+                let zoom_in = button(text("+").size(13.0).color(ink2)).padding([3, 9])
+                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                    .on_press(Message::BlueprintZoom((app.blueprint.zoom + 0.15).min(2.0)));
+                let zoom_bar: Element<'a, Message> = if app.window_width < 1100.0 {
+                    column![
+                        row![zoom_summary, scope_filter].spacing(6).width(Length::Fill),
+                        row![highlight_toggle, reset_view, space::horizontal(), zoom_out, zoom_label, zoom_in]
+                            .spacing(6).align_y(Alignment::Center),
+                    ].spacing(4).into()
+                } else {
+                    row![zoom_summary, scope_filter, space::horizontal(), highlight_toggle, reset_view, zoom_out, zoom_label, zoom_in]
+                        .spacing(6).align_y(Alignment::Center).into()
+                };
 
                 let right_drawer: Element<'a, Message> = if app.blueprint.agent.open {
                     view_blueprint_agent_dock(app, p)
@@ -732,31 +703,45 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                     );
                 }
 
-                canvas_col = canvas_col.push(
-                    row![
-                        container(
-                            Canvas::new(BlueprintCanvas {
-                                graph: &kg.kg,
-                                selected_id: app.blueprint.selected_node_id.as_deref(),
-                                zoom: app.blueprint.zoom,
-                                pan_x: app.blueprint.pan_x,
-                                pan_y: app.blueprint.pan_y,
-                                scope_query: &app.blueprint.scope_query,
-                                scope_namespace: &app.blueprint.scope_namespace,
-                                p,
-                            })
-                            .width(Length::Fill)
-                            .height(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
-                        panel_resizer(app, ResizeSide::BlueprintRight, p),
-                        right_drawer,
-                    ]
-                    .spacing(2)
+
+                let graph_canvas: Element<'a, Message> = container(
+                    Canvas::new(BlueprintCanvas {
+                        graph: &kg.kg,
+                        selected_id: app.blueprint.selected_node_id.as_deref(),
+                        highlight_turn: if app.blueprint.highlight_enabled {
+                            app.blueprint.highlight_turn.as_ref()
+                        } else { None },
+                        zoom: app.blueprint.zoom,
+                        pan_x: app.blueprint.pan_x,
+                        pan_y: app.blueprint.pan_y,
+                        scope_query: &app.blueprint.scope_query,
+                        scope_namespace: &app.blueprint.scope_namespace,
+                        p,
+                    })
+                    .width(Length::Fill)
                     .height(Length::Fill),
-                );
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                .into();
+                let graph_and_inspector: Element<'a, Message> = if app.window_width < 1100.0 {
+                    paper_scroll(
+                        column![
+                            container(graph_canvas).width(Length::Fill).height(Length::Fixed(460.0)),
+                            container(right_drawer).width(Length::Fill).height(Length::Fixed(380.0)),
+                        ].spacing(8),
+                        p,
+                    )
+                    .height(Length::Fill)
+                    .into()
+                } else {
+                    row![graph_canvas, panel_resizer(app, ResizeSide::BlueprintRight, p), right_drawer]
+                        .spacing(2)
+                        .height(Length::Fill)
+                        .into()
+                };
+                canvas_col = canvas_col.push(graph_and_inspector);
                 canvas_col.into()
             } else {
                 // Exact React `blueprint/page.tsx` Empty Hero
@@ -769,15 +754,15 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                             .align_y(Alignment::Center)
                             .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
                         text(if app.blueprint.loading {
-                            "正在加载架构蓝图…"
+                            "正在加载知识图谱…"
                         } else {
-                            "尚未构建当前项目的架构蓝图"
+                            "当前知识空间暂无知识图谱"
                         })
                         .size(17.5)
                         .font(bold_font())
                         .shaping(text::Shaping::Advanced)
                         .color(ink1),
-                        text("架构蓝图会沉淀项目的可执行 JS 类模型、调用链、红线约束与最短路径，替代零散的项目备注与记忆。")
+                        text("在同一张图中连接代码实体、文档、数据、决策、流程与运营事实。")
                             .size(12.5)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
@@ -786,7 +771,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                                 "启动全项目蓝图分析 ↗",
                                 p,
                                 Message::BlueprintAgentSend(Some(
-                                    "对当前项目执行全项目架构蓝图分析。".into()
+                                    "梳理当前知识空间中的代码、文档、数据和决策，并补全带来源的知识关系。".into()
                                 )),
                             ),
                             button(

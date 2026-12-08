@@ -14,7 +14,6 @@
 use super::{
     observer,
     observer_blueprint::{ObserverModulePayload, ObserverRelationPayload, ObserverSubmissionCreate},
-    store::Store,
 };
 use crate::server::agent_service::{
     self, AgentServiceState, ContinueTaskRequest, PermissionMode, now, open_db, uuid_like,
@@ -50,7 +49,7 @@ impl Default for ObserverConfig {
         Self {
             enabled: false,
             auto_inspect: true,
-            auto_apply_blueprint: true,
+            auto_apply_blueprint: false,
             provider: None,
             model: None,
             reasoning_effort: None,
@@ -102,7 +101,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<()> {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             enabled INTEGER NOT NULL DEFAULT 0,
             auto_inspect INTEGER NOT NULL DEFAULT 1,
-            auto_apply_blueprint INTEGER NOT NULL DEFAULT 1,
+            auto_apply_blueprint INTEGER NOT NULL DEFAULT 0,
             provider TEXT,
             model TEXT,
             reasoning_effort TEXT,
@@ -452,6 +451,7 @@ fn parse_namespace_header(header: &str) -> Option<String> {
     None
 }
 
+#[allow(dead_code)]
 pub(super) fn parse_blueprint_js_fences(text: &str) -> Vec<ObserverModulePayload> {
     let mut out = Vec::new();
     for (header, code) in extract_fenced_blocks(text, "blueprint-js") {
@@ -550,6 +550,7 @@ pub(crate) fn parse_observer_suggestion(
     })
 }
 
+#[allow(dead_code)]
 pub(super) fn parse_observer_blueprint_payload(
     text: &str,
     watched_task_id: &str,
@@ -760,7 +761,9 @@ fn task_title_and_workspace(conn: &Connection, state_root: &Path, task_id: &str)
 }
 
 /// Process a completed Observer turn directly in the Rust kernel:
-/// extracts structured suggestion + pure-JS `blueprint-js` modules and auto-applies them.
+/// extracts and persists structured interjection suggestions only.
+/// Blueprint summarization/application is decoupled from Observer and handled
+/// by the dedicated workflow archivist pipeline instead.
 pub(crate) fn handle_observer_turn_finished_sync(
     state_root: &Path,
     observer_task_id: &str,
@@ -776,66 +779,7 @@ pub(crate) fn handle_observer_turn_finished_sync(
     if let Some(ref sug) = suggestion {
         link.latest_suggestion = Some(sug.clone());
     }
-
-    let cfg = load_config_conn(&conn)?;
-    let mut notice: Option<String> = None;
-    let (watched_title, workspace) = task_title_and_workspace(&conn, state_root, watched_task_id)?;
-
-    if seq > link.last_applied_seq
-        && let Some(payload) = parse_observer_blueprint_payload(
-            &text,
-            watched_task_id,
-            &watched_title,
-            observer_task_id,
-            seq,
-        )
-    {
-        let title_for_notice = payload.title.clone();
-        let store = Store::open(&workspace)?;
-        if cfg.auto_apply_blueprint {
-            match store.apply_observer_note(payload) {
-                Ok(res) => {
-                    // The workspace inbox is the final replay guard (for example,
-                    // if a previous apply succeeded before the SQLite cursor was saved).
-                    link.last_applied_seq = seq;
-                    if res["replayed"].as_bool() != Some(true) {
-                        let mod_count = res["updated_modules"]
-                            .as_array()
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        notice = Some(if mod_count > 0 {
-                            format!("内核已自动应用纯 JS 蓝图（{mod_count} 个模块）：{title_for_notice}")
-                        } else {
-                            format!("内核已自动应用蓝图：{title_for_notice}")
-                        });
-                        link.last_apply_notice = notice.clone();
-                        tracing::info!(
-                            watched_task_id,
-                            observer_task_id,
-                            mod_count,
-                            "kernel auto-applied observer blueprint"
-                        );
-                    }
-                }
-                Err(err) => {
-                    let msg = format!("内核自动应用蓝图失败：{err}");
-                    tracing::warn!(watched_task_id, observer_task_id, error = %err, "kernel auto-apply failed");
-                    link.last_apply_notice = Some(msg);
-                }
-            }
-        } else {
-            match store.submit_observer_note(payload) {
-                Ok(_) => {
-                    notice = Some(format!("已呈报蓝图线索到收件箱：{title_for_notice}"));
-                    link.last_applied_seq = seq;
-                    link.last_apply_notice = notice.clone();
-                }
-                Err(err) => {
-                    tracing::warn!(watched_task_id, observer_task_id, error = %err, "kernel inbox submit failed");
-                }
-            }
-        }
-    }
+    let notice: Option<String> = None;
 
     conn.execute(
         "INSERT INTO blueprint_observer_links
@@ -952,11 +896,11 @@ fn build_inspect_prompt(
         )
     };
     match trigger_kind {
-        "blueprint_report" => {
-            "请复盘主会话截至目前的实战进展、核心模块边界、源码锚点与红线，直接输出一个或多个可执行纯 JS 蓝图模块（```blueprint-js namespace=模块命名空间```），用类属性组合与方法体调用顺序串联各层逻辑，并在每条调用语句旁用 `// 中文说明` 写清连线意图，呈报给架构蓝图工作台。".to_owned()
-        }
+        "blueprint_report" => format!(
+            "[主会话动态] 请围绕本轮核心目标复盘主会话截至目前的进展、关键风险与遗漏点；仅给出巡检与纠偏结论即可（无需生成蓝图）。{dismissed_note}"
+        ),
         "turn_completed" => format!(
-            "[主会话动态] 主会话本轮已完成（状态：{watched_status}）。请对照本轮核心目标复盘结果；如本次沉淀了值得复用的业务模块、跨类调用链、源码锚点或安全红线，请在末尾直接附纯 JS 代码块 ```blueprint-js namespace=xxx``` 呈报给蓝图工作台（方法体里的调用顺序和行尾 // 注释会自动成为知识图谱连线，无需手写 JSON 枚举）。{dismissed_note}"
+            "[主会话动态] 主会话本轮已完成（状态：{watched_status}）。请对照本轮核心目标轻量复盘结果是否达标、是否存在明显遗漏或红线风险；正常完成简述结论即可（无需生成蓝图）。{dismissed_note}"
         ),
         "turn_failed" => format!(
             "[主会话动态] 主会话本轮报错中断{detail_note}（状态：{watched_status}）。请自主分析根因并判断是否需要给主会话提供纠偏建议。{dismissed_note}"

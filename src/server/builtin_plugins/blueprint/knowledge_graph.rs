@@ -24,6 +24,12 @@ pub(super) struct KgNode {
     pub name: String,
     pub kind: EntityKind,
     #[serde(default)]
+    pub entity_kind: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
     pub source_kind: String, // "js" | "entity"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_file: Option<String>,
@@ -35,6 +41,8 @@ pub(super) struct KgNode {
     pub anchors: Vec<String>,
     #[serde(default)]
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub provenance: Vec<TurnProvenance>,
     #[serde(default)]
     pub properties: Vec<EntityProperty>,
     #[serde(default)]
@@ -59,6 +67,8 @@ pub(super) struct KgEdge {
     pub severity: Severity,
     #[serde(default)]
     pub origin: String, // "ast" | "semantic" | "graph"
+    #[serde(default)]
+    pub provenance: Vec<TurnProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,12 +261,16 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                 namespace: cls.namespace.clone(),
                 name: cls.name.clone(),
                 kind,
+                entity_kind: cls.entity_kind.clone(),
+                tags: cls.tags.clone(),
+                domain: cls.domain.clone(),
                 source_kind: "js".into(),
                 module_file: Some(module.rel_file.clone()),
                 extends: cls.extends.clone(),
                 summary: cls.summary.clone(),
                 anchors: cls.anchors.clone(),
                 rules: cls.rules.clone(),
+                provenance: cls.provenance.clone(),
                 properties,
                 ports,
             });
@@ -313,17 +327,22 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                 rules.push(prop.value.trim().to_owned());
             }
         }
+        let domain = ns.split('.').next().unwrap_or("default").to_owned();
         nodes.push(KgNode {
             id: entity.id.clone(),
             namespace: ns,
             name: entity.name.clone(),
             kind: entity.kind,
+            entity_kind: None,
+            tags: Vec::new(),
+            domain,
             source_kind: "entity".into(),
             module_file: entity.file_path.clone(),
             extends: entity.extends.clone(),
             summary: entity.summary.clone(),
             anchors: anchors.into_iter().collect(),
             rules,
+            provenance: Vec::new(),
             properties: entity.properties.clone(),
             ports: entity.ports.clone(),
         });
@@ -385,6 +404,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                     invariant: None,
                     severity: Severity::Info,
                     origin: "ast".into(),
+                    provenance: Vec::new(),
                 });
             }
             for prop in &cls.properties {
@@ -402,6 +422,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                         invariant: None,
                         severity: Severity::Info,
                         origin: "ast".into(),
+                    provenance: Vec::new(),
                     });
                 }
             }
@@ -444,6 +465,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                             invariant,
                             severity: Severity::Info,
                             origin: "ast".into(),
+                    provenance: Vec::new(),
                         });
                     }
                 }
@@ -467,6 +489,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                 invariant: rel.invariant,
                 severity: rel.severity,
                 origin: "semantic".into(),
+                provenance: rel.provenance,
             });
         }
     }
@@ -486,6 +509,7 @@ pub(super) fn build_knowledge_graph(store: &Store) -> Result<KnowledgeGraphSnaps
                     invariant: edge.invariant.clone(),
                     severity: edge.severity,
                     origin: "graph".into(),
+                    provenance: Vec::new(),
                 });
             }
         }
@@ -601,6 +625,7 @@ pub(super) fn search_knowledge_graph(
             let name_l = node.name.to_lowercase();
             let ns_l = node.namespace.to_lowercase();
             let sum_l = node.summary.to_lowercase();
+            let metadata = format!("{} {} {}", node.entity_kind.as_deref().unwrap_or(""), node.tags.join(" "), node.domain).to_lowercase();
             if name_l == q_raw || format!("{ns_l}.{name_l}") == q_raw {
                 score += 100;
             } else if name_l.contains(&q_raw) {
@@ -612,6 +637,7 @@ pub(super) fn search_knowledge_graph(
             if sum_l.contains(&q_raw) {
                 score += 20;
             }
+            if metadata.contains(&q_raw) { score += 45; }
             for port in &node.ports {
                 if port.id.to_lowercase().contains(&q_raw)
                     || port.name.to_lowercase().contains(&q_raw)
@@ -632,10 +658,13 @@ pub(super) fn search_knowledge_graph(
             }
             if score == 0 && !q_tokens.is_empty() {
                 let haystack = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {}",
                     node.namespace,
                     node.name,
                     node.summary,
+                    node.entity_kind.as_deref().unwrap_or(""),
+                    node.tags.join(" "),
+                    node.domain,
                     node.anchors.join(" "),
                     node.ports
                         .iter()
@@ -724,6 +753,9 @@ pub(super) fn search_knowledge_graph(
                 "module_file": n.module_file,
                 "extends": n.extends,
                 "summary": n.summary,
+                "entity_kind": n.entity_kind,
+                "tags": n.tags,
+                "domain": n.domain,
                 "anchors": n.anchors,
                 "rules": n.rules,
                 "methods": n.ports.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),

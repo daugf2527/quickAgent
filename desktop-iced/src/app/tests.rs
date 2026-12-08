@@ -500,6 +500,91 @@ mod chat_continuation_tests {
     }
 
     #[test]
+    fn apply_orchestrator_fallback_auto_selects_first_compatible_model_and_preserves_valid() {
+        let make_provider = |id: &str, api_type: &str, models: &[&str]| EditableProvider {
+            id: id.into(),
+            api_type: api_type.into(),
+            models: models.iter().map(|m| (*m).to_owned()).collect(),
+            ..EditableProvider::default()
+        };
+
+        // 1. Fresh install (empty orchestrator) skips unsupported api_type and selects first agent model.
+        let providers = vec![
+            make_provider("img-only", "openai-images", &["gpt-image-1"]),
+            make_provider("openai", "openai-completions", &["gpt-4o", "gpt-4o-mini"]),
+        ];
+        let mut payload = serde_json::json!({
+            "orchestrator_provider": null,
+            "orchestrator_model": null,
+            "reasoning_effort": "high",
+            "fast_mode": true
+        });
+        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+            payload.as_object_mut().unwrap(),
+            "",
+            "",
+            &providers,
+        );
+        assert_eq!(payload["orchestrator_provider"], "openai");
+        assert_eq!(payload["orchestrator_model"], "gpt-4o");
+        assert_eq!(payload["reasoning_effort"], "");
+        assert_eq!(payload["fast_mode"], false);
+
+        // 2. Existing valid selection is preserved untouched (including reasoning_effort & fast_mode).
+        let mut preserved = serde_json::json!({
+            "orchestrator_provider": "openai",
+            "orchestrator_model": "gpt-4o-mini",
+            "reasoning_effort": "medium",
+            "fast_mode": true
+        });
+        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+            preserved.as_object_mut().unwrap(),
+            "openai",
+            "gpt-4o-mini",
+            &providers,
+        );
+        assert_eq!(preserved["orchestrator_provider"], "openai");
+        assert_eq!(preserved["orchestrator_model"], "gpt-4o-mini");
+        assert_eq!(preserved["reasoning_effort"], "medium");
+        assert_eq!(preserved["fast_mode"], true);
+
+        // 3. Deleting the active provider falls back to another compatible provider, or clears when none left.
+        let mut deleted_active = serde_json::json!({
+            "orchestrator_provider": "removed",
+            "orchestrator_model": "old-model",
+            "reasoning_effort": "high",
+            "fast_mode": true
+        });
+        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+            deleted_active.as_object_mut().unwrap(),
+            "removed",
+            "old-model",
+            &providers,
+        );
+        assert_eq!(deleted_active["orchestrator_provider"], "openai");
+        assert_eq!(deleted_active["orchestrator_model"], "gpt-4o");
+        assert_eq!(deleted_active["reasoning_effort"], "");
+        assert_eq!(deleted_active["fast_mode"], false);
+
+        let mut none_left = serde_json::json!({
+            "orchestrator_provider": "openai",
+            "orchestrator_model": "gpt-4o",
+            "reasoning_effort": "high",
+            "fast_mode": true
+        });
+        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+            none_left.as_object_mut().unwrap(),
+            "openai",
+            "gpt-4o",
+            &[make_provider("img-only", "openai-images", &["gpt-image-1"])],
+        );
+        assert!(none_left["orchestrator_provider"].is_null());
+        assert!(none_left["orchestrator_model"].is_null());
+        assert_eq!(none_left["reasoning_effort"], "");
+        assert_eq!(none_left["fast_mode"], false);
+    }
+
+    #[test]
     fn memory_diagnostics_combines_frontend_backend_and_opens_tab() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         let fe = crate::kernel::sample_self_memory()
@@ -717,6 +802,37 @@ mod chat_continuation_tests {
     }
 
     #[test]
+    fn archivist_status_delta_updates_flow_turn_without_reloading_flow() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 820.0), 1.0);
+        let task_id = "task-blueprint-live".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        app.state.flow.task_id = Some(task_id.clone());
+        app.state.flow.turn_statuses = vec![BlueprintTurnStatus {
+            turn: 2, status: "summarizing".into(), ..Default::default()
+        }];
+
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id,
+            task: None,
+            events: vec![event(17, "blueprint/archivist_status", json!({
+                "turn": 2, "status": "applied", "details": {
+                    "touched_nodes": ["app.Auth"], "touched_edges": ["auth->store"],
+                    "undo_id": "undo-1", "summary": "Merged verified auth facts"
+                }
+            }))],
+            reset: false,
+            high_water: Some(18),
+        });
+
+        let turn = app.state.flow.turn_statuses.iter().find(|turn| turn.turn == 2).unwrap();
+        assert_eq!(turn.status, "applied");
+        assert_eq!(turn.touched_nodes, ["app.Auth"]);
+        assert_eq!(turn.touched_edges, ["auth->store"]);
+        assert_eq!(turn.undo_id.as_deref(), Some("undo-1"));
+        assert_eq!(turn.summary, "Merged verified auth facts");
+    }
+
+    #[test]
     fn incremental_task_events_delta_appends_updates_caches_and_recovers_on_reset() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 820.0), 1.0);
         let task_id = "task-inc-delta".to_owned();
@@ -818,6 +934,57 @@ mod chat_continuation_tests {
         assert_eq!(app.state.chat_history_start, None);
         assert!(app.state.cached_changes.is_empty());
         assert!(app.state.cached_plan.is_empty());
+    }
+
+    #[test]
+    fn project_added_closes_modal_selects_workspace_and_starts_new_session() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_modal = Some(ModalKind::Workspace);
+        app.state.sidebar_mode = SidebarMode::Chat;
+        app.state.active_task_id = Some("old-task".into());
+        app.state.hero_mode = false;
+        app.state.new_project_path = r"D:\Oy中文项目".into();
+        app.state.new_project_title = "Oy中文项目".into();
+
+        // Failure keeps modal open & preserves user input with error toast.
+        let _ = app.update(Message::ProjectAdded(Err("directory does not exist".into())));
+        assert_eq!(app.state.active_modal, Some(ModalKind::Workspace));
+        assert_eq!(app.state.new_project_path, r"D:\Oy中文项目");
+        assert!(app.state.toasts.last().is_some_and(|t| t.is_error && t.text.contains("directory does not exist")));
+
+        // Success closes modal, switches to Code mode + new workspace, and enters a fresh hero session.
+        let created = ProjectItem {
+            path: "D:/Oy中文项目".into(),
+            title: "Oy中文项目".into(),
+        };
+        let _ = app.update(Message::ProjectAdded(Ok((created.clone(), vec![created]))));
+        assert_eq!(app.state.active_modal, None);
+        assert!(app.state.new_project_path.is_empty());
+        assert!(app.state.new_project_title.is_empty());
+        assert_eq!(app.state.sidebar_mode, SidebarMode::Code);
+        assert_eq!(app.state.selected_workspace.as_deref(), Some("D:/Oy中文项目"));
+        assert_eq!(app.state.active_task_id, None);
+        assert!(app.state.hero_mode);
+        assert!(app.state.toasts.last().is_some_and(|t| !t.is_error && t.text.contains("Oy中文项目")));
+    }
+
+    #[test]
+    fn workspace_folder_picked_updates_auto_title_on_repick_and_preserves_custom_title() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let _ = app.update(Message::WorkspaceFolderPicked(Some(r"D:\Oy中文项目".into())));
+        assert_eq!(app.state.new_project_path, r"D:\Oy中文项目");
+        assert_eq!(app.state.new_project_title, "Oy中文项目");
+
+        // Re-picking a different folder updates auto-derived title.
+        let _ = app.update(Message::WorkspaceFolderPicked(Some(r"D:\enterpriseProject\my-app".into())));
+        assert_eq!(app.state.new_project_path, r"D:\enterpriseProject\my-app");
+        assert_eq!(app.state.new_project_title, "my-app");
+
+        // Custom user-edited title is preserved when re-picking.
+        app.state.new_project_title = "我的自定义项目名".into();
+        let _ = app.update(Message::WorkspaceFolderPicked(Some(r"D:\other\repo".into())));
+        assert_eq!(app.state.new_project_path, r"D:\other\repo");
+        assert_eq!(app.state.new_project_title, "我的自定义项目名");
     }
 }
 

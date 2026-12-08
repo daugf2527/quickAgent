@@ -4,6 +4,7 @@ use crate::QuickAgentApp;
 use crate::kernel::*;
 use crate::state::*;
 use iced::Task;
+use serde_json::Value;
 use crate::views;
 use iced::widget::{operation, scrollable};
 
@@ -88,6 +89,7 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 self.state.loading_task = false;
+                let refresh_blueprint = self.sync_archivist_events(&task_id, &events);
                 self.state.reconcile_pending(&task_id, &events);
                 self.state.apply_chat_events(events);
                 if self.state.code_chat.open {
@@ -99,6 +101,7 @@ impl QuickAgentApp {
                 let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
                 let mut tasks: Vec<Task<Message>> =
                     vec![operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)];
+                if refresh_blueprint { tasks.push(self.refresh_blueprint_task_turns(task_id.clone(), false)); }
                 tasks.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
                 tasks.extend(self.fetch_missing_visual_artifacts());
                 tasks.extend(self.fetch_user_images(&task_id, false));
@@ -140,6 +143,7 @@ impl QuickAgentApp {
                 if new_tail < old_tail {
                     return Task::none();
                 }
+                let refresh_blueprint = self.sync_archivist_events(&task_id, &events);
                 self.state.reconcile_pending(&task_id, &events);
                 if !self.state.apply_chat_events(events) {
                     return Task::none();
@@ -155,6 +159,7 @@ impl QuickAgentApp {
                     self.state.sync_side_transcript_from_main(&task_id, false);
                 }
                 let mut batch = self.fetch_missing_visual_artifacts();
+                if refresh_blueprint { batch.push(self.refresh_blueprint_task_turns(task_id.clone(), false)); }
                 batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
                 batch.extend(self.fetch_user_images(&task_id, false));
                 if self.state.code_chat.open {
@@ -184,6 +189,7 @@ impl QuickAgentApp {
                     }
                 }
                 let old_tail = self.state.events.tail;
+                let refresh_blueprint = self.sync_archivist_events(&task_id, &events);
                 self.state.reconcile_pending(&task_id, &events);
                 if !self.state.apply_chat_events_delta(events, reset, high_water) {
                     return Task::none();
@@ -200,6 +206,7 @@ impl QuickAgentApp {
                     self.state.sync_side_transcript_from_main(&task_id, reset);
                 }
                 let mut batch = self.fetch_missing_visual_artifacts();
+                if refresh_blueprint { batch.push(self.refresh_blueprint_task_turns(task_id.clone(), false)); }
                 batch.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
                 batch.extend(self.fetch_user_images(&task_id, false));
                 if self.state.code_chat.open {
@@ -230,7 +237,7 @@ impl QuickAgentApp {
                     },
                     Message::TasksRefreshed,
                 );
-                Task::batch([self.poll_main_chat(task_id), refresh_tasks])
+                Task::batch([self.poll_main_chat(task_id.clone()), refresh_tasks, self.refresh_blueprint_task_turns(task_id, true)])
             }
             Message::OpenUserAttachment { task_id, attachment } => {
                 let path = attachment.local_path.clone().or_else(|| {
@@ -319,6 +326,53 @@ impl QuickAgentApp {
             }
             _ => unreachable!("message routed to wrong domain handler"),
         }
+    }
+
+    fn sync_archivist_events(&mut self, task_id: &str, events: &[AgentEventItem]) -> bool {
+        if self.state.flow.task_id.as_deref().is_some_and(|flow_task| flow_task != task_id)
+            || self.state.active_task_id.as_deref() != Some(task_id) {
+            return false;
+        }
+        let mut refresh = false;
+        for event in events.iter().filter(|event| event.event_type == "blueprint/archivist_status") {
+            let Some(turn) = event.data["turn"].as_u64().map(|turn| turn as usize) else { continue };
+            let Some(status) = event.data["status"].as_str() else { continue };
+            let details = &event.data["details"];
+            let strings = |key: &str| details[key].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+            let item = BlueprintTurnStatus {
+                turn,
+                status: status.to_owned(),
+                worth_archiving: matches!(status, "applied" | "completed"),
+                touched_nodes: strings("touched_nodes"),
+                touched_edges: strings("touched_edges"),
+                undo_id: details["undo_id"].as_str().map(str::to_owned),
+                summary: details["summary"].as_str().unwrap_or_default().to_owned(),
+            };
+            if matches!(status, "applied" | "completed") { refresh = true; }
+            if let Some(existing) = self.state.flow.turn_statuses.iter_mut().find(|old| old.turn == turn) {
+                *existing = item;
+            } else {
+                self.state.flow.turn_statuses.push(item);
+            }
+            self.state.flow.turn_statuses.sort_by_key(|item| item.turn);
+        }
+        if self.state.flow.task_id.is_none() && self.state.active_task_id.as_deref() == Some(task_id) {
+            self.state.flow.task_id = Some(task_id.to_owned());
+        }
+        refresh
+    }
+
+    fn refresh_blueprint_task_turns(&self, task_id: String, delay: bool) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else { return Task::none(); };
+        let workspace = self.state.active_workspace();
+        let result_task_id = task_id.clone();
+        Task::perform(async move {
+            if delay { tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
+            tokio::task::spawn_blocking(move || client.get_blueprint_task_turns(&workspace, &task_id)
+                .map_err(|error| format!("{error:#}"))).await
+                .unwrap_or_else(|error| Err(format!("{error}")))
+        }, move |result| Message::BlueprintTaskTurnsLoaded { task_id: result_task_id, result })
     }
 
     pub(super) fn user_attachment_task(&self, task_id: String, attachment: UserAttachmentInfo, open: bool) -> Task<Message> {

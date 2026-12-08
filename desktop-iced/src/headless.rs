@@ -40,6 +40,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "plan_open",
     "plan_chat",
     "flow",
+    "flow_blueprint",
     "perm_menu",
     "model_menu",
     "risk_confirm",

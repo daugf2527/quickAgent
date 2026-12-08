@@ -367,6 +367,7 @@ impl QuickAgentApp {
                 | Message::PreviewFileSaved(..)
                 | Message::LoadTaskFrames
                 | Message::TaskFramesLoaded(..)
+                | Message::BlueprintTaskTurnsLoaded { .. }
                 | Message::SelectFlowTurn(..)
                 | Message::SelectFlowFrame(..)
             ) => self.update_preview(msg),
@@ -381,9 +382,13 @@ impl QuickAgentApp {
                 | Message::ObserverInterjectSuggestion(..)
                 | Message::ObserverActionDone(..)
                 | Message::SelectBlueprintTab(..)
+                | Message::OpenBlueprintTurn { .. }
+                | Message::ShowBlueprintTurn { .. }
+                | Message::ToggleBlueprintTurnHighlight
                 | Message::LoadBlueprint
                 | Message::BlueprintLoaded(..)
                 | Message::BlueprintSelectKg(..)
+                | Message::BlueprintSelectWorkspace(..)
                 | Message::SelectBlueprintGraph(..)
                 | Message::BlueprintGraphLoaded(..)
                 | Message::SelectBlueprintNode(..)

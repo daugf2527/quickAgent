@@ -129,6 +129,24 @@ pub(super) async fn proxy_rust_tool(
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         },
+        "blueprint__recall_turn" => {
+            let mut recall_args = args.clone();
+            if recall_args["task_id"].as_str().map(str::trim).filter(|value| !value.is_empty()).is_none()
+                && let Some(object) = recall_args.as_object_mut() { object.insert("task_id".into(), json!(s.task)); }
+            let state_root = s.state.workspace.root().to_path_buf();
+            match tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+                let task_id = recall_args["task_id"].as_str().ok_or_else(|| anyhow::anyhow!("task_id is required"))?;
+                let turn = recall_args["turn"].as_u64().ok_or_else(|| anyhow::anyhow!("turn is required"))? as usize;
+                let project_workspace = crate::context::session_browser::task_workspace(&state_root, task_id)?;
+                let conn = crate::server::agent_service::open_db(&state_root)?;
+                Ok(serde_json::to_value(crate::server::builtin_plugins::blueprint::turn_evidence::read_or_extract(
+                    &conn, &project_workspace, task_id, turn)? )?)
+            }).await {
+                Ok(Ok(value)) => (value, false),
+                Ok(Err(error)) => (json!({"error":format!("{error:#}")}), true),
+                Err(error) => (json!({"error":format!("recall_turn task failed: {error}")}), true),
+            }
+        }
         "blueprint__inspect_session" => {
             let mut inspect_args = args.clone();
             if inspect_args["task_id"]

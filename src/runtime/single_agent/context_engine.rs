@@ -621,7 +621,9 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 );
             }
         }
+        let mut hard_fold_started = false;
         if estimated >= hard {
+            hard_fold_started = true;
             let completed: Vec<usize> = w
                 .context_doc
                 .turns
@@ -643,6 +645,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             estimated = w.token_calibration.estimate(&refreshed, &route);
         }
         if estimated >= hard {
+            hard_fold_started = true;
             let completed: Vec<usize> = w
                 .context_doc
                 .turns
@@ -673,12 +676,17 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 }
             }
         }
-        while estimated >= hard {
+        // Once a hard fold has already rewritten earlier history (breaking KV-cache),
+        // don't stop barely below `hard` (e.g. 219k -> 192k) only to trigger another
+        // full cache wipe 15-20 steps later. Reclaim down to comfortable headroom in
+        // this single fold pass.
+        let active_fold_floor = hard.saturating_mul(75) / 100;
+        while estimated >= hard || (hard_fold_started && estimated > active_fold_floor) {
             let Some(turn) = w.context_doc.active_turn() else {
                 break;
             };
             let existing_cutoff = turn.folded_prefix.as_ref().map_or(0, |fold| fold.cutoff);
-            let target = hard.saturating_mul(60) / 100;
+            let target = hard.saturating_mul(55) / 100;
             let cutoff = self.choose_active_prefix_cutoff(w, libs, &route, existing_cutoff, hard, target);
             if cutoff == 0 || cutoff <= existing_cutoff {
                 break;
@@ -696,7 +704,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             changed = true;
             let refreshed = model_call::build_request_body(s, w, libs);
             estimated = w.token_calibration.estimate(&refreshed, &route);
-            if estimated < hard.saturating_mul(3) / 4 {
+            if estimated < hard.saturating_mul(65) / 100 {
                 break;
             }
         }

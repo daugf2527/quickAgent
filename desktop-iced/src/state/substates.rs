@@ -23,10 +23,13 @@ pub struct BlueprintUiState {
     pub tab: Option<BlueprintTab>,
     pub summary: Option<BlueprintStateSummary>,
     pub kg: Option<BlueprintKgResponse>,
+    pub workspace_root: String,
     pub view_kg_mode: bool,
     pub active_namespace: String,
     pub active_graph_id: String,
     pub selected_node_id: Option<String>,
+    pub highlight_turn: Option<FlowBlueprintHighlight>,
+    pub highlight_enabled: bool,
     pub node_source: String,
     pub zoom: f32,
     pub pan_x: f32,
@@ -123,9 +126,18 @@ pub struct DailyReportUiState {
     pub loading: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowBlueprintHighlight {
+    pub task_id: String,
+    pub turn: usize,
+}
+
 #[derive(Default)]
 pub struct FlowUiState {
     pub frames: Vec<TaskFrameItem>,
+    pub task_id: Option<String>,
+    pub turn_statuses: Vec<BlueprintTurnStatus>,
+    pub turn_status_error: Option<String>,
     pub selected_turn: Option<usize>,
     pub selected_frame_id: Option<String>,
     pub loading: bool,

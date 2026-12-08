@@ -162,6 +162,12 @@ pub struct AgentServiceState {
     pub cancellations: Arc<Mutex<HashMap<String, ActiveTask>>>,
 }
 
+pub(crate) async fn run_blueprint_archivist_child(
+    state: AgentServiceState, parent_task: String, turn: usize, project_workspace: std::path::PathBuf, prompt: String,
+) -> anyhow::Result<(String, String)> {
+    routes::run_blueprint_archivist_child(state, parent_task, turn, project_workspace, prompt).await
+}
+
 impl AgentServiceState {
     pub async fn with_latest_config(mut self) -> Self {
         if let Some(shared) = self.config.clone() {

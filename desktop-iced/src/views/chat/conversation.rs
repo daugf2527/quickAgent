@@ -28,10 +28,19 @@ pub(super) fn view_conversation<'a>(
 
     // FlowView shares the exact same 48px `CodexHeader` (matching React `AgentPage.tsx`)
     if app.chat_sub_view == ChatSubView::Flow {
+        let centered_composer = container(
+            container(view_composer(app, p, "输入指令、@ 引用源码或 / 唤醒技能，回车发送…", cache))
+                .width(Length::Fixed(content_w)),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .padding(Padding { bottom: 14.0, ..Padding::ZERO });
         return column![
             top_header,
             crate::views::right_panel::view_flow_canvas(app, p),
+            centered_composer,
         ]
+        .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill)
         .into();

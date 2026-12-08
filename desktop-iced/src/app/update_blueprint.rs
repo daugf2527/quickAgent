@@ -198,6 +198,30 @@ impl QuickAgentApp {
                 }
             }
 
+            Message::OpenBlueprintTurn { task_id, turn } => {
+                self.state.blueprint.highlight_turn = Some(FlowBlueprintHighlight { task_id, turn });
+                self.state.blueprint.highlight_enabled = true;
+                self.state.blueprint.tab = Some(BlueprintTab::Canvas);
+                self.state.blueprint.view_kg_mode = true;
+                self.state.active_dock = ActiveDock::Workbench;
+                self.state.workbench_mode = WorkbenchMode::Blueprint;
+                self.update(Message::LoadBlueprint)
+            }
+            Message::ShowBlueprintTurn { task_id, turn } => {
+                self.state.chat_sub_view = ChatSubView::Flow;
+                self.state.active_dock = ActiveDock::Home;
+                self.state.flow.selected_turn = Some(turn);
+                self.state.flow.selected_frame_id = None;
+                let select = self.update(Message::SelectTask(task_id));
+                let load = self.update(Message::LoadTaskFrames);
+                Task::batch([select, load])
+            }
+            Message::ToggleBlueprintTurnHighlight => {
+                if self.state.blueprint.highlight_turn.is_some() {
+                    self.state.blueprint.highlight_enabled = !self.state.blueprint.highlight_enabled;
+                }
+                Task::none()
+            }
             // Blueprint Workbench
             Message::SelectBlueprintTab(t) => {
                 self.state.blueprint.tab = Some(t);
@@ -227,7 +251,12 @@ impl QuickAgentApp {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
-                let ws = self.state.active_workspace();
+                let chat_ws = self.state.tasks.iter().find(|task| task.is_chat()).and_then(|task| task.workspace.clone());
+                let ws = if !self.state.blueprint.workspace_root.trim().is_empty() {
+                    self.state.blueprint.workspace_root.clone()
+                } else if matches!(self.state.sidebar_mode, SidebarMode::Chat) {
+                    chat_ws.unwrap_or_else(|| self.state.active_workspace())
+                } else { self.state.active_workspace() };
                 self.state.blueprint.loading = true;
                 Task::perform(
                     async move {
@@ -242,6 +271,12 @@ impl QuickAgentApp {
                     },
                     Message::BlueprintLoaded,
                 )
+            }
+            Message::BlueprintSelectWorkspace(workspace_root) => {
+                self.state.blueprint.workspace_root = workspace_root;
+                self.state.blueprint.active_namespace.clear();
+                self.state.blueprint.active_graph_id.clear();
+                self.update(Message::LoadBlueprint)
             }
             Message::BlueprintLoaded(Ok((summary, kg))) => {
                 self.state.blueprint.loading = false;
@@ -314,11 +349,15 @@ impl QuickAgentApp {
                     .and_then(|kg| kg.kg.nodes.iter().find(|n| n.id == id))
                     .and_then(|n| n.anchors.first().cloned());
                 let Some(anchor_str) = anchor else {
-                    self.state.blueprint.node_source = "该实体暂无绑定代码锚点".into();
+                    self.state.blueprint.node_source = "该实体暂无绑定来源".into();
                     return Task::none();
                 };
+                if anchor_str.contains("://") {
+                    self.state.blueprint.node_source = format!("知识来源：{anchor_str}");
+                    return Task::none();
+                }
                 let (path, l1, l2) = parse_anchor_spec(&anchor_str);
-                let ws = self.state.active_workspace();
+                let ws = if self.state.blueprint.workspace_root.trim().is_empty() { self.state.active_workspace() } else { self.state.blueprint.workspace_root.clone() };
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {

@@ -1070,7 +1070,9 @@ impl QuickAgentApp {
             ),
             Message::WorkspaceFolderPicked(folder) => {
                 if let Some(path) = folder {
-                    if self.state.new_project_title.trim().is_empty() {
+                    let prev_auto = workspace_basename(&self.state.new_project_path);
+                    let cur_title = self.state.new_project_title.trim();
+                    if cur_title.is_empty() || (!prev_auto.is_empty() && cur_title == prev_auto) {
                         self.state.new_project_title = workspace_basename(&path);
                     }
                     self.state.new_project_path = path;

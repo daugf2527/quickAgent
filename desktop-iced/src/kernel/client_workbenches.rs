@@ -313,6 +313,24 @@ impl KernelClient {
         bail!("HTTP {status}: {text}")
     }
 
+    pub fn get_blueprint_task_turns(&self, workspace_root: &str, task_id: &str) -> Result<Vec<BlueprintTurnStatus>> {
+        let ws = urlencoding::encode(workspace_root);
+        let task = urlencoding::encode(task_id);
+        let raw: Value = self.get_json(
+            &format!("/agent/blueprint/task-turns?workspace_root={ws}&task_id={task}"),
+            true,
+        )?;
+        Ok(raw["turns"]
+            .as_array()
+            .map(|turns| {
+                turns
+                    .iter()
+                    .filter_map(|turn| serde_json::from_value(turn.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub fn get_blueprint_state(&self, workspace_root: &str) -> Result<BlueprintStateSummary> {
         let ws = urlencoding::encode(workspace_root);
         let raw: Value = self.get_json(&format!("/api/blueprint/state?workspace_root={ws}"), true)?;
@@ -618,6 +636,9 @@ impl KernelClient {
                             name,
                             namespace: namespace.clone(),
                             kind: namespace,
+                            entity_kind: ent.and_then(|e| e["kind"].as_str()).map(ToOwned::to_owned),
+                            tags: ent.and_then(|e| e["tags"].as_array()).map(|values| values.iter().filter_map(Value::as_str).map(ToOwned::to_owned).collect()).unwrap_or_default(),
+                            domain: ent.and_then(|e| e["domain"].as_str()).unwrap_or("").to_owned(),
                             source_kind: "entity".to_owned(),
                             module_file: None,
                             extends: None,
@@ -626,6 +647,7 @@ impl KernelClient {
                             rules,
                             properties: Vec::new(),
                             ports: Vec::new(),
+                            provenance: serde_json::from_value(ent.unwrap_or(&Value::Null)["provenance"].clone()).unwrap_or_default(),
                             x: n["x"].as_f64().map(|v| v as f32),
                             y: n["y"].as_f64().map(|v| v as f32),
                         })
@@ -649,6 +671,7 @@ impl KernelClient {
                             invariant: e["invariant"].as_str().map(ToOwned::to_owned),
                             severity: e["severity"].as_str().unwrap_or("info").to_owned(),
                             origin: "graph".to_owned(),
+                            provenance: serde_json::from_value(e["provenance"].clone()).unwrap_or_default(),
                         })
                     })
                     .collect()

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 const EMBEDDED_PRESETS_JSON: &str = include_str!("../../config/model-presets.json");
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ModelPreset {
     pub context_window: usize,
     pub max_output_tokens: usize,
@@ -25,6 +25,8 @@ pub(crate) struct ModelPreset {
     pub fast_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context_threshold: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::model::model_settings::ModelCost>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,7 +186,13 @@ mod tests {
         assert_eq!(astra62.long_context_threshold, Some(272_000));
 
         let sol62 = lookup_preset("gpt-6.2-sol-2026-11-15").unwrap();
-        assert_eq!(sol62, astra62);
+        assert_eq!(sol62.context_window, astra62.context_window);
+        assert_eq!(sol62.max_output_tokens, astra62.max_output_tokens);
+        assert_eq!(sol62.reasoning_efforts, astra62.reasoning_efforts);
+        assert_eq!(sol62.long_context_threshold, Some(272_000));
+        assert_eq!(astra62.cost.as_ref().unwrap().input, 8.0);
+        assert_eq!(sol62.cost.as_ref().unwrap().input, 2.0);
+        assert_eq!(sol62.cost.as_ref().unwrap().cache_read, Some(0.10));
 
         let terra61 = lookup_preset("openai/gpt-6.1-terra").unwrap();
         assert_eq!(terra61.context_window, 1_050_000);
@@ -195,9 +203,12 @@ mod tests {
         );
         assert_eq!(terra61.default_effort.as_deref(), Some("medium"));
         assert!(terra61.fast_mode);
+        assert_eq!(terra61.cost.as_ref().unwrap().input, 1.0);
 
         let luna6 = lookup_preset("gpt-6-luna").unwrap();
-        assert_eq!(luna6, terra61);
+        assert_eq!(luna6.context_window, terra61.context_window);
+        assert_eq!(luna6.reasoning_efforts, terra61.reasoning_efforts);
+        assert_eq!(luna6.cost.as_ref().unwrap().input, 0.10);
 
         let sol61 = lookup_preset("gpt-6.1-sol").unwrap();
         assert!(!sol61.reasoning_efforts.iter().any(|l| l == "none"));
@@ -213,21 +224,38 @@ mod tests {
         assert_eq!(flash.reasoning_efforts, vec!["none", "low", "high", "max"]);
         assert_eq!(flash.default_effort.as_deref(), Some("high"));
         assert!(!flash.fast_mode);
+        assert_eq!(flash.cost.as_ref().unwrap().input, 2.0);
+        assert_eq!(flash.cost.as_ref().unwrap().time_of_use.as_deref(), Some("deepseek-cn"));
 
         let pro = lookup_preset("deepseek-v4-pro").unwrap();
-        assert_eq!(pro, flash);
+        assert_eq!(pro.context_window, flash.context_window);
+        assert_eq!(pro.reasoning_efforts, flash.reasoning_efforts);
+        assert_eq!(pro.cost.as_ref().unwrap().input, 9.0);
 
         let k3 = lookup_preset("kimi-k3").unwrap();
         assert_eq!(k3.context_window, 1_048_576);
         assert_eq!(k3.max_output_tokens, 131_072);
         assert_eq!(k3.reasoning_efforts, vec!["low", "high", "max"]);
         assert_eq!(k3.default_effort.as_deref(), Some("max"));
+        assert_eq!(k3.cost.as_ref().unwrap().input, 3.0);
 
         let k26 = lookup_preset("kimi-k2.6").unwrap();
         assert_eq!(k26.context_window, 262_144);
         assert_eq!(k26.max_output_tokens, 65_536);
         assert!(k26.reasoning_efforts.is_empty());
         assert_eq!(k26.default_effort, None);
+        assert_eq!(k26.cost.as_ref().unwrap().input, 6.5);
+
+        let g31 = lookup_preset("gemini-3.1-pro-preview").unwrap();
+        assert_eq!(g31.context_window, 1_048_576);
+        assert_eq!(g31.long_context_threshold, Some(200_000));
+        assert_eq!(g31.cost.as_ref().unwrap().input, 2.0);
+        assert_eq!(g31.cost.as_ref().unwrap().output, 12.0);
+        assert_eq!(g31.cost.as_ref().unwrap().cache_read, Some(0.20));
+
+        let g25_flash = lookup_preset("google/gemini-2.5-flash").unwrap();
+        assert_eq!(g25_flash.cost.as_ref().unwrap().input, 0.30);
+        assert_eq!(g25_flash.cost.as_ref().unwrap().output, 2.50);
     }
 
     #[test]

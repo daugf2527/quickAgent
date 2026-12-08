@@ -447,6 +447,17 @@ impl Store {
             if rel.id.trim().is_empty() {
                 rel.id = format!("rel-{}", &crate::server::agent_service::uuid_like()[..8]);
             }
+            if let Some(existing) = store.relations.iter_mut().find(|existing|
+                existing.id == rel.id || (existing.source_entity == rel.source_entity
+                    && existing.source_port == rel.source_port
+                    && existing.target_entity == rel.target_entity
+                    && existing.target_port == rel.target_port
+                    && existing.relation == rel.relation)) {
+                for provenance in std::mem::take(&mut rel.provenance) {
+                    TurnProvenance::merge_recent(&mut existing.provenance, provenance);
+                }
+                rel.provenance = existing.provenance.clone();
+            }
             store.relations.retain(|existing| {
                 existing.id != rel.id
                     && !(existing.source_entity == rel.source_entity

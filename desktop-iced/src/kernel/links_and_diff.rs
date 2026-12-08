@@ -849,6 +849,266 @@ pub fn read_os_clipboard_text_fallback() -> Option<String> {
     }
 }
 
+/// Pure-Rust decoder for Win32 `CF_DIB` / `CF_DIBV5` clipboard bitmaps (24-bit BGR and 32-bit BGRA/BI_BITFIELDS).
+pub(crate) fn decode_win32_dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    if header_size < 40 || header_size > dib.len() {
+        return None;
+    }
+    let width_i = i32::from_le_bytes(dib[4..8].try_into().ok()?);
+    let height_i = i32::from_le_bytes(dib[8..12].try_into().ok()?);
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
+
+    if width_i <= 0 || height_i == 0 {
+        return None;
+    }
+    let width = width_i as u32;
+    let height = height_i.unsigned_abs();
+    let top_down = height_i < 0;
+    if width > 16_384 || height > 16_384 {
+        return None;
+    }
+    if !matches!(bit_count, 24 | 32) || !matches!(compression, 0 | 3) {
+        return None;
+    }
+
+    let (r_mask, g_mask, b_mask, a_mask, extra_masks_bytes) = if compression == 3 {
+        let mask_off = if header_size == 40 { 40 } else { 40 };
+        if dib.len() < mask_off + 12 {
+            return None;
+        }
+        let r = u32::from_le_bytes(dib[mask_off..mask_off + 4].try_into().ok()?);
+        let g = u32::from_le_bytes(dib[mask_off + 4..mask_off + 8].try_into().ok()?);
+        let b = u32::from_le_bytes(dib[mask_off + 8..mask_off + 12].try_into().ok()?);
+        let a = if header_size >= 56 && dib.len() >= 56 {
+            u32::from_le_bytes(dib[52..56].try_into().ok()?)
+        } else {
+            0
+        };
+        (r, g, b, a, if header_size == 40 { 12 } else { 0 })
+    } else {
+        (0x00FF_0000u32, 0x0000_FF00u32, 0x0000_00FFu32, 0xFF00_0000u32, 0usize)
+    };
+
+    let pixel_offset = header_size
+        .checked_add(extra_masks_bytes)?
+        .checked_add(clr_used.checked_mul(4)?)?;
+    let bytes_per_pixel = (bit_count / 8) as usize;
+    let row_stride = ((width as usize).checked_mul(bytes_per_pixel)? + 3) & !3;
+    let required = pixel_offset.checked_add(row_stride.checked_mul(height as usize)?)?;
+    if dib.len() < required {
+        return None;
+    }
+
+    let pixels = &dib[pixel_offset..];
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    let mut any_non_zero_alpha = false;
+
+    let extract_channel = |px: u32, mask: u32| -> u8 {
+        if mask == 0 {
+            return 0;
+        }
+        let shift = mask.trailing_zeros();
+        let max_val = mask >> shift;
+        if max_val == 0 {
+            0
+        } else if max_val == 255 {
+            ((px & mask) >> shift) as u8
+        } else {
+            ((((px & mask) >> shift) as u64 * 255) / (max_val as u64)) as u8
+        }
+    };
+
+    for y in 0..height as usize {
+        let src_y = if top_down { y } else { (height as usize - 1) - y };
+        let src_row = &pixels[src_y * row_stride..src_y * row_stride + (width as usize) * bytes_per_pixel];
+        let dst_row = &mut rgba[y * (width as usize) * 4..(y + 1) * (width as usize) * 4];
+        if bit_count == 24 {
+            for x in 0..width as usize {
+                dst_row[x * 4] = src_row[x * 3 + 2];
+                dst_row[x * 4 + 1] = src_row[x * 3 + 1];
+                dst_row[x * 4 + 2] = src_row[x * 3];
+                dst_row[x * 4 + 3] = 255;
+            }
+            any_non_zero_alpha = true;
+        } else {
+            for x in 0..width as usize {
+                let px = u32::from_le_bytes(src_row[x * 4..x * 4 + 4].try_into().ok()?);
+                dst_row[x * 4] = extract_channel(px, r_mask);
+                dst_row[x * 4 + 1] = extract_channel(px, g_mask);
+                dst_row[x * 4 + 2] = extract_channel(px, b_mask);
+                let a = if a_mask != 0 { extract_channel(px, a_mask) } else { 255 };
+                if a != 0 {
+                    any_non_zero_alpha = true;
+                }
+                dst_row[x * 4 + 3] = a;
+            }
+        }
+    }
+
+    // Standard Win32 XRGB screenshots leave alpha=0 on every pixel; promote to opaque.
+    if !any_non_zero_alpha {
+        for chunk in rgba.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+    }
+    Some((width, height, rgba))
+}
+
+#[cfg(windows)]
+struct Win32ClipboardGuard;
+
+#[cfg(windows)]
+impl Win32ClipboardGuard {
+    fn open() -> Option<Self> {
+        use windows_sys::Win32::System::DataExchange::OpenClipboard;
+        for _ in 0..5 {
+            // SAFETY: null HWND opens the clipboard associated with the current task.
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                return Some(Self);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Win32ClipboardGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::DataExchange::CloseClipboard;
+        // SAFETY: paired with successful OpenClipboard in Self::open.
+        unsafe {
+            CloseClipboard();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_win32_clipboard_bytes(format: u32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::{
+        DataExchange::GetClipboardData,
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+    // SAFETY: caller holds Win32ClipboardGuard; GlobalLock/GlobalUnlock bracket slice copy.
+    unsafe {
+        let handle = GetClipboardData(format);
+        if handle.is_null() {
+            return None;
+        }
+        let size = GlobalSize(handle);
+        if size == 0 {
+            return None;
+        }
+        let ptr = GlobalLock(handle) as *const u8;
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+        GlobalUnlock(handle);
+        Some(bytes)
+    }
+}
+
+#[cfg(windows)]
+fn read_win32_clipboard_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    let _guard = Win32ClipboardGuard::open()?;
+    let bytes = read_win32_clipboard_bytes(CF_UNICODETEXT)?;
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(windows)]
+fn read_win32_clipboard_files_or_image(temp_png: &Path) -> Vec<String> {
+    use windows_sys::Win32::{
+        System::DataExchange::{GetClipboardData, RegisterClipboardFormatW},
+        UI::Shell::{DragQueryFileW, HDROP},
+    };
+    const CF_DIB: u32 = 8;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
+
+    let Some(_guard) = Win32ClipboardGuard::open() else {
+        return Vec::new();
+    };
+
+    // 1. Pasted local files (`CF_HDROP`) — full UTF-16 Unicode paths, zero PowerShell.
+    // SAFETY: clipboard is open; DragQueryFileW reads wide-string paths from HDROP.
+    let hdrop = unsafe { GetClipboardData(CF_HDROP) };
+    if !hdrop.is_null() {
+        let hdrop = hdrop as HDROP;
+        let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0) };
+        let mut files = Vec::new();
+        for idx in 0..count {
+            let len = unsafe { DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0) };
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let written = unsafe { DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32) };
+            if written > 0 {
+                let raw = String::from_utf16_lossy(&buf[..written as usize]);
+                let cleaned = strip_verbatim_prefix(&raw);
+                if Path::new(&cleaned).is_file() {
+                    files.push(cleaned);
+                }
+            }
+        }
+        if !files.is_empty() {
+            return files;
+        }
+    }
+
+    // 2. Native `"PNG"` clipboard payload (browsers / Snipping Tool).
+    let png_name: Vec<u16> = "PNG\0".encode_utf16().collect();
+    let png_fmt = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
+    if png_fmt != 0
+        && let Some(bytes) = read_win32_clipboard_bytes(png_fmt)
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && std::fs::write(temp_png, &bytes).is_ok()
+    {
+        return vec![strip_verbatim_prefix(&temp_png.to_string_lossy())];
+    }
+
+    // 3. Raw Windows bitmap (`CF_DIBV5` / `CF_DIB`) encoded to PNG in-process.
+    for fmt in [CF_DIBV5, CF_DIB] {
+        if let Some(dib) = read_win32_clipboard_bytes(fmt)
+            && let Some((w, h, rgba)) = decode_win32_dib_to_rgba(&dib)
+            && write_rgba_png(temp_png, w, h, &rgba).is_ok()
+        {
+            return vec![strip_verbatim_prefix(&temp_png.to_string_lossy())];
+        }
+    }
+
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
+    let file = std::fs::File::create(path)?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    png_writer
+        .write_image_data(rgba)
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
 /// Preview needs actual files in the active workspace, not composer @-suggestions.
 pub fn list_preview_files(workspace: &str, limit: usize) -> Vec<String> {
     let root = Path::new(workspace);

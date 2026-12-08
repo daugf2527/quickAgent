@@ -7,7 +7,7 @@
 //!    method bodies (`this.ev.drive()`, `io.read(...)`).
 //! 3. Topological JS bundling for live execution inside `run_js` (`bp.<namespace>.<Class>`).
 
-use super::model::{PropertyKind, clean_anchor_path};
+use super::model::{PropertyKind, clean_anchor_ref};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -96,6 +96,14 @@ pub(super) struct ParsedJsClass {
     pub anchors: Vec<String>,
     #[serde(default)]
     pub rules: Vec<String>,
+    #[serde(default)]
+    pub provenance: Vec<super::model::TurnProvenance>,
+    #[serde(default)]
+    pub entity_kind: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub domain: String,
     #[serde(default)]
     pub properties: Vec<ParsedJsProperty>,
     #[serde(default)]
@@ -210,6 +218,32 @@ pub(super) fn prop_name_str(name: &ast::PropName) -> Option<String> {
         ast::PropName::Num(n) => Some(n.value.to_string()),
         _ => None,
     }
+}
+
+pub(super) fn provenance_from_expr(expr: &ast::Expr) -> Vec<super::model::TurnProvenance> {
+    let ast::Expr::Array(array) = expr else { return Vec::new() };
+    array.elems.iter().flatten().filter_map(|element| {
+        let ast::Expr::Object(object) = &*element.expr else { return None };
+        let mut fields = BTreeMap::new();
+        for prop in &object.props {
+            let ast::PropOrSpread::Prop(prop) = prop else { continue };
+            let ast::Prop::KeyValue(pair) = &**prop else { continue };
+            let Some(key) = prop_name_str(&pair.key) else { continue };
+            let value = match &*pair.value {
+                ast::Expr::Lit(ast::Lit::Num(number)) => serde_json::Value::from(number.value as i64),
+                ast::Expr::Lit(ast::Lit::Null(_)) => serde_json::Value::Null,
+                other => expr_to_static_str(other).map(serde_json::Value::String)?,
+            };
+            fields.insert(key, value);
+        }
+        Some(super::model::TurnProvenance {
+            task_id: fields.get("task_id")?.as_str()?.to_owned(),
+            turn: fields.get("turn")?.as_u64()? as usize,
+            seq: fields.get("seq").and_then(serde_json::Value::as_i64),
+            note: fields.get("note").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+            updated_at: fields.get("updated_at").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+        })
+    }).collect()
 }
 
 pub(super) fn expr_to_static_str(expr: &ast::Expr) -> Option<String> {
@@ -589,7 +623,7 @@ impl<'a> Visit for MethodBodyVisitor<'a> {
                             match &*first.expr {
                                 ast::Expr::Lit(ast::Lit::Str(s)) => {
                                     if let Some(clean) =
-                                        clean_anchor_path(&s.value.to_string_lossy())
+                                        clean_anchor_ref(&s.value.to_string_lossy())
                                     {
                                         self.anchors.insert(clean);
                                     }
@@ -601,7 +635,7 @@ impl<'a> Visit for MethodBodyVisitor<'a> {
                                             && prop_name_str(&kv.key).as_deref() == Some("path")
                                             && let ast::Expr::Lit(ast::Lit::Str(s)) = &*kv.value
                                             && let Some(clean) =
-                                                clean_anchor_path(&s.value.to_string_lossy())
+                                                clean_anchor_ref(&s.value.to_string_lossy())
                                         {
                                             self.anchors.insert(clean);
                                         }
@@ -882,6 +916,24 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
 
         let mut anchors = BTreeSet::<String>::new();
         let mut rules = Vec::<String>::new();
+        let mut provenance = Vec::new();
+        let mut entity_kind = None;
+        let mut tags = Vec::new();
+        let mut domain = dot_ns.split('.').next().unwrap_or("code").to_owned();
+        for member in &cls_ref.body {
+            if let ast::ClassMember::ClassProp(prop) = member
+                && prop.is_static
+                && let Some(key) = prop_name_str(&prop.key)
+                && let Some(value) = prop.value.as_deref()
+            {
+                match key.as_str() {
+                    "kind" => entity_kind = expr_to_static_str(value),
+                    "tags" => tags = expr_to_string_list(value),
+                    "domain" => domain = expr_to_static_str(value).unwrap_or(domain),
+                    _ => {}
+                }
+            }
+        }
         let mut properties = Vec::<ParsedJsProperty>::new();
         let mut prop_classes = BTreeMap::<String, String>::new();
 
@@ -894,7 +946,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
                 if prop.is_static && matches!(prop_name.as_str(), "anchors" | "anchor_files") {
                     if let Some(expr) = value_expr {
                         for (raw_path, sym) in expr_to_anchor_entries(expr) {
-                            if let Some(clean) = clean_anchor_path(&raw_path) {
+                            if let Some(clean) = clean_anchor_ref(&raw_path) {
                                 anchors.insert(clean.clone());
                                 let (kind, value) = match sym {
                                     Some(symbol) => (PropertyKind::Symbol, format!("{clean}#{symbol}")),
@@ -910,6 +962,10 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
                             }
                         }
                     }
+                    continue;
+                }
+                if prop.is_static && prop_name == "provenance" {
+                    if let Some(expr) = value_expr { provenance = provenance_from_expr(expr); }
                     continue;
                 }
                 if prop.is_static && matches!(prop_name.as_str(), "rules" | "invariants") {
@@ -952,7 +1008,7 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
                 {
                     let lower = prop_name.to_ascii_lowercase();
                     let kind = if lower.contains("file") || lower.contains("path") || lower.contains("asset") {
-                        if let Some(clean) = clean_anchor_path(&lit) {
+                        if let Some(clean) = clean_anchor_ref(&lit) {
                             anchors.insert(clean);
                         }
                         PropertyKind::File
@@ -1083,6 +1139,10 @@ pub(super) fn parse_js_module(namespace: &str, code: &str) -> Result<ParsedJsMod
             line_end,
             anchors: anchors.into_iter().collect(),
             rules,
+            provenance,
+            entity_kind,
+            tags,
+            domain,
             properties,
             methods,
         });

@@ -163,6 +163,15 @@ fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
                 .as_str()
                 .context("playbook_id is required")?,
         )?,
+        "blueprint__recall_turn" => {
+            ensure!(workspace.join(".codex-workspace-mcp/codex_state.db").is_file(), "blueprint__recall_turn requires host state database context");
+            let task = args["task_id"].as_str().context("task_id is required")?;
+            let turn = args["turn"].as_u64().context("turn is required")? as usize;
+            let project_workspace = crate::context::session_browser::task_workspace(workspace, task)
+                .unwrap_or_else(|_| workspace.to_path_buf());
+            let conn = crate::server::agent_service::open_db(workspace)?;
+            serde_json::to_value(super::turn_evidence::read_or_extract(&conn, &project_workspace, task, turn)?)?
+        }
         "blueprint__inspect_session" => {
             ensure!(
                 workspace.join(".codex-workspace-mcp/codex_state.db").is_file(),
@@ -296,6 +305,62 @@ pub(in crate::server::builtin_plugins) fn package() -> Result<Package> {
 #[cfg(test)]
 mod metadata_tool_tests {
     use super::*;
+
+    #[test]
+    fn provenance_patch_is_idempotent_bounded_and_preserves_class_source() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let root = workspace.path();
+        let source = "// file note\nexport class App {\n  // preserve method note\n  run() { return 7; }\n}\n";
+        execute(root, "blueprint__upsert_module", json!({"namespace":"app","code":source})).unwrap();
+        let mut module = execute(root, "blueprint__read_module", json!({"namespace":"app"})).unwrap();
+        let patch = |hash: &Value, turn: usize, note: &str| json!({
+            "namespace":"app", "class_name":"App", "expected_code_hash":hash,
+            "add_provenance":{"task_id":"task-a","turn":turn,"seq":turn as i64,"note":note,"updated_at":format!("2026-01-{turn:02}")}
+        });
+        execute(root, "blueprint__patch_class_metadata", patch(&module["code_hash"], 1, "first")).unwrap();
+        module = execute(root, "blueprint__read_module", json!({"namespace":"app"})).unwrap();
+        execute(root, "blueprint__patch_class_metadata", patch(&module["code_hash"], 1, "updated")).unwrap();
+        for turn in 2..=7 {
+            module = execute(root, "blueprint__read_module", json!({"namespace":"app"})).unwrap();
+            execute(root, "blueprint__patch_class_metadata", patch(&module["code_hash"], turn, "note")).unwrap();
+        }
+        module = execute(root, "blueprint__read_module", json!({"namespace":"app"})).unwrap();
+        let provenance = module["classes"][0]["provenance"].as_array().unwrap();
+        assert_eq!(provenance.len(), 5);
+        assert!(provenance.iter().all(|item| item["turn"].as_u64().unwrap() >= 3));
+        assert!(provenance.iter().any(|item| item["turn"] == 7));
+        assert!(module["code"].as_str().unwrap().contains("// file note"));
+        assert!(module["code"].as_str().unwrap().contains("// preserve method note\n  run() { return 7; }"));
+    }
+
+    #[test]
+    fn recall_tool_reads_and_caches_a_historical_turn_card() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let conn = crate::server::agent_service::open_db(workspace.path()).unwrap();
+        conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('historical','hello','fake','completed',0,0)", []).unwrap();
+        conn.execute("INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data,node_id) VALUES ('historical',1,1,'user/message',?1,'request')",
+            [json!({"turn":1,"message":{"content":"Explain architecture"}}).to_string()]).unwrap();
+        drop(conn);
+        let card = execute(workspace.path(), "blueprint__recall_turn", json!({"task_id":"historical","turn":1})).unwrap();
+        assert_eq!(card["user_intent"], "Explain architecture");
+        let conn = crate::server::agent_service::open_db(workspace.path()).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM blueprint_turn_evidence WHERE task_id='historical' AND turn=1", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn knowledge_graph_exposes_class_and_relation_provenance() {
+        let workspace = tempfile::TempDir::new().unwrap();
+        let store = Store::open(workspace.path()).unwrap();
+        store.upsert_js_module("app", "export class A { static provenance = [{task_id:'t',turn:2,note:'class',updated_at:'2026-02-02'}]; } export class B {}").unwrap();
+        store.upsert_relations(vec![serde_json::from_value(json!({
+            "id":"ab","source_entity":"app.A","target_entity":"app.B","relation":"calls",
+            "provenance":[{"task_id":"t","turn":2,"note":"edge","updated_at":"2026-02-02"}]
+        })).unwrap()], false).unwrap();
+        let graph = knowledge_graph::build_knowledge_graph(&store).unwrap();
+        assert_eq!(graph.nodes.iter().find(|node| node.name == "A").unwrap().provenance[0].turn, 2);
+        assert_eq!(graph.edges.iter().find(|edge| edge.id == "ab").unwrap().provenance[0].note, "edge");
+    }
 
     #[test]
     fn blueprint_metadata_tool_uses_read_hash_and_is_workspace_scoped() {

@@ -1003,7 +1003,7 @@ impl QuickAgentApp {
                 self.state.active_dock = ActiveDock::Home;
                 self.state.hero_mode = false;
                 let prompt = format!(
-                    "请复盘历史会话 `{task_id}` 的执行过程与编排代码，提炼成当前项目的架构蓝图节点、关键不变量与最短路径 Playbook。"
+                    "请复盘历史会话 `{task_id}` 的证据，提炼可复用的代码、文档、数据、规则或决策知识，写入对应知识空间并保留来源。"
                 );
                 self.update(Message::SendStarterPrompt(prompt))
             }
@@ -1252,6 +1252,12 @@ impl QuickAgentApp {
                     .collect();
                 if let Some(root) = payload.as_object_mut() {
                     root.insert("providers".into(), json!(providers_json));
+                    apply_orchestrator_fallback(
+                        root,
+                        &fs.orchestrator_provider,
+                        &fs.orchestrator_model,
+                        &draft.providers,
+                    );
                     root.insert("bash_path".into(), json!(draft.bash_path.trim()));
                     root.insert("pwsh_path".into(), json!(draft.pwsh_path.trim()));
                     root.insert(
@@ -1457,6 +1463,53 @@ impl QuickAgentApp {
             move |result| Message::SettingsModelsDiscovered(idx, request, result),
         )
     }
+}
+
+pub(super) fn is_agent_api_type(api_type: &str) -> bool {
+    matches!(
+        api_type.trim(),
+        "openai-completions" | "openai-responses" | "anthropic-messages"
+    )
+}
+
+pub(super) fn apply_orchestrator_fallback(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    current_provider: &str,
+    current_model: &str,
+    providers: &[EditableProvider],
+) {
+    let cur_p = current_provider.trim();
+    let cur_m = current_model.trim();
+    let cur_valid = !cur_p.is_empty()
+        && !cur_m.is_empty()
+        && providers.iter().any(|p| {
+            p.id.trim() == cur_p
+                && is_agent_api_type(&p.api_type)
+                && p.models.iter().any(|m| m.trim() == cur_m)
+        });
+    if cur_valid {
+        return;
+    }
+    let fallback = providers.iter().find_map(|p| {
+        let pid = p.id.trim();
+        if pid.is_empty() || !is_agent_api_type(&p.api_type) {
+            return None;
+        }
+        let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty())?;
+        Some((pid.to_owned(), model.to_owned()))
+    });
+    match fallback {
+        Some((provider, model)) => {
+            root.insert("orchestrator_provider".into(), json!(provider));
+            root.insert("orchestrator_model".into(), json!(model));
+        }
+        None => {
+            root.insert("orchestrator_provider".into(), serde_json::Value::Null);
+            root.insert("orchestrator_model".into(), serde_json::Value::Null);
+        }
+    }
+    root.insert("reasoning_effort".into(), json!(""));
+    root.insert("fast_mode".into(), json!(false));
 }
 
 pub(super) fn merge_special_model_settings(
