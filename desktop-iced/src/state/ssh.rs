@@ -786,7 +786,7 @@ mod ssh_mirror_tests {
         ssh.servers.push(SshServerItem {
             id: "srv-uuid-201".into(),
             name: "服务器3 A100".into(),
-            host: "10.10.10.201".into(),
+            host: "192.0.2.201".into(),
             port: 22,
             username: "root".into(),
             auth_type: "password".into(),
@@ -797,7 +797,7 @@ mod ssh_mirror_tests {
             host_key_fingerprint: None,
         });
         ssh.resolve_term_server_prefixes();
-        assert!(ssh.term_lines[0].text.starts_with("[AI] root@10.10.10.201:"));
-        assert_eq!(ssh.ai_cards_by_tab[&tab_key][0].host_label, "root@10.10.10.201");
+        assert!(ssh.term_lines[0].text.starts_with("[AI] root@192.0.2.201:"));
+        assert_eq!(ssh.ai_cards_by_tab[&tab_key][0].host_label, "root@192.0.2.201");
     }
 }

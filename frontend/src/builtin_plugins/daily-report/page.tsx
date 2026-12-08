@@ -591,7 +591,7 @@ function ProjectCard({ index, project, options, facts, showValidation, onChange,
 /** The login card: one control for the address, one pair of credentials. */
 function Login({ onDone, initialBase }: { onDone: (status: DailyStatus) => void; initialBase: string }) {
   const [mode, setMode] = useState<'password' | 'token'>('password')
-  const [base, setBase] = useState(initialBase || 'http://192.168.100.145:8882/prod-api')
+  const [base, setBase] = useState(initialBase || 'https://oa.example.invalid/prod-api')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [token, setToken] = useState('')

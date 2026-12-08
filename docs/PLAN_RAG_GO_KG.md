@@ -4,7 +4,7 @@
 >
 > 角色分工：本计划作为 GPT 开发施工规格书（逐项实现、提交代码与自测）；完成后交由 Antigravity（验收方）逐项执行代码审查、契约核验、端到端实测与回归验收。
 >
-> 核心前提：201 服务器推理网关 `http://10.10.10.201:12888/v1` 已切换为 `qwen3.8-27b`（双 TP2 副本，支持原生 tool calling，支持顶层 `chat_template_kwargs: {"enable_thinking": false}` 关闭思考；开工前以 `GET /v1/models` 实际返回为准）。
+> 核心前提：201 服务器推理网关 `http://192.0.2.201:12888/v1` 已切换为 `qwen3.8-27b`（双 TP2 副本，支持原生 tool calling，支持顶层 `chat_template_kwargs: {"enable_thinking": false}` 关闭思考；开工前以 `GET /v1/models` 实际返回为准）。
 
 ---
 
@@ -77,10 +77,10 @@
   - `LIGHTRAG_HOST`（默认 `127.0.0.1`）、`LIGHTRAG_PORT`（默认 `8021`）
   - `LIGHTRAG_INTERNAL_API_KEY`（可选，配置时校验 `X-LightRAG-Internal-Key`）
   - `LIGHTRAG_DATA_DIR`（默认 `data/lightrag`，下分 `draft/`、`prod/` 两个持久化 `working_dir`，保存 KV 与 DocStatus 存储）
-  - `NEO4J_URI`（默认 `bolt://10.10.10.201:7687`）、`NEO4J_USERNAME`、`NEO4J_PASSWORD`
-  - `MILVUS_URI`（默认 `http://10.10.10.201:19530`）、`MILVUS_TOKEN`、`MILVUS_DB_NAME`（默认 `default`）
-  - `LIGHTRAG_LLM_BASE_URL`（默认 `http://10.10.10.201:12888/v1`）、`LIGHTRAG_LLM_API_KEY`、`LIGHTRAG_LLM_MODEL`（默认 `qwen3.8-27b`）、`LIGHTRAG_ENABLE_THINKING`（默认 `false`）
-  - `LIGHTRAG_EMBEDDING_BASE_URL`（默认 `http://10.10.10.201:9101/mass/v1`）、`LIGHTRAG_EMBEDDING_API_KEY`、`LIGHTRAG_EMBEDDING_MODEL`、`LIGHTRAG_EMBEDDING_DIM`（默认 `1024`）
+  - `NEO4J_URI`（默认 `bolt://192.0.2.201:7687`）、`NEO4J_USERNAME`、`NEO4J_PASSWORD`
+  - `MILVUS_URI`（默认 `http://192.0.2.201:19530`）、`MILVUS_TOKEN`、`MILVUS_DB_NAME`（默认 `default`）
+  - `LIGHTRAG_LLM_BASE_URL`（默认 `http://192.0.2.201:12888/v1`）、`LIGHTRAG_LLM_API_KEY`、`LIGHTRAG_LLM_MODEL`（默认 `qwen3.8-27b`）、`LIGHTRAG_ENABLE_THINKING`（默认 `false`）
+  - `LIGHTRAG_EMBEDDING_BASE_URL`（默认 `http://192.0.2.201:9101/mass/v1`）、`LIGHTRAG_EMBEDDING_API_KEY`、`LIGHTRAG_EMBEDDING_MODEL`、`LIGHTRAG_EMBEDDING_DIM`（默认 `1024`）
   - `LIGHTRAG_LLM_MAX_ASYNC`（默认 `3`）、`LIGHTRAG_EMBEDDING_MAX_ASYNC`（默认 `4`）、`LIGHTRAG_GLOBAL_LLM_CONCURRENCY`（默认 `3`，进程级 `asyncio.Semaphore`）
   - `LIGHTRAG_ENTITY_TYPES`（默认 `Person,Event,Time,Place,Work`）
 - LightRAG 初始化关键要求：

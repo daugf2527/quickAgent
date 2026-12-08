@@ -3,7 +3,7 @@
 > **适用仓库与分支**：`codex-workspace-mcp` 当前分支 `feat/context-as-code-v2`（**严禁触碰 `master`**）。
 >
 > **特殊隔离要求（必须严格遵守）**：
-> - 本插件为团队内部办公管理系统（`192.168.100.145:8882`，基于 `report_backend` / `report_vue` 的 RuoYi-Vue-Plus）专用插件。
+> - 本插件为团队内部办公管理系统（`oa.example.invalid`，基于 `report_backend` / `report_vue` 的 RuoYi-Vue-Plus）专用插件。
 > - **源码随仓库提交到远程，但对外正式发布绝不打包、绝不启用！**
 > - Rust 侧使用**非默认 Cargo feature** `internal-daily-report`（`[features]` 中 `default = []`）门控整个模块；`desktop/tauri.conf.json` 与所有客户/对外打包脚本（如 `docker/kylin-arm64/`）**严禁**开启该 feature 或打包 `src/server/builtin_plugins/daily_report/` 资源目录。
 > - 前端不进左侧主图标栏，仅挂在 **工作台（SkillWorkbench）** 内；且仅当后端下发 `id === "daily-report"` 插件时才展示入口。
@@ -14,7 +14,7 @@
 ## 1. 对接的真实日报系统契约（已核验 `report_backend` / `report_vue`）
 
 ### 1.1 登录认证（纯用户名 + 密码，无图形验证码）
-- 默认 API 基址：`http://192.168.100.145:8882/prod-api`（登录界面可自由编辑）。
+- 默认 API 基址：`https://oa.example.invalid/prod-api`（登录界面可自由编辑）。
 - 固定客户端请求头：`clientid: e5cd7e4891bf95d1d19206ce24a7b32e`（支持配置覆盖）。
 - `POST {base_url}/auth/login`：
   - 请求体 JSON（明文结构）：
@@ -119,7 +119,7 @@
 - **页面内部结构（适配 Light Paper / Dark Ink 双主题）**：
   1. **未登录态：简洁的登录认证界面**（参考截图里的居中卡片风格）：
      - 标题「登录团队日报系统」
-     - 表单项：服务地址（默认 `http://192.168.100.145:8882/prod-api`，可折叠高级项含 `clientId`）、**用户名**、**密码**、登录按钮；
+     - 表单项：服务地址（默认 `https://oa.example.invalid/prod-api`，可折叠高级项含 `clientId`）、**用户名**、**密码**、登录按钮；
      - 顶部轻切换：「账号密码登录」 / 「Token 登录」；
      - 登录失败清晰展示后端报错（密码绝不回显或存 localStorage）。
   2. **已登录态：顶栏 + 两个清晰子 Tab**：

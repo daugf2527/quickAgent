@@ -666,7 +666,7 @@
         assert_eq!(strip_studio_view_context(&encoded), "帮我汇总这一列");
 
         // Legacy bracket studio context formats also separate cleanly from user prose
-        let legacy_ssh = "[当前视图上下文：SSH 运维]\n当前处于 SSH 运维页，选中服务器: 服务器3 A100 (root@10.10.10.201:22)，当前 SFTP 目录: /\n\n上这台服务器看看，rag-go 部署在哪？";
+        let legacy_ssh = "[当前视图上下文：SSH 运维]\n当前处于 SSH 运维页，选中服务器: 服务器3 A100 (root@192.0.2.201:22)，当前 SFTP 目录: /\n\n上这台服务器看看，rag-go 部署在哪？";
         let (parsed_ssh, ssh_body) = split_studio_view_context(legacy_ssh);
         let parsed_ssh = parsed_ssh.expect("legacy ssh context parsed");
         assert_eq!(parsed_ssh.label, "SSH 运维");

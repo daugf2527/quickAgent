@@ -124,7 +124,7 @@ class CustomerStartupTests(unittest.TestCase):
                 models_file.write_text(
                     "providers:\n"
                     "  - id: qwen-local\n"
-                    "    url: http://10.10.10.201:12891/v1\n"
+                    "    url: http://192.0.2.201:12891/v1\n"
                     "    api_key: ''\n"
                     "    models:\n"
                     "      - qwen3-vl-32b\n"

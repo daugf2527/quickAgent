@@ -11,7 +11,7 @@ test('buildSshViewContext includes active server id, target, SFTP path, and zero
     {
       id: 'srv-201',
       name: '服务器3 A100',
-      host: '10.10.10.201',
+      host: '192.0.2.201',
       port: 22,
       username: 'root',
       auth_type: 'password',
@@ -30,7 +30,7 @@ test('buildSshViewContext includes active server id, target, SFTP path, and zero
   assert.equal(ctx.plugin, 'ssh')
   assert.equal(ctx.id, 'ssh:srv-201')
   assert.equal(ctx.badge, '远程服务器 · 服务器3 A100')
-  assert.equal(ctx.detail, 'root@10.10.10.201:22 · /opt/rag-go-kg-validation/tmp')
+  assert.equal(ctx.detail, 'root@192.0.2.201:22 · /opt/rag-go-kg-validation/tmp')
   assert.match(ctx.text, /server_id: srv-201/)
   assert.match(ctx.text, /root@10\.10\.10\.201:22/)
   assert.match(ctx.text, /当前 SFTP 目录: \/opt\/rag-go-kg-validation\/tmp/)
@@ -41,7 +41,7 @@ test('buildSshViewContext includes active server id, target, SFTP path, and zero
   const wrapped = formatStudioViewContext(ctx) + '\n\n看看这里的日志'
   const parsed = splitStudioViewContext(wrapped)
   assert.equal(parsed.body, '看看这里的日志')
-  assert.equal(parsed.context?.label, '远程服务器 · 服务器3 A100 · root@10.10.10.201:22 · /opt/rag-go-kg-validation/tmp')
+  assert.equal(parsed.context?.label, '远程服务器 · 服务器3 A100 · root@192.0.2.201:22 · /opt/rag-go-kg-validation/tmp')
 })
 
 test('filterDockSessions sorts running/pinned/recent, filters scopes & queries, and hides subagents', () => {

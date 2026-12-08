@@ -15,7 +15,7 @@ pub(super) const AUTH_EXPIRED: &str = "AUTH_EXPIRED";
 /// RuoYi's client identifier; the server rejects requests without it.
 pub(super) const DEFAULT_CLIENT_ID: &str = "e5cd7e4891bf95d1d19206ce24a7b32e";
 /// The team server, used as the login form's default.
-pub(super) const DEFAULT_BASE_URL: &str = "http://192.168.100.145:8882/prod-api";
+pub(super) const DEFAULT_BASE_URL: &str = "https://oa.example.invalid/prod-api";
 
 fn expired(cause: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{AUTH_EXPIRED}: {cause}")

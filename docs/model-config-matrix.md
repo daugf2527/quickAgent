@@ -65,8 +65,8 @@
 |---|---|---|---|---|---|---|
 | `deepseek` | openai-completions | https://api.deepseek.com/v1 | `DEEPSEEK_API_KEY` | — | false | `deepseek-flash`、`deepseek-v4-pro` |
 | `deepseek-self` | openai-completions | https://api.deepseek.com/v1 | `DEEPSEEK_SELF_API_KEY` | — | false | `deepseek-flash`、`deepseek-v4-pro` |
-| `qwen-local` | openai-completions | http://10.10.10.201:12888/v1 | `null` | — | true | `qwen3.8-27b` |
-| `subapi` | openai-completions | http://104.207.156.188:58081/v1 | `SUBAPI_API_KEY` | text / image | false | `gpt-5.6-luna`、`gpt-5.6-sol`、`gpt-6-astra`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra` |
+| `qwen-local` | openai-completions | http://192.0.2.201:12888/v1 | `null` | — | true | `qwen3.8-27b` |
+| `subapi` | openai-completions | http://proxy.example.invalid:8080/v1 | `SUBAPI_API_KEY` | text / image | false | `gpt-5.6-luna`、`gpt-5.6-sol`、`gpt-6-astra`、`gpt-6-luna`、`gpt-6.1-sol`、`gpt-6.1-terra` |
 
 ## 3. 模型配置矩阵（(a) 本地声明 / (b) 宿主生效 / (c) 上游核实）
 
@@ -201,7 +201,7 @@
 
 ### 4.5 `qwen-local/qwen3.8-27b`（Qwen 本地服务）
 
-- **端点**：`openai-completions` · http://10.10.10.201:12888/v1 · apiKeyEnv=`null` · 凭据已解析=未知
+- **端点**：`openai-completions` · http://192.0.2.201:12888/v1 · apiKeyEnv=`null` · 凭据已解析=未知
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=256,000；input=未声明；reasoningEfforts=未写；contextRequestOptions=`{"chat_template_kwargs":{"enable_thinking":false}}`
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 256,000（declared）；defaultEffort=xhigh；fast_mode=模型标志=false，生效=off；imageInput=unknown（image_probe verified/HTTP 200，1792137776774）；toolCalling=true
 - **(c) 上游核实**：状态 ✅ verified；窗口 262,144；输出 131,072；思考等级 low / medium / xhigh；默认档 xhigh；加速 unverified（Qwen/百炼文档不定义 service_tier；第三方网关说明『两边都不文档化该字段，可能忽略或拒绝』→ 需实测）；图像 supported；工具调用 supported（模型能力；本网关的 tool-call parser 为部署属性，未验证）
@@ -222,7 +222,7 @@
 
 ### 4.6 `subapi/gpt-5.6-luna`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=8,192；input=text / image；reasoningEfforts=false / high / low / max / medium / xhigh；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 8,192（declared）；defaultEffort=继承全局；fast_mode=模型标志=false，生效=off；imageInput=unknown；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 none / low / medium / high / xhigh / max；默认档 medium；加速 supported（未经验证）；图像 supported；工具调用 Chat Completions 仅当 reasoning_effort=none 可带 function tools；Responses API 支持
@@ -243,7 +243,7 @@
 
 ### 4.7 `subapi/gpt-5.6-sol`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=8,192；input=text / image；reasoningEfforts=false / high / low / max / medium / xhigh；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 8,192（declared）；defaultEffort=继承全局；fast_mode=模型标志=false，生效=off；imageInput=unknown；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 none / low / medium / high / xhigh / max；默认档 medium(单模型级未确认)；加速 supported（未经验证）；图像 supported；工具调用 Chat Completions 带 tools 且 effort≠none 会 400（官方报错示例即 5.6-sol）；Responses 支持
@@ -263,7 +263,7 @@
 
 ### 4.8 `subapi/gpt-6-astra`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=16,384；input=text / image；reasoningEfforts=false / high / low / max / medium / xhigh；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 16,384（declared）；defaultEffort=继承全局；fast_mode=模型标志=false，生效=off；imageInput=unknown；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 low / medium / high / xhigh / max；默认档 未取得；加速 supported（未经验证）；图像 supported；工具调用 Chat Completions 不支持工具调用；需 Responses API
@@ -284,7 +284,7 @@
 
 ### 4.9 `subapi/gpt-6-luna`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=16,384；input=text / image；reasoningEfforts=false / high / low / max / medium / xhigh；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 16,384（declared）；defaultEffort=max；fast_mode=模型标志=true，生效=conditional_on_global_fast_mode；imageInput=unknown（image_probe verified/HTTP 200，1791592778536）；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 none / low / medium / high / xhigh / max；默认档 medium；加速 supported（未经验证）；图像 supported；工具调用 Chat Completions 仅当 effort=none 可带 tools；Responses 支持
@@ -305,7 +305,7 @@
 
 ### 4.10 `subapi/gpt-6.1-sol`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=未声明；input=text / image；reasoningEfforts=未写；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 32,768（host_default）；defaultEffort=继承全局；fast_mode=模型标志=false，生效=off；imageInput=unknown；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 low / medium / high / xhigh / max；默认档 medium；加速 supported（未经验证）；图像 supported；工具调用 无 none 档 → Chat Completions 无法带工具；Responses API required
@@ -326,7 +326,7 @@
 
 ### 4.11 `subapi/gpt-6.1-terra`（SubAPI）
 
-- **端点**：`openai-completions` · http://104.207.156.188:58081/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
+- **端点**：`openai-completions` · http://proxy.example.invalid:8080/v1 · apiKeyEnv=`SUBAPI_API_KEY` · 凭据已解析=否
 - **(a) 本地声明**：contextWindow=256,000；maxTokens=未声明；input=text / image；reasoningEfforts=未写；contextRequestOptions=无
 - **(b) 宿主生效**：窗口 256,000（declared，clamped=否）；输入预算 231,424；输出 32,768（host_default）；defaultEffort=继承全局；fast_mode=模型标志=false，生效=off；imageInput=unknown；toolCalling=未声明
 - **(c) 上游核实**：状态 ⚠️ unverified（未经验证/需实测）；窗口 1,050,000；输出 128,000；思考等级 none / low / medium / high / xhigh / max；默认档 未取得；加速 supported（未经验证）；图像 supported；工具调用 Responses API supported；Chat Completions 未验证
@@ -361,8 +361,8 @@
 | 端点 | provider | 凭据引用 | HTTP | 结果 | 模型数 | 错误 | 检查时间 |
 |---|---|---|---|---|---|---|---|
 | https://api.deepseek.com/v1/models | deepseek、deepseek-self | `DEEPSEEK_API_KEY` | 401 | ❌ 失败 | 0 | HTTP 401: Authentication Fails (governor) | 2026-11-11T02:18:53.656Z |
-| http://10.10.10.201:12888/v1/models | qwen-local | `null` | 401 | ❌ 失败 | 0 | HTTP 401: {"error": {"type": "authentication_error", "message": "missing or wrong API key"}} | 2026-11-11T02:18:54.594Z |
-| http://104.207.156.188:58081/v1/models | subapi | `SUBAPI_API_KEY` | 401 | ❌ 失败 | 0 | HTTP 401: {"code":"API_KEY_REQUIRED","message":"API key is required in Authorization header (Bearer scheme), x-api-key … | 2026-11-11T02:18:55.293Z |
+| http://192.0.2.201:12888/v1/models | qwen-local | `null` | 401 | ❌ 失败 | 0 | HTTP 401: {"error": {"type": "authentication_error", "message": "missing or wrong API key"}} | 2026-11-11T02:18:54.594Z |
+| http://proxy.example.invalid:8080/v1/models | subapi | `SUBAPI_API_KEY` | 401 | ❌ 失败 | 0 | HTTP 401: {"code":"API_KEY_REQUIRED","message":"API key is required in Authorization header (Bearer scheme), x-api-key … | 2026-11-11T02:18:55.293Z |
 
 ## 7. 未经验证 / 需实测（gaps）
 
@@ -393,7 +393,7 @@
 25. 本函数未读取代码仓源码，宿主 clamp 与 override 的交互以 appSchema 声明为准，未核对 src/context_window.rs 原文。
 26. goal 要求的 deepseek / deepseek-self 双 key 双行对比不适用于本家族（本家族仅 subapi 单 key），应由对应家族产出。
 27. 来源读取失败 https://raw.githubusercontent.com/modelstudioai/skills/014874565237bfc92a672c43be0fa412b6ada275/skills/bailian-docs-llm-wiki/wiki/api/qwen-api-reference.md（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404; no usable page content was available；checkedAt=2026-11-11T02:24:11Z）；已跳过该来源并继续其它候选
-28. 来源读取失败 http://10.10.10.201:12888/v1/models (from task input catalogProbe)（HTTP 401）；已跳过该来源并继续其它候选
+28. 来源读取失败 http://192.0.2.201:12888/v1/models (from task input catalogProbe)（HTTP 401）；已跳过该来源并继续其它候选
 29. 来源读取失败 https://developers.openai.com/api/docs/models/gpt-6-astra（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选
 30. 来源读取失败 https://developers.openai.com/api/docs/guides/latest-model（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选
 31. 来源读取失败 https://developers.openai.com/api/docs/models/gpt-5.6-sol（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选
@@ -402,12 +402,12 @@
 34. 来源读取失败 https://developers.openai.com/api/docs/guides/fast-mode（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:53Z）；已跳过该来源并继续其它候选
 35. 来源读取失败 https://help.openai.com/en/articles/11647665-fast-mode-faq（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:53Z）；已跳过该来源并继续其它候选
 36. 来源读取失败 https://learn.chatgpt.com/docs/agent-configuration/speed.md（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:26:14Z）；已跳过该来源并继续其它候选
-37. 来源读取失败 http://10.10.10.201:12888/v1/models（HTTP 401）；已跳过该来源并继续其它候选
+37. 来源读取失败 http://192.0.2.201:12888/v1/models（HTTP 401）；已跳过该来源并继续其它候选
 38. 来源读取失败 developers.openai.com 模型页/指南页；help.openai.com fast-mode FAQ；learn.chatgpt.com speed.md（HTTP 404）；已跳过该来源并继续其它候选
-39. 来源读取失败 http://104.207.156.188:58081/v1/models（HTTP 401）；已跳过该来源并继续其它候选
+39. 来源读取失败 http://proxy.example.invalid:8080/v1/models（HTTP 401）；已跳过该来源并继续其它候选
 40. https://api.deepseek.com/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测
-41. http://10.10.10.201:12888/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测
-42. http://104.207.156.188:58081/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测
+41. http://192.0.2.201:12888/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测
+42. http://proxy.example.invalid:8080/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测
 43. 全部三个端点家族的 /v1/models 目录探测均 HTTP 401（deepseek 无本机凭据、qwen-local 'missing or wrong API key'、subapi 'API_KEY_REQUIRED'）→ 实际暴露的模型 id 与端点侧元数据均未验证；上表上游值全部来自公开文档/第三方，不是端点返回。
 44. deepseek：两个 provider 指向同一 baseURL 与同一套文档，官方无『按 key 区分模型/配额/等级』说明；两个 key 的余额、并发、降级差异 = 未经验证/需实测。
 45. deepseek：fast/priority/service_tier 只有负面证据（Chat Completions 请求体无该参数；Anthropic 侧列为 ignored 兼容字段；响应固定 default/standard）；若宿主真下发 service_tier:"fast"，200 还是 400 未实测。
@@ -429,7 +429,7 @@
 61. subapi/gpt-6.1-sol：上游 7 项中 6 项已由官方页支撑，加速项无官方原文；行级中转行为仍待实测
 62. subapi/gpt-6.1-terra：上游 7 项中 6 项已由官方页支撑（2026-11-11T06:21:37.253Z 补充复核），加速项无官方原文；行级中转行为仍待实测
 63. 6 个 subapi GPT 行的上游规格已按 developers.openai.com 逐项复核（见 §11）：42 项中 verified 36 项，剩余 6 项集中在 service_tier/加速（5 项）与 gpt-6-astra 的默认思考档（1 项）；各行 (c) 列窗口/输出数值来自官方页，但「中转是否 1:1 实现」仍一律标为未经验证/需实测。
-64. 3/3 个端点目录探测失败（https://api.deepseek.com/v1→HTTP 401；http://10.10.10.201:12888/v1→HTTP 401；http://104.207.156.188:58081/v1→HTTP 401）；上游真实模型目录与别名映射未经验证/需实测。
+64. 3/3 个端点目录探测失败（https://api.deepseek.com/v1→HTTP 401；http://192.0.2.201:12888/v1→HTTP 401；http://proxy.example.invalid:8080/v1→HTTP 401）；上游真实模型目录与别名映射未经验证/需实测。
 65. subapi/gpt-6-astra：differences 称「唯一 fast_mode=true 且有实测」，而 capabilities.fastMode=false、effective=off、mechanicalActions 也按 false 处理 → 行内矛盾；本轮无 astra 的 probe 记录，不能借用 gpt-6-luna 的 probe 结果。
 66. deepseek/deepseek-v4-pro：differences 断言「并发上限 500（flash 为 2500）」，本输入没有任何对应来源 URL，属无出处数值，需补官方链接或删除。
 67. 声明模态与能力门冲突：5 个 subapi 行 declared.input=[text,image] 而 capabilities.imageInput=unknown，本轮证据未说明 providers 的 input 与 model_capabilities.image_input 谁优先；若 input 优先则图像会被误放行（v4-pro 则误 400）。
@@ -505,45 +505,45 @@
 | 7 | https://api.deepseek.com/v1 | https://api-docs.deepseek.com/guides/vision/ | ✅ 成功（HTTP 200） | 2026-11-11T02:21:40Z |
 | 8 | https://api.deepseek.com/v1 | https://api-docs.deepseek.com/quick_start/rate_limit | ✅ 成功（HTTP 200） | 2026-11-11T02:22:03Z |
 | 9 | https://api.deepseek.com/v1 | https://developers.telnyx.com/docs/inference/service-tiers | ✅ 成功（HTTP 200） | 2026-11-11T02:21:34Z |
-| 10 | http://10.10.10.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen3-8-27b | ✅ 成功（HTTP 200） | 2026-11-11T02:23:40Z |
-| 11 | http://10.10.10.201:12888/v1 | https://www.alibabacloud.com/blog/603509 | ✅ 成功（HTTP 200） | 2026-11-11T02:23:57Z |
-| 12 | http://10.10.10.201:12888/v1 | https://docs.nvidia.com/nim/vision-language-models/2.1.1-variant/get-started/advanced/get-started-qwen3-8-27b.html | ✅ 成功（HTTP 200） | 2026-11-11T02:23:57Z |
-| 13 | http://10.10.10.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions | ✅ 成功（HTTP 200） | 2026-11-11T02:23:37Z |
-| 14 | http://10.10.10.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions#4 | ✅ 成功（HTTP 200） | 2026-11-11T02:23:51Z |
-| 15 | http://10.10.10.201:12888/v1 | https://platform.qianwenai.com/docs/developer-guides/text-generation/thinking | ✅ 成功（HTTP 200） | 2026-11-11T02:23:45Z |
-| 16 | http://10.10.10.201:12888/v1 | https://www.npmjs.com/package/@steptix/aigateway | ✅ 成功（HTTP 200） | 2026-11-11T02:24:04Z |
-| 17 | http://10.10.10.201:12888/v1 | https://learn.microsoft.com/en-us/azure/databricks/machine-learning/foundation-model-apis/priority-mode | ✅ 成功（HTTP 200） | 2026-11-11T02:24:04Z |
-| 18 | http://10.10.10.201:12888/v1 | file:src/context_window.rs:34, src/model_settings.rs:6-59, src/single_agent.rs:873 | ✅ 成功 | 2026-11-11T02:24:11Z |
-| 19 | http://10.10.10.201:12888/v1 | https://raw.githubusercontent.com/modelstudioai/skills/014874565237bfc92a672c43be0fa412b6ada275/skills/bailian-docs-llm-wiki/wiki/api/qwen-api-reference.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404; no usable page content was avail… | 2026-11-11T02:24:11Z |
-| 20 | http://10.10.10.201:12888/v1 | http://10.10.10.201:12888/v1/models (from task input catalogProbe) | ❌ 失败（HTTP 401） | — |
-| 21 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-6-luna | ✅ 成功 | 2026-11-11T02:25:59Z |
-| 22 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-6.1-terra | ✅ 成功 | 2026-11-11T02:25:45Z |
-| 23 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-5.6-luna.md | ✅ 成功 | 2026-11-11T02:25:59Z |
-| 24 | http://104.207.156.188:58081/v1 | https://reapi.ai/resources/gpt-6-1-sol-vs-gpt-6-astra | ✅ 成功 | 2026-11-11T02:25:46Z |
-| 25 | http://104.207.156.188:58081/v1 | https://vercel.com/ai-gateway/models/{gpt-6-luna,gpt-6-astra,gpt-6.1-sol,gpt-6.1-terra,gpt-5.6-sol,gpt-5.6-luna} | ✅ 成功 | 2026-11-11T02:25:31Z |
-| 26 | http://104.207.156.188:58081/v1 | https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning | ✅ 成功 | 2026-11-11T02:25:28Z |
-| 27 | http://104.207.156.188:58081/v1 | https://docs.litellm.ai/docs/providers/openai/ultrafast | ✅ 成功 | 2026-11-11T02:26:14Z |
-| 28 | http://104.207.156.188:58081/v1 | https://openrouter.ai/docs/guides/features/service-tiers | ✅ 成功 | 2026-11-11T02:25:45Z |
-| 29 | http://104.207.156.188:58081/v1 | https://apidog.com/blog/how-to-use-gpt-5-6-api/ | ✅ 成功 | 2026-11-11T02:25:53Z |
-| 30 | http://104.207.156.188:58081/v1 | https://apidog.com/blog/what-is-gpt-6-luna/ | ✅ 成功 | 2026-11-11T02:25:53Z |
-| 31 | http://104.207.156.188:58081/v1 | https://learn.chatgpt.com/docs/agent-configuration/speed | ✅ 成功 | 2026-11-11T02:25:58Z |
-| 32 | http://104.207.156.188:58081/v1 | https://apidog.com/blog/gpt-6-astra-api/ | ✅ 成功 | 2026-11-11T02:25:38Z |
-| 33 | http://104.207.156.188:58081/v1 | https://github.com/veniceai/api-docs/blob/main/models/gpt-6-1-terra.mdx | ✅ 成功 | 2026-11-11T02:25:45Z |
-| 34 | http://104.207.156.188:58081/v1 | https://github.com/BerriAI/litellm/pull/47000 | ✅ 成功 | 2026-11-11T02:25:59Z |
-| 35 | http://104.207.156.188:58081/v1 | https://github.com/czczccc/sub2api | ✅ 成功 | 2026-11-11T02:25:15Z |
-| 36 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-6-astra | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
-| 37 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/guides/latest-model | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
-| 38 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-5.6-sol | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
-| 39 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/models/gpt-6-luna.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:24Z |
-| 40 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:24Z |
-| 41 | http://104.207.156.188:58081/v1 | https://developers.openai.com/api/docs/guides/fast-mode | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:53Z |
-| 42 | http://104.207.156.188:58081/v1 | https://help.openai.com/en/articles/11647665-fast-mode-faq | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:53Z |
-| 43 | http://104.207.156.188:58081/v1 | https://learn.chatgpt.com/docs/agent-configuration/speed.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:26:14Z |
-| 44 | — | http://10.10.10.201:12888/v1/models | ❌ 失败（HTTP 401） | — |
+| 10 | http://192.0.2.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen3-8-27b | ✅ 成功（HTTP 200） | 2026-11-11T02:23:40Z |
+| 11 | http://192.0.2.201:12888/v1 | https://www.alibabacloud.com/blog/603509 | ✅ 成功（HTTP 200） | 2026-11-11T02:23:57Z |
+| 12 | http://192.0.2.201:12888/v1 | https://docs.nvidia.com/nim/vision-language-models/2.1.1-variant/get-started/advanced/get-started-qwen3-8-27b.html | ✅ 成功（HTTP 200） | 2026-11-11T02:23:57Z |
+| 13 | http://192.0.2.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions | ✅ 成功（HTTP 200） | 2026-11-11T02:23:37Z |
+| 14 | http://192.0.2.201:12888/v1 | https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions#4 | ✅ 成功（HTTP 200） | 2026-11-11T02:23:51Z |
+| 15 | http://192.0.2.201:12888/v1 | https://platform.qianwenai.com/docs/developer-guides/text-generation/thinking | ✅ 成功（HTTP 200） | 2026-11-11T02:23:45Z |
+| 16 | http://192.0.2.201:12888/v1 | https://www.npmjs.com/package/@steptix/aigateway | ✅ 成功（HTTP 200） | 2026-11-11T02:24:04Z |
+| 17 | http://192.0.2.201:12888/v1 | https://learn.microsoft.com/en-us/azure/databricks/machine-learning/foundation-model-apis/priority-mode | ✅ 成功（HTTP 200） | 2026-11-11T02:24:04Z |
+| 18 | http://192.0.2.201:12888/v1 | file:src/context_window.rs:34, src/model_settings.rs:6-59, src/single_agent.rs:873 | ✅ 成功 | 2026-11-11T02:24:11Z |
+| 19 | http://192.0.2.201:12888/v1 | https://raw.githubusercontent.com/modelstudioai/skills/014874565237bfc92a672c43be0fa412b6ada275/skills/bailian-docs-llm-wiki/wiki/api/qwen-api-reference.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404; no usable page content was avail… | 2026-11-11T02:24:11Z |
+| 20 | http://192.0.2.201:12888/v1 | http://192.0.2.201:12888/v1/models (from task input catalogProbe) | ❌ 失败（HTTP 401） | — |
+| 21 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-6-luna | ✅ 成功 | 2026-11-11T02:25:59Z |
+| 22 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-6.1-terra | ✅ 成功 | 2026-11-11T02:25:45Z |
+| 23 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-5.6-luna.md | ✅ 成功 | 2026-11-11T02:25:59Z |
+| 24 | http://proxy.example.invalid:8080/v1 | https://reapi.ai/resources/gpt-6-1-sol-vs-gpt-6-astra | ✅ 成功 | 2026-11-11T02:25:46Z |
+| 25 | http://proxy.example.invalid:8080/v1 | https://vercel.com/ai-gateway/models/{gpt-6-luna,gpt-6-astra,gpt-6.1-sol,gpt-6.1-terra,gpt-5.6-sol,gpt-5.6-luna} | ✅ 成功 | 2026-11-11T02:25:31Z |
+| 26 | http://proxy.example.invalid:8080/v1 | https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning | ✅ 成功 | 2026-11-11T02:25:28Z |
+| 27 | http://proxy.example.invalid:8080/v1 | https://docs.litellm.ai/docs/providers/openai/ultrafast | ✅ 成功 | 2026-11-11T02:26:14Z |
+| 28 | http://proxy.example.invalid:8080/v1 | https://openrouter.ai/docs/guides/features/service-tiers | ✅ 成功 | 2026-11-11T02:25:45Z |
+| 29 | http://proxy.example.invalid:8080/v1 | https://apidog.com/blog/how-to-use-gpt-5-6-api/ | ✅ 成功 | 2026-11-11T02:25:53Z |
+| 30 | http://proxy.example.invalid:8080/v1 | https://apidog.com/blog/what-is-gpt-6-luna/ | ✅ 成功 | 2026-11-11T02:25:53Z |
+| 31 | http://proxy.example.invalid:8080/v1 | https://learn.chatgpt.com/docs/agent-configuration/speed | ✅ 成功 | 2026-11-11T02:25:58Z |
+| 32 | http://proxy.example.invalid:8080/v1 | https://apidog.com/blog/gpt-6-astra-api/ | ✅ 成功 | 2026-11-11T02:25:38Z |
+| 33 | http://proxy.example.invalid:8080/v1 | https://github.com/veniceai/api-docs/blob/main/models/gpt-6-1-terra.mdx | ✅ 成功 | 2026-11-11T02:25:45Z |
+| 34 | http://proxy.example.invalid:8080/v1 | https://github.com/BerriAI/litellm/pull/47000 | ✅ 成功 | 2026-11-11T02:25:59Z |
+| 35 | http://proxy.example.invalid:8080/v1 | https://github.com/czczccc/sub2api | ✅ 成功 | 2026-11-11T02:25:15Z |
+| 36 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-6-astra | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
+| 37 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/guides/latest-model | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
+| 38 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-5.6-sol | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:23Z |
+| 39 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/models/gpt-6-luna.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:24Z |
+| 40 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/guides/latest-model/gpt-5.6.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:24Z |
+| 41 | http://proxy.example.invalid:8080/v1 | https://developers.openai.com/api/docs/guides/fast-mode | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:53Z |
+| 42 | http://proxy.example.invalid:8080/v1 | https://help.openai.com/en/articles/11647665-fast-mode-faq | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:25:53Z |
+| 43 | http://proxy.example.invalid:8080/v1 | https://learn.chatgpt.com/docs/agent-configuration/speed.md | ❌ 失败（HTTP 404）：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404 | 2026-11-11T02:26:14Z |
+| 44 | — | http://192.0.2.201:12888/v1/models | ❌ 失败（HTTP 401） | — |
 | 45 | — | file:src/context_window.rs:34, src/model_settings.rs:6-59,112-116, src/single_agent.rs:870-873 | ✅ 成功 | — |
 | 46 | — | https://vercel.com/ai-gateway/models | ✅ 成功（HTTP 200） | — |
 | 47 | — | developers.openai.com 模型页/指南页；help.openai.com fast-mode FAQ；learn.chatgpt.com speed.md | ❌ 失败（HTTP 404） | — |
-| 48 | — | http://104.207.156.188:58081/v1/models | ❌ 失败（HTTP 401） | — |
+| 48 | — | http://proxy.example.invalid:8080/v1/models | ❌ 失败（HTTP 401） | — |
 
 ## 10. 改进建议（可执行）
 
@@ -633,7 +633,7 @@
 > 复核时间：2026-11-11T06:03:52.235Z；webStatus=partial；官方域来源 14 条（成功 14 条）；官方证据计数 30。
 > 官方域规则：第一方域：hostname 等于 developers.openai.com 或以 .developers.openai.com 结尾（首选，现行文档域），以及 openai.com / .openai.com（含 platform.openai.com、help.openai.com）与 chatgpt.com / .chatgpt.com（含 learn.chatgpt.com）。注意 platform.openai.com/docs 会重定向到 developers.openai.com，引用时用最终 URL；第三方（apidog、litellm、vercel、openrouter、venice 等）只作佐证，不能支撑 verified。
 > 证据分级：official_page（第一方页面正文逐字引用）> official_snippet（第一方页面/站内搜索摘要逐字引用）> none。上游规格项只要官方 URL 落在官方域、附官方原文引用并给出取值，即记 ✅ verified，并由 evidenceLevel 标明是页面正文还是搜索摘要；官方页正文直接抓取失败（如 HTTP 404）不否定摘要级证据，但已在 JSON 每项 note 写明该事实。纯第三方来源（apidog / litellm / vercel / openrouter / venice 等）只作佐证，不得支撑 verified。
-> 行级隔离：官方规格只是上游基准；subapi（http://104.207.156.188:58081/v1，api=openai-completions）是否 1:1 实现窗口/输出/effort 档位/service_tier/图像/tools 属端点属性，未经端实测，行级状态保持 ⚠️ unverified。
+> 行级隔离：官方规格只是上游基准；subapi（http://proxy.example.invalid:8080/v1，api=openai-completions）是否 1:1 实现窗口/输出/effort 档位/service_tier/图像/tools 属端点属性，未经端实测，行级状态保持 ⚠️ unverified。
 > 补充复核（2026-11-11T06:21:37.253Z）：gpt-6.1-terra 官方模型页已定位（https://developers.openai.com/api/docs/models/gpt-6.1-terra），新增官方证据 6 项；§11.1 第 36–42 行、§11.2 该行与 §11.3 逐项事实已同步，原“未定位”记录已被取代。
 
 ### 11.1 逐模型 × 逐项官方复核
@@ -773,6 +773,6 @@
 - gpt-6.1-terra: 官方规格页已在 2026-11-11T06:21:37.253Z 补充复核中定位：https://developers.openai.com/api/docs/models/gpt-6.1-terra（原“未定位”记录已被取代，见 §11.1/§11.2/§11.3）
 - subapi/gpt-6.1-terra: 上游 7 项中 6 项由官方页正文支撑（加速项仍无官方原文）；行级中转行为仍未实测
 - 官方站取证：6/6 个模型已定位官方页（补充复核后 0 个模型没有任何官方证据）
-- 官方规格是上游基准；中转 http://104.207.156.188:58081/v1 是否 1:1 实现属端点属性，需实测，不得据官方支持断言论中转支持
+- 官方规格是上游基准；中转 http://proxy.example.invalid:8080/v1 是否 1:1 实现属端点属性，需实测，不得据官方支持断言论中转支持
 
 > 说明：本节由 `applyGptOfficialUpdates` 依据官方复核结果回写，覆盖 §3.1 的 (c) 列与上游状态列、§3.2 与 §4 的上游判断；本地声明 (a) 与宿主生效 (b) 两列未改动。JSON 侧本次整份重新序列化（reflowed=true：键序与缩进规范化，语义与上表一致），未修改的字段取值保持不变。

@@ -44,7 +44,7 @@
     "本函数未读取代码仓源码，宿主 clamp 与 override 的交互以 appSchema 声明为准，未核对 src/context_window.rs 原文。",
     "goal 要求的 deepseek / deepseek-self 双 key 双行对比不适用于本家族（本家族仅 subapi 单 key），应由对应家族产出。",
     "来源读取失败 https://raw.githubusercontent.com/modelstudioai/skills/014874565237bfc92a672c43be0fa412b6ada275/skills/bailian-docs-llm-wiki/wiki/api/qwen-api-reference.md（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404; no usable page content was available；checkedAt=2026-11-11T02:24:11Z）；已跳过该来源并继续其它候选",
-    "来源读取失败 http://10.10.10.201:12888/v1/models (from task input catalogProbe)（HTTP 401）；已跳过该来源并继续其它候选",
+    "来源读取失败 http://192.0.2.201:12888/v1/models (from task input catalogProbe)（HTTP 401）；已跳过该来源并继续其它候选",
     "来源读取失败 https://developers.openai.com/api/docs/models/gpt-6-astra（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选",
     "来源读取失败 https://developers.openai.com/api/docs/guides/latest-model（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选",
     "来源读取失败 https://developers.openai.com/api/docs/models/gpt-5.6-sol（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:23Z）；已跳过该来源并继续其它候选",
@@ -53,12 +53,12 @@
     "来源读取失败 https://developers.openai.com/api/docs/guides/fast-mode（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:53Z）；已跳过该来源并继续其它候选",
     "来源读取失败 https://help.openai.com/en/articles/11647665-fast-mode-faq（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:25:53Z）；已跳过该来源并继续其它候选",
     "来源读取失败 https://learn.chatgpt.com/docs/agent-configuration/speed.md（HTTP 404：WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404；checkedAt=2026-11-11T02:26:14Z）；已跳过该来源并继续其它候选",
-    "来源读取失败 http://10.10.10.201:12888/v1/models（HTTP 401）；已跳过该来源并继续其它候选",
+    "来源读取失败 http://192.0.2.201:12888/v1/models（HTTP 401）；已跳过该来源并继续其它候选",
     "来源读取失败 developers.openai.com 模型页/指南页；help.openai.com fast-mode FAQ；learn.chatgpt.com speed.md（HTTP 404）；已跳过该来源并继续其它候选",
-    "来源读取失败 http://104.207.156.188:58081/v1/models（HTTP 401）；已跳过该来源并继续其它候选",
+    "来源读取失败 http://proxy.example.invalid:8080/v1/models（HTTP 401）；已跳过该来源并继续其它候选",
     "https://api.deepseek.com/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测",
-    "http://10.10.10.201:12888/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测",
-    "http://104.207.156.188:58081/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测",
+    "http://192.0.2.201:12888/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测",
+    "http://proxy.example.invalid:8080/v1 的 /models 目录探测未成功（HTTP 401），上游真实模型目录与别名映射未经验证/需实测",
     "全部三个端点家族的 /v1/models 目录探测均 HTTP 401（deepseek 无本机凭据、qwen-local 'missing or wrong API key'、subapi 'API_KEY_REQUIRED'）→ 实际暴露的模型 id 与端点侧元数据均未验证；上表上游值全部来自公开文档/第三方，不是端点返回。",
     "deepseek：两个 provider 指向同一 baseURL 与同一套文档，官方无『按 key 区分模型/配额/等级』说明；两个 key 的余额、并发、降级差异 = 未经验证/需实测。",
     "deepseek：fast/priority/service_tier 只有负面证据（Chat Completions 请求体无该参数；Anthropic 侧列为 ignored 兼容字段；响应固定 default/standard）；若宿主真下发 service_tier:\"fast\"，200 还是 400 未实测。",
@@ -80,7 +80,7 @@
     "subapi/gpt-6.1-sol：上游真实能力未从官方文档确认，需实测",
     "subapi/gpt-6.1-terra：上游真实能力未从官方文档确认，需实测",
     "共 6/11 行的上游能力未取得官方全文或端点确认（subapi/gpt-5.6-luna、subapi/gpt-5.6-sol、subapi/gpt-6-astra、subapi/gpt-6-luna、subapi/gpt-6.1-sol、subapi/gpt-6.1-terra）；这些行的 (c) 列数值按候选处理，一律标为未经验证/需实测。",
-    "3/3 个端点目录探测失败（https://api.deepseek.com/v1→HTTP 401；http://10.10.10.201:12888/v1→HTTP 401；http://104.207.156.188:58081/v1→HTTP 401）；上游真实模型目录与别名映射未经验证/需实测。",
+    "3/3 个端点目录探测失败（https://api.deepseek.com/v1→HTTP 401；http://192.0.2.201:12888/v1→HTTP 401；http://proxy.example.invalid:8080/v1→HTTP 401）；上游真实模型目录与别名映射未经验证/需实测。",
     "subapi/gpt-6-astra：differences 称「唯一 fast_mode=true 且有实测」，而 capabilities.fastMode=false、effective=off、mechanicalActions 也按 false 处理 → 行内矛盾；本轮无 astra 的 probe 记录，不能借用 gpt-6-luna 的 probe 结果。",
     "deepseek/deepseek-v4-pro：differences 断言「并发上限 500（flash 为 2500）」，本输入没有任何对应来源 URL，属无出处数值，需补官方链接或删除。",
     "声明模态与能力门冲突：5 个 subapi 行 declared.input=[text,image] 而 capabilities.imageInput=unknown，本轮证据未说明 providers 的 input 与 model_capabilities.image_input 谁优先；若 input 优先则图像会被误放行（v4-pro 则误 400）。",
@@ -168,12 +168,12 @@
     "gpt-5.6-luna: 默认 reasoning effort：官方仅以 “medium (default)” 括注给出，未见独立字段说明；defaultEffort 本地/宿主均未声明，实际生效默认值待端测。",
     "gpt-5.6-luna: goal 中其余 5 个模型（gpt-5.6-sol、gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）：本次交付的 sources 只有 gpt-5.6-luna 与 gpt-5.6-sol 两页，其余 4 个（gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）无任何官方材料，须另行取证；本函数按契约只判定 gpt-5.6-luna。",
     "gpt-5.6-luna: 本地配置可信度：localDeclared.reasoningEfforts 含非官方档位值 \"false\"，且与官方六档集合不一致；其来源未在输入中说明，需检查配置生成/解析逻辑。",
-    "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://104.207.156.188:58081/v1 上真实可用，全部待端实测。",
+    "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://proxy.example.invalid:8080/v1 上真实可用，全部待端实测。",
     "gpt-5.6-sol: service_tier / 加速模式（priority、fast、flex）：传入的官方摘录与搜索摘要均未提及 gpt-5.6-sol 的服务层级支持情况，官方原文缺失，保持 unverified。需补取官方页中 service_tier 相关段落（或 /api/docs/guides/... 速率与服务层级指南）后再判。",
     "gpt-5.6-sol: chatCompletions 端点的工具调用支持：官方 Endpoints 表在传入摘录中被截断，v1/chat/completions 一行的 Support 值不可读，无法确认该端点是支持还是 Not supported（同族 Daybreak Blue 页显示其 chatCompletions 为 Not supported，但那是别名页，不能替 gpt-5.6-sol 定论）。",
     "gpt-5.6-sol: 官方页在传入摘录中还有截断段落（如定价说明 \"Prompts with >272K input tokens a…\"），若其中含长上下文计费或规格限制，本次未能纳入。",
     "gpt-5.6-sol: 本机 hostEffective 侧 reasoningEfforts=[]、imageInput=unknown（imageProbe=null）、toolCalling=null、defaultEffort=null，说明端点探测尚未执行，所有中转侧属性均缺失。",
-    "gpt-5.6-sol: subapi 中转（http://104.207.156.188:58081/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
+    "gpt-5.6-sol: subapi 中转（http://proxy.example.invalid:8080/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
     "gpt-6-astra: gpt-6-astra 的默认 reasoning effort 档位：传入摘录未陈述，官方默认为何值 unverified。",
     "gpt-6-astra: gpt-6-astra 的 service_tier / 加速档（priority、fast、flex、ultrafast）支持情况：摘录被截断，无原文，unverified。",
     "gpt-6-astra: gpt-6-astra 在 /v1/chat/completions 下的工具调用（function calling / tools 参数）支持情况：摘录只覆盖 Responses API，chatCompletions 侧 unverified。",
@@ -192,7 +192,7 @@
     "gpt-6.1-sol: toolCalling 的 chatCompletions 侧：官方仅有 “Tool calling requires the Responses API.” 一句，Endpoints 表被截断，缺少 “chat completions: 工具调用不支持” 的表格级原文；如需表格级 verified，需补该页 Endpoints 段完整内容。",
     "gpt-6.1-sol: contextWindow 的 500K 说法（Codex / ChatGPT Work 默认上下文）仅见官方 .md 搜索摘要，未取得对应正文原文，且与 API 的 1,050,000 属不同产品面；作为产品面差异记录，未并入 API 配置值。",
     "gpt-6.1-sol: 本模型的 supported tools 明细（web_search、file_search、code_interpreter、computer_use、mcp 等）与 supported features 清单因摘录截断未取得，未做逐项判定。",
-    "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://104.207.156.188:58081/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
+    "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://proxy.example.invalid:8080/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
     "gpt-6.1-sol: 宿主侧事实待澄清：hostEffective.maxOutput=32768 为 host_default（非中转声明）、hostEffective.contextWindow=256000 为 declared 但远低于官方 1,050,000，二者是否会被中转实际拒收或静默截断，需实测确认。",
     "gpt-6.1-terra: 缺少 gpt-6.1-terra 的官方模型页（预期路径 https://developers.openai.com/api/docs/models/gpt-6.1-terra 或 .md 版本）及其正文/官方搜索摘要：未提供，且未确认该页面是否存在（404 事实未知，不能像其他页面那样标注）。",
     "gpt-6.1-terra: reasoningEfforts（思考等级档位集合）无官方原文。",
@@ -440,7 +440,7 @@
           "gpt-5.6-luna: 默认 reasoning effort：官方仅以 “medium (default)” 括注给出，未见独立字段说明；defaultEffort 本地/宿主均未声明，实际生效默认值待端测。",
           "gpt-5.6-luna: goal 中其余 5 个模型（gpt-5.6-sol、gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）：本次交付的 sources 只有 gpt-5.6-luna 与 gpt-5.6-sol 两页，其余 4 个（gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）无任何官方材料，须另行取证；本函数按契约只判定 gpt-5.6-luna。",
           "gpt-5.6-luna: 本地配置可信度：localDeclared.reasoningEfforts 含非官方档位值 \"false\"，且与官方六档集合不一致；其来源未在输入中说明，需检查配置生成/解析逻辑。",
-          "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://104.207.156.188:58081/v1 上真实可用，全部待端实测。",
+          "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://proxy.example.invalid:8080/v1 上真实可用，全部待端实测。",
           "gpt-6-astra: 其余五个模型（gpt-5.6-luna、gpt-5.6-sol、gpt-6-luna、gpt-6.1-terra，以及作为目标的 gpt-6.1-sol）本次未提供可引用摘录，规格全为 unverified。",
           "gpt-6-luna: 输入未包含 gpt-5.6-luna、gpt-5.6-sol、gpt-6-astra、gpt-6.1-sol、gpt-6.1-terra 的任何官方页面摘录，本次无法为它们输出逐项规格。"
         ],
@@ -449,7 +449,7 @@
           "未使用任何第三方来源：help.openai.com 仅出现其他语种价格预览摘要（$1.00 入 / $6.00 出每 1M tokens），与官方模型页定价表（$0.2 入 / $0.02 缓存 / $1.2 出）不一致，本表不采用价格项，亦未据此抬高任何结论。",
           "官方额外事实（本次未列为判定项，供配置表参考）：Default snapshot 与唯一快照/别名为 gpt-5.6-luna；知识截止 Feb 16, 2026；支持 reasoning tokens；>272K 输入按 2x 输入、1.5x 输出计价，缓存写入按未缓存输入 1.25x 计价。",
           "检索摘要另提到 “gpt-5.6” 别名路由到 GPT-5.6 Sol（见 gpt-5.6-sol 官方页），与 Luna 无关，不应混用。",
-          "行级结论：以上均为上游官方规格基准；subapi 中转（http://104.207.156.188:58081/v1，api=openai-completions）是否 1:1 实现——尤其 1,050,000 上下文、128,000 输出、六档 reasoning effort 与 image_input——保持未验证，须端实测。"
+          "行级结论：以上均为上游官方规格基准；subapi 中转（http://proxy.example.invalid:8080/v1，api=openai-completions）是否 1:1 实现——尤其 1,050,000 上下文、128,000 输出、六档 reasoning effort 与 image_input——保持未验证，须端实测。"
         ]
       },
       {
@@ -565,7 +565,7 @@
           "gpt-5.6-sol: chatCompletions 端点的工具调用支持：官方 Endpoints 表在传入摘录中被截断，v1/chat/completions 一行的 Support 值不可读，无法确认该端点是支持还是 Not supported（同族 Daybreak Blue 页显示其 chatCompletions 为 Not supported，但那是别名页，不能替 gpt-5.6-sol 定论）。",
           "gpt-5.6-sol: 官方页在传入摘录中还有截断段落（如定价说明 \"Prompts with >272K input tokens a…\"），若其中含长上下文计费或规格限制，本次未能纳入。",
           "gpt-5.6-sol: 本机 hostEffective 侧 reasoningEfforts=[]、imageInput=unknown（imageProbe=null）、toolCalling=null、defaultEffort=null，说明端点探测尚未执行，所有中转侧属性均缺失。",
-          "gpt-5.6-sol: subapi 中转（http://104.207.156.188:58081/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
+          "gpt-5.6-sol: subapi 中转（http://proxy.example.invalid:8080/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
           "gpt-6-astra: 其余五个模型（gpt-5.6-luna、gpt-5.6-sol、gpt-6-luna、gpt-6.1-terra，以及作为目标的 gpt-6.1-sol）本次未提供可引用摘录，规格全为 unverified。",
           "gpt-6-luna: 输入未包含 gpt-5.6-luna、gpt-5.6-sol、gpt-6-astra、gpt-6.1-sol、gpt-6.1-terra 的任何官方页面摘录，本次无法为它们输出逐项规格。"
         ],
@@ -843,7 +843,7 @@
           "本层仅依据传入材料判定；主证据为 developers.openai.com 的 gpt-6-luna 单模型页正文摘录（英文版 https://developers.openai.com/api/docs/models/gpt-6-luna 及其 .md 镜像 https://developers.openai.com/api/docs/models/gpt-6-luna.md），另有同页韩文版（/ko-KR/api/docs/models/gpt-6-luna）内容一致，仅作互证，未额外提供新字段。",
           "本次页面正文可正常取得（非 JS 空壳、未出现 404），所有结论均为 official_page 级；未使用 official_snippet 级证据。",
           "输入中的 searchSnippets 全部关于 gpt-6-astra 的发布通告（多语种 openai.com/index/gpt-6-astra），不含 gpt-6-luna 的任何规格，也未用于本模型的任何一项判定，仅记录其存在。",
-          "官方页给出的是上游基准；subapi 中转（http://104.207.156.188:58081/v1, api=openai-completions）是否 1:1 实现（尤其 1,050,000 上下文、128,000 输出、xhigh/max 档、Chat Completions 的 tools 条件）属端点属性，仍未验证，需端实测。",
+          "官方页给出的是上游基准；subapi 中转（http://proxy.example.invalid:8080/v1, api=openai-completions）是否 1:1 实现（尤其 1,050,000 上下文、128,000 输出、xhigh/max 档、Chat Completions 的 tools 条件）属端点属性，仍未验证，需端实测。",
           "对照建议：若以上游为基准，gpt-6-luna 的 contextWindow 应由 256,000 上调至 1,050,000、maxOutput 由 16,384 上调至 128,000、defaultEffort 缺省值应记为 medium、localDeclared.reasoningEfforts 需把 \"false\" 改为 \"none\"。",
           "其余 5 个模型（gpt-5.6-luna、gpt-5.6-sol、gpt-6-astra、gpt-6.1-sol、gpt-6.1-terra）不在本次输入材料中，本结果不覆盖，勿外推。"
         ]
@@ -962,7 +962,7 @@
           "gpt-6.1-sol: toolCalling 的 chatCompletions 侧：官方仅有 “Tool calling requires the Responses API.” 一句，Endpoints 表被截断，缺少 “chat completions: 工具调用不支持” 的表格级原文；如需表格级 verified，需补该页 Endpoints 段完整内容。",
           "gpt-6.1-sol: contextWindow 的 500K 说法（Codex / ChatGPT Work 默认上下文）仅见官方 .md 搜索摘要，未取得对应正文原文，且与 API 的 1,050,000 属不同产品面；作为产品面差异记录，未并入 API 配置值。",
           "gpt-6.1-sol: 本模型的 supported tools 明细（web_search、file_search、code_interpreter、computer_use、mcp 等）与 supported features 清单因摘录截断未取得，未做逐项判定。",
-          "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://104.207.156.188:58081/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
+          "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://proxy.example.invalid:8080/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
           "gpt-6.1-sol: 宿主侧事实待澄清：hostEffective.maxOutput=32768 为 host_default（非中转声明）、hostEffective.contextWindow=256000 为 declared 但远低于官方 1,050,000，二者是否会被中转实际拒收或静默截断，需实测确认。"
         ],
         "notes": [
@@ -970,7 +970,7 @@
           "gpt-6.1-sol 页面摘录在 “## Endpoints” 段即截断（原文以 “…” 结束），因此 endpoints 表、supported features / supported tools 清单、service_tier 等段落未交付；凡该处应有的字段一律留 unverified 并写入 gaps。",
           "传入的 https://developers.openai.com/api/docs/models/gpt-5.6-luna 与 /gpt-5.6-sol 两份摘录属于其它模型，不能移植为 gpt-6.1-sol 的规格（例如其 supported features 中的 function_calling/image_input 列表不能当作本模型证据）。",
           "openai.com 多语种发布博文（pt-PT/pt-BR/zh-Hans-CN/it-IT/introducing-gpt-6-1-sol）属第一方域，可佐证模型 ID `gpt-6.1-sol` 通过 API 可用及其价格（输入 $2/百万、缓存输入 $0.1/百万、输出 $10/百万），但不构成本次 7 个可配置项的规格证据，故未用于任何 aspect 定级。",
-          "中转说明：developers.openai.com 的规格是上游参考基准。subapi（http://104.207.156.188:58081/v1，api: openai-completions）是否 1:1 实现上述官方规格属端点属性，本层不做任何行级断言；所有 “中转支持/不支持” 结论保持未验证，直到端实测。"
+          "中转说明：developers.openai.com 的规格是上游参考基准。subapi（http://proxy.example.invalid:8080/v1，api: openai-completions）是否 1:1 实现上述官方规格属端点属性，本层不做任何行级断言；所有 “中转支持/不支持” 结论保持未验证，直到端实测。"
         ]
       },
       {
@@ -1090,7 +1090,7 @@
           "观察（非推断）：gpt-5.6-luna 页面的价格对比表格里出现过一行 \"GPT-5.6 Terra\"（值与 GPT-5.6 Sol 相同：$2 / $0.2 / $12）。这是 GPT-5.6 家族的 Terra 变体，且只是价格对比行，既非 gpt-6.1-terra 的模型页，也无 context window / max output / effort / 模态 / tools 字段，不能作为任何一项目标的证据，更不能跨代际迁移规格。",
           "观察：gpt-6.1-sol 摘录与 openai.com 摘要均把 gpt-6.1-sol 描述为 \"near-Astra\"、并提及 GPT-6 指南页 /api/docs/guides/latest-model?model=gpt-6-astra#gpt-61-sol；这属于 GPT-6.1 家族层面的叙述，未对 terra 作出任何规格声明。",
           "一致性一栏统一为 unknown：官方规格缺失时，本地声明（contextWindow 256000、imageInput supported）与宿主生效值（contextWindow 256000/declared、maxOutput 32768/host_default、fastMode off、reasoningEfforts []）都无法与之比对，因此不给出 match / local_lower / local_higher / conflict。",
-          "subapi 中转（http://104.207.156.188:58081/v1，api: openai-completions）是否 1:1 实现上游规格属于端点属性，需要实测；本结论不论官方规格是否查到，都不对中转行为作任何断言。"
+          "subapi 中转（http://proxy.example.invalid:8080/v1，api: openai-completions）是否 1:1 实现上游规格属于端点属性，需要实测；本结论不论官方规格是否查到，都不对中转行为作任何断言。"
         ]
       }
     ],
@@ -1326,12 +1326,12 @@
       "gpt-5.6-luna: 默认 reasoning effort：官方仅以 “medium (default)” 括注给出，未见独立字段说明；defaultEffort 本地/宿主均未声明，实际生效默认值待端测。",
       "gpt-5.6-luna: goal 中其余 5 个模型（gpt-5.6-sol、gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）：本次交付的 sources 只有 gpt-5.6-luna 与 gpt-5.6-sol 两页，其余 4 个（gpt-6-astra、gpt-6-luna、gpt-6.1-sol、gpt-6.1-terra）无任何官方材料，须另行取证；本函数按契约只判定 gpt-5.6-luna。",
       "gpt-5.6-luna: 本地配置可信度：localDeclared.reasoningEfforts 含非官方档位值 \"false\"，且与官方六档集合不一致；其来源未在输入中说明，需检查配置生成/解析逻辑。",
-      "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://104.207.156.188:58081/v1 上真实可用，全部待端实测。",
+      "gpt-5.6-luna: subapi 中转一致性（行级）：官方支持不等于中转支持；1,050,000 上下文、128,000 max output、image_input、各工具与 service_tier 是否在 http://proxy.example.invalid:8080/v1 上真实可用，全部待端实测。",
       "gpt-5.6-sol: service_tier / 加速模式（priority、fast、flex）：传入的官方摘录与搜索摘要均未提及 gpt-5.6-sol 的服务层级支持情况，官方原文缺失，保持 unverified。需补取官方页中 service_tier 相关段落（或 /api/docs/guides/... 速率与服务层级指南）后再判。",
       "gpt-5.6-sol: chatCompletions 端点的工具调用支持：官方 Endpoints 表在传入摘录中被截断，v1/chat/completions 一行的 Support 值不可读，无法确认该端点是支持还是 Not supported（同族 Daybreak Blue 页显示其 chatCompletions 为 Not supported，但那是别名页，不能替 gpt-5.6-sol 定论）。",
       "gpt-5.6-sol: 官方页在传入摘录中还有截断段落（如定价说明 \"Prompts with >272K input tokens a…\"），若其中含长上下文计费或规格限制，本次未能纳入。",
       "gpt-5.6-sol: 本机 hostEffective 侧 reasoningEfforts=[]、imageInput=unknown（imageProbe=null）、toolCalling=null、defaultEffort=null，说明端点探测尚未执行，所有中转侧属性均缺失。",
-      "gpt-5.6-sol: subapi 中转（http://104.207.156.188:58081/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
+      "gpt-5.6-sol: subapi 中转（http://proxy.example.invalid:8080/v1，api=openai-completions）对 gpt-5.6-sol 的实际上下文窗口、最大输出、reasoning 档位集合与默认档、图像输入、tools、service_tier 全部未实测，无法断言 1:1 实现官方规格。",
       "gpt-6-astra: gpt-6-astra 的默认 reasoning effort 档位：传入摘录未陈述，官方默认为何值 unverified。",
       "gpt-6-astra: gpt-6-astra 的 service_tier / 加速档（priority、fast、flex、ultrafast）支持情况：摘录被截断，无原文，unverified。",
       "gpt-6-astra: gpt-6-astra 在 /v1/chat/completions 下的工具调用（function calling / tools 参数）支持情况：摘录只覆盖 Responses API，chatCompletions 侧 unverified。",
@@ -1350,7 +1350,7 @@
       "gpt-6.1-sol: toolCalling 的 chatCompletions 侧：官方仅有 “Tool calling requires the Responses API.” 一句，Endpoints 表被截断，缺少 “chat completions: 工具调用不支持” 的表格级原文；如需表格级 verified，需补该页 Endpoints 段完整内容。",
       "gpt-6.1-sol: contextWindow 的 500K 说法（Codex / ChatGPT Work 默认上下文）仅见官方 .md 搜索摘要，未取得对应正文原文，且与 API 的 1,050,000 属不同产品面；作为产品面差异记录，未并入 API 配置值。",
       "gpt-6.1-sol: 本模型的 supported tools 明细（web_search、file_search、code_interpreter、computer_use、mcp 等）与 supported features 清单因摘录截断未取得，未做逐项判定。",
-      "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://104.207.156.188:58081/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
+      "gpt-6.1-sol: 中转侧实测缺口：reasoning_effort 实际接受的档位与默认值、max_output_tokens 实际上限、image_url 输入是否可用、tools 在 chat completions 路径是否可用、service_tier 是否受理，均需对 http://proxy.example.invalid:8080/v1 端实测；官方页面无论怎样表述都不能替代该实测。",
       "gpt-6.1-sol: 宿主侧事实待澄清：hostEffective.maxOutput=32768 为 host_default（非中转声明）、hostEffective.contextWindow=256000 为 declared 但远低于官方 1,050,000，二者是否会被中转实际拒收或静默截断，需实测确认。",
       "gpt-6.1-terra: 缺少 gpt-6.1-terra 的官方模型页（预期路径 https://developers.openai.com/api/docs/models/gpt-6.1-terra 或 .md 版本）及其正文/官方搜索摘要：未提供，且未确认该页面是否存在（404 事实未知，不能像其他页面那样标注）。",
       "gpt-6.1-terra: reasoningEfforts（思考等级档位集合）无官方原文。",
@@ -1367,7 +1367,7 @@
       "gpt-6.1-terra: 未定位到该模型的官方规格页",
       "subapi/gpt-6.1-terra: 本轮未取得任何官方证据，全部核对项保持 unverified",
       "官方站取证不完整：1/6 个模型没有任何官方证据",
-      "官方规格是上游基准；中转 http://104.207.156.188:58081/v1 是否 1:1 实现属端点属性，需实测，不得据官方支持断言论中转支持"
+      "官方规格是上游基准；中转 http://proxy.example.invalid:8080/v1 是否 1:1 实现属端点属性，需实测，不得据官方支持断言论中转支持"
     ]
   },
   "hostRuntime": {
@@ -1456,7 +1456,7 @@
     },
     {
       "apiKeyEnv": null,
-      "baseUrl": "http://10.10.10.201:12888/v1",
+      "baseUrl": "http://192.0.2.201:12888/v1",
       "checkedAt": "2026-11-11T02:18:54.594Z",
       "error": "HTTP 401: {\"error\": {\"type\": \"authentication_error\", \"message\": \"missing or wrong API key\"}}",
       "httpStatus": 401,
@@ -1466,11 +1466,11 @@
       "providers": [
         "qwen-local"
       ],
-      "url": "http://10.10.10.201:12888/v1/models"
+      "url": "http://192.0.2.201:12888/v1/models"
     },
     {
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "checkedAt": "2026-11-11T02:18:55.293Z",
       "error": "HTTP 401: {\"code\":\"API_KEY_REQUIRED\",\"message\":\"API key is required in Authorization header (Bearer scheme), x-api-key header, or x-goog-api-key header\"}",
       "httpStatus": 401,
@@ -1480,7 +1480,7 @@
       "providers": [
         "subapi"
       ],
-      "url": "http://104.207.156.188:58081/v1/models"
+      "url": "http://proxy.example.invalid:8080/v1/models"
     }
   ],
   "recommendations": [
@@ -2496,7 +2496,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": null,
-      "baseUrl": "http://10.10.10.201:12888/v1",
+      "baseUrl": "http://192.0.2.201:12888/v1",
       "capabilities": {
         "defaultEffort": "xhigh",
         "fastMode": false,
@@ -2676,7 +2676,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": null,
         "fastMode": false,
@@ -2930,7 +2930,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": null,
         "fastMode": false,
@@ -3159,7 +3159,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": null,
         "fastMode": false,
@@ -3385,7 +3385,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": "max",
         "fastMode": true,
@@ -3681,7 +3681,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": null,
         "fastMode": false,
@@ -3892,7 +3892,7 @@
     {
       "api": "openai-completions",
       "apiKeyEnv": "SUBAPI_API_KEY",
-      "baseUrl": "http://104.207.156.188:58081/v1",
+      "baseUrl": "http://proxy.example.invalid:8080/v1",
       "capabilities": {
         "defaultEffort": null,
         "fastMode": false,
@@ -4193,7 +4193,7 @@
       "checkedAt": "2026-11-11T02:23:40Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4206,7 +4206,7 @@
       "checkedAt": "2026-11-11T02:23:57Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4219,7 +4219,7 @@
       "checkedAt": "2026-11-11T02:23:57Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4232,7 +4232,7 @@
       "checkedAt": "2026-11-11T02:23:37Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4245,7 +4245,7 @@
       "checkedAt": "2026-11-11T02:23:51Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4258,7 +4258,7 @@
       "checkedAt": "2026-11-11T02:23:45Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4271,7 +4271,7 @@
       "checkedAt": "2026-11-11T02:24:04Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4284,7 +4284,7 @@
       "checkedAt": "2026-11-11T02:24:04Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 200,
       "model": null,
       "ok": true,
@@ -4297,7 +4297,7 @@
       "checkedAt": "2026-11-11T02:24:11Z",
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4310,7 +4310,7 @@
       "checkedAt": "2026-11-11T02:24:11Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404; no usable page content was available",
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4323,20 +4323,20 @@
       "checkedAt": null,
       "claim": null,
       "error": null,
-      "family": "http://10.10.10.201:12888/v1",
+      "family": "http://192.0.2.201:12888/v1",
       "httpStatus": 401,
       "model": null,
       "ok": false,
       "publishedAt": null,
       "retrievedAt": null,
       "title": null,
-      "url": "http://10.10.10.201:12888/v1/models (from task input catalogProbe)"
+      "url": "http://192.0.2.201:12888/v1/models (from task input catalogProbe)"
     },
     {
       "checkedAt": "2026-11-11T02:25:59Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4349,7 +4349,7 @@
       "checkedAt": "2026-11-11T02:25:45Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4362,7 +4362,7 @@
       "checkedAt": "2026-11-11T02:25:59Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4375,7 +4375,7 @@
       "checkedAt": "2026-11-11T02:25:46Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4388,7 +4388,7 @@
       "checkedAt": "2026-11-11T02:25:31Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4401,7 +4401,7 @@
       "checkedAt": "2026-11-11T02:25:28Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4414,7 +4414,7 @@
       "checkedAt": "2026-11-11T02:26:14Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4427,7 +4427,7 @@
       "checkedAt": "2026-11-11T02:25:45Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4440,7 +4440,7 @@
       "checkedAt": "2026-11-11T02:25:53Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4453,7 +4453,7 @@
       "checkedAt": "2026-11-11T02:25:53Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4466,7 +4466,7 @@
       "checkedAt": "2026-11-11T02:25:58Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4479,7 +4479,7 @@
       "checkedAt": "2026-11-11T02:25:38Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4492,7 +4492,7 @@
       "checkedAt": "2026-11-11T02:25:45Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4505,7 +4505,7 @@
       "checkedAt": "2026-11-11T02:25:59Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4518,7 +4518,7 @@
       "checkedAt": "2026-11-11T02:25:15Z",
       "claim": null,
       "error": null,
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": null,
       "model": null,
       "ok": true,
@@ -4531,7 +4531,7 @@
       "checkedAt": "2026-11-11T02:25:23Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4544,7 +4544,7 @@
       "checkedAt": "2026-11-11T02:25:23Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4557,7 +4557,7 @@
       "checkedAt": "2026-11-11T02:25:23Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4570,7 +4570,7 @@
       "checkedAt": "2026-11-11T02:25:24Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4583,7 +4583,7 @@
       "checkedAt": "2026-11-11T02:25:24Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4596,7 +4596,7 @@
       "checkedAt": "2026-11-11T02:25:53Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4609,7 +4609,7 @@
       "checkedAt": "2026-11-11T02:25:53Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4622,7 +4622,7 @@
       "checkedAt": "2026-11-11T02:26:14Z",
       "claim": null,
       "error": "WEB_PAGE_UNAVAILABLE: fetch returned HTTP 404",
-      "family": "http://104.207.156.188:58081/v1",
+      "family": "http://proxy.example.invalid:8080/v1",
       "httpStatus": 404,
       "model": null,
       "ok": false,
@@ -4642,7 +4642,7 @@
       "publishedAt": null,
       "retrievedAt": null,
       "title": null,
-      "url": "http://10.10.10.201:12888/v1/models"
+      "url": "http://192.0.2.201:12888/v1/models"
     },
     {
       "checkedAt": null,
@@ -4694,7 +4694,7 @@
       "publishedAt": null,
       "retrievedAt": null,
       "title": null,
-      "url": "http://104.207.156.188:58081/v1/models"
+      "url": "http://proxy.example.invalid:8080/v1/models"
     },
     {
       "checkedAt": "2026-11-11T05:36:59.902Z",

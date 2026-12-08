@@ -100,7 +100,7 @@ excel-editor-engine/
       "driver": "mysql",
       "env": "dev",
       "read_only": false,
-      "host": "10.10.10.201",
+      "host": "192.0.2.201",
       "port": 3306,
       "database": "rag_go",
       "username": "root",

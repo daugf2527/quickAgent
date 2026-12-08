@@ -36,7 +36,7 @@ providers:
   # 示例 1：内网 / 本地自部署免鉴权模型（api_key 留空即可）
   - id: qwen-local
     display_name: 本地 Qwen
-    url: http://10.10.10.201:12891/v1
+    url: http://192.0.2.201:12891/v1
     api_type: openai-completions
     api_key: ""
     models:
