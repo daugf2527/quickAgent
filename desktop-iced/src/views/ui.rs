@@ -475,3 +475,49 @@ pub fn paper_checkbox_style(
         }
     }
 }
+
+/// Shared compact "下载" button for Office Studios (PPT / Markdown / Word / Excel / PDF) and toolbars.
+pub fn view_studio_download_button<'a>(
+    file_path: Option<&str>,
+    workspace_root: String,
+    task_id: Option<String>,
+    p: Palette,
+) -> Element<'a, Message> {
+    let brand_deep = rgba(p.brand_deep);
+    let muted = rgba(p.ink_3);
+    let enabled = file_path.is_some_and(|s| !s.trim().is_empty());
+    let fg = if enabled { brand_deep } else { muted };
+    let msg = file_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            Message::DownloadAsset(crate::kernel::DownloadAssetSource::WorkspaceFile {
+                workspace_root,
+                task_id,
+                path: raw.to_owned(),
+                suggested_name: Some(crate::kernel::workspace_basename(raw)),
+            })
+        });
+    button(
+        row![
+            ui_icon(UiIcon::Download, 12.0, fg),
+            text("下载")
+                .size(11.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 9])
+    .style(flat_button(
+        if enabled { p.brand_soft } else { p.bg_tint_solid },
+        p.bg_tint_hover,
+        fg,
+        8.0.into(),
+    ))
+    .on_press_maybe(msg)
+    .into()
+}

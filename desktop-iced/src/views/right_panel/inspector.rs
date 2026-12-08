@@ -439,6 +439,44 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             }
         }
 
+        let tab_dl_source = if let Some(img_path) = tab.image_path.clone() {
+            crate::kernel::DownloadAssetSource::LocalFile {
+                path: img_path,
+                suggested_name: Some(workspace_basename(&tab.path)),
+            }
+        } else {
+            crate::kernel::DownloadAssetSource::WorkspaceFile {
+                workspace_root: app.active_workspace(),
+                task_id: app.active_task_id.clone(),
+                path: tab.path.clone(),
+                suggested_name: Some(workspace_basename(&tab.path)),
+            }
+        };
+
+        toolbar = toolbar.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Download, 11.5, brand_deep),
+                    text("下载")
+                        .size(10.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(flat_button(
+                p.brand_soft,
+                p.bg_tint_hover,
+                brand_deep,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::DownloadAsset(tab_dl_source)),
+        );
+
         toolbar = toolbar.push(
             button(
                 container(ui_icon(UiIcon::Copy, 12.0, ink2))
@@ -552,6 +590,31 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                             .color(ink2),
                         space::horizontal(),
                         button(
+                            row![
+                                ui_icon(UiIcon::Download, 12.0, brand_deep),
+                                text("下载图片")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand_deep),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([5, 11])
+                        .style(flat_button(
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            brand_deep,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::DownloadAsset(
+                            crate::kernel::DownloadAssetSource::LocalFile {
+                                path: img_path.clone(),
+                                suggested_name: Some(workspace_basename(&tab.path)),
+                            },
+                        )),
+                        button(
                             text("在灯箱中放大")
                                 .size(11.0)
                                 .font(semibold_font())
@@ -649,6 +712,33 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                                 .size(12.0)
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink3),
+                            button(
+                                row![
+                                    ui_icon(UiIcon::Download, 13.0, p.brand_ink),
+                                    text("下载文件")
+                                        .size(11.5)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(p.brand_ink),
+                                ]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 14])
+                            .style(flat_button(
+                                brand,
+                                brand_deep,
+                                p.brand_ink,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::DownloadAsset(
+                                crate::kernel::DownloadAssetSource::WorkspaceFile {
+                                    workspace_root: app.active_workspace(),
+                                    task_id: app.active_task_id.clone(),
+                                    path: tab.path.clone(),
+                                    suggested_name: Some(workspace_basename(&tab.path)),
+                                },
+                            )),
                         ]
                         .spacing(8)
                         .align_x(Alignment::Center),

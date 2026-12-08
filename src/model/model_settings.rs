@@ -74,28 +74,78 @@ pub fn long_context_threshold(state: &AgentServiceState, model: &str) -> Option<
     declared(&route.long_context_thresholds, &route.models, model).copied()
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCost {
-    input: f64,
-    output: f64,
-    cache_read: Option<f64>,
-    cache_write: Option<f64>,
+    pub input: f64,
+    pub output: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<f64>,
     #[serde(default)]
-    currency: CostCurrency,
-    long_context_threshold: Option<u64>,
-    long_context_input_multiplier: Option<f64>,
-    long_context_output_multiplier: Option<f64>,
-    time_of_use: Option<String>,
-    off_peak_multiplier: Option<f64>,
+    pub currency: CostCurrency,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_context_threshold: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_context_input_multiplier: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_context_output_multiplier: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_use: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_peak_multiplier: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum CostCurrency {
     #[default]
     Usd,
     Cny,
+}
+
+impl ModelCost {
+    /// Sanity-check rates (per 1M tokens) before persisting to provider config.
+    pub fn validate(&self) -> Result<()> {
+        const MAX_RATE_PER_MILLION: f64 = 10_000.0;
+        for (field, value) in [
+            ("input", Some(self.input)),
+            ("output", Some(self.output)),
+            ("cache_read", self.cache_read),
+            ("cache_write", self.cache_write),
+        ] {
+            if let Some(v) = value {
+                ensure!(
+                    v.is_finite() && (0.0..=MAX_RATE_PER_MILLION).contains(&v),
+                    "{field} rate ({v}) must be a finite number between 0 and {MAX_RATE_PER_MILLION} per 1M tokens"
+                );
+            }
+        }
+        for (field, value) in [
+            ("long_context_input_multiplier", self.long_context_input_multiplier),
+            ("long_context_output_multiplier", self.long_context_output_multiplier),
+            ("off_peak_multiplier", self.off_peak_multiplier),
+        ] {
+            if let Some(v) = value {
+                ensure!(
+                    v.is_finite() && v > 0.0 && v <= 100.0,
+                    "{field} ({v}) must be a finite number in (0, 100]"
+                );
+            }
+        }
+        if let Some(tou) = self.time_of_use.as_deref() {
+            ensure!(
+                tou == "deepseek-cn",
+                "unsupported time_of_use rule '{tou}' (supported: 'deepseek-cn')"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]

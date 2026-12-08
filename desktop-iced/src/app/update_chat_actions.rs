@@ -135,25 +135,6 @@ impl QuickAgentApp {
                 }
                 Err(e) => self.notify_toast(e, true),
             },
-            Message::RewindToTurn(turn) => {
-                let (Some(client), Some(tid)) =
-                    (self.state.client.clone(), self.state.active_task_id.clone())
-                else {
-                    return Task::none();
-                };
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .rewind_task(&tid, turn)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::RewindDone,
-                )
-            }
             Message::RewindDone(Ok(prefill)) => {
                 if !prefill.is_empty() {
                     self.state.set_draft(prefill);

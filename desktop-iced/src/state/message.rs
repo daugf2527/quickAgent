@@ -129,6 +129,7 @@ pub enum Message {
     PinTask(String, bool),
     ArchiveTask(String, bool),
     AddProjectSubmit,
+    ProjectAdded(Result<(ProjectItem, Vec<ProjectItem>), String>),
     NewProjectPathChanged(String),
     NewProjectTitleChanged(String),
 
@@ -173,7 +174,6 @@ pub enum Message {
         decision: String,
     },
     ApprovalDecided(Result<String, String>),
-    RewindToTurn(usize),
     RewindDone(Result<String, String>),
     AcceptNoteProposal(String, String),
     DismissNoteProposal(String),
@@ -546,6 +546,7 @@ pub enum Message {
     // Settings full editing & ShellSetupDialog (G05)
     SettingsEditProvider(Option<usize>),
     SettingsAddProvider,
+    SettingsResearchPricing(Option<String>),
     SettingsDeleteProvider(usize),
     SettingsProviderField(usize, ProviderField, String),
     SettingsDiscoverModels(usize),
@@ -581,6 +582,16 @@ pub enum Message {
     CloseLightbox,
     LightboxStep(i32),
     LightboxZoom(f32),
+
+    // Asset downloads & configurable default download folder
+    SettingsDownloadDirChanged(String),
+    PickDownloadDir,
+    DownloadDirPicked(Option<String>),
+    ResetDownloadDir,
+    OpenDownloadDir,
+    OpenDirInOs(std::path::PathBuf),
+    DownloadAsset(crate::kernel::DownloadAssetSource),
+    AssetDownloadFinished(Result<crate::kernel::DownloadedAsset, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

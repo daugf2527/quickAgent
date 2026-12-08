@@ -1013,6 +1013,18 @@ impl QuickAgentApp {
                 self.state.settings_draft.editing_provider_idx = idx;
                 Task::none()
             }
+            Message::SettingsResearchPricing(provider_id) => {
+                let prompt = build_pricing_research_prompt(
+                    self.state.full_settings.as_ref(),
+                    provider_id.as_deref(),
+                );
+                self.state.active_modal = None;
+                self.state.active_dock = ActiveDock::Home;
+                let reset_task = self.start_new_main_session(SidebarMode::Chat);
+                self.state.set_draft(prompt);
+                let send_task = self.update(Message::SendPrompt);
+                Task::batch([reset_task, send_task])
+            }
             Message::SettingsAddProvider => {
                 let n = self.state.settings_draft.providers.len() + 1;
                 self.state.settings_draft.providers.push(EditableProvider {
@@ -1476,4 +1488,44 @@ pub(super) fn merge_special_model_settings(
     obj.insert("provider".into(), json!(next_provider));
     obj.insert("model".into(), json!(next_model));
     serde_json::Value::Object(obj)
+}
+
+pub(super) fn build_pricing_research_prompt(
+    settings: Option<&FullSettingsData>,
+    provider_id: Option<&str>,
+) -> String {
+    let target_providers: Vec<&ProviderEntry> = match (settings, provider_id) {
+        (Some(fs), Some(pid)) => fs.providers.iter().filter(|p| p.id == pid).collect(),
+        (Some(fs), None) => fs.providers.iter().collect(),
+        _ => Vec::new(),
+    };
+    let scope_desc = if target_providers.is_empty() {
+        "当前已配置的所有供应商和模型".to_owned()
+    } else {
+        target_providers
+            .iter()
+            .map(|p| {
+                let name = if p.display_name.is_empty() {
+                    p.id.as_str()
+                } else {
+                    p.display_name.as_str()
+                };
+                let models = if p.models.is_empty() {
+                    "（请先通过 pricing.list 查看）".to_owned()
+                } else {
+                    p.models.join(", ")
+                };
+                format!("- 供应商 `{}`（{}，接口 {}）：{}", p.id, name, p.url, models)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "请帮我调研并更新模型 API 计费参考：\n\n{scope_desc}\n\n\
+         执行步骤：\n\
+         1. 先调用 `pricing.list()` 确认当前已注册的供应商与模型 ID。\n\
+         2. 联网查询各模型最新的官方 API 定价（每 1M tokens 的输入 input、输出 output、缓存读取 cache_read、缓存写入 cache_write，币种 USD 或 CNY，以及长上下文倍率或峰谷折扣规则）。\n\
+         3. 核实价格后，直接调用 `pricing.update({{ provider, models: [...] }})` 写入配置并立即热生效（请附上 `source` 参考链接）。\n\
+         4. 最后用简洁的 Markdown 表格列出每个模型写入后的单价与数据来源；如果我使用的是中转站或自定义折扣，请提醒我直接回复汇率/折扣即可再次更新。"
+    )
 }

@@ -199,10 +199,68 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                     } else {
                         ws_raw
                     };
+                    let default_dl = crate::kernel::strip_verbatim_prefix(
+                        &crate::kernel::default_download_dir().to_string_lossy(),
+                    );
+                    let effective_dl = crate::kernel::strip_verbatim_prefix(
+                        &app.effective_download_dir().to_string_lossy(),
+                    );
+                    let dl_placeholder = format!("留空使用系统默认（{default_dl}）");
+                    let mut dl_actions = row![
+                        button(
+                            text("选择文件夹")
+                                .size(11.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([6, 12])
+                        .style(flat_button(
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            brand_deep,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::PickDownloadDir),
+                        button(
+                            text("打开目录")
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .padding([6, 12])
+                        .style(flat_button(
+                            p.bg_paper,
+                            p.bg_tint_hover,
+                            ink1,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::OpenDownloadDir),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if !app.download_dir.trim().is_empty() {
+                        dl_actions = dl_actions.push(
+                            button(
+                                text("恢复默认")
+                                    .size(11.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                            )
+                            .padding([6, 12])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::ResetDownloadDir),
+                        );
+                    }
                     let general_col = column![
                         column![
                             typo::title("通用设置", TitleLevel::H2, p),
-                            typo::secondary("自定义纸面主题、纸面水印、命令运行环境，并查看当前工作区。", p),
+                            typo::secondary("自定义纸面主题、纸面水印、默认下载目录与命令运行环境。", p),
                         ]
                         .spacing(4),
                         // Appearance Block: 3-way Paper Tone Swatch Cards (PureWhite / WarmCotton / FlatInk)
@@ -357,6 +415,49 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
                         ]
                         .spacing(8),
+                        // Default Asset Download Directory Block
+                        column![
+                            typo::field_label("默认下载目录", p),
+                            container(
+                                column![
+                                    typo::caption(
+                                        "AI 生成的图片、PPT、Markdown、Word、Excel、PDF 等资产默认下载到此文件夹",
+                                        p,
+                                    ),
+                                    row![
+                                        container(
+                                            text_input(&dl_placeholder, &app.download_dir)
+                                                .id(iced::widget::Id::new("settings-download-dir-input"))
+                                                .on_input(Message::SettingsDownloadDirChanged)
+                                                .size(11.5)
+                                                .font(mono_font())
+                                                .padding([6, 9])
+                                                .style(borderless_input(p)),
+                                        )
+                                        .width(Length::Fill)
+                                        .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                        dl_actions,
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center),
+                                    row![
+                                        ui_icon(UiIcon::Download, 13.0, brand_deep),
+                                        text(format!("当前生效：{effective_dl}"))
+                                            .size(11.0)
+                                            .font(mono_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink3),
+                                    ]
+                                    .spacing(6)
+                                    .align_y(Alignment::Center),
+                                ]
+                                .spacing(8),
+                            )
+                            .padding(Padding::from([12, 14]))
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                        ]
+                        .spacing(8),
                         // Workspace Block
                         column![
                             typo::field_label("当前工作区", p),
@@ -394,6 +495,22 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             ]
                             .spacing(4)
                             .width(Length::Fill),
+                            button(
+                                text("AI 调研计费")
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink1),
+                            )
+                            .padding([6, 12])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press(Message::SettingsResearchPricing(None)),
                             button(
                                 text("+ 新增提供商")
                                     .size(11.5)
@@ -477,6 +594,39 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 );
                             }
 
+                            let saved_provider =
+                                fs.providers.iter().find(|saved| saved.id == pr.id);
+                            let saved_models: Vec<&String> = pr
+                                .models
+                                .iter()
+                                .filter(|id| {
+                                    saved_provider.is_some_and(|s| s.models.contains(id))
+                                })
+                                .collect();
+                            let priced_count = saved_provider
+                                .map(|s| {
+                                    saved_models
+                                        .iter()
+                                        .filter(|id| s.model_costs.contains_key(id.as_str()))
+                                        .count()
+                                })
+                                .unwrap_or(0);
+                            let total_saved = saved_models.len();
+                            let pricing_badge = if total_saved == 0 {
+                                "待保存模型".to_string()
+                            } else if priced_count == total_saved {
+                                format!("计费 {priced_count}/{total_saved}")
+                            } else if priced_count > 0 {
+                                format!("计费 {priced_count}/{total_saved}")
+                            } else {
+                                "未配计费".to_string()
+                            };
+                            let pricing_tone = if total_saved > 0 && priced_count == total_saved {
+                                TextTone::Success
+                            } else {
+                                TextTone::Secondary
+                            };
+
                             let has_key = pr.has_api_key || !pr.api_key_input.is_empty();
                             let mut card_col = column![
                                 row![
@@ -492,10 +642,32 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                     typo::inline_code(proto, p),
                                     space::horizontal(),
                                     typo::status_pill(
+                                        pricing_badge,
+                                        pricing_tone,
+                                        p,
+                                    ),
+                                    typo::status_pill(
                                         if has_key { "Key 已配置" } else { "未配置 Key" },
                                         if has_key { TextTone::Success } else { TextTone::Secondary },
                                         p,
                                     ),
+                                    button(
+                                        text("调研计费")
+                                            .size(11.0)
+                                            .font(semibold_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(brand_deep),
+                                    )
+                                    .padding([3, 9])
+                                    .style(flat_button(
+                                        p.brand_soft,
+                                        p.bg_tint_hover,
+                                        brand_deep,
+                                        999.0.into(),
+                                    ))
+                                    .on_press(Message::SettingsResearchPricing(Some(
+                                        pr.id.clone(),
+                                    ))),
                                     button(
                                         text(if is_editing { "收起" } else { "编辑" })
                                             .size(11.0)
@@ -527,6 +699,67 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
 
                             if !is_editing && !pr.models.is_empty() {
                                 card_col = card_col.push(paper_scroll_x(model_chips, p));
+                                // Read-only billing reference summary (populated via AI `pricing.update`)
+                                if let Some(sp) = saved_provider {
+                                    let mut priced_rows = column![].spacing(3);
+                                    let mut shown = 0usize;
+                                    for mid in &saved_models {
+                                        if let Some(cost) = sp.model_costs.get(mid.as_str()) {
+                                            if shown < 6 {
+                                                priced_rows = priced_rows.push(
+                                                    row![
+                                                        text((*mid).clone())
+                                                            .size(10.5)
+                                                            .font(mono_font())
+                                                            .color(ink2),
+                                                        space::horizontal(),
+                                                        text(cost.compact_rate_summary())
+                                                            .size(10.5)
+                                                            .font(mono_font())
+                                                            .shaping(text::Shaping::Advanced)
+                                                            .color(ink3),
+                                                    ]
+                                                    .spacing(8)
+                                                    .align_y(Alignment::Center),
+                                                );
+                                            }
+                                            shown += 1;
+                                        }
+                                    }
+                                    if shown > 0 {
+                                        if shown > 6 {
+                                            priced_rows = priced_rows.push(
+                                                text(format!("另有 {} 个模型已配置计费参考", shown - 6))
+                                                    .size(10.0)
+                                                    .shaping(text::Shaping::Advanced)
+                                                    .color(ink3),
+                                            );
+                                        }
+                                        card_col = card_col.push(
+                                            container(
+                                                column![
+                                                    text("计费参考（AI 调研自动应用）")
+                                                        .size(10.5)
+                                                        .font(semibold_font())
+                                                        .shaping(text::Shaping::Advanced)
+                                                        .color(ink2),
+                                                    priced_rows,
+                                                ]
+                                                .spacing(4),
+                                            )
+                                            .padding(Padding::from([7, 10]))
+                                            .width(Length::Fill)
+                                            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                                        );
+                                    } else if total_saved > 0 {
+                                        card_col = card_col.push(
+                                            text("暂无计费参考 · 点击右上角「调研计费」让 AI 自动统计价格并写入应用")
+                                                .size(10.5)
+                                                .shaping(text::Shaping::Advanced)
+                                                .color(ink3),
+                                        );
+                                    }
+                                }
                             }
 
                             if is_editing {

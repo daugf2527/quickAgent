@@ -94,6 +94,7 @@ pub enum UiIcon {
     Database,
     Table,
     Layers,
+    Download,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,6 +527,11 @@ fn ui_icon_svg(kind: UiIcon, color: Color) -> String {
             "0 0 24 24",
             "1.85",
             r##"<polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 13 12 18 21 13"/><polyline points="3 18 12 22 21 18"/>"##,
+        ),
+        UiIcon::Download => (
+            "0 0 24 24",
+            "1.95",
+            r##"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>"##,
         ),
     };
     let opacity_attr = if color.a < 0.999 {

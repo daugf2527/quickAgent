@@ -207,6 +207,7 @@ impl Drop for IsolatedDirGuard {
 // ---------------------------------------------------------------------------
 
 pub fn run_cli() -> anyhow::Result<()> {
+    crate::tools::sys_info::mark_process_started();
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir()?;
     let isolated = parse_isolated_options(&args, &cwd)?;
@@ -271,8 +272,10 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
     };
     if let Some(opts) = isolated {
         use std::io::Write;
+        crate::tools::sys_info::set_launch_mode("isolated", true);
         let listener = TcpListener::bind(opts.bind).await?;
         let bound = listener.local_addr()?;
+        crate::tools::sys_info::set_listen_addr(bound);
         println!("GROW_ISOLATED_DIR={}", opts.root.display());
         println!("GROW_DESKTOP_PORT={}", bound.port());
         println!("GROW_READY_URL=http://{}:{}/agent/", bound.ip(), bound.port());
@@ -283,11 +286,14 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
     // listener. Report the bound address only after bind succeeds.
     if env::args().any(|arg| arg == "--desktop-agent") {
         use std::io::Write;
+        crate::tools::sys_info::set_launch_mode("desktop-agent", false);
         let bind = env::var("GROW_DESKTOP_BIND").unwrap_or_else(|_| "127.0.0.1:0".to_owned());
         let addr: SocketAddr = bind.parse()?;
         anyhow::ensure!(addr.ip().is_loopback(), "desktop listener must use loopback");
         let listener = TcpListener::bind(addr).await?;
-        println!("GROW_DESKTOP_PORT={}", listener.local_addr()?.port());
+        let bound = listener.local_addr()?;
+        crate::tools::sys_info::set_listen_addr(bound);
+        println!("GROW_DESKTOP_PORT={}", bound.port());
         std::io::stdout().flush()?;
         let (stdin_eof_tx, stdin_eof_rx) = tokio::sync::oneshot::channel::<()>();
         std::thread::spawn(move || {
@@ -315,10 +321,14 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
         )
         .await;
     }
+    crate::tools::sys_info::set_launch_mode("server", false);
     let agent_handle = {
         let agent_bind = env::var("AGENT_BIND").unwrap_or_else(|_| "127.0.0.1:41201".to_string());
         match TcpListener::bind(&agent_bind).await {
             Ok(listener) => {
+                if let Ok(bound) = listener.local_addr() {
+                    crate::tools::sys_info::set_listen_addr(bound);
+                }
                 info!(path = %ai_config_path.display(), bind = %agent_bind, "Agent service starting");
                 let workspace_for_proxy = workspace.clone();
                 Some(tokio::spawn(async move {
@@ -339,6 +349,9 @@ async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {
     let bind = env::var("MCP_BIND").unwrap_or_else(|_| "127.0.0.1:41200".to_string());
     let addr: SocketAddr = bind.parse()?;
     let listener = TcpListener::bind(addr).await?;
+    if let Ok(bound) = listener.local_addr() {
+        crate::tools::sys_info::set_mcp_listen_addr(bound);
+    }
     info!(%addr, mode = "http", "listening");
 
     let mcp_result = run_server(listener, workspace).await;

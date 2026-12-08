@@ -712,6 +712,7 @@ impl QuickAgentApp {
                             api_type: "openai-responses".into(),
                             models: vec!["gpt-4o".into()],
                             has_api_key: true,
+                            model_costs: Default::default(),
                         };
                         let settings = FullSettingsData {
                             raw: json!({
@@ -751,6 +752,7 @@ impl QuickAgentApp {
                                     api_type: "openai-chat".into(),
                                     models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
                                     has_api_key: true,
+                                    model_costs: Default::default(),
                                 },
                                 ProviderEntry {
                                     id: "deepseek-self".into(),
@@ -759,6 +761,7 @@ impl QuickAgentApp {
                                     api_type: "openai-chat".into(),
                                     models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
                                     has_api_key: true,
+                                    model_costs: Default::default(),
                                 },
                                 ProviderEntry {
                                     id: "subapi".into(),
@@ -767,6 +770,7 @@ impl QuickAgentApp {
                                     api_type: "openai-responses".into(),
                                     models: vec!["gpt-6.1-sol".into(), "gpt-6.2-sol".into()],
                                     has_api_key: true,
+                                    model_costs: Default::default(),
                                 },
                             ];
                             let settings = FullSettingsData {

@@ -5406,6 +5406,7 @@ dependencies = [
  "unicode-segmentation",
  "urlencoding",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "zip 4.6.1",
 ]

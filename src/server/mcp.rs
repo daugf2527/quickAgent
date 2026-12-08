@@ -1041,7 +1041,11 @@ pub async fn call_tool(workspace: &Workspace, params: Value) -> anyhow::Result<V
     }
 
     let value = match name {
-        "sys_disk_space" | "sys_which" | "sys_listening_ports" | "sys_processes" => crate::tools::sys_info::execute(name, &arguments)?,
+        "sys_disk_space"
+        | "sys_which"
+        | "sys_listening_ports"
+        | "sys_processes"
+        | "sys_host_status" => crate::tools::sys_info::execute(name, &arguments)?,
         "workspace_info" => serde_json::to_value(
             workspace.workspace_info(serde_json::from_value::<WorkspaceInfoRequest>(arguments)?)?,
         )?,

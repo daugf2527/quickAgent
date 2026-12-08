@@ -399,6 +399,12 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         chip_btn("放映", ppt.presenting, p, Message::Ppt(TogglePresent)),
         chip_btn("属性", ppt.show_inspector, p, Message::Ppt(ToggleInspector)),
         chip_btn("定位", false, p, Message::Ppt(RevealInFolder)),
+        crate::views::ui::view_studio_download_button(
+            ppt.current_path.as_deref(),
+            app.active_workspace(),
+            app.active_task_id.clone(),
+            p,
+        ),
         button(
             text(if ppt.saving { "保存中…" } else { "保存" })
                 .size(11.5)

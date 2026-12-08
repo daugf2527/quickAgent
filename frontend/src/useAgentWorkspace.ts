@@ -327,7 +327,7 @@ export function useAgentWorkspace() {
   const isChild = task?.parent_task_id != null
   const running = task?.status === 'running' || task?.status === 'cancelling'
   const heroPhase = taskId === undefined || (task?.status === 'draft' && session.events.length === 0)
-  const composerNote = !ready && info !== undefined ? t('app.notReady') : notice ?? session.error
+  const composerNote = !ready && info !== undefined ? t('app.notReady') : notice
 
   const activePick = selectedModel?.taskId === taskId ? selectedModel : undefined
   const validDraftPick = newSessionModel && (

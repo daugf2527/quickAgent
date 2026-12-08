@@ -89,22 +89,51 @@ pub fn view_toasts<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Me
         } else {
             rgba(p.brand_deep)
         };
+        let main_btn = button(
+            row![
+                leaf_dot(6.0, fg),
+                text(t.text.clone())
+                    .size(12.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(fg),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        )
+        .padding([9, 14])
+        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, fg, leaf_dual_radius()))
+        .on_press(Message::DismissToast(t.id));
+
+        let mut toast_row = row![main_btn].spacing(4).align_y(Alignment::Center);
+        if let Some(dir) = &t.open_dir {
+            toast_row = toast_row.push(
+                button(
+                    row![
+                        ui_icon(UiIcon::Folder, 12.5, fg),
+                        text("打开目录")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(fg),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 10])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, fg, 999.0.into()))
+                .on_press(Message::OpenDirInOs(dir.clone())),
+            );
+        }
         col = col.push(
-            button(
-                row![
-                    leaf_dot(6.0, fg),
-                    text(t.text.clone())
-                        .size(12.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(fg),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 15])
-            .style(flat_button(bg, p.bg_tint_hover, fg, leaf_dual_radius()))
-            .on_press(Message::DismissToast(t.id)),
+            container(toast_row)
+                .padding(Padding {
+                    top: 0.0,
+                    right: if t.open_dir.is_some() { 6.0 } else { 0.0 },
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .style(move |_| flat_surface(bg, leaf_dual_radius())),
         );
     }
 
@@ -181,6 +210,35 @@ pub fn view_image_lightbox_overlay<'a>(
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
             .on_press(Message::LightboxZoom((lb.zoom + 0.25).clamp(0.5, 2.5))),
     ].spacing(8).align_y(Alignment::Center);
+    if item.path.exists() {
+        controls = controls.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Download, 13.0, p.brand_ink),
+                    text("下载图片")
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(p.brand_ink),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 12])
+            .style(flat_button(
+                rgba(p.brand),
+                brand_deep,
+                p.brand_ink,
+                999.0.into(),
+            ))
+            .on_press(Message::DownloadAsset(
+                crate::kernel::DownloadAssetSource::LocalFile {
+                    path: item.path.clone(),
+                    suggested_name: Some(item.title.clone()),
+                },
+            )),
+        );
+    }
     if let Some(tid) = &item.task_id {
         controls = controls.push(button(text("跳转会话 ↗").size(11.5).font(semibold_font())
             .shaping(text::Shaping::Advanced).color(brand_deep))

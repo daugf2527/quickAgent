@@ -43,8 +43,16 @@ pub(crate) async fn server_info(state: AgentServiceState) -> serde_json::Value {
     let ready = !state.plugin_cancel.is_cancelled()
         && !state.provider_url.is_empty()
         && !state.default_model.is_empty();
+    let identity = crate::tools::sys_info::runtime_identity();
     json!({
         "ready": ready,
+        "app_name": identity.app_name,
+        "version": identity.version,
+        "pid": identity.pid,
+        "listen_addr": identity.listen_addr,
+        "port": identity.port,
+        "base_url": identity.base_url,
+        "isolated": identity.isolated,
         "workspace": crate::tools::file_edit::display_path(state.workspace.root()),
         "model": state.default_model,
     })
@@ -378,17 +386,61 @@ async fn read_os_clipboard_file_paths() -> Vec<PathBuf> {
 
 #[cfg(target_os = "windows")]
 async fn read_os_clipboard_file_paths() -> Vec<PathBuf> {
-    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $f = Get-Clipboard -Format FileDropList; if ($f) { $f | ForEach-Object { $_.FullName } }";
-    let Some(raw) = run_clipboard_cmd(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-STA", "-Command", script],
-        256 * 1024,
-    )
+    // Pure Win32 CF_HDROP clipboard read — zero PowerShell subprocesses, native UTF-16LE Unicode.
+    tokio::task::spawn_blocking(|| {
+        use windows_sys::Win32::{
+            System::DataExchange::{
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            },
+            UI::Shell::{DragQueryFileW, HDROP},
+        };
+        const CF_HDROP: u32 = 15;
+        unsafe {
+            if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+                return Vec::new();
+            }
+            let mut opened = false;
+            for attempt in 0..4 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    opened = true;
+                    break;
+                }
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+            if !opened {
+                return Vec::new();
+            }
+            let mut paths = Vec::new();
+            let handle = GetClipboardData(CF_HDROP);
+            if !handle.is_null() {
+                let hdrop = handle as HDROP;
+                let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                for idx in 0..count {
+                    let len = DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0);
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut buf = vec![0u16; len as usize + 1];
+                    let written = DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32);
+                    if written > 0 {
+                        let raw = String::from_utf16_lossy(&buf[..written as usize]);
+                        let p = crate::tools::file_edit::strip_verbatim_prefix(
+                            std::path::Path::new(raw.trim()),
+                        );
+                        if p.is_file() {
+                            paths.push(p);
+                        }
+                    }
+                }
+            }
+            let _ = CloseClipboard();
+            paths
+        }
+    })
     .await
-    else {
-        return Vec::new();
-    };
-    parse_clipboard_file_uris(&String::from_utf8_lossy(&raw))
+    .unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]

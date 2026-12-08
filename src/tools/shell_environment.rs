@@ -390,24 +390,49 @@ fn probe_candidates(candidates: &[Candidate]) -> Result<DetectedShell> {
     anyhow::bail!("{guidance} {}", errors.join("; "))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn parse_pwsh_version(stdout: &[u8]) -> Result<String> {
     let text = String::from_utf8_lossy(stdout);
-    let mut lines = text
+    let lines: Vec<&str> = text
         .trim_matches('\u{feff}')
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty());
-    let major = lines
-        .next()
-        .unwrap_or("")
+        .filter(|line| !line.is_empty())
+        .collect();
+    let first = lines
+        .first()
+        .copied()
+        .context("PowerShell returned empty version output")?;
+    // Support both `pwsh --version` ("PowerShell 7.4.6") and legacy two-line ("7\n7.6.5") output.
+    if let Some(rest) = first
+        .strip_prefix("PowerShell")
+        .or_else(|| first.strip_prefix("powershell"))
+    {
+        let ver = rest.trim();
+        let major = ver
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .parse::<u32>()
+            .context("PowerShell returned an invalid major version")?;
+        ensure!(
+            major >= 7,
+            "PowerShell {major} is unsupported; PowerShell 7+ is required (no 5.1 fallback)"
+        );
+        return Ok(ver.to_owned());
+    }
+    let major = first
         .parse::<u32>()
         .context("PowerShell returned an invalid major version")?;
     ensure!(
         major >= 7,
         "PowerShell {major} is unsupported; PowerShell 7+ is required (no 5.1 fallback)"
     );
-    Ok(lines.next().unwrap_or_else(|| text.trim()).to_owned())
+    Ok(lines
+        .get(1)
+        .copied()
+        .unwrap_or_else(|| text.trim())
+        .to_owned())
 }
 
 #[cfg(windows)]
@@ -422,14 +447,10 @@ fn probe_pwsh(path: &Path) -> Result<String> {
         "PowerShell 7 path must be an absolute executable path: {}",
         path.display()
     );
+    // Use `--version` instead of `-Command "$PSVersionTable..."` so startup detection
+    // never executes an inline PowerShell script (avoids AV/AMSI noise).
     let mut child = Command::new(path)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$PSVersionTable.PSVersion.Major; $PSVersionTable.PSVersion.ToString()",
-        ])
+        .arg("--version")
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -850,12 +871,16 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn version_check_rejects_legacy_and_invalid_output() {
         assert!(parse_pwsh_version(b"5\r\n5.1.0\r\n").is_err());
+        assert!(parse_pwsh_version(b"PowerShell 5.1.19041\r\n").is_err());
         assert!(parse_pwsh_version(b"not a version").is_err());
         assert_eq!(parse_pwsh_version(b"7\r\n7.6.5\r\n").unwrap(), "7.6.5");
+        assert_eq!(
+            parse_pwsh_version(b"PowerShell 7.4.6\r\n").unwrap(),
+            "7.4.6"
+        );
     }
 
     #[test]

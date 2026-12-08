@@ -106,6 +106,36 @@ pub(super) async fn execute_library_call(
     execute_orchestration_call(s, libs, library, method, args, parent_step, allow_shell, 0).await
 }
 
+fn current_turn_page_selection(s: &Session<'_>) -> Option<Value> {
+    let conn = crate::server::agent_service::open_db(s.state.workspace.root()).ok()?;
+    let raw: String = conn
+        .query_row(
+            "SELECT data FROM agent_task_events WHERE task_id = ?1 AND kind = 'user/message' ORDER BY seq DESC LIMIT 1",
+            [s.task],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let data: Value = serde_json::from_str(&raw).ok()?;
+    let content = &data["message"]["content"];
+    let mut text = String::new();
+    for part in content
+        .as_array()
+        .map(|parts| parts.iter().collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![content])
+    {
+        if let Some(piece) = part.as_str().or_else(|| part["text"].as_str()) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(piece);
+        }
+    }
+    let marker = crate::server::plugin_sessions::SELECTION;
+    let at = text.rfind(marker)?;
+    let tail = text[at + marker.len()..].trim();
+    serde_json::from_str(tail).ok()
+}
+
 fn execute_host_builtin(
     s: &Session<'_>,
     libs: &Libraries,
@@ -117,18 +147,36 @@ fn execute_host_builtin(
                 .iter()
                 .flat_map(|(ns, methods)| methods.keys().map(move |m| format!("{ns}.{m}")))
                 .collect();
-            (
-                json!({
-                    "task": s.task,
-                    "turn": s.turn,
-                    "scope": s.scope,
-                    "model": s.model,
-                    "provider": s.state.provider_name,
-                    "tools": tools,
-                }),
-                false,
-                None,
-            )
+            let identity = crate::tools::sys_info::runtime_identity();
+            let mut ctx = json!({
+                "task": s.task,
+                "turn": s.turn,
+                "scope": s.scope,
+                "model": s.model,
+                "provider": s.state.provider_name,
+                "tools": tools,
+                "app": {
+                    "name": identity.app_name,
+                    "package_name": identity.package_name,
+                    "version": identity.version,
+                    "pid": identity.pid,
+                    "listen_addr": identity.listen_addr,
+                    "port": identity.port,
+                    "base_url": identity.base_url,
+                    "agent_url": identity.agent_url,
+                    "mcp_listen_addr": identity.mcp_listen_addr,
+                    "mcp_port": identity.mcp_port,
+                    "launch_mode": identity.launch_mode,
+                    "isolated": identity.isolated,
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "workspace_root": crate::tools::file_edit::display_path(s.state.workspace.root()),
+                },
+            });
+            if let Some(selection) = current_turn_page_selection(s) {
+                ctx["page_selection"] = selection;
+            }
+            (ctx, false, None)
         }
         "tools" => {
             let native: Vec<String> = libs.keys().cloned().collect();

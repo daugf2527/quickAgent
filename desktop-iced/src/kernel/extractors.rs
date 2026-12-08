@@ -4,6 +4,7 @@ use super::*;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
 };
 
@@ -769,6 +770,50 @@ pub struct HistoryMediaItem {
 }
 
 #[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelCostEntry {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+    pub currency: String,
+    pub source: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+impl ModelCostEntry {
+    pub fn currency_symbol(&self) -> &'static str {
+        if self.currency.eq_ignore_ascii_case("CNY") {
+            "¥"
+        } else {
+            "$"
+        }
+    }
+
+    pub fn compact_rate_summary(&self) -> String {
+        let sym = self.currency_symbol();
+        let fmt = |v: f64| -> String {
+            if (v - v.round()).abs() < 1e-6 {
+                format!("{sym}{:.0}", v)
+            } else if (v * 100.0 - (v * 100.0).round()).abs() < 1e-4 {
+                format!("{sym}{:.2}", v)
+            } else {
+                format!("{sym}{:.3}", v)
+            }
+        };
+        let mut s = format!("入 {} / 出 {}", fmt(self.input), fmt(self.output));
+        if let Some(cr) = self.cache_read {
+            s.push_str(&format!(" / 缓 {}", fmt(cr)));
+        }
+        s.push_str(" (每1M)");
+        if let Some(date) = self.updated_at.as_deref().filter(|d| !d.is_empty()) {
+            s.push_str(&format!(" · {date}"));
+        }
+        s
+    }
+}
+
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct ProviderEntry {
     pub id: String,
@@ -777,6 +822,7 @@ pub struct ProviderEntry {
     pub api_type: String,
     pub models: Vec<String>,
     pub has_api_key: bool,
+    pub model_costs: HashMap<String, ModelCostEntry>,
 }
 
 #[allow(dead_code)]
@@ -827,6 +873,39 @@ pub(super) fn parse_full_settings(raw: Value) -> FullSettingsData {
                         .unwrap_or_default(),
                     has_api_key: p["has_api_key"].as_bool().unwrap_or(false)
                         || p["api_key_set"].as_bool().unwrap_or(false),
+                    model_costs: p["model_costs"]
+                        .as_object()
+                        .map(|map| {
+                            map.iter()
+                                .filter_map(|(mid, c)| {
+                                    let input = c["input"].as_f64()?;
+                                    let output = c["output"].as_f64()?;
+                                    Some((
+                                        mid.clone(),
+                                        ModelCostEntry {
+                                            input,
+                                            output,
+                                            cache_read: c["cacheRead"]
+                                                .as_f64()
+                                                .or_else(|| c["cache_read"].as_f64()),
+                                            cache_write: c["cacheWrite"]
+                                                .as_f64()
+                                                .or_else(|| c["cache_write"].as_f64()),
+                                            currency: c["currency"]
+                                                .as_str()
+                                                .unwrap_or("USD")
+                                                .to_owned(),
+                                            source: c["source"].as_str().map(str::to_owned),
+                                            updated_at: c["updatedAt"]
+                                                .as_str()
+                                                .or_else(|| c["updated_at"].as_str())
+                                                .map(str::to_owned),
+                                        },
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect()
         })

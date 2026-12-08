@@ -736,7 +736,10 @@ export function CodeChatDock({ workspace, onOpenInChat, onFilePreview, diagnosti
             : <button type="button" className={css.send} title="发送" aria-label="发送" disabled={!draft.trim() || sending || (usingLinked && !task)} onClick={() => { void send() }}><Icon name="send" size={16} /></button>}
         </div>
       </div>
-      {(error || attachments.error) && <p role="alert" className={css.error}>{error || attachments.error}</p>}
+      {(error || attachments.error || session.error) && <div role="alert" className={css.error}>
+        {error || attachments.error || session.error}
+        {session.error && <button type="button" onClick={session.reload}>重新连接</button>}
+      </div>}
     </footer>
   </section>
 }

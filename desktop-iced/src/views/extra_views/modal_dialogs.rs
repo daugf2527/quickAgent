@@ -651,7 +651,22 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                             } else {
                                 it.source.clone()
                             };
-                            list = list.push(
+                            let dl_source = if let Some(path) = it.path.as_deref().filter(|s| !s.trim().is_empty()) {
+                                Some(crate::kernel::DownloadAssetSource::WorkspaceFile {
+                                    workspace_root: app.active_workspace(),
+                                    task_id: Some(it.task_id.clone()),
+                                    path: path.to_owned(),
+                                    suggested_name: Some(it.name.clone()),
+                                })
+                            } else if !it.url.trim().is_empty() {
+                                Some(crate::kernel::DownloadAssetSource::KernelUrl {
+                                    url: it.url.clone(),
+                                    suggested_name: Some(it.name.clone()),
+                                })
+                            } else {
+                                None
+                            };
+                            let mut item_row = row![
                                 button(
                                     row![
                                         material_file_icon(&it.name, 16.0),
@@ -671,8 +686,40 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 )
                                 .width(Length::Fill)
                                 .padding(Padding::from([10, 12]))
-                                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 12.0.into()))
+                                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 10.0.into()))
                                 .on_press(Message::JumpToHistoryTask(it.task_id.clone())),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center);
+                            if let Some(src) = dl_source {
+                                item_row = item_row.push(
+                                    button(
+                                        row![
+                                            ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)),
+                                            text("下载")
+                                                .size(11.0)
+                                                .font(semibold_font())
+                                                .shaping(text::Shaping::Advanced)
+                                                .color(rgba(p.brand_deep)),
+                                        ]
+                                        .spacing(4)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .padding([6, 10])
+                                    .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), 8.0.into()))
+                                    .on_press(Message::DownloadAsset(src)),
+                                );
+                            }
+                            list = list.push(
+                                container(item_row)
+                                    .padding(Padding {
+                                        top: 0.0,
+                                        right: 8.0,
+                                        bottom: 0.0,
+                                        left: 0.0,
+                                    })
+                                    .width(Length::Fill)
+                                    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
                             );
                         }
                     }
@@ -732,6 +779,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                     text(prj.path.clone())
                                         .size(10.5)
                                         .font(mono_font())
+                                        .shaping(text::Shaping::Advanced)
                                         .color(ink3),
                                 ]
                                 .spacing(1),

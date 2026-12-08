@@ -150,7 +150,11 @@ fn local_output_schema(name: &str) -> Option<Value> {
         }
         "stat_paths" => json!({"type":"object","required":["entries"],"properties":{"entries":{"type":"array","items":{"type":"object","required":["path","exists"],"properties":{"path":{"type":"string"},"exists":{"type":"boolean"},"kind":{"enum":["file","directory","symlink","other"]},"size_bytes":{"type":"integer"},"modified_at":{"type":"string"},"modified_ms":{"type":"integer"},"readonly":{"type":"boolean"},"executable":{"type":"boolean"}}}}}}),
         "copy_path" => json!({"type":"object","required":["from","to","kind","files_copied","bytes_copied","overwritten"],"properties":{"from":{"type":"string"},"to":{"type":"string"},"kind":{"enum":["file","directory"]},"files_copied":{"type":"integer"},"bytes_copied":{"type":"integer"},"overwritten":{"type":"boolean"}}}),
-        "sys_disk_space" | "sys_which" | "sys_listening_ports" | "sys_processes" => {
+        "sys_disk_space"
+        | "sys_which"
+        | "sys_listening_ports"
+        | "sys_processes"
+        | "sys_host_status" => {
             return crate::tools::sys_info::definitions().into_iter().find(|tool| tool["name"] == name).map(|tool| tool["outputSchema"].clone());
         }
         "delete_path" => json!({"type":"object","required":["path","deleted","kind"],"properties":{

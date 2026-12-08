@@ -1,5 +1,5 @@
 use crate::icons::{
-    chevron_icon, plan_check_icon,
+    UiIcon, chevron_icon, plan_check_icon, ui_icon,
 };
 use crate::kernel::workspace_basename;
 use crate::state::*;
@@ -552,10 +552,35 @@ pub(super) fn view_visual_evidence_strip<'a>(
             .into()
         };
 
-        let short_name = truncate_single_line(&workspace_basename(&it.artifact_id), 16);
+        let short_name = truncate_single_line(&workspace_basename(&it.artifact_id), 14);
+        let dl_source = if let Some(pth) = local_path.clone() {
+            crate::kernel::DownloadAssetSource::LocalFile {
+                path: pth,
+                suggested_name: Some(workspace_basename(&it.artifact_id)),
+            }
+        } else {
+            crate::kernel::DownloadAssetSource::VisualArtifact {
+                task_id: it.task_id.clone(),
+                artifact_id: it.artifact_id.clone(),
+                suggested_name: Some(workspace_basename(&it.artifact_id)),
+            }
+        };
+        let dl_btn = button(
+            container(ui_icon(UiIcon::Download, 11.5, brand_deep))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(22.0))
+        .height(Length::Fixed(22.0))
+        .padding(0)
+        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
+        .on_press(Message::DownloadAsset(dl_source));
+
         let badge_row = row![
             container(
-                text(truncate_single_line(&it.tool, 12))
+                text(truncate_single_line(&it.tool, 10))
                     .size(9.5)
                     .font(mono_font())
                     .wrapping(text::Wrapping::None)
@@ -569,36 +594,38 @@ pub(super) fn view_visual_evidence_strip<'a>(
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
+            dl_btn,
         ]
         .spacing(5)
         .align_y(Alignment::Center);
-
-        let card_content = column![
-            container(thumb_body).id(iced::widget::Id::new("visual-evidence-thumbnail")),
-            badge_row,
-        ].spacing(6);
 
         let lb_idx = local_path.as_ref().and_then(|pth| gallery.iter().position(|g| {
             &g.path == pth && g.title == workspace_basename(&it.artifact_id)
                 && g.task_id.as_deref() == Some(it.task_id.as_str())
         }));
 
-        let mut card_btn = button(card_content)
-            .padding(8)
-            .style(flat_button(
-                p.bg_tint_solid,
-                p.bg_tint_hover,
-                ink1,
-                14.0.into(),
-            ));
+        let mut thumb_btn = button(
+            container(thumb_body).id(iced::widget::Id::new("visual-evidence-thumbnail")),
+        )
+        .padding(0)
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_hover,
+            ink1,
+            10.0.into(),
+        ));
         if let Some(index) = lb_idx {
-            card_btn = card_btn.on_press(Message::OpenLightbox {
+            thumb_btn = thumb_btn.on_press(Message::OpenLightbox {
                 items: gallery.clone(),
                 index,
             });
         }
 
-        strip = strip.push(card_btn);
+        let card = container(column![thumb_btn, badge_row].spacing(6))
+            .padding(8)
+            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()));
+
+        strip = strip.push(card);
     }
 
     container(

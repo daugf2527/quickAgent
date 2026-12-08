@@ -179,6 +179,8 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "parallel_read_batch" => Some((ToolIcon::Read, "并行读取了文件")),
         "read_asset" => Some((ToolIcon::Read, "读取了资产")),
         "session_diagnostics" => Some((ToolIcon::Context, "检查了自身运行诊断")),
+        "pricing_list" => Some((ToolIcon::Context, "查看了模型计费参考")),
+        "pricing_update" => Some((ToolIcon::Edit, "更新了模型计费参考")),
         "refresh_asset" => Some((ToolIcon::Read, "刷新了资产")),
         "read_attachment" => Some((ToolIcon::Read, "读取了附件")),
         "ask_user" | "request_input" => Some((ToolIcon::Read, "向你提问")),
@@ -205,6 +207,7 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "sys_which" => Some((ToolIcon::Search, "查找了可执行文件")),
         "sys_listening_ports" => Some((ToolIcon::Search, "查看了监听端口")),
         "sys_processes" => Some((ToolIcon::Search, "查看了进程")),
+        "sys_host_status" => Some((ToolIcon::Search, "查看了运行环境与宿主状态")),
 
         // Git
         "git_status" => Some((ToolIcon::Git, "查看了 Git 状态")),

@@ -864,6 +864,15 @@ fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
         .providers
         .iter()
         .map(|(id, provider)| {
+            let model_costs: serde_json::Map<String, Value> = provider
+                .model_metadata
+                .iter()
+                .filter_map(|(model_id, metadata)| {
+                    let cost: crate::model::model_settings::ModelCost =
+                        serde_json::from_value(metadata.get("cost")?.clone()).ok()?;
+                    Some((model_id.clone(), serde_json::to_value(cost).ok()?))
+                })
+                .collect();
             json!({
                 "id": id, "url": provider.url, "api_type": provider.api_type,
                 "prefix_system_messages":provider.extra.get("prefixSystemMessages").and_then(Value::as_bool).unwrap_or(false),
@@ -871,6 +880,7 @@ fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
                 "api_key_env": provider.api_key_ref,
                 "models": provider.model_map.keys().collect::<Vec<_>>(), "has_api_key": !provider.api_key.is_empty(),
                 "model_capabilities": config.model_capabilities.get(id).cloned().unwrap_or_default(),
+                "model_costs": Value::Object(model_costs),
             })
         })
         .collect();
@@ -890,6 +900,213 @@ fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
         "web_search_provider":config.web_search_provider,
         "model_presets": crate::model::model_presets::presets_view(),
     })
+}
+
+fn pricing_write_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Sanitized read-only inventory of configured providers, models, and saved pricing metadata
+/// (never exposes API keys or credential references).
+pub(crate) fn list_provider_pricing(
+    config_path: &Path,
+    provider_filter: Option<&str>,
+) -> anyhow::Result<Value> {
+    let config = load_config(config_path)?;
+    let filter = provider_filter.map(str::trim).filter(|s| !s.is_empty());
+    let mut providers = Vec::new();
+    for (id, provider) in &config.providers {
+        if let Some(f) = filter
+            && !id.eq_ignore_ascii_case(f)
+            && !provider
+                .extra
+                .get("displayName")
+                .and_then(Value::as_str)
+                .is_some_and(|dn| dn.eq_ignore_ascii_case(f))
+        {
+            continue;
+        }
+        let mut model_ids: Vec<&String> = provider.model_map.keys().collect();
+        model_ids.sort();
+        let mut configured_count = 0usize;
+        let models: Vec<Value> = model_ids
+            .into_iter()
+            .map(|mid| {
+                let cost = provider
+                    .model_metadata
+                    .get(mid)
+                    .and_then(|m| m.get("cost"))
+                    .and_then(|c| {
+                        serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone())
+                            .ok()
+                    })
+                    .and_then(|c| serde_json::to_value(c).ok());
+                if cost.is_some() {
+                    configured_count += 1;
+                }
+                json!({
+                    "id": mid,
+                    "configured": cost.is_some(),
+                    "cost": cost,
+                })
+            })
+            .collect();
+        providers.push(json!({
+            "id": id,
+            "display_name": provider.extra.get("displayName").and_then(Value::as_str).unwrap_or(id),
+            "url": provider.url,
+            "api_type": provider.api_type,
+            "configured_count": configured_count,
+            "total_models": models.len(),
+            "models": models,
+        }));
+    }
+    providers.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(json!({
+        "orchestrator_provider": config.orchestrator_provider,
+        "orchestrator_model": config.orchestrator_model,
+        "providers": providers,
+    }))
+}
+
+/// Atomically persist validated per-model `cost` entries onto an existing provider in `config_path`,
+/// returning the reloaded `AiProxyConfig` (for immediate hot-reload) and a structured summary.
+pub(crate) fn update_provider_pricing(
+    config_path: &Path,
+    provider_id: &str,
+    updates: &[(String, Option<crate::model::model_settings::ModelCost>)],
+) -> anyhow::Result<(AiProxyConfig, Value)> {
+    let _guard = pricing_write_lock()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("pricing write lock poisoned"))?;
+    let mut patch = read_yaml(config_path, json!([]))?;
+    anyhow::ensure!(
+        patch.is_array(),
+        "provider settings file must be a YAML sequence"
+    );
+    let mut llm_cfg = plugin_config(&patch, "llm-pi-ai")
+        .cloned()
+        .unwrap_or_else(|| json!({"providers": {}}));
+    let providers_map = llm_cfg
+        .get_mut("providers")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("no providers configured in settings yet"))?;
+
+    let matched_provider_id = if providers_map.contains_key(provider_id) {
+        provider_id.to_owned()
+    } else {
+        providers_map
+            .iter()
+            .find(|(k, v)| {
+                k.eq_ignore_ascii_case(provider_id)
+                    || v.get("displayName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|dn| dn.eq_ignore_ascii_case(provider_id))
+            })
+            .map(|(k, _)| k.clone())
+            .ok_or_else(|| {
+                let mut valid: Vec<&str> = providers_map.keys().map(String::as_str).collect();
+                valid.sort();
+                anyhow::anyhow!(
+                    "provider '{}' not found; configured providers: [{}]",
+                    provider_id,
+                    valid.join(", ")
+                )
+            })?
+    };
+
+    let provider_entry = providers_map
+        .get_mut(&matched_provider_id)
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("provider '{}' entry is not an object", matched_provider_id))?;
+    let models_arr = provider_entry
+        .get_mut("models")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "provider '{}' has no registered models; add models in Settings first",
+                matched_provider_id
+            )
+        })?;
+
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let mut updated_models = Vec::new();
+    let mut removed_models = Vec::new();
+
+    for (raw_model_id, cost_opt) in updates {
+        let model_id = raw_model_id.trim();
+        anyhow::ensure!(!model_id.is_empty(), "model_id must not be empty");
+        let target_idx = models_arr
+            .iter()
+            .position(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
+            .or_else(|| {
+                models_arr.iter().position(|m| {
+                    m.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(model_id))
+                })
+            });
+        let Some(entry) = target_idx.and_then(|i| models_arr[i].as_object_mut()) else {
+            let valid: Vec<&str> = models_arr
+                .iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
+                .collect();
+            anyhow::bail!(
+                "model '{}' is not registered on provider '{}'; registered models: [{}]",
+                model_id,
+                matched_provider_id,
+                valid.join(", ")
+            );
+        };
+        let canonical_id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(model_id)
+            .to_owned();
+        if let Some(mut cost) = cost_opt.clone() {
+            cost.validate()?;
+            if cost
+                .updated_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                cost.updated_at = Some(today.clone());
+            }
+            if let Some(src) = cost.source.as_mut() {
+                *src = src.trim().to_owned();
+                if src.is_empty() {
+                    cost.source = None;
+                }
+            }
+            let cost_val = serde_json::to_value(&cost)?;
+            entry.insert("cost".into(), cost_val.clone());
+            updated_models.push(json!({
+                "model_id": canonical_id,
+                "cost": cost_val,
+            }));
+        } else {
+            entry.remove("cost");
+            removed_models.push(canonical_id);
+        }
+    }
+
+    set_plugin_config(&mut patch, "llm-pi-ai", llm_cfg)?;
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_yaml_atomic(config_path, &patch)?;
+    let reloaded = load_config(config_path)?;
+    let summary = json!({
+        "ok": true,
+        "provider": matched_provider_id,
+        "updated": updated_models,
+        "removed": removed_models,
+        "applied_immediately": true,
+    });
+    Ok((reloaded, summary))
 }
 
 /// Explicit projection: never expose URLs, credentials or raw probe responses.
@@ -1268,12 +1485,17 @@ fn remote_package_routes() -> Router<AiProxyState> {
             axum::routing::put(put_remote_model_provider).delete(delete_remote_model_provider))
         .route("/agent/skill-packages/{id}", axum::routing::delete(remove_skill_package))
 }
-async fn remote_page_request(
-    State(state): State<AiProxyState>,
-    axum::extract::Path((id, method)): axum::extract::Path<(String, String)>,
-    headers: HeaderMap,
-    Json(args): Json<Value>,
-) -> Response {
+#[derive(Deserialize)]
+struct PluginUploadQuery {
+    #[serde(default)]
+    task_id: String,
+    name: Option<String>,
+    connection_handle: Option<String>,
+}
+
+fn agent_service_state(
+    state: &AiProxyState,
+) -> Result<crate::server::agent_service::AgentServiceState, Response> {
     let scope = state
         .runtime
         .snapshot()
@@ -1281,28 +1503,103 @@ async fn remote_page_request(
         .find(|p| p.id == "agent-tasks")
         .map(|p| p.scope)
         .unwrap_or(plugin_runtime::ROOT);
-    let agent = match state
+    state
         .runtime
         .service::<crate::server::agent_service::AgentServiceState>(scope, "agent-tasks")
-    {
-        Ok(agent) => agent,
-        Err(_) => {
-            return (
+        .map(|agent| (*agent).clone())
+        .map_err(|_| {
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({"error":"Agent service unavailable"})),
+            )
+                .into_response()
+        })
+}
+
+async fn remote_page_upload(
+    State(state): State<AiProxyState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let agent = match agent_service_state(&state) {
+        Ok(agent) => agent,
+        Err(resp) => return resp,
+    };
+    let is_binary = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|m| {
+            m.split(';')
+                .next()
+                .map(str::trim)
+                .is_some_and(|ct| ct.eq_ignore_ascii_case("application/octet-stream"))
+        });
+    if is_binary {
+        let query = match axum::extract::Query::<PluginUploadQuery>::try_from_uri(&uri) {
+            Ok(axum::extract::Query(q)) => q,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": err.to_string()})),
+                )
+                    .into_response();
+            }
+        };
+        let handle = headers
+            .get("x-plugin-connection-handle")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .or(query.connection_handle.as_deref())
+            .unwrap_or("")
+            .to_owned();
+        return crate::server::remote_sessions::upload_binary(
+            agent,
+            &id,
+            headers,
+            &query.task_id,
+            query.name.as_deref(),
+            &handle,
+            body,
+        )
+        .await;
+    }
+    let bytes = match axum::body::to_bytes(body, crate::media::attachments::MAX_BYTES * 4 / 3 + 65536).await {
+        Ok(b) => b,
+        Err(err) => {
+            let status = if err.to_string().contains("length limit") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return (status, Json(json!({"error": err.to_string()}))).into_response();
+        }
+    };
+    let args: Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": err.to_string()})),
             )
                 .into_response();
         }
     };
-    crate::server::remote_sessions::request(
-        &state.runtime,
-        (*agent).clone(),
-        &id,
-        &method,
-        headers,
-        args,
-    )
-    .await
+    crate::server::remote_sessions::request(&state.runtime, agent, &id, "upload", headers, args).await
+}
+
+async fn remote_page_request(
+    State(state): State<AiProxyState>,
+    axum::extract::Path((id, method)): axum::extract::Path<(String, String)>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    let agent = match agent_service_state(&state) {
+        Ok(agent) => agent,
+        Err(resp) => return resp,
+    };
+    crate::server::remote_sessions::request(&state.runtime, agent, &id, &method, headers, args).await
 }
 async fn reload_skill_package(
     State(state): State<AiProxyState>,
@@ -1909,6 +2206,7 @@ impl AgentServices {
         extra_shutdown: impl std::future::Future<Output = ()> + Send,
     ) -> anyhow::Result<()> {
         let addr = listener.local_addr()?;
+        crate::tools::sys_info::set_listen_addr(addr);
         let agent_state = self.agent.clone();
         let mut state = self.proxy.clone();
         state.listen_addr = Some(addr);
@@ -2152,6 +2450,10 @@ impl AgentServices {
                 get(skill_packages).post(install_skill_package),
             )
             .merge(remote_package_routes())
+            .route(
+                "/agent/plugins/{id}/upload",
+                post(remote_page_upload).layer(axum::extract::DefaultBodyLimit::disable()),
+            )
             .route(
                 "/agent/plugins/{id}/{method}",
                 post(remote_page_request).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),

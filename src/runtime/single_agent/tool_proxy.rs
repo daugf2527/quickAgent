@@ -121,6 +121,14 @@ pub(super) async fn proxy_rust_tool(
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         },
+        "pricing_list" => match super::model_pricing_tool::list(s, &args).await {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
+        "pricing_update" => match super::model_pricing_tool::update(s, &args).await {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        },
         "blueprint__inspect_session" => {
             let mut inspect_args = args.clone();
             if inspect_args["task_id"]
@@ -178,14 +186,35 @@ pub(super) async fn proxy_rust_tool(
         )
         .await
         {
-            Ok(value) if value["host_denied"] == true => (
-                json!({
-                    "code": agent_program::runtime::NEEDS_USER,
-                    "question": value["question"],
-                    "message": value["message"],
-                }),
-                true,
-            ),
+            Ok(value) if value["host_denied"] == true => {
+                let is_waiting = value["code"] == "WAITING_FOR_USER"
+                    || value["code"] == agent_program::runtime::NEEDS_USER
+                    || value["question"]
+                        .as_str()
+                        .is_some_and(|q| !q.trim().is_empty());
+                if is_waiting {
+                    (
+                        json!({
+                            "code": agent_program::runtime::NEEDS_USER,
+                            "question": value["question"],
+                            "message": value["message"],
+                        }),
+                        true,
+                    )
+                } else {
+                    (
+                        json!({
+                            "error": value["message"]
+                                .as_str()
+                                .filter(|m| !m.trim().is_empty())
+                                .unwrap_or("Host denied operation"),
+                            "code": value["code"],
+                            "host_denied": true,
+                        }),
+                        true,
+                    )
+                }
+            }
             Ok(val) => (val, false),
             Err(err) => {
                 let mut value = json!({"error": format!("{err:#}")});

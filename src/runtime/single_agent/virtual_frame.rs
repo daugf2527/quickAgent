@@ -33,6 +33,9 @@ pub(super) struct VirtualCallSpec {
     pub params: Vec<(String, Value)>,
     pub captures: BTreeMap<String, Value>,
     pub partial_locals: Vec<(String, Value)>,
+    /// Optional explicit tool allowlist propagated from `context.tools` / `tools`
+    /// (e.g. `Some(vec![])` enforces a zero-tool pure-JSON generation leaf).
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +83,77 @@ pub(super) fn leaf_libraries(parent_libs: &Libraries) -> Libraries {
     libs.remove("process");
     libs.remove("previous");
     libs
+}
+
+/// Apply an optional explicit tool allowlist (e.g. `tools: []` from plugin
+/// `subContext`) on top of `leaf_libraries`.
+pub(super) fn scoped_leaf_libraries(
+    parent_libs: &Libraries,
+    allowed_tools: Option<&[String]>,
+) -> Libraries {
+    let base = leaf_libraries(parent_libs);
+    let Some(allowed) = allowed_tools else {
+        return base;
+    };
+    if allowed.is_empty() {
+        return Libraries::new();
+    }
+    let allowed_set: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
+    let mut filtered = Libraries::new();
+    for (lib, methods) in base {
+        let lib_allowed = allowed_set.contains(lib.as_str());
+        let kept: BTreeMap<String, String> = methods
+            .into_iter()
+            .filter(|(method, tool)| {
+                lib_allowed
+                    || allowed_set.contains(tool.as_str())
+                    || allowed_set.contains(format!("{lib}.{method}").as_str())
+            })
+            .collect();
+        if !kept.is_empty() {
+            filtered.insert(lib, kept);
+        }
+    }
+    filtered
+}
+
+fn extract_pure_json_value(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && (val.is_object() || val.is_array())
+    {
+        return Some(val);
+    }
+    // Strip a single optional markdown code fence (```json ... ``` or ``` ... ```).
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest);
+        if let Some(inner) = after_lang.rsplit_once("```").map(|(body, _)| body.trim())
+            && let Ok(val) = serde_json::from_str::<Value>(inner)
+            && (val.is_object() || val.is_array())
+        {
+            return Some(val);
+        }
+    }
+    // Fallback: extract outermost balanced JSON container, prioritizing whichever
+    // delimiter (`[` vs `{`) appears earlier so top-level arrays are not clipped to their first object.
+    let mut pairs = [('{' , '}'), ('[', ']')];
+    pairs.sort_by_key(|(open, _)| trimmed.find(*open).unwrap_or(usize::MAX));
+    for (open, close) in pairs {
+        if let (Some(start), Some(end)) = (trimmed.find(open), trimmed.rfind(close))
+            && end > start
+            && let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..=end])
+            && (val.is_object() || val.is_array())
+        {
+            return Some(val);
+        }
+    }
+    None
 }
 
 /// Execute one isolated `@virtual` function call to completion, emitting
@@ -274,7 +348,8 @@ async fn run_virtual_loop(
     spec: VirtualCallSpec,
     parent_step: usize,
 ) -> Result<(Value, bool, VirtualCallReceipt)> {
-    let leaf_libs = leaf_libraries(parent_libs);
+    let pure_json_mode = spec.allowed_tools.as_deref() == Some(&[]);
+    let leaf_libs = scoped_leaf_libraries(parent_libs, spec.allowed_tools.as_deref());
     let args_preview = format_args_preview(&spec.params);
 
     // Optional heterogeneous routing: apply `delegate_agent_settings` whenever
@@ -327,6 +402,69 @@ async fn run_virtual_loop(
     for sub_step in 1usize.. {
         if child_session.cancel.is_cancelled() {
             bail!("cancelled");
+        }
+
+        if pure_json_mode {
+            let reply = model_call::call_virtual_json_model(
+                &child_session,
+                &doc,
+                parent_step,
+                sub_step,
+                &spec.action_id,
+                Some(&mut codex_turn_state),
+            )
+            .await?;
+            if let Some(val) = extract_pure_json_value(&reply.content) {
+                if let Some(task_err) = val.get("$task_error") {
+                    let receipt = VirtualCallReceipt {
+                        fn_name: spec.fn_name,
+                        args_preview,
+                        steps: sub_step,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        files_read: Vec::new(),
+                        files_written: Vec::new(),
+                        returned_preview: compact_value_preview(task_err, 220),
+                        failed: true,
+                    };
+                    return Ok((task_err.clone(), true, receipt));
+                }
+                let receipt = VirtualCallReceipt {
+                    fn_name: spec.fn_name,
+                    args_preview,
+                    steps: sub_step,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    files_read: Vec::new(),
+                    files_written: Vec::new(),
+                    returned_preview: compact_value_preview(&val, 260),
+                    failed: false,
+                };
+                return Ok((val, false, receipt));
+            }
+            if sub_step >= 4 {
+                let err_val = json!({
+                    "code": "VIRTUAL_JSON_INVALID",
+                    "message": format!("`@virtual {}` failed to return valid JSON after {sub_step} attempts", spec.fn_name),
+                });
+                let receipt = VirtualCallReceipt {
+                    fn_name: spec.fn_name,
+                    args_preview,
+                    steps: sub_step,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    files_read: Vec::new(),
+                    files_written: Vec::new(),
+                    returned_preview: compact_value_preview(&err_val, 220),
+                    failed: true,
+                };
+                return Ok((err_val, true, receipt));
+            }
+            let call_id = reply.primary_call_id();
+            doc.record_pure_json_rejection(
+                Some(reply.assistant_message),
+                call_id,
+                "VIRTUAL_JSON_REQUIRED",
+                "Return ONLY one valid JSON object or array matching the contract (no Markdown fences, no extra prose, no tool calls).",
+            );
+            continue;
         }
 
         let reply = model_call::call_virtual_model(
@@ -818,5 +956,30 @@ mod tests {
         assert_eq!(fallback.model, "gpt-main");
         assert_eq!(fallback.input_budget, 231_424);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pure_json_extractor_preserves_outer_array_and_retry_omits_run_js_hint() {
+        let extracted = extract_pure_json_value(
+            "Here is the result:\n[{\"page\": 1, \"ok\": true}, {\"page\": 2, \"ok\": true}]\nDone.",
+        )
+        .expect("array extracted");
+        assert!(extracted.is_array(), "expected array, got: {extracted}");
+        assert_eq!(extracted.as_array().unwrap().len(), 2);
+
+        let mut doc = ContextDocument::default();
+        doc.begin_virtual_frame("generateSVGContent(request, context)", "Return JSON.", &[], &BTreeMap::new(), &[]);
+        doc.record_pure_json_rejection(
+            Some(json!({"role": "assistant", "content": "not json"})),
+            None,
+            "VIRTUAL_JSON_REQUIRED",
+            "Return ONLY valid JSON.",
+        );
+        let rendered = serde_json::to_string(&doc.render_conversation_messages()).unwrap();
+        assert!(
+            !rendered.contains("run_js"),
+            "pure-JSON retry must never instruct model to call run_js: {rendered}"
+        );
+        assert!(rendered.contains("valid JSON"));
     }
 }

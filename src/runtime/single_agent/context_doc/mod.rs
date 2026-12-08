@@ -289,12 +289,44 @@ impl ContextDocument {
         code: &str,
         message: &str,
     ) {
+        let virtual_frame = self
+            .active_turn_mut()
+            .is_some_and(|turn| turn.virtual_header.is_some());
+        let hint = if virtual_frame {
+            "Fix and call `run_js({ code })` with valid JavaScript statements, finishing with native JS `return { ..., summary: \"...\" };`."
+        } else {
+            "Fix and call `run_js({ code })` with valid JavaScript statements, or reply directly in Markdown (without calling `run_js`) if you have all observed evidence."
+        };
+        self.record_rejection_with_hint(assistant_message, tool_call_id, code, message, hint);
+    }
+
+    /// Record a rejected pure-JSON reply inside a tool-free `@virtual` frame without
+    /// suggesting `run_js` or tool calls.
+    pub fn record_pure_json_rejection(
+        &mut self,
+        assistant_message: Option<Value>,
+        tool_call_id: Option<String>,
+        code: &str,
+        message: &str,
+    ) {
+        self.record_rejection_with_hint(
+            assistant_message,
+            tool_call_id,
+            code,
+            message,
+            "Reply directly with ONLY one valid JSON object or array matching the contract (no Markdown fences, no prose, no tool calls).",
+        );
+    }
+
+    fn record_rejection_with_hint(
+        &mut self,
+        assistant_message: Option<Value>,
+        tool_call_id: Option<String>,
+        code: &str,
+        message: &str,
+        hint: &str,
+    ) {
         if let Some(turn) = self.active_turn_mut() {
-            let hint = if turn.virtual_header.is_some() {
-                "Fix and call `run_js({ code })` with valid JavaScript statements, finishing with native JS `return { ..., summary: \"...\" };`."
-            } else {
-                "Fix and call `run_js({ code })` with valid JavaScript statements, or reply directly in Markdown (without calling `run_js`) if you have all observed evidence."
-            };
             let note = format!(
                 "// [REJECTED ({code}) — executed: false; nothing ran]\n// {message}\n// {hint}"
             );

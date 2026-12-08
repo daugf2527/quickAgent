@@ -331,7 +331,15 @@ async fn launch(
     for stream in ["stdout", "stderr"] { tokio::fs::File::create(dir.join(stream)).await?; }
     let mut command = crate::tools::process_sandbox::command(&environment.executable, &root, &cwd, boundary)?;
     #[cfg(windows)]
-    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &pwsh_command(cmd_text)]);
+    {
+        // Execute via clean UTF-8 .ps1 files with `-File` instead of inline
+        // `-Command "... Invoke-Expression ..."` to avoid AV/AMSI fileless IEX alerts
+        // and command-line escaping/encoding bugs.
+        let (run_ps1, cmd_ps1) = write_pwsh_session_scripts(&dir, cmd_text).await?;
+        let _ = cmd_ps1;
+        let run_ps1_arg = crate::tools::file_edit::display_path(&run_ps1);
+        command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File", &run_ps1_arg]);
+    }
     #[cfg(not(windows))]
     command.args(["--noprofile", "--norc", "-c", cmd_text]);
     // A command gets no standard input unless it asked to be sent some. With
@@ -467,12 +475,36 @@ async fn launch(
     Ok(s)
 }
 
-#[cfg(windows)]
-fn pwsh_command(command: &str) -> String {
-    // Escaping order follows DSH's quoteForPwsh. See third_party/DSH-LICENSE.txt.
-    let body = command.replace('`', "``").replace('"', "`\"").replace('$', "`$")
-        .replace('\r', "").replace('\n', "`n").replace('\u{1b}', "`e");
-    format!("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $LASTEXITCODE = $null; try {{ Invoke-Expression \"{body}\"; $__grow_ok = $? }} catch {{ Write-Error -ErrorRecord $_; exit 1 }}; if ($null -ne $LASTEXITCODE) {{ exit ([int]$LASTEXITCODE) }}; if ($__grow_ok) {{ exit 0 }} else {{ exit 1 }}")
+#[cfg(any(windows, test))]
+fn pwsh_wrapper_script() -> &'static str {
+    concat!(
+        "\u{feff}",
+        "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\r\n",
+        "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n",
+        "$LASTEXITCODE = $null\r\n",
+        "try {\r\n",
+        "    & (Join-Path $PSScriptRoot 'cmd.ps1')\r\n",
+        "    $__grow_ok = $?\r\n",
+        "} catch {\r\n",
+        "    Write-Error -ErrorRecord $_\r\n",
+        "    exit 1\r\n",
+        "}\r\n",
+        "if ($null -ne $LASTEXITCODE) { exit ([int]$LASTEXITCODE) }\r\n",
+        "if ($__grow_ok) { exit 0 } else { exit 1 }\r\n"
+    )
+}
+
+#[cfg(any(windows, test))]
+async fn write_pwsh_session_scripts(dir: &Path, command: &str) -> Result<(PathBuf, PathBuf)> {
+    let cmd_ps1 = dir.join("cmd.ps1");
+    let run_ps1 = dir.join("run.ps1");
+    // Write UTF-8 with BOM so Windows PowerShell / pwsh always parses UTF-8 Chinese paths/text.
+    let mut cmd_body = String::with_capacity(command.len() + 3);
+    cmd_body.push('\u{feff}');
+    cmd_body.push_str(command);
+    tokio::fs::write(&cmd_ps1, cmd_body.as_bytes()).await?;
+    tokio::fs::write(&run_ps1, pwsh_wrapper_script().as_bytes()).await?;
+    Ok((run_ps1, cmd_ps1))
 }
 
 async fn pump(
@@ -1173,6 +1205,25 @@ mod tests {
         assert!(s.finished.load(Ordering::Acquire));
         let v = f.run("echo recovered").await?;
         assert_eq!(v["exit_code"], 0, "{v}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pwsh_session_scripts_avoid_invoke_expression_and_keep_utf8_bom() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (run_ps1, cmd_ps1) =
+            write_pwsh_session_scripts(dir.path(), "Get-ChildItem 'D:\\中文目录\\behance项目'")
+                .await?;
+        let run_src = tokio::fs::read_to_string(&run_ps1).await?;
+        let cmd_src = tokio::fs::read_to_string(&cmd_ps1).await?;
+        assert!(run_src.starts_with('\u{feff}'));
+        assert!(cmd_src.starts_with('\u{feff}'));
+        assert!(
+            !run_src.contains("Invoke-Expression"),
+            "wrapper must invoke cmd.ps1 directly without Invoke-Expression"
+        );
+        assert!(run_src.contains("Join-Path $PSScriptRoot 'cmd.ps1'"));
+        assert!(cmd_src.contains(r"D:\中文目录\behance项目"));
         Ok(())
     }
 }

@@ -53,13 +53,11 @@ impl QuickAgentApp {
                 let path = self.state.new_project_path.trim().to_string();
                 let title = self.state.new_project_title.trim().to_string();
                 if path.is_empty() {
-                    return Task::none();
+                    return self.notify_toast("请先选择或输入源文件夹路径", true);
                 }
                 let Some(client) = self.state.client.clone() else {
-                    return Task::none();
+                    return self.notify_toast("本地内核尚未连接", true);
                 };
-                self.state.new_project_path.clear();
-                self.state.new_project_title.clear();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -68,15 +66,41 @@ impl QuickAgentApp {
                             } else {
                                 Some(title.as_str())
                             };
-                            let _ = client.add_project(&path, t);
-                            client.list_projects().unwrap_or_default()
+                            let created = client
+                                .add_project(&path, t)
+                                .map_err(|e| format!("{e:#}"))?;
+                            let projects = client.list_projects().unwrap_or_default();
+                            Ok((created, projects))
                         })
                         .await
-                        .unwrap_or_default()
+                        .unwrap_or_else(|e| Err(format!("任务执行中断：{e}")))
                     },
-                    Message::ProjectsRefreshed,
+                    Message::ProjectAdded,
                 )
             }
+            Message::ProjectAdded(result) => match result {
+                Ok((created, projects)) => {
+                    let display_title = if created.title.trim().is_empty() {
+                        workspace_basename(&created.path)
+                    } else {
+                        created.title.clone()
+                    };
+                    self.state.projects = projects;
+                    self.state.new_project_path.clear();
+                    self.state.new_project_title.clear();
+                    self.state.selected_workspace = Some(created.path);
+                    self.state.workspace_menu_open = false;
+                    self.state.active_modal = None;
+                    self.persist_prefs();
+                    Task::batch([
+                        self.save_sidebar_cache(),
+                        self.update(Message::LoadGit),
+                        self.ensure_preview_catalog(),
+                        self.notify_toast(format!("已创建项目：{display_title}"), false),
+                    ])
+                }
+                Err(err) => self.notify_toast(format!("创建项目失败：{err}"), true),
+            },
             Message::ToggleWorkspaceMenu => {
                 if self.state.sidebar_mode != SidebarMode::Code {
                     return Task::none();

@@ -463,6 +463,104 @@ pub fn parse_clipboard_file_uri_list(raw: &str) -> Vec<String> {
     out
 }
 
+/// Decode an uncompressed Windows clipboard DIB (`BITMAPINFOHEADER`, 24-bit BGR or 32-bit BGRA,
+/// `BI_RGB` or `BI_BITFIELDS`, bottom-up or top-down) into tightly packed RGBA8 pixels.
+pub(crate) fn decode_dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    if header_size < 40 || header_size > dib.len() {
+        return None;
+    }
+    let width = i32::from_le_bytes(dib[4..8].try_into().ok()?);
+    let height_raw = i32::from_le_bytes(dib[8..12].try_into().ok()?);
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
+
+    if width <= 0 || height_raw == 0 || width > 16_384 || height_raw.unsigned_abs() > 16_384 {
+        return None;
+    }
+    // BI_RGB = 0, BI_BITFIELDS = 3
+    if compression != 0 && compression != 3 {
+        return None;
+    }
+    if bit_count != 24 && bit_count != 32 {
+        return None;
+    }
+    let w = width as usize;
+    let h = height_raw.unsigned_abs() as usize;
+    let top_down = height_raw < 0;
+
+    let extra_masks = if header_size == 40 && compression == 3 {
+        12usize
+    } else {
+        0usize
+    };
+    let palette_bytes = clr_used.checked_mul(4)?;
+    let pixel_offset = header_size.checked_add(extra_masks)?.checked_add(palette_bytes)?;
+    let bpp = (bit_count / 8) as usize;
+    let src_stride = (w.checked_mul(bpp)? + 3) & !3;
+    let needed = pixel_offset.checked_add(src_stride.checked_mul(h)?)?;
+    if dib.len() < needed {
+        return None;
+    }
+
+    let pixels = &dib[pixel_offset..needed];
+    let mut rgba = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
+    let mut any_nonzero_alpha = false;
+    for y in 0..h {
+        let src_y = if top_down { y } else { h - 1 - y };
+        let src_row = &pixels[src_y * src_stride..(src_y + 1) * src_stride];
+        let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
+        if bpp == 4 {
+            for x in 0..w {
+                let s = x * 4;
+                let a = src_row[s + 3];
+                if a != 0 {
+                    any_nonzero_alpha = true;
+                }
+                dst_row[s] = src_row[s + 2];
+                dst_row[s + 1] = src_row[s + 1];
+                dst_row[s + 2] = src_row[s];
+                dst_row[s + 3] = a;
+            }
+        } else {
+            for x in 0..w {
+                let s = x * 3;
+                let d = x * 4;
+                dst_row[d] = src_row[s + 2];
+                dst_row[d + 1] = src_row[s + 1];
+                dst_row[d + 2] = src_row[s];
+                dst_row[d + 3] = 255;
+            }
+            any_nonzero_alpha = true;
+        }
+    }
+    // Many Windows apps (Snipping Tool / GDI BitBlt) leave alpha = 0 on 32-bit opaque DIBs.
+    if bpp == 4 && !any_nonzero_alpha {
+        for chunk in rgba.chunks_exact_mut(4) {
+            chunk[3] = 255;
+        }
+    }
+    Some((w as u32, h as u32, rgba))
+}
+
+#[cfg(windows)]
+fn open_windows_clipboard() -> bool {
+    use windows_sys::Win32::System::DataExchange::OpenClipboard;
+    for attempt in 0..4 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            return true;
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+    false
+}
+
 /// Cross-platform clipboard reader for pasted files or screenshot bitmaps (no console flash on Windows).
 /// Returns local file paths ready to attach to the Composer; returns an empty Vec when clipboard holds plain text.
 pub fn read_os_clipboard_files_or_image() -> Vec<String> {
@@ -474,34 +572,73 @@ pub fn read_os_clipboard_files_or_image() -> Vec<String> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let out_png_escaped = strip_verbatim_prefix(&temp_png.to_string_lossy()).replace('\'', "''");
-        let ps_script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {{ \
-                 [System.Windows.Forms.Clipboard]::GetFileDropList() | ForEach-Object {{ Write-Output $_ }} \
-             }} elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {{ \
-                 $img = [System.Windows.Forms.Clipboard]::GetImage(); \
-                 if ($null -ne $img) {{ \
-                     $img.Save('{out_png_escaped}', [System.Drawing.Imaging.ImageFormat]::Png); \
-                     Write-Output '{out_png_escaped}' \
-                 }} \
-             }}"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &ps_script])
-            .creation_flags(0x08000000)
-            .output();
-        if let Ok(out) = output
-            && out.status.success()
-        {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            return parse_clipboard_file_uri_list(&stdout)
-                .into_iter()
-                .filter(|p| std::path::Path::new(p).is_file())
-                .collect();
+        use windows_sys::Win32::{
+            System::{
+                DataExchange::{
+                    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
+                },
+                Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+                Ole::{CF_DIB, CF_HDROP},
+            },
+            UI::Shell::{DragQueryFileW, HDROP},
+        };
+        if !open_windows_clipboard() {
+            return Vec::new();
         }
-        return Vec::new();
+        let mut out = Vec::new();
+        unsafe {
+            if IsClipboardFormatAvailable(CF_HDROP as u32) != 0 {
+                let handle = GetClipboardData(CF_HDROP as u32);
+                if !handle.is_null() {
+                    let hdrop = handle as HDROP;
+                    let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                    for idx in 0..count {
+                        let len = DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0);
+                        if len == 0 {
+                            continue;
+                        }
+                        let mut buf = vec![0u16; len as usize + 1];
+                        let written = DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32);
+                        if written > 0 {
+                            let raw = String::from_utf16_lossy(&buf[..written as usize]);
+                            let clean = strip_verbatim_prefix(raw.trim());
+                            if std::path::Path::new(&clean).is_file() {
+                                out.push(clean);
+                            }
+                        }
+                    }
+                }
+            } else if IsClipboardFormatAvailable(CF_DIB as u32) != 0 {
+                let handle = GetClipboardData(CF_DIB as u32);
+                if !handle.is_null() {
+                    let ptr = GlobalLock(handle);
+                    let size = GlobalSize(handle);
+                    let dib_opt = if !ptr.is_null() && size >= 40 {
+                        let bytes = std::slice::from_raw_parts(ptr as *const u8, size);
+                        decode_dib_to_rgba(bytes)
+                    } else {
+                        None
+                    };
+                    if !ptr.is_null() {
+                        let _ = GlobalUnlock(handle);
+                    }
+                    if let Some((w, h, rgba)) = dib_opt
+                        && let Ok(file) = std::fs::File::create(&temp_png)
+                    {
+                        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+                        enc.set_color(png::ColorType::Rgba);
+                        enc.set_depth(png::BitDepth::Eight);
+                        if let Ok(mut writer) = enc.write_header()
+                            && writer.write_image_data(&rgba).is_ok()
+                        {
+                            out.push(strip_verbatim_prefix(&temp_png.to_string_lossy()));
+                        }
+                    }
+                }
+            }
+            let _ = CloseClipboard();
+        }
+        return out;
     }
 
     #[cfg(target_os = "macos")]
@@ -677,21 +814,38 @@ pub fn read_os_clipboard_text_fallback() -> Option<String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-Command",
-                "Get-Clipboard -Raw",
-            ])
-            .creation_flags(0x08000000)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .filter(|s| !s.is_empty())
+        use windows_sys::Win32::System::{
+            DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::CF_UNICODETEXT,
+        };
+        if !open_windows_clipboard() {
+            return None;
+        }
+        let mut result = None;
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) != 0 {
+                let handle = GetClipboardData(CF_UNICODETEXT as u32);
+                if !handle.is_null() {
+                    let ptr = GlobalLock(handle);
+                    let byte_len = GlobalSize(handle);
+                    if !ptr.is_null() && byte_len >= 2 {
+                        let units =
+                            std::slice::from_raw_parts(ptr as *const u16, byte_len / 2);
+                        let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+                        let text = String::from_utf16_lossy(&units[..end]);
+                        if !text.is_empty() {
+                            result = Some(text);
+                        }
+                    }
+                    if !ptr.is_null() {
+                        let _ = GlobalUnlock(handle);
+                    }
+                }
+            }
+            let _ = CloseClipboard();
+        }
+        result
     }
 }
 

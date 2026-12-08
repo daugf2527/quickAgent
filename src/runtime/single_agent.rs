@@ -27,7 +27,9 @@ mod host_tools;
 mod managed_files;
 mod model_call;
 mod model_gateway;
+mod model_pricing_tool;
 pub(crate) mod modules;
+mod program_bundle;
 mod runtime_nudges;
 mod session_diagnostics;
 mod step_runner;
@@ -123,8 +125,6 @@ pub(crate) async fn run_task_with_resource(
     ban_execution: bool,
     program_resource: Option<String>,
 ) -> Result<()> {
-    // The resource argument is retained for callers; this driver starts a fresh turn VM.
-    let _ = program_resource;
     let session = Session {
         agent_id: None,
         task_node_id: None,
@@ -139,7 +139,9 @@ pub(crate) async fn run_task_with_resource(
         parent: None,
         input_budget: crate::model::model_settings::input_budget(&state, &model),
     };
-    AgentTurnRunner { session }.run(prompt, max_rounds).await
+    AgentTurnRunner { session }
+        .run(prompt, max_rounds, program_resource)
+        .await
 }
 
 struct AgentTurnRunner<'a> {
@@ -147,7 +149,12 @@ struct AgentTurnRunner<'a> {
 }
 
 impl AgentTurnRunner<'_> {
-    async fn run(&self, prompt: String, max_rounds: usize) -> Result<()> {
+    async fn run(
+        &self,
+        prompt: String,
+        max_rounds: usize,
+        program_resource: Option<String>,
+    ) -> Result<()> {
         let s = &self.session;
         let context = ContextEngine::new(s);
         let model = ModelGateway::new(s);
@@ -156,6 +163,38 @@ impl AgentTurnRunner<'_> {
         let (mut w, libs) = context.begin_turn(prompt).await?;
         let allow_shell = s.plugin.is_none() && !s.ban_execution;
         let turn_started = std::time::Instant::now();
+
+        if let Some(resource) = program_resource {
+            let bundle = match program_bundle::load(s, &resource).await {
+                Ok(bundle) => bundle,
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    let _ = append_event(
+                        s,
+                        "program/source_invalid",
+                        json!({
+                            "actor": "host",
+                            "turn": s.turn,
+                            "step": 0,
+                            "code": "PLUGIN_PROGRAM_INVALID",
+                            "resource": resource,
+                            "error": msg,
+                            "diagnostic": {"error": msg},
+                        }),
+                        false,
+                    )
+                    .await;
+                    return Err(err);
+                }
+            };
+            if runner
+                .execute_fixed_program(&context, &tools, &mut w, &libs, allow_shell, turn_started, bundle)
+                .await?
+                == StepFlow::Stop
+            {
+                return Ok(());
+            }
+        }
 
         for step in 1..=max_rounds {
             if s.cancel.is_cancelled() {

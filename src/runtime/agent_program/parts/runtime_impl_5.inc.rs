@@ -842,6 +842,7 @@ pub(crate) fn is_parallel_safe_async_tool(name: &str) -> bool {
             | "sys_which"
             | "sys_listening_ports"
             | "sys_processes"
+            | "sys_host_status"
             // HTTP I/O
             | "http_probe"
             | "http_request"
@@ -851,6 +852,7 @@ pub(crate) fn is_parallel_safe_async_tool(name: &str) -> bool {
             | "read_asset"
             | "snapshot"
             | "session_diagnostics"
+            | "pricing_list"
             | "read_attachment"
             | "read_tool_contracts"
             | "find_library_methods"

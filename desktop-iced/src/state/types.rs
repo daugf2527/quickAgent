@@ -288,6 +288,7 @@ pub enum ConfirmAction {
     DeleteBlueprintModule(String),
     RemoveSkillPackage(String),
     UndoTurnChanges(String, usize),
+    RewindToTurn(String, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -295,6 +296,7 @@ pub struct ToastNotice {
     pub id: u64,
     pub text: String,
     pub is_error: bool,
+    pub open_dir: Option<std::path::PathBuf>,
 }
 
 // =========================================================================

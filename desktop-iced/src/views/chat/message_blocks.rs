@@ -1,7 +1,10 @@
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{FileOpenKind, VisualEvidenceItem, classify_file_open_kind, workspace_basename};
 use crate::markdown_view::{MarkdownMedia, render_markdown, render_reasoning};
-use crate::state::{AppRuntime, CompactText, Message, PermissionTarget, TranscriptBlock, UserQuestion};
+use crate::state::{
+    AppRuntime, CompactText, ConfirmAction, ConfirmDialogState, Message, PermissionTarget,
+    TranscriptBlock, UserQuestion,
+};
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::ui::view_studio_context_chip;
@@ -515,6 +518,10 @@ pub(super) fn view_conversation_user<'a>(
         );
     }
     if let Some(turn) = turn {
+        let rewind_tid = task_id
+            .or(app.active_task_id.as_deref())
+            .unwrap_or_default()
+            .to_owned();
         user_actions = user_actions.push(
             button(
                 row![
@@ -534,7 +541,12 @@ pub(super) fn view_conversation_user<'a>(
                 ink1,
                 6.0.into(),
             ))
-            .on_press(Message::RewindToTurn(turn)),
+            .on_press(Message::RequestConfirm(ConfirmDialogState {
+                title: format!("确认回退到第 {turn} 轮之前？"),
+                body: "将撤销该轮及之后所有轮次的工作区文件改动与对话记录，并把本条消息填回输入框。此操作不可撤销。".into(),
+                confirm_label: "确认回退".into(),
+                action: ConfirmAction::RewindToTurn(rewind_tid, turn),
+            })),
         );
     }
 

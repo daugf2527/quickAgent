@@ -124,6 +124,7 @@ const SPECS: &[ToolSpec] = tool_specs! {
         sys.which => sys_which;
         sys.listening_ports => sys_listening_ports;
         sys.processes => sys_processes;
+        sys.host_status => sys_host_status;
         git.status => git_status;
         git.diff => git_diff;
         git.log => git_log;
@@ -199,6 +200,8 @@ const SPECS: &[ToolSpec] = tool_specs! {
         session.read_asset;
         session.snapshot;
         session.diagnostics => session_diagnostics;
+        pricing.list => pricing_list;
+        pricing.update => pricing_update;
         // Control-plane methods resolve to the existing permission-checked handlers.
         host.contracts => read_tool_contracts;
         host.find_methods => find_library_methods;

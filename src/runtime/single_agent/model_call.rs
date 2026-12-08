@@ -70,7 +70,7 @@ fn run_js_tool_definition() -> Value {
 
 const V2_SYSTEM_PROMPT: &str = r#"You are a coding agent operating inside a persistent per-turn JavaScript VM.
 There are ZERO business-tool JSON schemas — your ONLY tool is `run_js({ code })`, which executes incremental JavaScript statements against the pre-bound host libraries declared in the `.d.ts` below and returns the real output in the `tool` response.
-Prefer `git.*` (including `repo` and `check: true`), `http.request`, `io.stat` / `io.copy`, and `sys.disk_space` / `sys.which` / `sys.listening_ports` / `sys.processes`; do not use `process.exec_command` for disk, executable, local HTTP, `git diff --check`, or file metadata/copy probes.
+Prefer `git.*` (including `repo` and `check: true`), `http.request`, `io.stat` / `io.copy`, and `sys.host_status` / `sys.disk_space` / `sys.which` / `sys.listening_ports` / `sys.processes`; do not use `process.exec_command` for self-identity/port/host-status, disk, executable, local HTTP, `git diff --check`, or file metadata/copy probes.
 
 ## STRICT SINGLE-STEP PROTOCOL
 Each response MUST be **one** of the two actions below:
@@ -93,6 +93,8 @@ Each response MUST be **one** of the two actions below:
   - Large files/results (`> 64KB`) stay live in VM memory as `ResourceHandle` (`Ref#N`) with a compact signature + structural/error index in the `tool` output (and any silent new file/command handles loaded in a step are noted in a 1-line `// [live handles added: ...]` footer so you can reuse them without re-reading).
   - Frozen turn snapshots are immutable host assets. Use `session.snapshot({ asset_id })` to restore the exact saved file, command output, or JSON value even after the workspace changes. `session.read_asset(...)` remains available for paged asset delivery.
   - When the user asks why a QuickAgent turn failed, stopped, timed out, or why a model/plugin errored, call `session.diagnostics()` directly (1 call returns this session's failed events, sanitized model transport logs, runtime paths, and plugin health — never guess SQLite/log paths or search unrelated project files).
+  - When asked who you are (QuickAgent app/version/PID), which port or URL QuickAgent is listening on, or about host system status (OS, CPU, memory, disk, uptime, local IPs), call `sys.host_status()` directly (or read `host.context().app` for static app identity) instead of guessing via process or port scans.
+  - When the user asks to check, research, or update model API billing/pricing rates, call `pricing.list()` to inspect configured providers/models, verify the latest per-1M-token rates (input/output/cache_read/currency/tiers via web search or user rules), and persist them via `pricing.update({ provider, models: [...] })` — rates take effect immediately without editing raw YAML files.
 - **Lazy Resource Handles & Programmatic JS**: `io.read(...)` returns a live `ResourceHandle` (`Ref#N`) with zero-I/O methods: `f.slice(startLine, endLine)` (1-based inclusive, or multi-range `f.slice([[1, 10], [60, 75]])`), `f.grep(pattern, contextLines?)`, `f.outline()`, `f.head(n)`, `f.tail(n)`. Bind batch-read handles by name (e.g. `const [a, b] = await Promise.all([...])` or `const H = Object.fromEntries(paths.map((p, i) => [p, files[i]]))`) so you can reuse `a.slice(...)` / `H[path].grep(...)` across steps without re-reading unchanged files. Use JS loops, regexes, sets, and maps to diff, verify, or extract across multiple files in a single step.
 
 ## EDITING AND BUILDING
@@ -201,6 +203,15 @@ Your ONLY tool is `run_js({ code })`.
    - **Intermediate exploration is not the final return**: after inspecting with `.slice()`, `.grep()`, `.outline()`, `.head()`, `.tail()`, `io.read()`, or `io.search()`, do not write a top-level `return`; use a trailing expression such as `({ a, b });` to inspect results on the next step. A top-level `return <final_json>;` finishes this worker immediately.
    - Follow the assigned task and any specs, guides, or context passed by the caller faithfully, returning the structured result expected by the contract.
    - If the contract cannot be satisfied, execute `return { "$task_error": "concrete reason" };`.
+"#;
+
+const VIRTUAL_PURE_JSON_SYSTEM_PROMPT: &str = r#"You are executing inside an isolated tool-free `@virtual` function frame.
+Complete this function's contract using ONLY the provided parameters and context. You have NO tools in this frame — do NOT attempt to call tools or write executable scripts.
+
+## OUTPUT RULES
+1. Reply directly with ONLY a single valid JSON value matching the function contract (no Markdown code fences, no surrounding prose or commentary).
+2. Follow all schema, field-type, content, and formatting rules specified in the function contract strictly.
+3. If the contract cannot be satisfied, reply with `{ "$task_error": "concrete reason" }`.
 "#;
 
 pub(super) struct ModelReply {
@@ -867,6 +878,88 @@ pub(super) async fn call_virtual_model(
         turn_state,
     )
     .await
+}
+
+/// Model call for a tool-free (`tools: []`) `@virtual` leaf that returns raw JSON
+/// directly without exposing `run_js` or any host library schemas.
+pub(super) async fn call_virtual_json_model(
+    s: &Session<'_>,
+    doc: &super::context_doc::ContextDocument,
+    parent_step: usize,
+    sub_step: usize,
+    action_id: &str,
+    turn_state: Option<&mut Option<String>>,
+) -> Result<ModelReply> {
+    let body = build_pure_json_virtual_request_body(s, doc);
+    let node = format!("virtual_{action_id}_{parent_step}_{sub_step}");
+    send_model_request(
+        s,
+        s.task_node_id.as_deref(),
+        body,
+        &node,
+        sub_step,
+        "virtual",
+        None,
+        turn_state,
+    )
+    .await
+}
+
+fn build_pure_json_virtual_request_body(
+    s: &Session<'_>,
+    doc: &super::context_doc::ContextDocument,
+) -> Value {
+    let is_responses = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.responses);
+    let is_messages = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.messages);
+
+    let mut messages = vec![json!({"role": "system", "content": VIRTUAL_PURE_JSON_SYSTEM_PROMPT})];
+    messages.extend(doc.render_conversation_messages());
+
+    let mut body = json!({
+        "model": s.model,
+        "messages": messages,
+        "stream": true,
+    });
+    let estimated_input = crate::context::context_window::estimate(&body);
+    body["max_tokens"] = json!(crate::model::model_settings::output_tokens(
+        s.state,
+        s.model,
+        s.input_budget,
+        estimated_input
+    ));
+    if let Some(effort) = &s.state.reasoning_effort {
+        let mapped = match effort.as_str() {
+            "minimal" => "low",
+            "off" => "none",
+            other => other,
+        };
+        body["reasoning_effort"] = json!(mapped);
+    }
+    if !is_messages {
+        body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
+    }
+    if is_responses {
+        body = crate::model::model_stream::responses_request(&body);
+    } else if is_messages {
+        body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
+    } else if let Some(msgs) = body["messages"].as_array_mut() {
+        for msg in msgs {
+            if let Some(obj) = msg.as_object_mut() {
+                obj.remove(crate::model::model_stream::REASONING_ITEMS);
+                obj.remove(crate::model::model_stream::THINKING_BLOCKS);
+                obj.remove("reasoning_content");
+            }
+        }
+    }
+    body
 }
 
 #[allow(clippy::too_many_arguments)]

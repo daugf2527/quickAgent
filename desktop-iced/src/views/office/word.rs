@@ -885,6 +885,12 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         .padding([5, 9])
         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
         .on_press_maybe(wd.file_path.is_some().then_some(Message::Word(RevealFile))),
+        crate::views::ui::view_studio_download_button(
+            wd.file_path.as_deref(),
+            app.active_workspace(),
+            app.active_task_id.clone(),
+            p,
+        ),
         button(
             text(if wd.saving { "保存中…" } else { "保存" })
                 .size(11.5)

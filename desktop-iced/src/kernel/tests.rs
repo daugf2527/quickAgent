@@ -1070,6 +1070,7 @@
             active_workspace: Some("C:/Projects/demo".into()),
             office_recent_local: vec!["/docs/plan.md".into(), "D:\\notes\\spec.docx".into()],
             notifications_enabled: false,
+            download_dir: Some("D:\\Exports\\QuickAgent".into()),
         };
         let encoded = serde_json::to_string(&prefs).expect("serialize UiPrefs");
         let decoded: UiPrefs = serde_json::from_str(&encoded).expect("deserialize UiPrefs");
@@ -1078,6 +1079,7 @@
         assert!(decoded.prefer_left_panel);
         assert_eq!(decoded.office_recent_local.len(), 2);
         assert!(!decoded.notifications_enabled);
+        assert_eq!(decoded.download_dir.as_deref(), Some("D:\\Exports\\QuickAgent"));
     }
 
     #[test]
@@ -1298,4 +1300,46 @@
             FileOpenKind::Plugin { slot_id: "database" }
         );
     }
+
+    #[test]
+    fn windows_clipboard_dib_decoder_and_no_powershell_ui_calls() {
+        // 1. Bottom-up 2x2 24-bit BGR DIB (row stride padded to 8 bytes).
+        let mut dib24 = vec![0u8; 40 + 16];
+        dib24[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+        dib24[4..8].copy_from_slice(&2i32.to_le_bytes()); // biWidth = 2
+        dib24[8..12].copy_from_slice(&2i32.to_le_bytes()); // biHeight = +2 (bottom-up)
+        dib24[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes = 1
+        dib24[14..16].copy_from_slice(&24u16.to_le_bytes()); // biBitCount = 24
+        // Bottom row (y=1): pixel (0,1)=Blue(255,0,0 BGR), pixel (1,1)=Green(0,255,0 BGR)
+        dib24[40..46].copy_from_slice(&[255, 0, 0, 0, 255, 0]);
+        // Top row (y=0): pixel (0,0)=Red(0,0,255 BGR), pixel (1,0)=White(255,255,255 BGR)
+        dib24[48..54].copy_from_slice(&[0, 0, 255, 255, 255, 255]);
+        let (w, h, rgba) = decode_dib_to_rgba(&dib24).expect("decode 24-bit DIB");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&rgba[0..8], &[255, 0, 0, 255, 255, 255, 255, 255]);
+        assert_eq!(&rgba[8..16], &[0, 0, 255, 255, 0, 255, 0, 255]);
+
+        // 2. Top-down 1x1 32-bit BGRA DIB with zero alpha is promoted to opaque.
+        let mut dib32 = vec![0u8; 40 + 4];
+        dib32[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib32[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib32[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        dib32[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib32[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib32[40..44].copy_from_slice(&[10, 20, 30, 0]);
+        let (_, _, rgba32) = decode_dib_to_rgba(&dib32).expect("decode 32-bit DIB");
+        assert_eq!(rgba32, vec![30, 20, 10, 255]);
+
+        // 3. Guardrail: desktop-iced kernel must NEVER spawn powershell.exe (triggers AV/Huorong).
+        let kernel_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kernel");
+        for file in ["os_and_paths.rs", "links_and_diff.rs"] {
+            let src = std::fs::read_to_string(kernel_dir.join(file)).expect("read kernel source");
+            assert!(
+                !src.contains(r#"Command::new("powershell")"#),
+                "{file} must use native Win32 APIs instead of spawning powershell"
+            );
+        }
+        assert_eq!(workspace_basename(r"D:\中文目录\behance项目"), "behance项目");
+    }
+
 

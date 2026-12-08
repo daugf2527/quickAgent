@@ -971,6 +971,12 @@ pub fn view_excel_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
         .padding([5, 9])
         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
         .on_press_maybe(ex.file_path.is_some().then_some(Message::Excel(RevealFile))),
+        crate::views::ui::view_studio_download_button(
+            ex.file_path.as_deref(),
+            app.active_workspace(),
+            app.active_task_id.clone(),
+            p,
+        ),
         button(
             text(if ex.saving { "保存中…" } else { "保存" })
                 .size(11.5)

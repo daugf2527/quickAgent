@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AgentEvent, type Task } from './api.ts'
 import { useAgentApi } from './host/runtime.tsx'
 
-export type Connection = 'idle' | 'connecting' | 'connected' | 'reconnecting'
+export type Connection = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
 export interface Session {
   readonly task: Task | undefined
@@ -49,6 +49,7 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
       }
       setConnection('connecting')
       let settling = false
+      let outageTimer: number | undefined
       const pending: AgentEvent[] = []
       let flushTimer: number | undefined
       const discardPending = () => {
@@ -66,7 +67,13 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
         if (batch.length > 0) setEvents(current => [...current, ...batch])
       }
       const stop = api.follow(id, lastSeq.current, {
-        onOpen: () => { if (!stale()) setConnection('connected') },
+        onOpen: () => {
+          if (stale()) return
+          if (outageTimer !== undefined) window.clearTimeout(outageTimer)
+          outageTimer = undefined
+          setError(undefined)
+          setConnection('connected')
+        },
         onEvent: (event) => {
           if (stale() || event.seq <= lastSeq.current) return
           lastSeq.current = event.seq
@@ -79,6 +86,14 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
           if (stale() || settling) return
           settling = true
           setConnection('reconnecting')
+          if (outageTimer === undefined) {
+            outageTimer = window.setTimeout(() => {
+              outageTimer = undefined
+              if (stale()) return
+              setConnection('disconnected')
+              setError('与 Agent 的连接已中断，仍在自动重连。')
+            }, 12_000)
+          }
           void api.getTask(id).then((current) => {
             if (stale()) return
             setTask(current)
@@ -93,6 +108,8 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
               discardPending()
               setEvents(history)
               lastSeq.current = history.at(-1)?.seq ?? -1
+              if (outageTimer !== undefined) window.clearTimeout(outageTimer)
+              outageTimer = undefined
               stop()
               setConnection('idle')
               settled.current()
@@ -109,9 +126,14 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
       close.current = () => {
         stop()
         discardPending()
+        if (outageTimer !== undefined) window.clearTimeout(outageTimer)
+        outageTimer = undefined
       }
     } catch (cause) {
-      if (!stale()) setError(cause instanceof Error ? cause.message : String(cause))
+      if (!stale()) {
+        setConnection('disconnected')
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     }
   }, [api])
 

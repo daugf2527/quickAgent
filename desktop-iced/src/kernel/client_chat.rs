@@ -800,6 +800,40 @@ impl KernelClient {
         Ok(cache_path)
     }
 
+    /// Download raw bytes of a workspace file from the kernel (supports binary assets like PPTX/PDF/PNG).
+    pub fn download_workspace_file_bytes(&self, task_id: &str, rel_path: &str) -> Result<Vec<u8>> {
+        let id = urlencoding::encode(task_id);
+        let normalized_rel = rel_path.replace('\\', "/");
+        let path = urlencoding::encode(&normalized_rel);
+        let url = format!("{}/agent/tasks/{id}/workspace-file?path={path}", self.base_url);
+        let resp = self.http.get(&url).send()?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err_text = resp.text().unwrap_or_default();
+            bail!("HTTP {status}: {err_text}");
+        }
+        Ok(resp.bytes()?.to_vec())
+    }
+
+    /// Download raw bytes from a kernel-relative media/attachment URL (e.g. `/agent/tasks/...`).
+    pub fn download_kernel_url_bytes(&self, relative_or_abs_url: &str) -> Result<Vec<u8>> {
+        let trimmed = relative_or_abs_url.trim();
+        let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.to_owned()
+        } else {
+            let base = self.base_url.trim_end_matches('/');
+            let suffix = trimmed.trim_start_matches('/');
+            format!("{base}/{suffix}")
+        };
+        let resp = self.http.get(&url).send()?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err_text = resp.text().unwrap_or_default();
+            bail!("HTTP {status}: {err_text}");
+        }
+        Ok(resp.bytes()?.to_vec())
+    }
+
     pub fn patch_workspace_doc(
         &self,
         workspace_root: Option<&str>,

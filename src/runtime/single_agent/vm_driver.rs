@@ -609,6 +609,19 @@ impl OwnedSession {
     }
 }
 
+fn extract_allowed_tools_from_value(val: &Value) -> Option<Vec<String>> {
+    val.get("tools").and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn extract_allowed_tools_from_args(args: &[Value]) -> Option<Vec<String>> {
+    args.iter().find_map(extract_allowed_tools_from_value)
+}
+
 pub(super) fn build_virtual_spec(
     runtime: &Runtime,
     action_id: &str,
@@ -617,6 +630,7 @@ pub(super) fn build_virtual_spec(
     captured: BTreeMap<String, Value>,
     _scope_vars: Option<&BTreeMap<String, Value>>,
 ) -> virtual_frame::VirtualCallSpec {
+    let allowed_tools = extract_allowed_tools_from_args(&args);
     let fn_def = runtime.program.functions.get(fn_name);
     let param_names: Vec<String> = fn_def
         .map(|f| f.params.clone())
@@ -646,6 +660,7 @@ pub(super) fn build_virtual_spec(
         params,
         captures: captured,
         partial_locals: Vec::new(),
+        allowed_tools,
     }
 }
 
@@ -659,15 +674,26 @@ fn build_delegate_spec(
     } else {
         bail!("host.delegate expects one object or task string argument")
     };
-    let (name, task, context) = match input {
-        Value::String(task) => (None, task, Value::Null),
+    let (name, task, context, explicit_tools) = match input {
+        Value::String(task) => (None, task, Value::Null, None),
         Value::Object(mut object) => {
+            let explicit_tools = object
+                .remove("tools")
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                });
             let name = object.remove("name").and_then(|value| value.as_str().map(str::to_owned));
             let task = object
                 .remove("task")
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .ok_or_else(|| anyhow::anyhow!("host.delegate requires a string `task`"))?;
-            (name, task, object.remove("context").unwrap_or(Value::Null))
+            let ctx = object.remove("context").unwrap_or(Value::Null);
+            let tools = explicit_tools.or_else(|| extract_allowed_tools_from_value(&ctx));
+            (name, task, ctx, tools)
         }
         _ => bail!("host.delegate requires an object or non-empty task string"),
     };
@@ -714,6 +740,7 @@ fn build_delegate_spec(
         params,
         captures: BTreeMap::new(),
         partial_locals: Vec::new(),
+        allowed_tools: explicit_tools,
     })
 }
 
@@ -877,6 +904,9 @@ pub(super) fn build_virtual_spec_for_task(
         .unwrap_or_else(|| {
             format!("Complete `{fn_name}` and return a JSON object with a concise `summary` field.")
         });
+    let allowed_tools = params
+        .iter()
+        .find_map(|(_, val)| extract_allowed_tools_from_value(val));
     virtual_frame::VirtualCallSpec {
         action_id: action_id.to_owned(),
         fn_name: fn_name.to_owned(),
@@ -885,6 +915,7 @@ pub(super) fn build_virtual_spec_for_task(
         params,
         captures,
         partial_locals,
+        allowed_tools,
     }
 }
 

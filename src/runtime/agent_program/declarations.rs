@@ -306,6 +306,7 @@ pub(crate) fn lazy_contract_library(name: &str) -> bool {
             | "host"
             | "attachments"
             | "session"
+            | "pricing"
             | "previous"
     )
 }
@@ -411,6 +412,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "sys_which" => "args: { names: string[] }): { found: Record<string, string | null> }",
                 "sys_listening_ports" => "args?: { port?: number; loopback_only?: boolean }): { ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number; pid?: number; process?: string }>; supported: boolean }",
                 "sys_processes" => "args?: { filter?: string; limit?: number }): { processes: Array<{ pid: number; ppid?: number; name: string; state?: string }>; truncated: boolean; supported: boolean }",
+                "sys_host_status" => "args?: { path?: string; include_network?: boolean }): { self: { app_name: string; package_name: string; version: string; pid: number; ppid: number | null; exe_path: string | null; workspace_root: string | null; launch_mode: string | null; isolated: boolean; listen_addr: string | null; port: number | null; base_url: string | null; agent_url: string | null; mcp_listen_addr: string | null; mcp_port: number | null; started_at_ms: number; uptime_secs: number; rss_bytes: number | null; rss_mb: number | null; listening_ports: Array<{ protocol: 'tcp' | 'tcp6'; address: string; port: number }> }; host: { os: string; arch: string; family: string; hostname: string | null; cpu_cores: number | null; load_avg: { one: number; five: number; fifteen: number } | null; memory: { total_bytes?: number; available_bytes?: number | null; used_bytes?: number | null; used_percent?: number | null; supported: boolean }; disk: { path: string; total_bytes: number; available_bytes: number; free_bytes: number; available_gb: number; used_percent: number } | null; local_ips: string[]; proxy_env_names: string[] } }",
                 "apply_edits" => "args: { files: Array<{ path: string; expected_code_hash?: string; replace_all?: boolean; edits: Array<{ old_text?: string; new_text?: string; replacement?: string; start_line?: number; end_line?: number; line_hint?: number; replace_all?: boolean }> }>; atomic?: boolean }): { atomic: boolean; changed: number; failed: number; files: Array<{ path: string; changed: boolean; bytes_written?: number; code_hash?: string; index_refresh?: Record<string, unknown>; error?: string; file_index?: number; edit_index?: number | null }>; failed_files: Array<{ file_index: number; path: string; edit_index: number | null; error: string }> }",
                 "workspace_info" => "args?: { workspace_root?: string }): { workspace_root: string; platform: string; allowed_scope: string; default_ignored_dirs: string[] }",
                 "read_tool_contracts" => "args?: { libraries?: string[]; library?: string; methods?: string[]; overview?: boolean }): { declarations?: string; overview?: string }",
@@ -429,7 +431,9 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "list_sessions" => "args?: { query?: string; workspace?: string; date?: string; since?: string; until?: string; limit?: number }): { sessions: Array<{ task_id: string; title: string; workspace: string; status: string; kind: 'chat' | 'code'; created_at: number; updated_at: number; message_count: number; image_count: number; file_count: number }>; total: number }",
                 "read_asset" => "args: { asset_id?: string; seq?: number; char_offset?: number; max_chars?: number }): unknown",
                 "snapshot" => "args: { asset_id: string }): unknown",
-                "session_diagnostics" => "args?: { limit?: number; include_transport?: boolean; include_plugins?: boolean; include_all_tasks?: boolean }): { app_version: string; os: string; arch: string; task_id: string; turn: number; provider: string; model: string; endpoint_mode: string; paths: { exe_dir: string | null; resources_dir: string; state_root: string; logs_dir: string; state_db_exists: boolean; task_workspace: string | null }; proxy_env_names: string[]; task_status: string | null; recent_failures: Array<{ seq: number; time: number; kind: string; turn: number | null; tool: string | null; reason_kind: string | null; code: string | null; error: string }>; recent_transport: unknown[]; plugins: Array<{ id: string; title: string; origin: string; enabled: boolean; remote: boolean; mcp: boolean; tool_count: number }>; recent_failed_tasks?: Array<{ task_id: string; status: string; model: string; updated_at: number; last_error: string | null }> }",
+                "session_diagnostics" => "args?: { limit?: number; include_transport?: boolean; include_plugins?: boolean; include_all_tasks?: boolean }): { app_name: string; app_version: string; pid: number; listen_addr: string | null; port: number | null; base_url: string | null; mcp_listen_addr: string | null; mcp_port: number | null; launch_mode: string | null; isolated: boolean; uptime_secs: number; os: string; arch: string; task_id: string; turn: number; provider: string; model: string; endpoint_mode: string; paths: { exe_dir: string | null; resources_dir: string; state_root: string; logs_dir: string; state_db_exists: boolean; task_workspace: string | null }; proxy_env_names: string[]; task_status: string | null; recent_failures: Array<{ seq: number; time: number; kind: string; turn: number | null; tool: string | null; reason_kind: string | null; code: string | null; error: string }>; recent_transport: unknown[]; plugins: Array<{ id: string; title: string; origin: string; enabled: boolean; remote: boolean; mcp: boolean; tool_count: number }>; recent_failed_tasks?: Array<{ task_id: string; status: string; model: string; updated_at: number; last_error: string | null }> }",
+                "pricing_list" => "args?: { provider?: string }): { active_provider: string; active_model: string; orchestrator_provider: string | null; orchestrator_model: string | null; unit: string; providers: Array<{ id: string; display_name: string; url: string; api_type: string; configured_count: number; total_models: number; models: Array<{ id: string; configured: boolean; cost: { input: number; output: number; cacheRead?: number; cacheWrite?: number; currency: 'USD' | 'CNY'; longContextThreshold?: number; longContextInputMultiplier?: number; longContextOutputMultiplier?: number; timeOfUse?: string; offPeakMultiplier?: number; source?: string; updatedAt?: string } | null }> }> }",
+                "pricing_update" => "args: { provider?: string; currency?: 'USD' | 'CNY'; source?: string; models: Array<{ model_id: string; input?: number; output?: number; cache_read?: number; cache_write?: number; currency?: 'USD' | 'CNY'; long_context_threshold?: number; long_context_input_multiplier?: number; long_context_output_multiplier?: number; time_of_use?: 'deepseek-cn'; off_peak_multiplier?: number; source?: string; updated_at?: string; remove?: boolean }> }): { ok: boolean; provider: string; updated: Array<{ model_id: string; cost: Record<string, unknown> }>; removed: string[]; applied_immediately: boolean }",
                 "verify_check" => "args?: { path?: string; ecosystem?: 'auto' | 'rust' | 'typescript' | 'go' | 'python'; target?: string; include_tests?: boolean; max_diagnostics?: number }): { ecosystem: string; command: string[]; ok: boolean; duration_ms: number; outcome: string; truncated: boolean; asset_id?: string; execution_error?: string; asset_error?: string; error_count: number; warning_count: number; diagnostics: Array<{ file: string | null; line: number | null; col: number | null; severity: string; code: string | null; message: string }> }",
                 "verify_test" => "args?: { path?: string; ecosystem?: 'auto' | 'rust' | 'node' | 'go' | 'python'; filter?: string; timeout_secs?: number; max_failures?: number }): { ecosystem: string; command: string[]; ok: boolean; duration_ms: number; outcome: string; truncated: boolean; asset_id?: string; execution_error?: string; asset_error?: string; passed: number; failed: number; skipped: number; failures: Array<{ name: string; file?: string; line?: number; message: string }> }",
                 "plan_set" => "args: { steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }>; facts?: string[]; complete_children?: boolean }): { steps: Array<{ id: string; title: string; status: 'pending' | 'in_progress' | 'done' | 'blocked'; note?: string; parent_id?: string }>; pinned_facts?: string[]; completed: number; total: number }",
@@ -462,7 +466,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "browser_switch_tab" => "args: { target_id: string; browser_connection?: BrowserConnection }): unknown",
                 "browser_close" => "args?: { browser_connection?: BrowserConnection }): unknown",
                 "view_image" => "args: { artifact_id: string; original?: boolean; checked_goal?: string }): unknown",
-                "read_attachment" => "args: { attachment_id: string; char_offset?: number; max_chars?: number; page_index?: number; slide?: number; picture?: string }): unknown",
+                "read_attachment" => "args: { attachment_id: string; mode?: 'read' | 'outline' | 'search' | 'pictures'; query?: string; range?: string; char_offset?: number; max_chars?: number; page_index?: number; slide?: number; picture?: string }): unknown",
                 "analyze_images" => "args: { artifact_ids: string[]; question: string; background?: boolean }): unknown",
                 "image_analysis_results" => "args?: { wait_ms?: number }): unknown",
                 "register_image" => "args: { path: string }): { artifact_id: string; visual_artifact: Record<string, unknown>; path: string; width: number; height: number; source_width: number; source_height: number; normalization: Record<string, unknown> }",
@@ -478,7 +482,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
             out.push_str(&format!("  function {method}({sig};\n"));
         }
         if library == "host" {
-            out.push_str("  function context(): { task: string; turn: number; scope: string; readonly model: string; readonly provider: string; tools: string[] };\n");
+            out.push_str("  function context(): { task: string; turn: number; scope: string; readonly model: string; readonly provider: string; tools: string[]; app: { name: string; package_name: string; version: string; pid: number; listen_addr: string | null; port: number | null; base_url: string | null; agent_url: string | null; mcp_listen_addr: string | null; mcp_port: number | null; launch_mode: string | null; isolated: boolean; os: string; arch: string; workspace_root: string } };\n");
             out.push_str("  function tools(): { libraries: string[]; orchestration_libraries: Array<{ name: string; description: string; methods: string[] }> };\n");
             if super::libraries::allows_delegation(libraries) {
                 out.push_str("  /** Run an isolated AI worker frame for a self-contained sub-task (parallelizable via `Promise.all` / `Promise.allSettled`); `context` fields are exposed as safe variables and via `context.<key>`. */\n  function delegate(task: string): Promise<unknown>;\n  function delegate(args: { name?: string; task: string; context?: Record<string, unknown> }): Promise<unknown>;\n");
@@ -525,7 +529,7 @@ pub fn directory(libraries: &Libraries) -> String {
         ]),
         ("Inspect repository history", &[
             ("git", "Read bounded structured status, diffs, and commit history without shell parsing."),
-            ("sys", "Read-only cross-platform disk, executable, TCP listener, and process probes; process results never include command lines."),
+            ("sys", "Read-only cross-platform disk, executable, TCP listener, and process probes, plus QuickAgent self-identity & host status (`sys.host_status`); process results never include command lines."),
         ]),
         ("Run and inspect applications", &[
             ("process", process_purpose),
@@ -550,6 +554,7 @@ pub fn directory(libraries: &Libraries) -> String {
             ("host", "Inspect library/tool contracts, search methods, read language guide, load skills, or ask the user."),
             ("attachments", "Read user attachments."),
             ("session", "Read conversation history, saved flows, and saved tool results."),
+            ("pricing", "Inspect configured provider models and persist verified per-1M-token API billing rates (`pricing.list`, `pricing.update`)."),
             ("previous", "Resume a previous program that was paused."),
         ]),
     ];
@@ -1046,11 +1051,13 @@ mod tests {
         assert!(header.contains("function stat("));
         assert!(header.contains("function copy("));
         assert!(header.contains("declare namespace sys"));
-        for method in ["disk_space","which","listening_ports","processes"] {
+        for method in ["disk_space","which","listening_ports","processes","host_status"] {
             assert!(header.contains(&format!("function {method}(")),"missing static sys.{method} signature");
         }
+        assert!(header.contains("app: { name: string;"));
         let directory=directory(&libs);
         assert!(directory.contains("- sys — Read-only cross-platform disk, executable, TCP listener, and process probes"));
+        assert!(directory.contains("sys.host_status"));
     }
 
     #[test]

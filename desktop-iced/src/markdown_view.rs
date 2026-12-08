@@ -4,7 +4,8 @@
 //! with zero box borders — pure typographic hierarchy and flat tonal fills.
 
 use crate::font_engine::TextSpan;
-use crate::icons::material_file_icon;
+use crate::icons::{UiIcon, material_file_icon, ui_icon};
+use crate::kernel::DownloadAssetSource;
 use crate::state::{LightboxItem, Message};
 use crate::text_cache::MacTextCache;
 use crate::theme::{Palette, flat_button, flat_surface, ghost_button, rgba};
@@ -963,16 +964,54 @@ fn render_blocks<'a>(
                 .align_y(Alignment::Center)
                 .into()
             };
-            let msg = on_link(href);
-            lrow = lrow.push(
-                crate::widgets::leaf_parallelogram_button(
-                    pill_content,
+            let msg = on_link(href.clone());
+            let open_pill = crate::widgets::leaf_parallelogram_button(
+                pill_content,
+                p.brand_soft,
+                p.bg_tint_hover,
+            )
+            .padding([4, 13])
+            .on_press(msg);
+            if is_web {
+                lrow = lrow.push(open_pill);
+            } else {
+                let dl_source = if let Some((task, artifact)) = visual_artifact_route(&href) {
+                    DownloadAssetSource::VisualArtifact {
+                        task_id: task.to_owned(),
+                        artifact_id: artifact.to_owned(),
+                        suggested_name: Some(label.clone()),
+                    }
+                } else {
+                    DownloadAssetSource::WorkspaceFile {
+                        workspace_root: media.workspace.to_owned(),
+                        task_id: media.task_id.map(str::to_owned),
+                        path: href,
+                        suggested_name: None,
+                    }
+                };
+                let dl_btn = button(
+                    container(ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(flat_button(
                     p.brand_soft,
                     p.bg_tint_hover,
-                )
-                .padding([4, 13])
-                .on_press(msg),
-            );
+                    rgba(p.brand_deep),
+                    999.0.into(),
+                ))
+                .on_press(Message::DownloadAsset(dl_source));
+                lrow = lrow.push(
+                    row![open_pill, dl_btn]
+                        .spacing(3)
+                        .align_y(Alignment::Center),
+                );
+            }
         }
         col = col.push(
             crate::theme::paper_scroll_x(
@@ -1174,19 +1213,78 @@ fn render_media_inline<'a>(
                 image(image::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
                     .content_fit(ContentFit::Contain).into()
             };
+            let dl_path = path.clone();
             let item = LightboxItem {
-                title: caption.to_owned(), subtitle: reference.destination.to_owned(), path, task_id: None,
+                title: caption.to_owned(), subtitle: reference.destination.to_owned(), path, task_id: media.task_id.map(str::to_owned),
             };
             let picture = container(visual).max_width(max_width.min(640.0)).max_height(280.0)
                 .id(Id::new("markdown-image-thumbnail"));
             let preview = button(picture).padding(0)
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
-                .on_press(Message::OpenLightbox { items: vec![item], index: 0 });
-            parts = parts.push(preview);
-        } else if visual_artifact_route(reference.destination).is_some_and(|(task, _)| media.task_id == Some(task)) {
-            parts = parts.push(button(text(format!("加载图片：{caption}")).size(12).shaping(text::Shaping::Advanced))
-                .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
-                .on_press(Message::OpenLink(reference.destination.to_owned())));
+                .on_press(Message::OpenLightbox { items: vec![item.clone()], index: 0 });
+            let actions = row![
+                button(
+                    row![
+                        ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)),
+                        text("下载图片")
+                            .size(11.0)
+                            .font(crate::views::semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(rgba(p.brand_deep)),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 9])
+                .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), 999.0.into()))
+                .on_press(Message::DownloadAsset(DownloadAssetSource::LocalFile {
+                    path: dl_path,
+                    suggested_name: Some(caption.to_owned()),
+                })),
+                button(
+                    text("放大预览")
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.ink_2)),
+                )
+                .padding([3, 9])
+                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, rgba(p.ink_1), 999.0.into()))
+                .on_press(Message::OpenLightbox { items: vec![item], index: 0 }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            parts = parts.push(column![preview, actions].spacing(5));
+        } else if let Some((task, artifact)) = visual_artifact_route(reference.destination)
+            .filter(|(task, _)| media.task_id == Some(*task))
+        {
+            parts = parts.push(
+                row![
+                    button(text(format!("加载图片：{caption}")).size(12).shaping(text::Shaping::Advanced))
+                        .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
+                        .on_press(Message::OpenLink(reference.destination.to_owned())),
+                    button(
+                        row![
+                            ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)),
+                            text("下载图片")
+                                .size(11.0)
+                                .font(crate::views::semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(rgba(p.brand_deep)),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([3, 9])
+                    .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), 999.0.into()))
+                    .on_press(Message::DownloadAsset(DownloadAssetSource::VisualArtifact {
+                        task_id: task.to_owned(),
+                        artifact_id: artifact.to_owned(),
+                        suggested_name: Some(caption.to_owned()),
+                    })),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         } else if reqwest::Url::parse(reference.destination).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
             parts = parts.push(button(text(format!("↗ {caption}")).size(12).shaping(text::Shaping::Advanced))
                 .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))

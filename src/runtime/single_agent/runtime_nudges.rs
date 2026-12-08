@@ -372,6 +372,7 @@ fn is_readonly_probe_tool(tool: &str) -> bool {
             | "sys_which"
             | "sys_listening_ports"
             | "sys_processes"
+            | "sys_host_status"
     )
 }
 

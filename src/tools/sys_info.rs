@@ -1,12 +1,143 @@
-//! Cross-platform read-only host environment probes.
+//! Cross-platform read-only host environment probes and runtime identity.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::Path,
+    sync::{OnceLock, RwLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
-pub const TOOLS: &[&str] = &["sys_disk_space", "sys_which", "sys_listening_ports", "sys_processes"];
+pub const APP_NAME: &str = "QuickAgent";
+
+pub const TOOLS: &[&str] = &[
+    "sys_disk_space",
+    "sys_which",
+    "sys_listening_ports",
+    "sys_processes",
+    "sys_host_status",
+];
 pub fn is_tool(name: &str) -> bool { TOOLS.contains(&name) }
 pub fn execute(name: &str, args: &Value) -> Result<Value> {
-    match name { "sys_disk_space" => disk_space(args), "sys_which" => which(args), "sys_listening_ports" => listening_ports(args), "sys_processes" => processes(args), _ => anyhow::bail!("unknown sys probe: {name}") }
+    match name {
+        "sys_disk_space" => disk_space(args),
+        "sys_which" => which(args),
+        "sys_listening_ports" => listening_ports(args),
+        "sys_processes" => processes(args),
+        "sys_host_status" => host_status(args),
+        _ => anyhow::bail!("unknown sys probe: {name}"),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct RuntimeIdentityState {
+    listen_addr: Option<SocketAddr>,
+    mcp_listen_addr: Option<SocketAddr>,
+    isolated: bool,
+    launch_mode: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RuntimeIdentitySnapshot {
+    pub app_name: &'static str,
+    pub package_name: &'static str,
+    pub version: &'static str,
+    pub pid: u32,
+    pub listen_addr: Option<String>,
+    pub port: Option<u16>,
+    pub base_url: Option<String>,
+    pub agent_url: Option<String>,
+    pub mcp_listen_addr: Option<String>,
+    pub mcp_port: Option<u16>,
+    pub isolated: bool,
+    pub launch_mode: Option<String>,
+    pub started_at_ms: u64,
+    pub uptime_secs: u64,
+}
+
+static PROCESS_STARTED_AT: OnceLock<(Instant, u64)> = OnceLock::new();
+static RUNTIME_IDENTITY: OnceLock<RwLock<RuntimeIdentityState>> = OnceLock::new();
+
+fn process_start() -> &'static (Instant, u64) {
+    PROCESS_STARTED_AT.get_or_init(|| {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        (Instant::now(), now_ms)
+    })
+}
+
+fn identity_lock() -> &'static RwLock<RuntimeIdentityState> {
+    RUNTIME_IDENTITY.get_or_init(|| RwLock::new(RuntimeIdentityState::default()))
+}
+
+pub(crate) fn mark_process_started() {
+    let _ = process_start();
+}
+
+pub(crate) fn set_launch_mode(mode: &str, isolated: bool) {
+    mark_process_started();
+    if let Ok(mut guard) = identity_lock().write() {
+        guard.launch_mode = Some(mode.to_owned());
+        guard.isolated = isolated;
+    }
+}
+
+pub(crate) fn set_listen_addr(addr: SocketAddr) {
+    mark_process_started();
+    if let Ok(mut guard) = identity_lock().write() {
+        guard.listen_addr = Some(addr);
+    }
+}
+
+pub(crate) fn set_mcp_listen_addr(addr: SocketAddr) {
+    mark_process_started();
+    if let Ok(mut guard) = identity_lock().write() {
+        guard.mcp_listen_addr = Some(addr);
+    }
+}
+
+pub(crate) fn format_urls_for_addr(addr: SocketAddr) -> (String, String) {
+    let host = match addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_owned(),
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_owned(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    let base_url = format!("http://{host}:{}", addr.port());
+    let agent_url = format!("{base_url}/agent/");
+    (base_url, agent_url)
+}
+
+pub(crate) fn runtime_identity() -> RuntimeIdentitySnapshot {
+    let (started_instant, started_at_ms) = *process_start();
+    let state = identity_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let (base_url, agent_url) = state
+        .listen_addr
+        .map(format_urls_for_addr)
+        .map(|(b, a)| (Some(b), Some(a)))
+        .unwrap_or((None, None));
+    RuntimeIdentitySnapshot {
+        app_name: APP_NAME,
+        package_name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        pid: std::process::id(),
+        listen_addr: state.listen_addr.map(|a| a.to_string()),
+        port: state.listen_addr.map(|a| a.port()),
+        base_url,
+        agent_url,
+        mcp_listen_addr: state.mcp_listen_addr.map(|a| a.to_string()),
+        mcp_port: state.mcp_listen_addr.map(|a| a.port()),
+        isolated: state.isolated,
+        launch_mode: state.launch_mode,
+        started_at_ms,
+        uptime_secs: started_instant.elapsed().as_secs(),
+    }
 }
 
 fn disk_space(args: &Value) -> Result<Value> {
@@ -177,11 +308,467 @@ fn processes(args:&Value)->Result<Value>{
 #[cfg(not(any(target_os="linux",target_os="macos",windows)))]
 fn processes(_:&Value)->Result<Value>{Ok(json!({"processes":[],"truncated":false,"supported":false}))}
 
+fn current_ppid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(unsafe { libc::getppid() } as u32)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let pid = std::process::id();
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if raw == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = unsafe { Process32FirstW(handle.as_raw_handle(), &mut entry) != 0 };
+        while ok {
+            if entry.th32ProcessID == pid {
+                return Some(entry.th32ParentProcessID);
+            }
+            ok = unsafe { Process32NextW(handle.as_raw_handle(), &mut entry) != 0 };
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+fn current_exe_path() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .map(|p| crate::tools::file_edit::display_path(&p))
+}
+
+fn host_name() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            let name = String::from_utf8_lossy(&buf[..end]).trim().to_owned();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+fn process_rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+                return Some(kb.saturating_mul(1024));
+            }
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+        (ok != 0).then_some(pmc.WorkingSetSize as u64)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 && usage.ru_maxrss > 0 {
+            Some(usage.ru_maxrss as u64)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+fn system_load_avg() -> Option<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string("/proc/loadavg").ok()?;
+        let mut parts = raw.split_whitespace();
+        let one: f64 = parts.next()?.parse().ok()?;
+        let five: f64 = parts.next()?.parse().ok()?;
+        let fifteen: f64 = parts.next()?.parse().ok()?;
+        Some(json!({ "one": one, "five": five, "fifteen": fifteen }))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut avg = [0.0f64; 3];
+        if unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) } == 3 {
+            Some(json!({ "one": avg[0], "five": avg[1], "fifteen": avg[2] }))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+fn system_memory() -> Value {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
+            return json!({ "supported": false });
+        };
+        let mut total_kb: Option<u64> = None;
+        let mut avail_kb: Option<u64> = None;
+        let mut free_kb: u64 = 0;
+        let mut buffers_kb: u64 = 0;
+        let mut cached_kb: u64 = 0;
+        for line in raw.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(key) = parts.next() else { continue };
+            let Some(val) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+                continue;
+            };
+            match key {
+                "MemTotal:" => total_kb = Some(val),
+                "MemAvailable:" => avail_kb = Some(val),
+                "MemFree:" => free_kb = val,
+                "Buffers:" => buffers_kb = val,
+                "Cached:" => cached_kb = val,
+                _ => {}
+            }
+        }
+        let Some(total_kb) = total_kb else {
+            return json!({ "supported": false });
+        };
+        let total = total_kb.saturating_mul(1024);
+        let avail = avail_kb
+            .unwrap_or_else(|| free_kb.saturating_add(buffers_kb).saturating_add(cached_kb))
+            .saturating_mul(1024)
+            .min(total);
+        let used = total.saturating_sub(avail);
+        let used_pct = if total == 0 {
+            0.0
+        } else {
+            ((used as f64 / total as f64) * 1000.0).round() / 10.0
+        };
+        json!({
+            "total_bytes": total,
+            "available_bytes": avail,
+            "used_bytes": used,
+            "used_percent": used_pct,
+            "supported": true,
+        })
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+        };
+        let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+        info.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+        if unsafe { K32GetPerformanceInfo(&mut info, info.cb) } == 0 {
+            return json!({ "supported": false });
+        }
+        let page = info.PageSize as u64;
+        let total = (info.PhysicalTotal as u64).saturating_mul(page);
+        let avail = (info.PhysicalAvailable as u64).saturating_mul(page).min(total);
+        let used = total.saturating_sub(avail);
+        let used_pct = if total == 0 {
+            0.0
+        } else {
+            ((used as f64 / total as f64) * 1000.0).round() / 10.0
+        };
+        json!({
+            "total_bytes": total,
+            "available_bytes": avail,
+            "used_bytes": used,
+            "used_percent": used_pct,
+            "supported": true,
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut memsize: u64 = 0;
+        let mut len = std::mem::size_of::<u64>();
+        let ok = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&mut memsize as *mut u64).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if ok == 0 && memsize > 0 {
+            json!({
+                "total_bytes": memsize,
+                "available_bytes": Value::Null,
+                "used_bytes": Value::Null,
+                "used_percent": Value::Null,
+                "supported": true,
+            })
+        } else {
+            json!({ "supported": false })
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        json!({ "supported": false })
+    }
+}
+
+fn self_listening_ports() -> Vec<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::collections::HashSet;
+        let mut inodes = HashSet::new();
+        if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+            for entry in entries.flatten() {
+                if let Ok(target) = std::fs::read_link(entry.path())
+                    && let Some(raw) = target.to_str()
+                    && let Some(inner) = raw.strip_prefix("socket:[").and_then(|s| s.strip_suffix(']'))
+                    && let Ok(inode) = inner.parse::<u64>()
+                {
+                    inodes.insert(inode);
+                }
+            }
+        }
+        if inodes.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (file, proto) in [("/proc/net/tcp", "tcp"), ("/proc/net/tcp6", "tcp6")] {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            for line in text.lines().skip(1) {
+                let c: Vec<_> = line.split_whitespace().collect();
+                if c.get(3) != Some(&"0A") {
+                    continue;
+                }
+                let Some(inode) = c.get(9).and_then(|v| v.parse::<u64>().ok()) else {
+                    continue;
+                };
+                if !inodes.contains(&inode) {
+                    continue;
+                }
+                let Some((addr, hex)) = c.get(1).and_then(|v| v.rsplit_once(':')) else {
+                    continue;
+                };
+                let Ok(port) = u16::from_str_radix(hex, 16) else {
+                    continue;
+                };
+                let ip = if proto == "tcp" {
+                    u32::from_str_radix(addr, 16)
+                        .ok()
+                        .map(|v| std::net::Ipv4Addr::from(v.to_ne_bytes()).to_string())
+                } else {
+                    decode_v6(addr)
+                };
+                let Some(ip) = ip else { continue };
+                out.push(json!({ "protocol": proto, "address": ip, "port": port }));
+            }
+        }
+        out.sort_by_key(|v| {
+            (
+                v["port"].as_u64(),
+                v["protocol"].as_str().map(str::to_owned),
+                v["address"].as_str().map(str::to_owned),
+            )
+        });
+        out
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let pid = std::process::id() as u64;
+        listening_ports(&json!({}))
+            .ok()
+            .and_then(|v| v["ports"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row["pid"].as_u64() == Some(pid))
+            .map(|row| {
+                json!({
+                    "protocol": row["protocol"],
+                    "address": row["address"],
+                    "port": row["port"],
+                })
+            })
+            .collect()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Vec::new()
+    }
+}
+
+fn local_non_loopback_ips() -> Vec<String> {
+    use std::collections::BTreeSet;
+    let mut ips = BTreeSet::new();
+    #[cfg(unix)]
+    {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut ifap) } == 0 {
+            let mut cur = ifap;
+            while !cur.is_null() {
+                let ifa = unsafe { &*cur };
+                if !ifa.ifa_addr.is_null() {
+                    let family = unsafe { (*ifa.ifa_addr).sa_family } as i32;
+                    if family == libc::AF_INET {
+                        let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                        if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                            ips.insert(ip.to_string());
+                        }
+                    } else if family == libc::AF_INET6 {
+                        let sin6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                        let ip = std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                        let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+                        if !ip.is_loopback() && !ip.is_unspecified() && !is_link_local {
+                            ips.insert(ip.to_string());
+                        }
+                    }
+                }
+                cur = ifa.ifa_next;
+            }
+            unsafe { libc::freeifaddrs(ifap) };
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        for target in ["8.8.8.8:80", "1.1.1.1:80"] {
+            if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+                && sock.connect(target).is_ok()
+                && let Ok(local) = sock.local_addr()
+            {
+                let ip = local.ip();
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    ips.insert(ip.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    ips.into_iter().collect()
+}
+
+fn host_proxy_env_names() -> Vec<String> {
+    const NAMES: &[&str] = &[
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ];
+    NAMES
+        .iter()
+        .filter(|name| {
+            std::env::var(name)
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+        })
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+fn host_status(args: &Value) -> Result<Value> {
+    let identity = runtime_identity();
+    let include_network = args
+        .get("include_network")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let workspace_root = args["workspace_root"].as_str().map(|raw| {
+        let stripped = crate::tools::file_edit::strip_verbatim_prefix(Path::new(raw));
+        crate::tools::file_edit::display_path(&stripped)
+    });
+    let disk = if args.get("path").and_then(Value::as_str).is_some() {
+        Some(disk_space(args)?)
+    } else {
+        disk_space(args).ok()
+    };
+    let rss_bytes = process_rss_bytes();
+    let rss_mb = rss_bytes.map(|b| ((b as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0);
+    let self_ports = self_listening_ports();
+    let local_ips = if include_network {
+        local_non_loopback_ips()
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "self": {
+            "app_name": identity.app_name,
+            "package_name": identity.package_name,
+            "version": identity.version,
+            "pid": identity.pid,
+            "ppid": current_ppid(),
+            "exe_path": current_exe_path(),
+            "workspace_root": workspace_root,
+            "launch_mode": identity.launch_mode,
+            "isolated": identity.isolated,
+            "listen_addr": identity.listen_addr,
+            "port": identity.port,
+            "base_url": identity.base_url,
+            "agent_url": identity.agent_url,
+            "mcp_listen_addr": identity.mcp_listen_addr,
+            "mcp_port": identity.mcp_port,
+            "started_at_ms": identity.started_at_ms,
+            "uptime_secs": identity.uptime_secs,
+            "rss_bytes": rss_bytes,
+            "rss_mb": rss_mb,
+            "listening_ports": self_ports,
+        },
+        "host": {
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "family": std::env::consts::FAMILY,
+            "hostname": host_name(),
+            "cpu_cores": std::thread::available_parallelism().ok().map(|n| n.get()),
+            "load_avg": system_load_avg(),
+            "memory": system_memory(),
+            "disk": disk,
+            "local_ips": local_ips,
+            "proxy_env_names": host_proxy_env_names(),
+        }
+    }))
+}
+
 pub fn definitions()->Vec<Value>{vec![
 json!({"name":"sys_disk_space","description":"Get filesystem capacity using native OS APIs; replaces df -h.","inputSchema":{"type":"object","properties":{"path":{"type":"string","default":"."}}},"outputSchema":{"type":"object","required":["path","total_bytes","available_bytes","free_bytes","available_gb","used_percent"],"properties":{"path":{"type":"string"},"total_bytes":{"type":"integer"},"available_bytes":{"type":"integer"},"free_bytes":{"type":"integer"},"available_gb":{"type":"number"},"used_percent":{"type":"number"}}}}),
 json!({"name":"sys_which","description":"Find up to 32 executable names on PATH without starting a subprocess; honors PATHEXT on Windows.","inputSchema":{"type":"object","required":["names"],"properties":{"names":{"type":"array","items":{"type":"string"},"maxItems":32}}},"outputSchema":{"type":"object","required":["found"],"properties":{"found":{"type":"object","additionalProperties":{"type":["string","null"]}}}}}),
 json!({"name":"sys_listening_ports","description":"List TCP listeners from native OS tables. Unsupported platforms return supported:false.","inputSchema":{"type":"object","properties":{"port":{"type":"integer","minimum":0,"maximum":65535},"loopback_only":{"type":"boolean","default":false}}},"outputSchema":{"type":"object","required":["ports","supported"],"properties":{"ports":{"type":"array","items":{"type":"object","required":["protocol","address","port"],"properties":{"protocol":{"enum":["tcp","tcp6"]},"address":{"type":"string"},"port":{"type":"integer"},"pid":{"type":"integer"},"process":{"type":"string"}}}},"supported":{"type":"boolean"}}}}),
-json!({"name":"sys_processes","description":"List bounded process ID, parent ID, short name and state only. Command lines and arguments are never read or returned.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","maxLength":256},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}}},"outputSchema":{"type":"object","required":["processes","truncated","supported"],"properties":{"processes":{"type":"array","items":{"type":"object","required":["pid","name"],"properties":{"pid":{"type":"integer"},"ppid":{"type":"integer"},"name":{"type":"string"},"state":{"type":"string"}}}},"truncated":{"type":"boolean"},"supported":{"type":"boolean"}}}})
+json!({"name":"sys_processes","description":"List bounded process ID, parent ID, short name and state only. Command lines and arguments are never read or returned.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","maxLength":256},"limit":{"type":"integer","minimum":1,"maximum":1000,"default":200}}},"outputSchema":{"type":"object","required":["processes","truncated","supported"],"properties":{"processes":{"type":"array","items":{"type":"object","required":["pid","name"],"properties":{"pid":{"type":"integer"},"ppid":{"type":"integer"},"name":{"type":"string"},"state":{"type":"string"}}}},"truncated":{"type":"boolean"},"supported":{"type":"boolean"}}}}),
+json!({"name":"sys_host_status","description":"Return QuickAgent's live self-identity (app name, version, PID, exact listening port/URL, uptime, process memory, own listening sockets) and host system status (OS, arch, hostname, CPU cores, load avg, memory, disk space, non-loopback IPs, proxy env names without secrets).","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Optional directory or file path for disk usage check (defaults to workspace root)."},"include_network":{"type":"boolean","default":true,"description":"Include non-loopback local IP addresses."}}},"outputSchema":{"type":"object","required":["self","host"],"properties":{"self":{"type":"object","required":["app_name","package_name","version","pid","isolated","started_at_ms","uptime_secs","listening_ports"],"properties":{"app_name":{"type":"string"},"package_name":{"type":"string"},"version":{"type":"string"},"pid":{"type":"integer"},"ppid":{"type":["integer","null"]},"exe_path":{"type":["string","null"]},"workspace_root":{"type":["string","null"]},"launch_mode":{"type":["string","null"]},"isolated":{"type":"boolean"},"listen_addr":{"type":["string","null"]},"port":{"type":["integer","null"]},"base_url":{"type":["string","null"]},"agent_url":{"type":["string","null"]},"mcp_listen_addr":{"type":["string","null"]},"mcp_port":{"type":["integer","null"]},"started_at_ms":{"type":"integer"},"uptime_secs":{"type":"integer"},"rss_bytes":{"type":["integer","null"]},"rss_mb":{"type":["number","null"]},"listening_ports":{"type":"array","items":{"type":"object","required":["protocol","address","port"],"properties":{"protocol":{"enum":["tcp","tcp6"]},"address":{"type":"string"},"port":{"type":"integer"}}}}}},"host":{"type":"object","required":["os","arch","family","memory","local_ips","proxy_env_names"],"properties":{"os":{"type":"string"},"arch":{"type":"string"},"family":{"type":"string"},"hostname":{"type":["string","null"]},"cpu_cores":{"type":["integer","null"]},"load_avg":{"type":["object","null"]},"memory":{"type":"object"},"disk":{"type":["object","null"]},"local_ips":{"type":"array","items":{"type":"string"}},"proxy_env_names":{"type":"array","items":{"type":"string"}}}}}}})
 ]}
 
 #[cfg(test)]
@@ -236,5 +823,86 @@ mod tests {
         assert!(process.get("cmdline").is_none());
         assert!(process.get("args").is_none());
         assert!(processes(&json!({"filter":"x".repeat(257)})).is_err());
+    }
+
+    #[test]
+    fn format_urls_handles_ipv4_ipv6_and_unspecified_binds() {
+        let (base, agent) = format_urls_for_addr("127.0.0.1:41201".parse().unwrap());
+        assert_eq!(base, "http://127.0.0.1:41201");
+        assert_eq!(agent, "http://127.0.0.1:41201/agent/");
+
+        let (base, agent) = format_urls_for_addr("0.0.0.0:8080".parse().unwrap());
+        assert_eq!(base, "http://127.0.0.1:8080");
+        assert_eq!(agent, "http://127.0.0.1:8080/agent/");
+
+        let (base, agent) = format_urls_for_addr("[::]:9090".parse().unwrap());
+        assert_eq!(base, "http://[::1]:9090");
+        assert_eq!(agent, "http://[::1]:9090/agent/");
+
+        let (base, agent) = format_urls_for_addr("[::1]:9091".parse().unwrap());
+        assert_eq!(base, "http://[::1]:9091");
+        assert_eq!(agent, "http://[::1]:9091/agent/");
+    }
+
+    #[test]
+    fn host_status_reports_self_identity_ports_and_host_metrics() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        set_launch_mode("isolated", true);
+        set_listen_addr(addr);
+
+        let result = execute(
+            "sys_host_status",
+            &json!({ "workspace_root": r"\\?\C:\Users\Demo\project", "include_network": false }),
+        )
+        .unwrap();
+
+        let self_info = &result["self"];
+        assert_eq!(self_info["app_name"], APP_NAME);
+        assert_eq!(self_info["package_name"], env!("CARGO_PKG_NAME"));
+        assert_eq!(self_info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(self_info["pid"], std::process::id());
+        assert_eq!(self_info["listen_addr"], addr.to_string());
+        assert_eq!(self_info["port"], addr.port());
+        assert_eq!(
+            self_info["base_url"],
+            format!("http://127.0.0.1:{}", addr.port())
+        );
+        assert_eq!(
+            self_info["agent_url"],
+            format!("http://127.0.0.1:{}/agent/", addr.port())
+        );
+        assert_eq!(self_info["isolated"], true);
+        assert_eq!(self_info["launch_mode"], "isolated");
+        // Verify Windows verbatim prefix stripping on workspace_root.
+        assert!(!self_info["workspace_root"]
+            .as_str()
+            .unwrap()
+            .starts_with(r"\\?\"));
+
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let own_ports = self_info["listening_ports"].as_array().unwrap();
+            assert!(
+                own_ports.iter().any(|p| p["port"] == addr.port()),
+                "expected bound test port {} in self.listening_ports: {own_ports:?}",
+                addr.port()
+            );
+        }
+
+        let host = &result["host"];
+        assert_eq!(host["os"], std::env::consts::OS);
+        assert_eq!(host["arch"], std::env::consts::ARCH);
+        assert!(host["cpu_cores"].as_u64().is_some_and(|c| c >= 1));
+        assert_eq!(host["local_ips"].as_array().unwrap().len(), 0);
+        assert!(host["proxy_env_names"].is_array());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(host["memory"]["supported"], true);
+            assert!(host["memory"]["total_bytes"].as_u64().unwrap() > 0);
+            assert!(self_info["rss_bytes"].as_u64().unwrap() > 0);
+        }
+
+        drop(listener);
     }
 }

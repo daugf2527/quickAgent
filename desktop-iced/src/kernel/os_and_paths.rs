@@ -30,6 +30,8 @@ pub struct UiPrefs {
     pub office_recent_local: Vec<String>,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub download_dir: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -56,14 +58,117 @@ impl Default for UiPrefs {
             active_workspace: None,
             office_recent_local: Vec::new(),
             notifications_enabled: true,
+            download_dir: None,
         }
+    }
+}
+
+/// Native Win32 COM `IFileOpenDialog` picker (modern Explorer UI, native UTF-16LE Unicode,
+/// zero PowerShell subprocesses — avoids CP936 mojibake and AV/Huorong HIPS alerts).
+#[cfg(windows)]
+fn pick_windows_shell_dialog(title: &str, folders: bool, multiselect: bool) -> Vec<String> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_ALL, COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+            },
+            UI::Shell::{
+                FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM,
+                FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH,
+            },
+        },
+        core::PCWSTR,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    unsafe fn shell_item_path(item: &IShellItem) -> Option<String> {
+        let pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
+        if pwstr.is_null() {
+            return None;
+        }
+        let decoded = unsafe { pwstr.to_string() }.ok();
+        unsafe {
+            CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
+        }
+        decoded
+            .map(|s| strip_verbatim_prefix(s.trim()))
+            .filter(|s| !s.is_empty())
+    }
+
+    unsafe {
+        let init_hr = CoInitializeEx(
+            None,
+            COINIT(COINIT_APARTMENTTHREADED.0 | COINIT_DISABLE_OLE1DDE.0),
+        );
+        // Declared before COM interfaces so interfaces drop before CoUninitialize runs.
+        let _com_guard = ComGuard(init_hr.is_ok());
+
+        let Ok(dialog) = CoCreateInstance::<_, IFileOpenDialog>(
+            &FileOpenDialog,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_ALL,
+        )
+        else {
+            return Vec::new();
+        };
+        if let Ok(opts) = dialog.GetOptions() {
+            let mut flags = opts.0 | FOS_FORCEFILESYSTEM.0;
+            if folders {
+                flags |= FOS_PICKFOLDERS.0;
+            }
+            if multiselect {
+                flags |= FOS_ALLOWMULTISELECT.0;
+            }
+            let _ = dialog.SetOptions(FILEOPENDIALOGOPTIONS(flags));
+        }
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = dialog.SetTitle(PCWSTR::from_raw(title_w.as_ptr()));
+
+        if dialog.Show(None).is_err() {
+            return Vec::new();
+        }
+
+        let mut results = Vec::new();
+        if multiselect {
+            if let Ok(items) = dialog.GetResults()
+                && let Ok(count) = items.GetCount()
+            {
+                for idx in 0..count {
+                    if let Ok(item) = items.GetItemAt(idx)
+                        && let Some(path) = shell_item_path(&item)
+                    {
+                        results.push(path);
+                    }
+                }
+            }
+        } else if let Ok(item) = dialog.GetResult()
+            && let Some(path) = shell_item_path(&item)
+        {
+            results.push(path);
+        }
+        results
     }
 }
 
 /// Cross-platform best-effort desktop notification + subtle sound cue (`useTaskNotifications` parity).
 pub fn send_desktop_notification(title: &str, body: &str) {
+    #[cfg(not(windows))]
     let title = title.to_owned();
+    #[cfg(not(windows))]
     let body = body.to_owned();
+    #[cfg(windows)]
+    let _ = (title, body);
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
@@ -95,16 +200,12 @@ pub fn send_desktop_notification(title: &str, body: &str) {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            let script = format!(
-                "[console]::beep(880,140); Add-Type -AssemblyName System.Windows.Forms; $n=New-Object System.Windows.Forms.NotifyIcon; $n.Icon=[System.Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(3500,'{}','{}','Info'); Start-Sleep -Milliseconds 3800; $n.Dispose()",
-                title.replace('\'', "''"),
-                body.replace('\'', "''")
-            );
-            let mut c = Command::new("powershell");
-            c.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
-            c.creation_flags(0x08000000);
-            let _ = c.status();
+            // Native Win32 audio cue (zero PowerShell subprocesses).
+            unsafe {
+                windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(
+                    windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK,
+                );
+            }
         }
     });
 }
@@ -165,21 +266,7 @@ return out"#;
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'Select files to attach'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames -join \"`n\" }";
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script]);
-        c.creation_flags(0x08000000);
-        if let Ok(out) = c.output() {
-            if out.status.success() {
-                return String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect();
-            }
-        }
-        return Vec::new();
+        return pick_windows_shell_dialog("选择要附加的文件", false, true);
     }
     #[allow(unreachable_code)]
     Vec::new()
@@ -187,14 +274,20 @@ return out"#;
 
 /// Cross-platform native folder picker dialog for Workspace creation (Linux / macOS / Windows).
 pub fn pick_local_folder_dialog() -> Option<String> {
+    pick_local_folder_dialog_with_title("选择项目文件夹")
+}
+
+/// Cross-platform native folder picker dialog with custom prompt/title (Linux / macOS / Windows).
+pub fn pick_local_folder_dialog_with_title(title: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let script = r#"POSIX path of (choose folder with prompt "选择项目文件夹")"#;
-        if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+        let escaped = title.replace('"', "'");
+        let script = format!(r#"POSIX path of (choose folder with prompt "{escaped}")"#);
+        if let Ok(out) = Command::new("osascript").args(["-e", &script]).output() {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !s.is_empty() {
-                    return Some(s);
+                    return Some(strip_verbatim_prefix(&s));
                 }
             }
         }
@@ -202,25 +295,26 @@ pub fn pick_local_folder_dialog() -> Option<String> {
     }
     #[cfg(target_os = "linux")]
     {
+        let title_arg = format!("--title={title}");
         if let Ok(out) = Command::new("zenity")
-            .args(["--file-selection", "--directory", "--title=选择项目文件夹"])
+            .args(["--file-selection", "--directory", &title_arg])
             .output()
         {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !s.is_empty() {
-                    return Some(s);
+                    return Some(strip_verbatim_prefix(&s));
                 }
             }
         }
         if let Ok(out) = Command::new("kdialog")
-            .args(["--getexistingdirectory", "."])
+            .args(["--getexistingdirectory", ".", "--title", title])
             .output()
         {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !s.is_empty() {
-                    return Some(s);
+                    return Some(strip_verbatim_prefix(&s));
                 }
             }
         }
@@ -228,20 +322,7 @@ pub fn pick_local_folder_dialog() -> Option<String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }";
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script]);
-        c.creation_flags(0x08000000);
-        if let Ok(out) = c.output() {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-        }
-        return None;
+        return pick_windows_shell_dialog(title, true, false).into_iter().next();
     }
     #[allow(unreachable_code)]
     None

@@ -333,6 +333,7 @@ pub struct AppRuntime {
     pub history_selected_date: Option<String>,
     pub lightbox: Option<LightboxState>,
     pub memory_diag: MemoryDiagnosticsState,
+    pub download_dir: String,
 }
 
 impl AppRuntime {
@@ -1063,13 +1064,28 @@ impl AppRuntime {
             .unwrap_or(false)
     }
 
+    pub fn effective_download_dir(&self) -> std::path::PathBuf {
+        let configured = self.download_dir.trim();
+        crate::kernel::effective_download_dir((!configured.is_empty()).then_some(configured))
+    }
+
     pub fn push_toast(&mut self, text: impl Into<String>, is_error: bool) -> u64 {
+        self.push_toast_with_dir(text, is_error, None)
+    }
+
+    pub fn push_toast_with_dir(
+        &mut self,
+        text: impl Into<String>,
+        is_error: bool,
+        open_dir: Option<std::path::PathBuf>,
+    ) -> u64 {
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(ToastNotice {
             id,
             text: text.into(),
             is_error,
+            open_dir,
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);

@@ -388,8 +388,19 @@ pub(super) fn collect(s: &Session<'_>, args: &Value) -> Result<Value> {
         Vec::new()
     };
 
+    let identity = crate::tools::sys_info::runtime_identity();
     let mut result = json!({
+        "app_name": identity.app_name,
         "app_version": env!("CARGO_PKG_VERSION"),
+        "pid": identity.pid,
+        "listen_addr": identity.listen_addr,
+        "port": identity.port,
+        "base_url": identity.base_url,
+        "mcp_listen_addr": identity.mcp_listen_addr,
+        "mcp_port": identity.mcp_port,
+        "launch_mode": identity.launch_mode,
+        "isolated": identity.isolated,
+        "uptime_secs": identity.uptime_secs,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "task_id": s.task,
@@ -507,6 +518,9 @@ mod tests {
         let serialized = out.to_string();
         assert!(!serialized.contains("TOP_SECRET_OTHER_PROMPT"));
         assert!(!serialized.contains("other task failure"));
+        assert_eq!(out["app_name"], "QuickAgent");
+        assert_eq!(out["pid"], std::process::id());
+        assert!(out["uptime_secs"].is_u64());
         assert_eq!(out["task_id"], "t-self");
         assert_eq!(out["task_status"], "failed");
         assert_eq!(out["paths"]["state_db_exists"], true);

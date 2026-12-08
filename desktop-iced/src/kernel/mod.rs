@@ -9,6 +9,7 @@ pub(crate) use client_chat::decode_event;
 mod client_workbenches;
 mod db;
 mod db_diagnostics;
+mod downloads;
 mod extractors;
 mod git;
 mod links_and_diff;
@@ -20,6 +21,7 @@ mod tests;
 
 pub use db::*;
 pub(crate) use db_diagnostics::{DbHttpError, ensure_db_diagnostics_dir};
+pub use downloads::*;
 pub use extractors::*;
 pub use git::*;
 pub use links_and_diff::*;

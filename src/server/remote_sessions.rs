@@ -128,7 +128,6 @@ fn tool_value(mut response: Value) -> Result<Value> {
 }
 struct Transport;
 impl crate::server::plugin_io::SessionIo for Transport {
-    #[cfg(test)]
     fn authorize_program<'a>(&'a self, state: &'a AgentServiceState, task: &'a str,
         resource: Option<&'a str>, module: bool) -> futures::future::BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -139,6 +138,18 @@ impl crate::server::plugin_io::SessionIo for Transport {
                     "{}: {}", decision["code"].as_str().unwrap_or("PLUGIN_PROGRAM_DENIED"), decision["message"].as_str().unwrap_or("program rejected by plugin"));
             }
             Ok(())
+        })
+    }
+    fn program_resource<'a>(&'a self, state: &'a AgentServiceState, task: &'a str,
+        path: &'a str) -> futures::future::BoxFuture<'a, Result<Vec<u8>>> {
+        Box::pin(async move {
+            let (_, _, connection) = bound(state.workspace.root(), task)?
+                .context("Remote plugin login required")?;
+            let (_, bytes) = connection
+                .asset("resource", &[("path", path.to_owned())])
+                .await
+                .with_context(|| format!("plugin program resource {path} could not be loaded"))?;
+            Ok(bytes)
         })
     }
     fn authorize_page_tool<'a>(
@@ -289,14 +300,17 @@ impl crate::server::plugin_io::SessionIo for Transport {
     }
 }
 async fn sync(state: &AgentServiceState, task: &str, c: &Connection) -> Result<()> {
-    use base64::Engine;
     if !c.supports("attachments") {
         return Ok(());
     }
     for (receipt, reference, media, bytes) in
         crate::media::attachments::pending_imports(state, task, task)?
     {
-        let result=c.rpc("plugin/importAttachment",json!({"context":context(task,task),"attachmentId":reference["attachmentId"],"name":reference["name"],"mediaType":media,"data":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
+        let attachment_id = reference["attachmentId"].as_str().unwrap_or("");
+        let name = reference["name"].as_str().unwrap_or("attachment");
+        let result = c
+            .import_attachment(context(task, task), task, attachment_id, name, &media, bytes)
+            .await?;
         if let Some(path) = result["path"].as_str() {
             crate::media::attachments::imported(state, &receipt, task, path)?;
         }
@@ -324,6 +338,87 @@ pub async fn request(
         },
     }
 }
+async fn verify_connection(
+    state: &AgentServiceState,
+    plugin: &str,
+    headers: &HeaderMap,
+    handle: &str,
+) -> Result<(Arc<Connection>, crate::server::plugin_runtime::ScopeId)> {
+    let token = bearer_token(headers)?;
+    let hash = crate::media::visual_artifacts::hash(token.as_bytes());
+    let registry = &state
+        .tool_catalog
+        .as_ref()
+        .context("Tool registry unavailable")?
+        .packages;
+    let (saved, owner, c) = credentials()
+        .read()
+        .unwrap()
+        .get(handle)
+        .cloned()
+        .context("Plugin connection expired; reconnect")?;
+    ensure!(
+        saved == hash && owner == plugin,
+        "Plugin login changed; reconnect"
+    );
+    let identity = c.rpc("plugin/identity", json!({})).await?;
+    let subject = identity["subject"]
+        .as_str()
+        .context("Plugin identity missing")?;
+    ensure!(
+        c.subject == crate::media::visual_artifacts::hash(format!("{}:{subject}", c.url()).as_bytes()),
+        "Plugin identity changed"
+    );
+    let scope = registry
+        .scopes(&std::collections::BTreeSet::from([plugin.into()]))
+        .get(plugin)
+        .copied()
+        .context("Plugin disabled")?;
+    Ok((c, scope))
+}
+
+fn bearer_token(headers: &HeaderMap) -> Result<&str> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| !v.is_empty())
+        .context("Plugin login required")
+}
+
+/// Streams a raw binary `application/octet-stream` upload into an authenticated
+/// plugin-bound session without base64 inflation.
+pub async fn upload_binary(
+    state: AgentServiceState,
+    plugin: &str,
+    headers: HeaderMap,
+    task_id: &str,
+    name: Option<&str>,
+    connection_handle: &str,
+    body: axum::body::Body,
+) -> Response {
+    let result = async {
+        ensure!(!task_id.trim().is_empty(), "task_id required");
+        let (c, _) = verify_connection(&state, plugin, &headers, connection_handle).await?;
+        let _conversation = check_binding(state.workspace.root(), task_id, plugin, &c)?;
+        crate::media::attachments::store_binary_stream(&state, task_id, name, &headers, body).await
+    }
+    .await;
+    match result {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(error) => {
+            let msg = format!("{error:#}");
+            tracing::warn!(plugin, method="upload", task_id, error=%msg, "plugin binary upload failed");
+            let status = if msg.contains("100 MiB") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({"error": msg}))).into_response()
+        }
+    }
+}
+
 async fn handle(
     runtime: &PluginRuntime,
     state: AgentServiceState,
@@ -333,12 +428,7 @@ async fn handle(
     mut args: Value,
 ) -> Result<Response> {
     ensure!(args.is_object(), "Object request required");
-    let token = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|v| !v.is_empty())
-        .context("Plugin login required")?;
+    let token = bearer_token(&headers)?;
     let hash = crate::media::visual_artifacts::hash(token.as_bytes());
     let registry = &state
         .tool_catalog
@@ -371,32 +461,10 @@ async fn handle(
     let handle = args["connection_handle"]
         .as_str()
         .context("Plugin connection required")?;
-    let (saved, owner, c) = credentials()
-        .read()
-        .unwrap()
-        .get(handle)
-        .cloned()
-        .context("Plugin connection expired; reconnect")?;
-    ensure!(
-        saved == hash && owner == plugin,
-        "Plugin login changed; reconnect"
-    );
-    let identity = c.rpc("plugin/identity", json!({})).await?;
-    let subject = identity["subject"]
-        .as_str()
-        .context("Plugin identity missing")?;
-    ensure!(
-        c.subject == crate::media::visual_artifacts::hash(format!("{}:{subject}", c.url()).as_bytes()),
-        "Plugin identity changed"
-    );
+    let (c, scope) = verify_connection(&state, plugin, &headers, handle).await?;
     if let Some(object) = args.as_object_mut() {
         object.remove("connection_handle");
     }
-    let scope = registry
-        .scopes(&std::collections::BTreeSet::from([plugin.into()]))
-        .get(plugin)
-        .copied()
-        .context("Plugin disabled")?;
     args["package_scope"] = json!(scope);
     if method == "session" && args["method"] == "models" {
         return crate::server::plugin_sessions::handle(state, plugin, args).await;
@@ -1128,5 +1196,211 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn binary_plugin_upload_and_import_stream_without_base64() {
+        let imported_calls = Arc::new(std::sync::Mutex::new(Vec::<(String, String, Vec<u8>)>::new()));
+        let recorded = imported_calls.clone();
+        let app = Router::new()
+            .route(
+                "/api/plugin/{method}",
+                post(
+                    move |Path(method): Path<String>,
+                          axum::extract::Query(q): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+                          h: HeaderMap,
+                          body: axum::body::Bytes| {
+                        let recorded = recorded.clone();
+                        async move {
+                            let user = h["authorization"]
+                                .to_str()
+                                .unwrap()
+                                .strip_prefix("Bearer ")
+                                .unwrap()
+                                .to_owned();
+                            if method == "importAttachment" {
+                                let ct = h
+                                    .get("content-type")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_owned();
+                                recorded.lock().unwrap().push((
+                                    ct,
+                                    q.get("name").cloned().unwrap_or_default(),
+                                    body.to_vec(),
+                                ));
+                                let rpc_id = q.get("rpc_id").cloned().unwrap_or_default();
+                                return Json(json!({
+                                    "type": "server-response",
+                                    "rpcId": rpc_id,
+                                    "result": {"ok": true, "value": {"path": "sources/doc.txt"}}
+                                }));
+                            }
+                            let json_body: Value = serde_json::from_slice(&body).unwrap();
+                            let args = &json_body["payload"]["args"];
+                            let result = match method.as_str() {
+                                "handshake" => json!({
+                                    "version": 1,
+                                    "subject": user,
+                                    "state": "awaiting_confirmation",
+                                    "connection_id": format!("c-{user}"),
+                                    "plugin": {
+                                        "id": "upload-test",
+                                        "title": "Upload Test",
+                                        "skill": "skill:SKILL.md",
+                                        "capabilities": ["attachments"],
+                                        "attachment_extensions": ["txt", "docx"],
+                                        "pages": [],
+                                        "tools": []
+                                    }
+                                }),
+                                "confirm" => json!({"state": "ready"}),
+                                "identity" => json!({"subject": user}),
+                                "session" => json!({"ok": true}),
+                                "resolve" => json!({}),
+                                _ => panic!("unexpected {method}: {args}"),
+                            };
+                            Json(json!({"type": "server-response", "rpcId": json_body["rpcId"], "result": {"ok": true, "value": result}}))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/resource",
+                get(|| async { "---\nname: upload-test\ndescription: Upload test\n---\nOk." }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = std::env::temp_dir().join(format!(
+            "remote-bin-upload-{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let (runtime, catalog) = crate::server::skill_packages::test_runtime();
+        let package = remote::connect_user(
+            remote::Config {
+                url: format!("http://{address}"),
+                token: "admin".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        remote::mount_user_package(&runtime, &catalog.packages, package).unwrap();
+        let mut state = crate::server::agent_service::tests::test_state(&root, address);
+        state.tool_catalog = Some(catalog.clone());
+
+        let alice = value(
+            handle(&runtime, state.clone(), "upload-test", "connect", headers("alice"), json!({}))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let bob = value(
+            handle(&runtime, state.clone(), "upload-test", "connect", headers("bob"), json!({}))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let created = value(
+            handle(
+                &runtime,
+                state.clone(),
+                "upload-test",
+                "session",
+                headers("alice"),
+                json!({"connection_handle": alice["connection_handle"], "method": "create"}),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let task = created["task_id"].as_str().unwrap();
+
+        let mut bin_headers = headers("alice");
+        bin_headers.insert("content-type", "application/octet-stream".parse().unwrap());
+        let uploaded = upload_binary(
+            state.clone(),
+            "upload-test",
+            bin_headers.clone(),
+            task,
+            Some("需求文档.txt"),
+            alice["connection_handle"].as_str().unwrap(),
+            axum::body::Body::from("hello binary attachment"),
+        )
+        .await;
+        assert_eq!(uploaded.status(), StatusCode::OK);
+        let uploaded_json = value(uploaded).await;
+        let receipt = uploaded_json["receiptId"].as_str().unwrap();
+        let (_, _, saved_bytes) = crate::media::attachments::bytes(&state, task, receipt).unwrap();
+        assert_eq!(saved_bytes, b"hello binary attachment");
+
+        // Mark receipt attached to turn 1 and verify plugin sync streams raw binary to importAttachment.
+        crate::server::agent_service::open_db(&root)
+            .unwrap()
+            .execute("UPDATE agent_attachments SET turn=1 WHERE receipt=?1", [receipt])
+            .unwrap();
+        let (_, _, c) = credentials()
+            .read()
+            .unwrap()
+            .get(alice["connection_handle"].as_str().unwrap())
+            .cloned()
+            .unwrap();
+        sync(&state, task, &c).await.unwrap();
+        {
+            let guard = imported_calls.lock().unwrap();
+            assert_eq!(guard.len(), 1);
+            assert_eq!(guard[0].0, "application/octet-stream");
+            assert_eq!(guard[0].1, "需求文档.txt");
+            assert_eq!(guard[0].2, b"hello binary attachment");
+        }
+
+        // Cross-user isolation, content-type enforcement, and >100 MiB rejection.
+        let mut bob_headers = headers("bob");
+        bob_headers.insert("content-type", "application/octet-stream".parse().unwrap());
+        let denied_upload = upload_binary(
+            state.clone(),
+            "upload-test",
+            bob_headers,
+            task,
+            Some("steal.txt"),
+            bob["connection_handle"].as_str().unwrap(),
+            axum::body::Body::from("denied"),
+        )
+        .await;
+        assert_eq!(denied_upload.status(), StatusCode::BAD_REQUEST);
+
+        let wrong_ct = upload_binary(
+            state.clone(),
+            "upload-test",
+            headers("alice"),
+            task,
+            Some("bad.txt"),
+            alice["connection_handle"].as_str().unwrap(),
+            axum::body::Body::from("bad"),
+        )
+        .await;
+        assert_eq!(wrong_ct.status(), StatusCode::BAD_REQUEST);
+
+        let mut too_large_headers = bin_headers.clone();
+        too_large_headers.insert(
+            "content-length",
+            (crate::media::attachments::MAX_BYTES + 1).to_string().parse().unwrap(),
+        );
+        let too_large = upload_binary(
+            state.clone(),
+            "upload-test",
+            too_large_headers,
+            task,
+            Some("big.txt"),
+            alice["connection_handle"].as_str().unwrap(),
+            axum::body::Body::empty(),
+        )
+        .await;
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

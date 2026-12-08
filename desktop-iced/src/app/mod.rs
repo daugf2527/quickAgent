@@ -46,6 +46,8 @@ impl QuickAgentApp {
         prefs.right_panel_width = self.state.right_panel_width;
         prefs.prefer_left_panel = self.state.prefer_left_panel;
         prefs.active_workspace = self.state.selected_workspace.clone();
+        let dl = self.state.download_dir.trim();
+        prefs.download_dir = (!dl.is_empty()).then(|| strip_verbatim_prefix(dl));
         save_ui_prefs(&prefs);
     }
 
@@ -173,6 +175,21 @@ impl QuickAgentApp {
         )
     }
 
+    pub(super) fn notify_toast_with_dir(
+        &mut self,
+        msg: impl Into<String>,
+        open_dir: std::path::PathBuf,
+    ) -> Task<Message> {
+        let id = self.state.push_toast_with_dir(msg, false, Some(open_dir));
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(5500)).await;
+                id
+            },
+            Message::DismissToast,
+        )
+    }
+
 
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
@@ -247,6 +264,14 @@ impl QuickAgentApp {
                 | Message::CloseLightbox
                 | Message::LightboxStep(..)
                 | Message::LightboxZoom(..)
+                | Message::SettingsDownloadDirChanged(..)
+                | Message::PickDownloadDir
+                | Message::DownloadDirPicked(..)
+                | Message::ResetDownloadDir
+                | Message::OpenDownloadDir
+                | Message::OpenDirInOs(..)
+                | Message::DownloadAsset(..)
+                | Message::AssetDownloadFinished(..)
             ) => self.update_shell(msg),
             msg @ (
                 Message::SelectTask(..)
@@ -289,7 +314,6 @@ impl QuickAgentApp {
                 | Message::TogglePlanExpand
                 | Message::DecideApproval { .. }
                 | Message::ApprovalDecided(..)
-                | Message::RewindToTurn(..)
                 | Message::RewindDone(..)
                 | Message::AcceptNoteProposal(..)
                 | Message::DismissNoteProposal(..)
@@ -312,6 +336,7 @@ impl QuickAgentApp {
                 | Message::NewProjectPathChanged(..)
                 | Message::NewProjectTitleChanged(..)
                 | Message::AddProjectSubmit
+                | Message::ProjectAdded(..)
                 | Message::ToggleWorkspaceMenu
                 | Message::OpenModelPicker(..)
                 | Message::CloseModelPicker
@@ -572,6 +597,7 @@ impl QuickAgentApp {
                 | Message::SkillWbDistillToBlueprint(..)
                 | Message::SettingsEditProvider(..)
                 | Message::SettingsAddProvider
+                | Message::SettingsResearchPricing(..)
                 | Message::SettingsDeleteProvider(..)
                 | Message::SettingsProviderField(..)
                 | Message::SettingsDiscoverModels(..)

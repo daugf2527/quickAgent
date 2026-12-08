@@ -915,6 +915,27 @@ impl QuickAgentApp {
                         },
                         |(task_id, result)| Message::TranscriptMutationDone(task_id, result),
                     ),
+                    ConfirmAction::RewindToTurn(tid, turn) => {
+                        let target_tid = if !tid.is_empty() {
+                            tid
+                        } else if let Some(active) = self.state.active_task_id.clone() {
+                            active
+                        } else {
+                            return Task::none();
+                        };
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    client
+                                        .rewind_task(&target_tid, turn)
+                                        .map_err(|e| format!("{e:#}"))
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("{e}")))
+                            },
+                            Message::RewindDone,
+                        )
+                    }
                 }
             }
             Message::DismissToast(id) => {
@@ -1126,11 +1147,132 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            Message::SettingsDownloadDirChanged(val) => {
+                self.state.download_dir = val;
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::PickDownloadDir => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_folder_dialog_with_title("选择默认下载文件夹")
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                Message::DownloadDirPicked,
+            ),
+            Message::DownloadDirPicked(Some(folder)) => {
+                let clean = strip_verbatim_prefix(folder.trim());
+                if !clean.is_empty() {
+                    self.state.download_dir = clean.clone();
+                    self.persist_prefs();
+                    return self.notify_toast(format!("已设置默认下载目录：{clean}"), false);
+                }
+                Task::none()
+            }
+            Message::DownloadDirPicked(None) => Task::none(),
+            Message::ResetDownloadDir => {
+                self.state.download_dir.clear();
+                self.persist_prefs();
+                let def = self.state.effective_download_dir();
+                self.notify_toast(
+                    format!("已恢复系统默认下载目录：{}", strip_verbatim_prefix(&def.to_string_lossy())),
+                    false,
+                )
+            }
+            Message::OpenDownloadDir => {
+                let dir = self.state.effective_download_dir();
+                self.update(Message::OpenDirInOs(dir))
+            }
+            Message::OpenDirInOs(dir) => {
+                if let Err(err) = std::fs::create_dir_all(&dir)
+                    .map_err(|e| anyhow::anyhow!("创建目录失败: {e}"))
+                    .and_then(|_| open_path_in_os(&dir))
+                {
+                    return self.notify_toast(format!("打开目录失败：{err}"), true);
+                }
+                self.notify_toast(
+                    format!("已打开目录：{}", strip_verbatim_prefix(&dir.to_string_lossy())),
+                    false,
+                )
+            }
+            Message::DownloadAsset(source) => {
+                let target_dir = self.state.effective_download_dir();
+                let client = self.state.client.clone();
+                let normalized_source = match source {
+                    DownloadAssetSource::VisualArtifact {
+                        task_id,
+                        artifact_id,
+                        suggested_name,
+                    } => {
+                        let key = format!("{task_id}/{artifact_id}");
+                        if let Some(cached) = self
+                            .state
+                            .visual_cache_paths
+                            .get(&key)
+                            .filter(|p| p.is_file())
+                            .cloned()
+                        {
+                            DownloadAssetSource::LocalFile {
+                                path: cached,
+                                suggested_name: suggested_name.or_else(|| Some(artifact_id)),
+                            }
+                        } else {
+                            DownloadAssetSource::VisualArtifact {
+                                task_id,
+                                artifact_id,
+                                suggested_name,
+                            }
+                        }
+                    }
+                    DownloadAssetSource::WorkspaceFile {
+                        workspace_root,
+                        task_id,
+                        path,
+                        suggested_name,
+                    } => DownloadAssetSource::WorkspaceFile {
+                        workspace_root: if workspace_root.trim().is_empty() {
+                            self.state.active_workspace()
+                        } else {
+                            workspace_root
+                        },
+                        task_id: task_id.or_else(|| self.state.active_task_id.clone()),
+                        path,
+                        suggested_name,
+                    },
+                    other => other,
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            download_asset(client.as_deref(), &target_dir, &normalized_source)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("下载任务异常：{e}")))
+                    },
+                    Message::AssetDownloadFinished,
+                )
+            }
+            Message::AssetDownloadFinished(Ok(done)) => {
+                let dir_label = workspace_basename(&done.download_dir.to_string_lossy());
+                let msg = if done.already_in_dir {
+                    format!("文件已在下载目录：{dir_label}/{}", done.file_name)
+                } else {
+                    format!("已下载到 {dir_label}/{}", done.file_name)
+                };
+                self.notify_toast_with_dir(msg, done.download_dir)
+            }
+            Message::AssetDownloadFinished(Err(err)) => {
+                self.notify_toast(format!("下载失败：{err}"), true)
+            }
             _ => unreachable!("message routed to wrong domain handler"),
         }
     }
 
-    fn start_new_main_session(&mut self, mode: SidebarMode) -> Task<Message> {
+    pub(super) fn start_new_main_session(&mut self, mode: SidebarMode) -> Task<Message> {
         self.detach_new_send(PermissionTarget::Main);
         self.state.switch_main_draft(mode, None);
         self.state.active_dock = ActiveDock::Home;

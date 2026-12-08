@@ -53,6 +53,20 @@ impl Connection {
         )
         .await
     }
+    fn parse_rpc_response(rpc_id: &str, response: Value) -> Result<Value> {
+        ensure!(
+            response["type"] == "server-response" && response["rpcId"] == rpc_id,
+            "invalid remote response envelope"
+        );
+        ensure!(
+            response["result"]["ok"] == true,
+            "remote plugin: {}",
+            response["result"]["error"]["message"]
+                .as_str()
+                .unwrap_or("request failed")
+        );
+        Ok(response["result"]["value"].clone())
+    }
     pub async fn rpc(&self, method: &str, args: Value) -> Result<Value> {
         ensure!(
             !self.require_binding,
@@ -71,18 +85,65 @@ impl Connection {
             .bearer_auth(&self.config.token).header("X-Plugin-Connection",&self.connection_id)
             .json(&json!({"type":"client-request","rpcId":rpc_id,"method":method,"payload":{"args":args}}))
             .send().await.context("remote plugin request failed")?.error_for_status().context("remote plugin HTTP error")?.json().await?;
+        Self::parse_rpc_response(&rpc_id, response)
+    }
+    /// Streams attachment bytes to `plugin/importAttachment` as `application/octet-stream`,
+    /// falling back to the JSON/Base64 RPC envelope for JSON-only plugin hosts.
+    pub async fn import_attachment(
+        &self,
+        context_value: Value,
+        conversation_id: &str,
+        attachment_id: &str,
+        name: &str,
+        media_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value> {
+        use base64::Engine;
         ensure!(
-            response["type"] == "server-response" && response["rpcId"] == rpc_id,
-            "invalid remote response envelope"
+            !self.require_binding,
+            "Plugin service requires an authenticated user session"
         );
-        ensure!(
-            response["result"]["ok"] == true,
-            "remote plugin: {}",
-            response["result"]["error"]["message"]
-                .as_str()
-                .unwrap_or("request failed")
-        );
-        Ok(response["result"]["value"].clone())
+        let rpc_id = crate::server::agent_service::uuid_like();
+        let mut endpoint = reqwest::Url::parse(&format!("{}/api/plugin/importAttachment", self.config.url))
+            .context("invalid remote plugin url")?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("conversation_id", conversation_id)
+            .append_pair("attachment_id", attachment_id)
+            .append_pair("name", name)
+            .append_pair("media_type", media_type)
+            .append_pair("rpc_id", &rpc_id);
+        let response = self
+            .client
+            .post(endpoint)
+            .bearer_auth(&self.config.token)
+            .header("X-Plugin-Connection", &self.connection_id)
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes.clone())
+            .send()
+            .await
+            .context("remote plugin request failed")?;
+        let status = response.status();
+        if matches!(status, reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE) {
+            return self
+                .rpc(
+                    "plugin/importAttachment",
+                    json!({
+                        "context": context_value,
+                        "attachmentId": attachment_id,
+                        "name": name,
+                        "mediaType": media_type,
+                        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    }),
+                )
+                .await;
+        }
+        let body: Value = response
+            .error_for_status()
+            .context("remote plugin HTTP error")?
+            .json()
+            .await?;
+        Self::parse_rpc_response(&rpc_id, body)
     }
     pub async fn asset(&self, entry: &str, query: &[(&str, String)]) -> Result<(String, Vec<u8>)> {
         ensure!(

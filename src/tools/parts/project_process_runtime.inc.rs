@@ -1,8 +1,11 @@
 pub(crate) fn prepare_process_group(command: &mut Command) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        // Never pass CREATE_SUSPENDED: spawning pwsh/node suspended followed by
+        // CreateToolhelp32Snapshot + OpenThread + ResumeThread triggers AV/EDR
+        // (Huorong/Defender) Process Hollowing / injection heuristics.
+        command.creation_flags(CREATE_NO_WINDOW);
     }
     #[cfg(unix)]
     command.process_group(0);
@@ -13,12 +16,11 @@ pub(crate) struct ProcessGroup(std::os::windows::io::OwnedHandle);
 #[cfg(windows)]
 impl ProcessGroup {
     pub(crate) fn attach(child: &Child) -> Result<Self> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::{
-            Foundation::INVALID_HANDLE_VALUE,
-            System::{Diagnostics::ToolHelp::*, JobObjects::*, Threading::*},
+            Foundation::STILL_ACTIVE,
+            System::{JobObjects::*, Threading::GetExitCodeProcess},
         };
-        // The child starts suspended: assign the job BEFORE npm can spawn a child.
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             ensure!(
@@ -39,44 +41,19 @@ impl ProcessGroup {
                 "SetInformationJobObject failed: {}",
                 std::io::Error::last_os_error()
             );
-            ensure!(
-                AssignProcessToJobObject(
-                    handle,
-                    child.raw_handle().context("missing process handle")?
-                ) != 0,
-                "AssignProcessToJobObject failed: {}",
-                std::io::Error::last_os_error()
-            );
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            ensure!(
-                snapshot != INVALID_HANDLE_VALUE,
-                "thread snapshot failed: {}",
-                std::io::Error::last_os_error()
-            );
-            let snapshot = std::os::windows::io::OwnedHandle::from_raw_handle(snapshot);
-            let mut thread: THREADENTRY32 = std::mem::zeroed();
-            thread.dwSize = std::mem::size_of_val(&thread) as u32;
-            let pid = child.id().context("missing process id")?;
-            let mut found = Thread32First(snapshot.as_raw_handle(), &mut thread) != 0;
-            while found {
-                if thread.th32OwnerProcessID == pid {
-                    let handle = OpenThread(THREAD_SUSPEND_RESUME, 0, thread.th32ThreadID);
-                    ensure!(
-                        !handle.is_null(),
-                        "OpenThread failed: {}",
-                        std::io::Error::last_os_error()
-                    );
-                    let handle = std::os::windows::io::OwnedHandle::from_raw_handle(handle);
-                    ensure!(
-                        ResumeThread(handle.as_raw_handle()) != u32::MAX,
-                        "ResumeThread failed: {}",
-                        std::io::Error::last_os_error()
-                    );
+            let process_handle = child.raw_handle().context("missing process handle")?;
+            if AssignProcessToJobObject(handle, process_handle) == 0 {
+                let err = std::io::Error::last_os_error();
+                let mut exit_code: u32 = 0;
+                // A very short-lived child may have already exited before job assignment.
+                if GetExitCodeProcess(process_handle, &mut exit_code) != 0
+                    && exit_code != STILL_ACTIVE as u32
+                {
                     return Ok(Self(owned));
                 }
-                found = Thread32Next(snapshot.as_raw_handle(), &mut thread) != 0;
+                anyhow::bail!("AssignProcessToJobObject failed: {err}");
             }
-            anyhow::bail!("suspended process thread not found")
+            Ok(Self(owned))
         }
     }
     pub(crate) fn terminate(&self) -> Result<()> {

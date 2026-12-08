@@ -390,7 +390,12 @@ export function ConversationPage({
             />
           )}
           <div ref={composerRef} className={root.composerSeat}>
+            {session.error && <div className={css.connectionError} role="alert">
+              <span>{session.error}</span>
+              <button type="button" onClick={session.reload}>重新连接</button>
+            </div>}
             {tab === 'chat' && <PlanProgress key={workspace.taskId ?? 'plan'} events={session.events} variant="dock" running={running} taskStatus={task?.status} />}
+
             {isChild
               ? (
                   <div className={readonlyCss.frame}>

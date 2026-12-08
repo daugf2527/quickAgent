@@ -49,6 +49,8 @@ fn dedicated_dispatch(name: &str) -> bool {
             | "read_session_history"
             | "list_sessions"
             | "session_diagnostics"
+            | "pricing_list"
+            | "pricing_update"
             | "read_attachment"
             | "generate_image"
             | "register_image"

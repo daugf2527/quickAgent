@@ -238,6 +238,7 @@ impl QuickAgentApp {
             search_snippets: HashMap::new(),
             show_archived: false,
             selected_workspace: prefs.active_workspace,
+            download_dir: prefs.download_dir.unwrap_or_default(),
             new_project_path: String::new(),
             new_project_title: String::new(),
 

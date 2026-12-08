@@ -840,6 +840,149 @@ mod architecture_guard_tests {
     }
 
     #[test]
+    fn download_dir_setting_updates_effective_path_and_download_toast_exposes_open_dir() {
+        use crate::QuickAgentApp;
+        use crate::kernel::{DownloadedAsset, default_download_dir};
+        use crate::state::Message;
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let custom = tempfile::tempdir().expect("temp download dir");
+        let custom_str = custom.path().to_string_lossy().into_owned();
+
+        let _ = app.update(Message::SettingsDownloadDirChanged(custom_str.clone()));
+        assert_eq!(app.state.download_dir, custom_str);
+        assert_eq!(app.state.effective_download_dir(), custom.path());
+
+        let saved_file = custom.path().join("generated.png");
+        let _ = app.update(Message::AssetDownloadFinished(Ok(DownloadedAsset {
+            saved_path: saved_file,
+            download_dir: custom.path().to_path_buf(),
+            file_name: "generated.png".into(),
+            already_in_dir: false,
+        })));
+        let toast = app.state.toasts.last().expect("download toast pushed");
+        assert!(!toast.is_error);
+        assert!(toast.text.contains("generated.png"));
+        assert_eq!(toast.open_dir.as_deref(), Some(custom.path()));
+
+        let _ = app.update(Message::ResetDownloadDir);
+        assert!(app.state.download_dir.is_empty());
+        assert_eq!(app.state.effective_download_dir(), default_download_dir());
+    }
+
+    #[test]
+    fn rewind_confirm_dialog_opens_and_cancels_cleanly() {
+        use crate::QuickAgentApp;
+        use crate::state::{ConfirmAction, ConfirmDialogState, Message};
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let _ = app.update(Message::RequestConfirm(ConfirmDialogState {
+            title: "确认回退到第 2 轮之前？".into(),
+            body: "将撤销该轮及之后所有轮次的工作区文件改动与对话记录，并把本条消息填回输入框。此操作不可撤销。".into(),
+            confirm_label: "确认回退".into(),
+            action: ConfirmAction::RewindToTurn("task-1".into(), 2),
+        }));
+        let dlg = app.state.confirm_dialog.as_ref().expect("confirm dialog open");
+        assert_eq!(dlg.confirm_label, "确认回退");
+        assert!(matches!(dlg.action, ConfirmAction::RewindToTurn(ref tid, 2) if tid == "task-1"));
+
+        let _ = app.update(Message::CancelConfirm);
+        assert!(app.state.confirm_dialog.is_none());
+    }
+
+    #[test]
+    fn add_project_error_preserves_inputs_and_shows_toast_while_success_selects_workspace() {
+        use crate::QuickAgentApp;
+        use crate::kernel::ProjectItem;
+        use crate::state::{Message, ModalKind};
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_modal = Some(ModalKind::Workspace);
+        app.state.new_project_path = r"D:\中文目录\behance项目".into();
+        app.state.new_project_title = "behance项目".into();
+
+        // Failure keeps user inputs and modal open, and surfaces an error toast.
+        let _ = app.update(Message::ProjectAdded(Err("工作区目录不存在".into())));
+        assert_eq!(app.state.active_modal, Some(ModalKind::Workspace));
+        assert_eq!(app.state.new_project_path, r"D:\中文目录\behance项目");
+        assert_eq!(app.state.new_project_title, "behance项目");
+        assert!(
+            app.state
+                .toasts
+                .iter()
+                .any(|t| t.is_error && t.text.contains("工作区目录不存在"))
+        );
+
+        // Success clears inputs, closes modal, registers project, and selects it.
+        let created = ProjectItem {
+            path: r"D:\中文目录\behance项目".into(),
+            title: "behance项目".into(),
+        };
+        let _ = app.update(Message::ProjectAdded(Ok((
+            created.clone(),
+            vec![created.clone()],
+        ))));
+        assert!(app.state.active_modal.is_none());
+        assert!(app.state.new_project_path.is_empty());
+        assert!(app.state.new_project_title.is_empty());
+        assert_eq!(
+            app.state.selected_workspace.as_deref(),
+            Some(r"D:\中文目录\behance项目")
+        );
+        assert_eq!(app.state.projects.len(), 1);
+    }
+
+    #[test]
+    fn settings_research_pricing_closes_modal_and_prefills_provider_models() {
+        use crate::QuickAgentApp;
+        use crate::kernel::{FullSettingsData, ModelCostEntry, ProviderEntry};
+        use crate::state::{ActiveDock, Message, ModalKind};
+        use iced::Size;
+        use std::collections::HashMap;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let mut costs = HashMap::new();
+        costs.insert(
+            "gpt-6.2-sol".into(),
+            ModelCostEntry {
+                input: 2.5,
+                output: 15.0,
+                cache_read: Some(0.25),
+                cache_write: None,
+                currency: "USD".into(),
+                source: Some("https://openai.com/api/pricing/".into()),
+                updated_at: Some("2026-12-08".into()),
+            },
+        );
+        assert_eq!(
+            costs["gpt-6.2-sol"].compact_rate_summary(),
+            "入 $2.50 / 出 $15 / 缓 $0.25 (每1M) · 2026-12-08"
+        );
+        app.state.full_settings = Some(FullSettingsData {
+            providers: vec![ProviderEntry {
+                id: "openai".into(),
+                display_name: "OpenAI".into(),
+                url: "https://api.openai.com/v1".into(),
+                api_type: "openai-responses".into(),
+                models: vec!["gpt-6.2-sol".into(), "gpt-5.4-mini".into()],
+                has_api_key: true,
+                model_costs: costs,
+            }],
+            ..Default::default()
+        });
+        app.state.active_modal = Some(ModalKind::Settings);
+        let _ = app.update(Message::SettingsResearchPricing(Some("openai".into())));
+        assert!(app.state.active_modal.is_none());
+        assert_eq!(app.state.active_dock, ActiveDock::Home);
+        assert!(app.state.draft.contains("pricing.update"));
+        assert!(app.state.draft.contains("gpt-6.2-sol"));
+        assert!(app.state.draft.contains("gpt-5.4-mini"));
+    }
+
+    #[test]
     fn no_desktop_iced_source_exceeds_2000_lines() {
         const MAX_LINES: usize = 2000;
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -818,6 +818,12 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         .padding([5, 9])
         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
         .on_press_maybe(pdf.file_path.is_some().then_some(Message::Pdf(RevealFile))),
+        crate::views::ui::view_studio_download_button(
+            pdf.file_path.as_deref(),
+            app.active_workspace(),
+            app.active_task_id.clone(),
+            p,
+        ),
         button(
             text(if pdf.saving { "保存中…" } else { "保存" })
                 .size(11.5)
