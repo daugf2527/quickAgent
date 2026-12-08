@@ -1,0 +1,17 @@
+QuickAgent (codex-workspace-mcp / quickagent-iced)
+Copyright (c) 2026 hahaliangchen. All rights reserved.
+
+Original Repository:
+  https://github.com/hahaliangchen/quickAgent
+
+This project is dual-licensed:
+  1. Open-Source License: GNU Affero General Public License v3.0 (AGPL-3.0)
+     See the `LICENSE` file in the repository root for full terms.
+  2. Commercial / Enterprise License:
+     See `COMMERCIAL-LICENSE.md` for proprietary, closed-source, internal
+     rebranding, or non-AGPL enterprise deployment licensing terms.
+
+Any distribution, modification, or network/internal service deployment of this
+software under AGPL-3.0 MUST retain this NOTICE file and all original copyright
+attributions, and MUST provide complete corresponding source code of all
+modifications in compliance with AGPL-3.0 Section 13.

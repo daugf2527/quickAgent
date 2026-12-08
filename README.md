@@ -17,6 +17,7 @@
   <img alt="Architecture" src="https://img.shields.io/badge/Architecture-Context--as--Code%20v2-10b981">
   <img alt="JS-VM" src="https://img.shields.io/badge/Runtime-Resumable%20Rust%20JS--VM-0ea5b7">
   <img alt="Built With" src="https://img.shields.io/badge/Co--built%20with-Gemini%20%C2%B7%20DeepSeek%20%C2%B7%20Codex-4f46e5">
+  <img alt="License" src="https://img.shields.io/badge/License-AGPL--3.0%20%7C%20Commercial-dc2626">
 </p>
 
 <p align="center">简体中文 | <a href="README.en.md">English</a> | <a href="docs/architecture-v2.md">架构设计文档 v2</a></p>
@@ -168,3 +169,13 @@ node --test frontend/tests/chat-process.test.mjs frontend/tests/file-link.test.m
 ## 致谢
 
 QuickAgent 的架构演进、测试体系与界面打磨在 **Google Gemini（Antigravity）**、**DeepSeek（DeepSeek Flash）**、**OpenAI Codex** 与 **Claude** 的协同辅助下完成，完整演进脉络均保存在 Git 提交记录中。
+
+---
+
+## 版权与许可协议（Dual License）
+
+**Copyright © 2026 [hahaliangchen](https://github.com/hahaliangchen). All rights reserved.**
+
+本项目采用 **「GNU AGPL-3.0 + 商业授权」双协议**：
+- **开源使用**：遵循 [LICENSE](LICENSE)（GNU AGPL-3.0）与 [NOTICE](NOTICE)；任何基于本项目修改并对外/对内提供网络或服务端部署的版本，均须按 AGPL-3.0 公开对应源码并保留原始版权声明。
+- **企业闭源 / 商业授权**：如需闭源二次开发、白标更名或免除 AGPL-3.0 开源义务用于企业内部平台，请参阅 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) 并联系版权人获取书面商业授权。
