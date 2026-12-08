@@ -32,7 +32,7 @@ test('buildSshViewContext includes active server id, target, SFTP path, and zero
   assert.equal(ctx.badge, '远程服务器 · 服务器3 A100')
   assert.equal(ctx.detail, 'root@192.0.2.201:22 · /opt/rag-go-kg-validation/tmp')
   assert.match(ctx.text, /server_id: srv-201/)
-  assert.match(ctx.text, /root@10\.10\.10\.201:22/)
+  assert.match(ctx.text, /root@192\.0\.2\.201:22/)
   assert.match(ctx.text, /当前 SFTP 目录: \/opt\/rag-go-kg-validation\/tmp/)
   assert.match(ctx.text, /人工交互终端/)
   assert.doesNotMatch(ctx.text, /SHA256:abc|has_password/)
