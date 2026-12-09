@@ -501,4 +501,52 @@ fn engineering_formulas_cached_preservation_and_merge_ranges_exposed() {
         json!({"path":"eng.xlsx","sheet":"Sheet1","range":"A1:C3"}),
     ));
     assert_eq!(range["merges"], json!(["A1:C1"]));
+
+    // Verify OOXML shared formula reference shifting & unary '+' referencing a text cell
+    let mut shared_wb = Workbook::blank();
+    shared_wb.sheets.push(Sheet {
+        name: "物探工程".into(),
+        ..Default::default()
+    });
+    set(&mut shared_wb, 1, "E2", "物探检测工程");
+    set(&mut shared_wb, 0, "A5", "2");
+    set(&mut shared_wb, 0, "A6", "=A5+1");
+    set(&mut shared_wb, 0, "A7", "=A6+1");
+    set(&mut shared_wb, 0, "A8", "=A7+1");
+    set(&mut shared_wb, 0, "B20", "=+物探工程!E2");
+    let raw_bytes = codec::encode(&shared_wb).unwrap();
+    // Rewrite sheet1.xml so A6..A8 use OOXML <f t="shared" ...> tags
+    let mut cursor = std::io::Cursor::new(raw_bytes);
+    let mut zin = zip::ZipArchive::new(&mut cursor).unwrap();
+    let mut buf = Vec::new();
+    {
+        let mut zout = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let name = f.name().to_owned();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let s = String::from_utf8(data).unwrap()
+                    .replace("<f>A5+1</f>", "<f t=\"shared\" ref=\"A6:A8\" si=\"0\">A5+1</f>")
+                    .replace("<f>A6+1</f>", "<f t=\"shared\" si=\"0\"/>")
+                    .replace("<f>A7+1</f>", "<f t=\"shared\" si=\"0\"/>");
+                data = s.into_bytes();
+            }
+            zout.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zout, &data).unwrap();
+        }
+        zout.finish().unwrap();
+    }
+    let decoded = codec::decode(&buf).unwrap();
+    assert_eq!(decoded.sheets[0].cells["A7"].formula.as_deref(), Some("A6+1"));
+    assert_eq!(decoded.sheets[0].cells["A8"].formula.as_deref(), Some("A7+1"));
+    let re_encoded = codec::decode(&codec::encode(&decoded).unwrap()).unwrap();
+    assert_eq!(re_encoded.sheets[0].cells["A7"].value, Value::Number(4.0));
+    assert_eq!(re_encoded.sheets[0].cells["A8"].value, Value::Number(5.0));
+    assert_eq!(
+        re_encoded.sheets[0].cells["B20"].value,
+        Value::Text("物探检测工程".into())
+    );
+    assert!(!re_encoded.sheets[0].cells["B20"].error);
 }

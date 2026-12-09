@@ -15,7 +15,7 @@ use std::{
 const INPUT: usize = 1024 * 1024 + 1;
 const OUTPUT: usize = 200 * 1024;
 const PAGE: usize = OUTPUT - 4096;
-const MAX_FILE: u64 = 64 * 1024 * 1024;
+const MAX_FILE: u64 = 128 * 1024 * 1024;
 pub const TOOLS: [&str; 8] = [
     "word__get_outline",
     "word__read_blocks",

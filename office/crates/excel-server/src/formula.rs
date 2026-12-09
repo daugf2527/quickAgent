@@ -307,6 +307,69 @@ fn parse(s: &str) -> Expr {
     result.unwrap_or_else(Expr::Error)
 }
 
+/// Shift relative cell references in a master shared formula by `(d_row, d_col)` offsets.
+/// Preserves `$` row/col anchors and skips function calls and sheet qualifiers.
+pub(crate) fn shift_shared(formula: &str, d_row: i64, d_col: i64) -> String {
+    if d_row == 0 && d_col == 0 {
+        return formula.to_owned();
+    }
+    let Ok(tokens) = lex(formula) else {
+        return formula.to_owned();
+    };
+    let mut patches = Vec::new();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        let explicit = matches!(tokens[i].token, Token::Word(_) | Token::Quoted(_))
+            && tokens[i + 1].token == Token::Op("!");
+        if explicit {
+            i += 2;
+        }
+        let Some(tok) = tokens.get(i) else {
+            break;
+        };
+        let Token::Word(raw) = &tok.token else {
+            i += 1;
+            continue;
+        };
+        if tokens
+            .get(i + 1)
+            .is_some_and(|t| t.token == Token::Op("("))
+        {
+            i += 1;
+            continue;
+        }
+        if let Ok(mut coord) = Coord::parse(raw) {
+            let dollar_col = raw.starts_with('$');
+            let dollar_row = raw.trim_start_matches('$').contains('$');
+            let new_col = if dollar_col {
+                i64::from(coord.col)
+            } else {
+                i64::from(coord.col) + d_col
+            };
+            let new_row = if dollar_row {
+                i64::from(coord.row)
+            } else {
+                i64::from(coord.row) + d_row
+            };
+            if (1..=i64::from(crate::model::COLS)).contains(&new_col)
+                && (1..=i64::from(crate::model::ROWS)).contains(&new_row)
+            {
+                coord.col = new_col as u32;
+                coord.row = new_row as u32;
+                patches.push((tok.start, tok.end, ref_text(raw, coord)));
+            } else {
+                patches.push((tok.start, tok.end, REF.into()));
+            }
+        }
+        i += 1;
+    }
+    let mut out = formula.to_owned();
+    for (a, b, v) in patches.into_iter().rev() {
+        out.replace_range(a..b, &v);
+    }
+    out
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum RefEdit<'a> {
     Rename(&'a str),
@@ -659,13 +722,19 @@ fn evaluate(x: &Expr, cx: &Context, s: usize) -> Calc<Arg> {
         Expr::Literal(v) => v.clone(),
         Expr::Error(e) => return Err(e),
         Expr::Ref(sheet, r) => return Ok(Arg::Area(cx.sheet(s, sheet)?, *r)),
-        Expr::Unary(op, x) => {
-            let x = num(&cell(x)?)?;
-            finite(match *op {
-                "-" => -x,
-                "%" => x / 100.,
-                _ => x,
-            })?
+        Expr::Unary(op, inner) => {
+            let val = cell(inner)?;
+            if *op == "+" && matches!(val, Value::Text(_)) && matches!(inner.as_ref(), Expr::Ref(..))
+            {
+                val
+            } else {
+                let x = num(&val)?;
+                finite(match *op {
+                    "-" => -x,
+                    "%" => x / 100.,
+                    _ => x,
+                })?
+            }
         }
         Expr::Binary(op, a, b) => {
             let (a, b) = (cell(a)?, cell(b)?);

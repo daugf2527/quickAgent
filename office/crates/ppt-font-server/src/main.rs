@@ -137,7 +137,17 @@ fn fallback_families(requested: &str) -> Vec<&'static str> {
         | "幼圆"
         | "youyuan"
         | "方正黑体"
-        | "方正兰亭黑" => CJK_SANS_FALLBACKS.to_vec(),
+        | "方正兰亭黑"
+        | "microsoft jhenghei"
+        | "microsoft jhenghei ui"
+        | "微軟正黑體"
+        | "新細明體"
+        | "細明體"
+        | "pmingliu"
+        | "mingliu"
+        | "맑은 고딕"
+        | "굴림"
+        | "돋움" => CJK_SANS_FALLBACKS.to_vec(),
         "宋体"
         | "新宋体"
         | "simsun"
@@ -156,14 +166,17 @@ fn fallback_families(requested: &str) -> Vec<&'static str> {
         | "stfangsong"
         | "华文楷体"
         | "stkaiti"
+        | "华文中宋"
+        | "stzhongsong"
         | "思源宋体"
         | "思源宋体 cn"
         | "方正小标宋"
         | "方正小标宋简体" => CJK_SERIF_FALLBACKS.to_vec(),
-        "calibri" | "arial" | "segoe ui" | "helvetica" | "tahoma" | "verdana" => {
+        "calibri" | "calibri light" | "arial" | "arial black" | "segoe ui" | "helvetica"
+        | "tahoma" | "verdana" | "baskerville old face" | "broadway" => {
             vec!["Liberation Sans", "DejaVu Sans", "Noto Sans", "Ubuntu"]
         }
-        "times new roman" | "cambria" | "georgia" | "garamond" => {
+        "times new roman" | "cambria" | "cambria math" | "georgia" | "garamond" => {
             vec!["Liberation Serif", "DejaVu Serif", "Noto Serif"]
         }
         "consolas" | "courier new" | "menlo" => {

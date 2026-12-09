@@ -1,4 +1,4 @@
-use anyhow::{ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use lopdf::{Document, Object, ObjectId};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -318,6 +318,40 @@ pub fn read_pages_with_path(
     max_chars: usize,
 ) -> Result<Reading> {
     let count = doc.get_pages().len() as u32;
+    read_pages_core(count, start, end, offset, max_chars, |page| {
+        extract_page_text_resilient(doc, pdf_path, page)
+    })
+}
+
+pub fn read_pages_poppler(
+    pdf_path: &Path,
+    start: u32,
+    end: Option<u32>,
+    offset: usize,
+    max_chars: usize,
+) -> Result<Reading> {
+    let count = poppler_page_count(pdf_path)?;
+    read_pages_core(count, start, end, offset, max_chars, |page| {
+        match pdftotext_page(pdf_path, page).or_else(|| pymupdf_page(pdf_path, page)) {
+            Some(t) => (t, None),
+            None => (
+                String::new(),
+                Some(format!(
+                    "第 {page} 页文本提取失败，建议调用 pdf__render_pages 渲染为图片进行视觉读取。"
+                )),
+            ),
+        }
+    })
+}
+
+fn read_pages_core(
+    count: u32,
+    start: u32,
+    end: Option<u32>,
+    offset: usize,
+    max_chars: usize,
+    mut extractor: impl FnMut(u32) -> (String, Option<String>),
+) -> Result<Reading> {
     let end = end.unwrap_or(count);
     ensure!(
         start >= 1 && start <= end && end <= count,
@@ -336,7 +370,7 @@ pub fn read_pages_with_path(
             result.next_page = Some(page);
             break;
         }
-        let (text, warning) = extract_page_text_resilient(doc, pdf_path, page);
+        let (text, warning) = extractor(page);
         if let Some(w) = warning {
             result.warnings.push(w);
         }
@@ -391,6 +425,37 @@ pub fn search_with_path(
     limit: usize,
 ) -> Result<Search> {
     let count = doc.get_pages().len() as u32;
+    search_core(count, query, sensitive, start, offset, limit, |page| {
+        extract_page_text_resilient(doc, pdf_path, page)
+    })
+}
+
+pub fn search_poppler(
+    pdf_path: &Path,
+    query: &str,
+    sensitive: bool,
+    start: u32,
+    offset: usize,
+    limit: usize,
+) -> Result<Search> {
+    let count = poppler_page_count(pdf_path)?;
+    search_core(count, query, sensitive, start, offset, limit, |page| {
+        match pdftotext_page(pdf_path, page).or_else(|| pymupdf_page(pdf_path, page)) {
+            Some(t) => (t, None),
+            None => (String::new(), None),
+        }
+    })
+}
+
+fn search_core(
+    count: u32,
+    query: &str,
+    sensitive: bool,
+    start: u32,
+    offset: usize,
+    limit: usize,
+    mut extractor: impl FnMut(u32) -> (String, Option<String>),
+) -> Result<Search> {
     ensure!(
         !query.trim().is_empty() && query.chars().count() <= 256,
         "query must contain 1–256 characters"
@@ -399,7 +464,7 @@ pub fn search_with_path(
         start >= 1 && start <= count && limit > 0,
         "invalid search pagination"
     );
-    let needle = if sensitive {
+    let needle: String = if sensitive {
         query.to_owned()
     } else {
         query.chars().flat_map(char::to_lowercase).collect()
@@ -415,7 +480,7 @@ pub fn search_with_path(
             result.next_page = Some(page);
             break;
         }
-        let (text, warning) = extract_page_text_resilient(doc, pdf_path, page);
+        let (text, warning) = extractor(page);
         if let Some(w) = warning {
             result.warnings.push(w);
         }
@@ -456,4 +521,108 @@ pub fn search_with_path(
         }
     }
     Ok(result)
+}
+
+fn poppler_info(pdf_path: &Path, range: Option<(u32, u32)>) -> Result<String> {
+    let mut cmd = Command::new("pdfinfo");
+    if let Some((f, l)) = range {
+        cmd.args(["-f", &f.to_string(), "-l", &l.to_string()]);
+    }
+    let out = cmd
+        .arg(pdf_path)
+        .output()
+        .context("cannot run pdfinfo; install poppler-utils")?;
+    ensure!(out.status.success(), "pdfinfo failed to read PDF");
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn poppler_page_count(pdf_path: &Path) -> Result<u32> {
+    let data = poppler_info(pdf_path, None)?;
+    let count = data
+        .lines()
+        .find_map(|line| line.strip_prefix("Pages:")?.trim().parse::<u32>().ok())
+        .context("cannot determine PDF page count")?;
+    ensure!(count > 0, "PDF has no readable pages");
+    Ok(count)
+}
+
+pub fn inspect_poppler_range(pdf_path: &Path, start: u32) -> Result<Inspection> {
+    let meta_text = poppler_info(pdf_path, None)?;
+    let mut count = None;
+    let mut title = None;
+    let mut author = None;
+    for line in meta_text.lines() {
+        if let Some(rest) = line.strip_prefix("Pages:") {
+            count = rest.trim().parse::<u32>().ok();
+        } else if let Some(rest) = line.strip_prefix("Title:") {
+            let t = rest.trim();
+            if !t.is_empty() {
+                title = Some(t.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Author:") {
+            let a = rest.trim();
+            if !a.is_empty() {
+                author = Some(a.to_owned());
+            }
+        }
+    }
+    let page_count = count.context("cannot determine PDF page count")?;
+    ensure!(page_count > 0, "PDF has no readable pages");
+    ensure!(start >= 1 && start <= page_count, "invalid start page");
+
+    let end = start.saturating_add(499).min(page_count);
+    let range_text = poppler_info(pdf_path, Some((start, end)))?;
+    let mut page_dims: HashMap<u32, (f32, f32)> = HashMap::new();
+    let mut page_rots: HashMap<u32, i64> = HashMap::new();
+    for line in range_text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Page ") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let Some(num_str) = parts.next() else {
+            continue;
+        };
+        let Ok(pnum) = num_str.parse::<u32>() else {
+            continue;
+        };
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        if kind == "size:" {
+            if let (Some(w_s), Some(_x), Some(h_s)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(w), Ok(h)) = (w_s.parse::<f32>(), h_s.parse::<f32>()) {
+                    page_dims.insert(pnum, (w, h));
+                }
+            }
+        } else if kind == "rot:" {
+            if let Some(r_s) = parts.next() {
+                if let Ok(r) = r_s.parse::<i64>() {
+                    page_rots.insert(pnum, r.rem_euclid(360));
+                }
+            }
+        }
+    }
+    let pages = (start..=end)
+        .map(|p| {
+            let (width, height) = page_dims.get(&p).copied().unwrap_or_default();
+            let rotation = page_rots.get(&p).copied().unwrap_or(0);
+            PageInfo {
+                page: p,
+                width,
+                height,
+                rotation,
+            }
+        })
+        .collect();
+    if end > page_count {
+        bail!("invalid page range");
+    }
+    Ok(Inspection {
+        page_count,
+        title,
+        author,
+        pages,
+        outline: Vec::new(),
+    })
 }

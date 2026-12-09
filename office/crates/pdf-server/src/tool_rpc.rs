@@ -324,6 +324,28 @@ fn inspect_page(doc: &lopdf::Document, start: u32, offset: usize) -> Result<Valu
     Ok(result)
 }
 
+const LOPDF_READ_FASTPATH_BYTES: u64 = 4 * 1024 * 1024;
+
+fn inspect_poppler_json(abs_path: &Path, start: u32, mode_note: &str) -> Result<Value> {
+    let info = inspect::inspect_poppler_range(abs_path, start)?;
+    let next = start + info.pages.len() as u32;
+    let title = info
+        .title
+        .map(|s| s.chars().take(512).collect::<String>());
+    let author = info
+        .author
+        .map(|s| s.chars().take(512).collect::<String>());
+    Ok(json!({
+        "page_count": info.page_count,
+        "pages": info.pages,
+        "next_page": (next <= info.page_count).then_some(next),
+        "title": title,
+        "author": author,
+        "outline": [],
+        "warnings": [mode_note],
+    }))
+}
+
 fn dispatch(call: Call) -> Result<Value> {
     let ws = Workspace::open(&call.workspace_root)?;
     let input = call.arguments;
@@ -337,32 +359,92 @@ fn dispatch(call: Call) -> Result<Value> {
     Ok(match call.name.as_str() {
         "pdf__inspect" => {
             let a: InspectArgs = serde_json::from_value(input)?;
-            inspect_page(&doc(&a.path)?, a.start_page, a.outline_offset)?
+            let rel = ws.relative(&a.path, Some("pdf"))?;
+            let (file, size) = ws.open_pdf(&a.path)?;
+            let abs_path = ws.root.join(rel);
+            if size > LOPDF_READ_FASTPATH_BYTES {
+                inspect_poppler_json(
+                    &abs_path,
+                    a.start_page,
+                    "文件超过 4 MiB，已自动启用 Poppler 极速元数据通道（秒级读取页数与页面尺寸）。",
+                )?
+            } else {
+                match crate::load_reader(BufReader::new(file), size) {
+                    Ok(loaded) => inspect_page(&loaded, a.start_page, a.outline_offset)?,
+                    Err(lopdf_err) => inspect_poppler_json(
+                        &abs_path,
+                        a.start_page,
+                        &format!(
+                            "原文件结构或只读权限导致 lopdf 受限（{lopdf_err}），已自动切换 Poppler 兼容读取。"
+                        ),
+                    )?,
+                }
+            }
         }
         "pdf__read_pages" => {
             let a: ReadArgs = serde_json::from_value(input)?;
-            let (loaded, abs_path) = doc_with_path(&a.path)?;
-            serde_json::to_value(inspect::read_pages_with_path(
-                &loaded,
-                Some(&abs_path),
-                a.start_page,
-                a.end_page,
-                a.char_offset,
-                a.max_chars,
-            )?)?
+            let rel = ws.relative(&a.path, Some("pdf"))?;
+            let (file, size) = ws.open_pdf(&a.path)?;
+            let abs_path = ws.root.join(rel);
+            let reading = if size > LOPDF_READ_FASTPATH_BYTES {
+                inspect::read_pages_poppler(&abs_path, a.start_page, a.end_page, a.char_offset, a.max_chars)?
+            } else {
+                match crate::load_reader(BufReader::new(file), size) {
+                    Ok(loaded) => inspect::read_pages_with_path(
+                        &loaded,
+                        Some(&abs_path),
+                        a.start_page,
+                        a.end_page,
+                        a.char_offset,
+                        a.max_chars,
+                    )?,
+                    Err(_) => inspect::read_pages_poppler(
+                        &abs_path,
+                        a.start_page,
+                        a.end_page,
+                        a.char_offset,
+                        a.max_chars,
+                    )?,
+                }
+            };
+            serde_json::to_value(reading)?
         }
         "pdf__search" => {
             let a: SearchArgs = serde_json::from_value(input)?;
-            let (loaded, abs_path) = doc_with_path(&a.path)?;
-            serde_json::to_value(inspect::search_with_path(
-                &loaded,
-                Some(&abs_path),
-                &a.query,
-                a.case_sensitive,
-                a.start_page,
-                a.char_offset,
-                a.limit,
-            )?)?
+            let rel = ws.relative(&a.path, Some("pdf"))?;
+            let (file, size) = ws.open_pdf(&a.path)?;
+            let abs_path = ws.root.join(rel);
+            let hits = if size > LOPDF_READ_FASTPATH_BYTES {
+                inspect::search_poppler(
+                    &abs_path,
+                    &a.query,
+                    a.case_sensitive,
+                    a.start_page,
+                    a.char_offset,
+                    a.limit,
+                )?
+            } else {
+                match crate::load_reader(BufReader::new(file), size) {
+                    Ok(loaded) => inspect::search_with_path(
+                        &loaded,
+                        Some(&abs_path),
+                        &a.query,
+                        a.case_sensitive,
+                        a.start_page,
+                        a.char_offset,
+                        a.limit,
+                    )?,
+                    Err(_) => inspect::search_poppler(
+                        &abs_path,
+                        &a.query,
+                        a.case_sensitive,
+                        a.start_page,
+                        a.char_offset,
+                        a.limit,
+                    )?,
+                }
+            };
+            serde_json::to_value(hits)?
         }
         "pdf__merge" => {
             let a: MergeArgs = serde_json::from_value(input)?;

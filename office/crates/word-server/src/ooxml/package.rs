@@ -7,7 +7,7 @@ use std::{
 };
 
 pub type Parts = BTreeMap<String, Vec<u8>>;
-const MAX_UNPACKED: usize = 128 * 1024 * 1024;
+const MAX_UNPACKED: usize = 256 * 1024 * 1024;
 const MAX_PARTS: usize = 8192;
 fn at(bytes: &[u8], i: usize, n: usize) -> Result<&[u8]> {
     bytes.get(i..i + n).context("truncated ZIP")
