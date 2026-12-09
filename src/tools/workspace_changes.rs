@@ -592,6 +592,9 @@ fn capture_with_before(root: &Path, name: &str, args: &Value, before: Option<&Sn
                 .strip_prefix(&root)?
                 .to_string_lossy()
                 .replace('\\', "/");
+            if is_change_noise_path(&relative) {
+                continue;
+            }
             let prior = cached.as_ref().and_then(|cached| cached.files.get(&relative));
             let before_bytes = before.and_then(|snapshot| snapshot.get(&relative)).and_then(|image| image.bytes.as_ref());
             let (image, stat) = cached_image(&path, &mut budget, prior, before_bytes)?;
@@ -1117,6 +1120,18 @@ fn is_change_noise(component: &str) -> bool {
     matches!(component, ".git" | ".codex-workspace-mcp" | "node_modules" | "target" | "dist" | "build" | ".venv" | "__pycache__")
 }
 
+/// Exclude QuickAgent's own runtime request/service logs written into `logs/` during a turn
+/// so they never pollute ChangesCard ("快照过大") or disable turn Undo as external edits.
+fn is_change_noise_path(relative: &str) -> bool {
+    let norm = relative.replace('\\', "/");
+    let trimmed = norm.trim_start_matches("./");
+    if trimmed.split('/').any(is_change_noise) {
+        return true;
+    }
+    (trimmed.starts_with("logs/model-requests-") && trimmed.ends_with(".jsonl"))
+        || matches!(trimmed, "logs/quickagent.log" | "logs/qa-proxy.log")
+}
+
 /// Filter the user-facing projection, not the mutation ledger. Checking the
 /// recorded paths also works for files/directories that have been deleted.
 struct ChangeVisibility<'a> {
@@ -1126,10 +1141,10 @@ struct ChangeVisibility<'a> {
 
 impl<'a> ChangeVisibility<'a> {
     fn visible(&mut self, relative: &str) -> bool {
-        let components: Vec<_> = relative.split('/').collect();
-        if components.iter().any(|part| is_change_noise(part)) {
+        if is_change_noise_path(relative) {
             return false;
         }
+        let components: Vec<_> = relative.split('/').collect();
         let mut path = self.root.to_owned();
         let mut layers = Vec::new();
         for (i, part) in components.iter().enumerate() {
