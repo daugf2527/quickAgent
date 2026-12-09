@@ -156,7 +156,7 @@ def _write_json_atomic(path: Path, data: Any) -> None:
 
 
 def _resolve_cadpeek_bin() -> str | None:
-    env_bin = os.environ.get("CADPEEK_BIN", "").strip()
+    env_bin = (os.environ.get("MAIYULAO_CAD_BIN") or os.environ.get("CADPEEK_BIN") or "").strip()
     if env_bin:
         p = Path(env_bin).expanduser()
         if p.is_file() and os.access(str(p), os.X_OK):
@@ -167,12 +167,13 @@ def _resolve_cadpeek_bin() -> str | None:
         return None
 
     candidates = [
-        "/home/user10/v2-deploy/agent-v2/bin/cadpeek-rs",
+        str(Path.home() / ".local" / "bin" / "maiyulao-cad"),
+        str(Path.home() / ".local" / "bin" / "cadpeek-rs"),
+        shutil.which("maiyulao-cad") or "",
+        shutil.which("cadpeek-rs") or "",
+        "/opt/agent-joint-runtime/maiyulao-cad",
         "/opt/agent-joint-runtime/cadpeek-rs",
         "/opt/agent-joint-runtime/bin/cadpeek-rs",
-        str(Path.home() / ".local" / "bin" / "cadpeek-rs"),
-        shutil.which("cadpeek-rs") or "",
-        shutil.which("maiyulao-cad") or "",
     ]
     for cand in candidates:
         if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):

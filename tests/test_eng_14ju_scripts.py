@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Unit tests for eng_14ju Python bridges:
+"""Unit tests for eng_14ju Python scripts:
 1. scan_blueprint_parser.py: native_text pages skip tiling & OCR/VLM (0 OCR calls, millisecond return),
    while scanned_or_vector pages or force_ocr=True invoke OCR/VLM.
-2. cadpeek_bridge.py: unified {ok, mode, count, drawings} output for both single file & directory.
+(CAD parsing is handled directly in pure Rust via persistent `maiyulao-cad mcp` in eng_14ju/mod.rs.)
 """
 from __future__ import annotations
 
@@ -185,94 +185,6 @@ class TestScanBlueprintNativeTextFastPath(unittest.TestCase):
 
         self.assertEqual(infos[0].classification, "low_text_mixed")
         self.assertEqual(infos[1].classification, "native_text")
-
-
-class TestCadpeekBridgeUnifiedSchema(unittest.TestCase):
-    def test_file_and_directory_modes_share_unified_contract(self):
-        work_dir = Path(tempfile.mkdtemp(prefix="qa_cad_bridge_"))
-        dxf1 = work_dir / "a.dxf"
-        dxf2 = work_dir / "b.dxf"
-        dxf1.write_text("0\nEOF\n", encoding="utf-8")
-        dxf2.write_text("0\nEOF\n", encoding="utf-8")
-        mock_pp = work_dir / "mock_pp.py"
-        mock_pp.write_text(
-            """from pathlib import Path
-def _mk(p):
-    p = Path(p)
-    return {
-        "file": str(p),
-        "filename": p.name,
-        "elapsed_s": 0.01,
-        "title_block": {"drawing_name": p.stem},
-        "design_notes": [],
-        "diagram_callouts": [],
-        "tables": [],
-        "dims": [],
-        "full_text": "hello",
-    }
-def inspect_and_postprocess(target, **kwargs):
-    return _mk(target)
-def batch_inspect_and_postprocess(files, **kwargs):
-    return [_mk(f) for f in files]
-""",
-            encoding="utf-8",
-        )
-        bridge = ENG_14JU_DIR / "cadpeek_bridge.py"
-
-        # Single file mode
-        proc_file = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(bridge),
-                "--target",
-                str(dxf1),
-                "--cadpeek-bin",
-                "/bin/true",
-                "--postprocessor",
-                str(mock_pp),
-                "--work-dir",
-                str(work_dir / "w1"),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        res_file = json.loads(proc_file.stdout)
-        self.assertTrue(res_file["ok"])
-        self.assertEqual(res_file["mode"], "file")
-        self.assertEqual(res_file["count"], 1)
-        self.assertEqual(len(res_file["drawings"]), 1)
-        self.assertEqual(res_file["drawings"][0]["filename"], "a.dxf")
-        self.assertEqual(res_file["drawing"]["filename"], "a.dxf")
-        self.assertEqual(res_file["filename"], "a.dxf")
-        self.assertEqual(res_file["title_block"]["drawing_name"], "a")
-
-        # Directory mode
-        proc_dir = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(bridge),
-                "--target",
-                str(work_dir),
-                "--cadpeek-bin",
-                "/bin/true",
-                "--postprocessor",
-                str(mock_pp),
-                "--work-dir",
-                str(work_dir / "w2"),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        res_dir = json.loads(proc_dir.stdout)
-        self.assertTrue(res_dir["ok"])
-        self.assertEqual(res_dir["mode"], "directory")
-        self.assertEqual(res_dir["count"], 2)
-        self.assertEqual(len(res_dir["drawings"]), 2)
-        self.assertEqual([d["filename"] for d in res_dir["drawings"]], ["a.dxf", "b.dxf"])
 
 
 if __name__ == "__main__":

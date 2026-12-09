@@ -4,13 +4,16 @@ path=Path(sys.argv[1]);name=sys.argv[2];ext=Path(name).suffix.lower();warnings=[
 
 def extract_cad_text(cad_path: Path, cad_name: str, cad_ext: str) -> str:
     candidates = [
+        os.environ.get('MAIYULAO_CAD_BIN') or '',
         os.environ.get('CADPEEK_BIN') or '',
+        shutil.which('maiyulao-cad') or '',
         shutil.which('cadpeek-rs') or '',
-        '/home/user10/v2-deploy/agent-v2/bin/cadpeek-rs',
+        str(Path.home() / '.local' / 'bin' / 'maiyulao-cad'),
+        str(Path.home() / '.local' / 'bin' / 'cadpeek-rs'),
     ]
     cadpeek = next((c for c in candidates if c and Path(c).is_file()), None)
     if not cadpeek:
-        raise ValueError('已保存 CAD 图纸，但未找到 cadpeek-rs 解析引擎。请直接调用 十四局工程.解析CAD图纸 工具。')
+        raise ValueError('已保存 CAD 图纸，但未找到 maiyulao-cad / cadpeek-rs 解析引擎。请直接调用 十四局工程.解析CAD图纸 或 maiyulao-cad MCP 工具。')
     cache_dir = Path(tempfile.gettempdir()) / 'qa_cad_read_cache'
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / f'{cad_path.name}{cad_ext}'

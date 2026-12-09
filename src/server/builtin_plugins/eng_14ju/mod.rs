@@ -1,7 +1,7 @@
 //! 14th Bureau Hydropower Engineering Special Toolkit built-in plugin (namespace: `十四局工程`):
 //! - `检索知识库` (alias `rag_v2_search`): bridges `rag-go` v2 3D taxonomy retrieval + `/api/v1/documents/{id}/outline`
 //! - `查询知识图谱` (alias `rag_v2_kg_query`): bridges `rag-go` v2 Knowledge Graph APIs (`/api/v1/kg/tools/*` + `/api/v1/kg/code/*`)
-//! - `解析CAD图纸` (alias `cadpeek_extract`): bridges external 14MB Rust `cadpeek-rs` + `cadpeek_postprocessor.py` with unified `{ok, mode, count, drawings}` output
+//! - `解析CAD图纸` (alias `cadpeek_extract`): talks directly to a persistent pure-Rust `maiyulao-cad mcp` stdio server (zero Python glue) with unified `{ok, mode, count, drawings}` output
 //! - `识别扫描蓝图` (alias `scan_blueprint_extract`): bridges `scan_blueprint_parser.py` (native text fast-path + Bailian VLM + intranet PaddleOCR VL fallback)
 //! - `方案合规审稿` (alias `shield_v3_review`): bridges `universal_shield_v3.py` for construction plan review + OOXML comments
 //! - `生成十章方案` (alias `plan_build_and_deliver`): orchestrates 2.1.31 two-phase 10-chapter plan build + zero-Docker LibreOffice 3-round TOC + Shield V3 gate
@@ -19,14 +19,17 @@ use std::{
     env,
     path::{Component, Path, PathBuf},
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout},
+    sync::Mutex as AsyncMutex,
 };
 
-const DEFAULT_CADPEEK_BIN: &str =
-    "/home/sunsun/work/cadpeek/rust/cadpeek_rs/target/release/cadpeek-rs";
+const FALLBACK_MAIYULAO_BIN: &str = ".local/bin/maiyulao-cad";
 const FALLBACK_CADPEEK_BIN: &str = ".local/bin/cadpeek-rs";
-const DEFAULT_CADPEEK_POSTPROCESSOR: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/pkg-toolkit/cadpeek_postprocessor.py";
 const DEFAULT_SHIELD_V3_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/universal_shield_v3.py";
 const LEGACY_SHIELD_V3_SCRIPT: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/shield-v3/universal_shield_v3.py";
 const DEFAULT_SCAN_BLUEPRINT_2131_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/scan_blueprint_parser.py";
@@ -109,13 +112,15 @@ fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         candidates.push(PathBuf::from(raw));
     }
-    if let Ok(raw) = env::var("CADPEEK_BIN")
-        && !raw.trim().is_empty()
-    {
-        candidates.push(PathBuf::from(raw.trim()));
+    for env_key in ["MAIYULAO_CAD_BIN", "CADPEEK_BIN", "CADPEEK_PATH"] {
+        if let Ok(raw) = env::var(env_key)
+            && !raw.trim().is_empty()
+        {
+            candidates.push(PathBuf::from(raw.trim()));
+        }
     }
-    candidates.push(PathBuf::from(DEFAULT_CADPEEK_BIN));
     if let Some(home) = home_dir() {
+        candidates.push(home.join(FALLBACK_MAIYULAO_BIN));
         candidates.push(home.join(FALLBACK_CADPEEK_BIN));
     }
     for candidate in &candidates {
@@ -123,16 +128,18 @@ fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
             return Ok(candidate.clone());
         }
     }
-    if let Some(found) = find_in_path(if cfg!(windows) {
-        "cadpeek-rs.exe"
+    let path_names: &[&str] = if cfg!(windows) {
+        &["maiyulao-cad.exe", "cadpeek-rs.exe"]
     } else {
-        "cadpeek-rs"
-    }) {
-        return Ok(found);
+        &["maiyulao-cad", "cadpeek-rs"]
+    };
+    for bin_name in path_names {
+        if let Some(found) = find_in_path(bin_name) {
+            return Ok(found);
+        }
     }
     bail!(
-        "cadpeek-rs binary not found (checked CADPEEK_BIN, {}, and PATH)",
-        DEFAULT_CADPEEK_BIN
+        "maiyulao-cad binary not found (checked MAIYULAO_CAD_BIN, CADPEEK_BIN, ~/.local/bin/maiyulao-cad, and PATH)"
     )
 }
 
@@ -141,28 +148,6 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
     env::split_paths(&path_var)
         .map(|dir| dir.join(bin))
         .find(|p| p.is_file())
-}
-
-fn resolve_postprocessor(explicit: Option<&str>) -> Result<PathBuf> {
-    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let path = PathBuf::from(raw);
-        ensure!(path.is_file(), "postprocessor script not found: {}", path.display());
-        return Ok(path);
-    }
-    if let Ok(raw) = env::var("CADPEEK_POSTPROCESSOR")
-        && !raw.trim().is_empty()
-    {
-        let path = PathBuf::from(raw.trim());
-        ensure!(path.is_file(), "CADPEEK_POSTPROCESSOR not found: {}", path.display());
-        return Ok(path);
-    }
-    let default = PathBuf::from(DEFAULT_CADPEEK_POSTPROCESSOR);
-    ensure!(
-        default.is_file(),
-        "cadpeek_postprocessor.py not found at {}",
-        default.display()
-    );
-    Ok(default)
 }
 
 fn resolve_shield_script(explicit: Option<&str>) -> Result<PathBuf> {
@@ -239,17 +224,6 @@ fn plan_orchestrator_bridge_path() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn bridge_script_path() -> Result<PathBuf> {
-    let path = crate::resources::root()
-        .join("src/server/builtin_plugins/eng_14ju/cadpeek_bridge.py");
-    ensure!(
-        path.is_file(),
-        "cadpeek_bridge.py missing at {}",
-        path.display()
-    );
-    Ok(path)
-}
-
 /// Guardrail blocking `office/crates/word-server` from exporting, editing, or
 /// annotating engineering construction-plan `.docx` files.
 pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Result<()> {
@@ -315,6 +289,339 @@ pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Resu
     Ok(())
 }
 
+struct PersistentCadMcp {
+    bin: PathBuf,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    reader: Option<BufReader<ChildStdout>>,
+    next_id: u64,
+}
+
+impl PersistentCadMcp {
+    fn new(bin: PathBuf) -> Self {
+        Self {
+            bin,
+            child: None,
+            stdin: None,
+            reader: None,
+            next_id: 0,
+        }
+    }
+
+    async fn reset(&mut self) {
+        self.stdin = None;
+        self.reader = None;
+        if let Some(mut ch) = self.child.take() {
+            let _ = ch.kill().await;
+            let _ = ch.wait().await;
+        }
+    }
+
+    async fn write_line(&mut self, msg: &Value) -> Result<()> {
+        let stdin = self.stdin.as_mut().context("maiyulao-cad mcp stdin closed")?;
+        let mut line = serde_json::to_string(msg)?;
+        line.push('\n');
+        stdin.write_all(line.as_bytes()).await?;
+        stdin.flush().await?;
+        Ok(())
+    }
+
+    async fn read_response(&mut self, timeout: Duration) -> Result<Value> {
+        let reader = self.reader.as_mut().context("maiyulao-cad mcp stdout closed")?;
+        let mut line = String::new();
+        let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
+            .await
+            .context("maiyulao-cad mcp timed out reading response")??;
+        ensure!(n > 0, "maiyulao-cad mcp closed stdout unexpectedly");
+        let parsed: Value = serde_json::from_str(line.trim())
+            .with_context(|| format!("invalid JSON-RPC line from maiyulao-cad mcp: {}", line.trim()))?;
+        if let Some(err) = parsed.get("error") {
+            bail!("maiyulao-cad mcp JSON-RPC error: {err}");
+        }
+        Ok(parsed)
+    }
+
+    async fn ensure_started(&mut self, timeout: Duration) -> Result<()> {
+        if let Some(ch) = self.child.as_mut() {
+            if ch.try_wait()?.is_none() && self.stdin.is_some() && self.reader.is_some() {
+                return Ok(());
+            }
+            self.reset().await;
+        }
+        let mut cmd = tokio::process::Command::new(&self.bin);
+        cmd.arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn `{} mcp`", self.bin.display()))?;
+        let stdin = child.stdin.take().context("missing child stdin")?;
+        let stdout = child.stdout.take().context("missing child stdout")?;
+        self.child = Some(child);
+        self.stdin = Some(stdin);
+        self.reader = Some(BufReader::with_capacity(256 * 1024, stdout));
+
+        self.next_id += 1;
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": self.next_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "QuickAgent-eng14ju", "version": env!("CARGO_PKG_VERSION")}
+            }
+        });
+        if let Err(e) = self.write_line(&init_req).await {
+            self.reset().await;
+            return Err(e);
+        }
+        if let Err(e) = self.read_response(timeout.min(Duration::from_secs(20))).await {
+            self.reset().await;
+            return Err(e);
+        }
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        if let Err(e) = self.write_line(&notif).await {
+            self.reset().await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    async fn call_inspect(&mut self, file_path: &Path, timeout: Duration) -> Result<Value> {
+        let mut last_err = None;
+        for attempt in 0..2 {
+            if let Err(e) = self.ensure_started(timeout).await {
+                last_err = Some(e);
+                self.reset().await;
+                continue;
+            }
+            self.next_id += 1;
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": self.next_id,
+                "method": "tools/call",
+                "params": {
+                    "name": "cad_inspect",
+                    "arguments": {
+                        "file": file_path.to_string_lossy(),
+                        "max_texts": 2000
+                    }
+                }
+            });
+            if let Err(e) = self.write_line(&req).await {
+                self.reset().await;
+                last_err = Some(e);
+                if attempt == 0 {
+                    continue;
+                }
+                break;
+            }
+            match self.read_response(timeout).await {
+                Ok(resp) => {
+                    let result = resp
+                        .get("result")
+                        .context("maiyulao-cad mcp missing `result`")?;
+                    let text_out = result["content"]
+                        .as_array()
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find_map(|item| item.get("text").and_then(Value::as_str))
+                        })
+                        .unwrap_or_default()
+                        .trim();
+                    if result["isError"].as_bool() == Some(true) {
+                        bail!(
+                            "maiyulao-cad mcp cad_inspect error: {}",
+                            if text_out.is_empty() {
+                                "unknown error"
+                            } else {
+                                text_out
+                            }
+                        );
+                    }
+                    ensure!(!text_out.is_empty(), "maiyulao-cad mcp returned empty content");
+                    let payload: Value = serde_json::from_str(text_out).with_context(|| {
+                        format!("invalid JSON from maiyulao-cad mcp cad_inspect: {text_out}")
+                    })?;
+                    return Ok(payload);
+                }
+                Err(e) => {
+                    self.reset().await;
+                    last_err = Some(e);
+                    if attempt == 0 {
+                        continue;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("maiyulao-cad mcp call failed")))
+    }
+}
+
+fn cad_mcp_pool() -> &'static AsyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex<PersistentCadMcp>>>> {
+    static POOL: OnceLock<AsyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex<PersistentCadMcp>>>>> =
+        OnceLock::new();
+    POOL.get_or_init(|| AsyncMutex::new(BTreeMap::new()))
+}
+
+async fn call_native_cad_mcp_inspect(
+    bin: &Path,
+    file_path: &Path,
+    timeout: Duration,
+) -> Result<Value> {
+    let session = {
+        let mut pool = cad_mcp_pool().lock().await;
+        pool.entry(bin.to_path_buf())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(PersistentCadMcp::new(bin.to_path_buf()))))
+            .clone()
+    };
+    let mut guard = session.lock().await;
+    guard.call_inspect(file_path, timeout).await
+}
+
+fn collect_cad_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            collect_cad_files_recursive(&path, out)?;
+        } else if path.is_file() {
+            let is_cad = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("dwg") || e.eq_ignore_ascii_case("dxf"));
+            if is_cad {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value {
+    let data = raw
+        .get("inspect")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or(raw);
+    let filename = file_path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut title_block = data.get("title_block").cloned().unwrap_or_else(|| json!({}));
+    if let Some(tb) = title_block.as_object_mut()
+        && !tb.contains_key("drawing_name")
+        && let Some(dt) = tb.get("drawing_title").cloned()
+    {
+        tb.insert("drawing_name".to_owned(), dt);
+    }
+
+    let native_tables = data
+        .get("native_tables")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let grid_tables = data
+        .get("grid_tables")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let ole_tables = data
+        .get("ole_tables")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut tables = Vec::with_capacity(native_tables.len() + grid_tables.len() + ole_tables.len());
+    tables.extend(native_tables.iter().cloned());
+    tables.extend(grid_tables.iter().cloned());
+    tables.extend(ole_tables.iter().cloned());
+
+    let callout_clusters = data
+        .get("callout_clusters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let diagram_callouts: Vec<Value> = callout_clusters
+        .iter()
+        .filter_map(|c| c.get("text").and_then(Value::as_str).map(|s| json!(s)))
+        .collect();
+
+    let design_notes = data
+        .get("design_notes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let dims = data
+        .get("dims")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let texts = data
+        .get("texts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut preview_buf = String::new();
+    for item in &texts {
+        if let Some(t) = item
+            .get("text")
+            .and_then(Value::as_str)
+            .or_else(|| item.as_str())
+        {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !preview_buf.is_empty() {
+                preview_buf.push('\n');
+            }
+            preview_buf.push_str(trimmed);
+            if preview_buf.len() >= 4000 {
+                break;
+            }
+        }
+    }
+
+    json!({
+        "file": file_path.to_string_lossy(),
+        "filename": filename,
+        "elapsed_s": (elapsed_s * 1000.0).round() / 1000.0,
+        "active_layout": data.get("active_layout").cloned().unwrap_or(Value::Null),
+        "visible_entities": data.get("visible_entities").cloned().unwrap_or(json!(0)),
+        "bbox": data.get("bbox").cloned().unwrap_or(Value::Null),
+        "title_block": title_block,
+        "design_notes": design_notes,
+        "callout_clusters": callout_clusters,
+        "diagram_callouts": diagram_callouts,
+        "tables": tables,
+        "native_tables": native_tables,
+        "grid_tables": grid_tables,
+        "ole_tables": ole_tables,
+        "dims": dims,
+        "texts_total": data.get("texts_total").cloned().unwrap_or_else(|| json!(texts.len())),
+        "needs_oda_fallback": data.get("needs_oda_fallback").cloned().unwrap_or(json!(false)),
+        "full_text_preview": preview_buf,
+    })
+}
+
 async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
     let raw_path = args["path"]
         .as_str()
@@ -325,75 +632,67 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
         "CAD target does not exist: {}",
         target.display()
     );
-    let cadpeek_bin = resolve_cadpeek_bin(args["cadpeek_bin"].as_str())?;
-    let postprocessor = resolve_postprocessor(args["postprocessor_path"].as_str())?;
-    let bridge = bridge_script_path()?;
-
-    let state_root = crate::context::database::resolve_state_root(workspace.root());
-    let work_dir = state_root
-        .join(".codex-workspace-mcp")
-        .join("cadpeek_work");
-    std::fs::create_dir_all(&work_dir)?;
-
+    let cad_bin = resolve_cadpeek_bin(args["cadpeek_bin"].as_str())?;
     let timeout_secs = args["timeout_secs"]
         .as_u64()
         .unwrap_or(120)
         .clamp(5, 600);
-    let workers = args["workers"].as_u64().unwrap_or(4).clamp(1, 16);
+    let per_call_timeout = Duration::from_secs(timeout_secs);
 
-    let mut cmd = tokio::process::Command::new(python_executable());
-    configure_subprocess(&mut cmd);
-    cmd.arg(&bridge)
-        .arg("--target")
-        .arg(&target)
-        .arg("--cadpeek-bin")
-        .arg(&cadpeek_bin)
-        .arg("--postprocessor")
-        .arg(&postprocessor)
-        .arg("--work-dir")
-        .arg(&work_dir)
-        .arg("--workers")
-        .arg(workers.to_string())
-        .arg("--timeout")
-        .arg(timeout_secs.to_string());
-
-    if args["force_ocr"].as_bool() == Some(true) {
-        cmd.arg("--force-ocr");
-    }
+    let result = if target.is_file() {
+        let t0 = Instant::now();
+        let raw = call_native_cad_mcp_inspect(&cad_bin, &target, per_call_timeout).await?;
+        let single = normalize_mcp_drawing(&target, raw, t0.elapsed().as_secs_f64());
+        json!({
+            "ok": true,
+            "mode": "file",
+            "transport": "maiyulao-cad-mcp",
+            "count": 1,
+            "drawings": [single.clone()],
+            "drawing": single.clone(),
+            "file": single["file"],
+            "filename": single["filename"],
+            "title_block": single["title_block"],
+            "design_notes": single["design_notes"],
+            "callout_clusters": single["callout_clusters"],
+            "diagram_callouts": single["diagram_callouts"],
+            "tables": single["tables"],
+            "ole_tables": single["ole_tables"],
+            "dims": single["dims"],
+            "full_text_preview": single["full_text_preview"],
+        })
+    } else {
+        let mut files = Vec::new();
+        collect_cad_files_recursive(&target, &mut files)?;
+        let mut drawings = Vec::with_capacity(files.len());
+        for f in &files {
+            let t0 = Instant::now();
+            match call_native_cad_mcp_inspect(&cad_bin, f, per_call_timeout).await {
+                Ok(raw) => drawings.push(normalize_mcp_drawing(f, raw, t0.elapsed().as_secs_f64())),
+                Err(e) => drawings.push(json!({
+                    "file": f.to_string_lossy(),
+                    "filename": f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "error": format!("{e:#}"),
+                })),
+            }
+        }
+        json!({
+            "ok": true,
+            "mode": "directory",
+            "transport": "maiyulao-cad-mcp",
+            "count": drawings.len(),
+            "drawings": drawings,
+        })
+    };
 
     if let Some(out_raw) = args["out_json"].as_str().filter(|s| !s.trim().is_empty()) {
         let out_path = resolve_input_path(&workspace, out_raw)?;
-        cmd.arg("--out-json").arg(out_path);
-    }
-    if args["enable_ole_vlm"].as_bool() == Some(true) {
-        cmd.arg("--ole-vlm");
-    }
-    if let Some(vlm_model) = args["vlm_model"].as_str().filter(|s| !s.trim().is_empty()) {
-        cmd.arg("--vlm-model").arg(vlm_model);
-    }
-    if let Some(pdf_dirs) = args["pdf_dirs"].as_array() {
-        for dir in pdf_dirs.iter().filter_map(Value::as_str) {
-            let resolved = resolve_input_path(&workspace, dir)?;
-            cmd.arg("--pdf-dir").arg(resolved);
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
+        std::fs::write(&out_path, serde_json::to_string_pretty(&result)?)?;
     }
-
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 10), cmd.output())
-        .await
-        .context("cadpeek_extract timed out")??;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if !output.status.success() {
-        bail!(
-            "cadpeek_extract failed (exit {:?}): {} {}",
-            output.status.code(),
-            stderr,
-            stdout
-        );
-    }
-    let parsed: Value = serde_json::from_str(&stdout)
-        .with_context(|| format!("invalid JSON from cadpeek_bridge: {stdout}"))?;
-    Ok(parsed)
+    Ok(result)
 }
 
 async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
@@ -1691,41 +1990,59 @@ mod tests {
         let dxf2 = tmp_dir.join("section_b.dxf");
         std::fs::write(&dxf1, "0\nEOF\n").unwrap();
         std::fs::write(&dxf2, "0\nEOF\n").unwrap();
-        let fake_bin = tmp_dir.join("fake_cadpeek_rs");
-        std::fs::write(&fake_bin, "#!/bin/sh\necho ok\n").unwrap();
 
-        let mock_pp = tmp_dir.join("mock_postprocessor.py");
+        // Pure-stdio mock MCP server simulating `maiyulao-cad mcp`
+        let fake_bin = tmp_dir.join("fake_maiyulao_cad");
         std::fs::write(
-            &mock_pp,
-            r#"from pathlib import Path
-def _mk(p):
-    p = Path(p)
-    return {
-        "file": str(p),
-        "filename": p.name,
-        "elapsed_s": 0.012,
-        "title_block": {"drawing_name": f"图名-{p.stem}", "drawing_no": "202E63-01"},
-        "design_notes": ["1. 锚杆间距1.5m"],
-        "diagram_callouts": ["EL320.0"],
-        "tables": [],
-        "dims": [{"val": "11.6m"}],
-        "full_text": f"全文内容 {p.name}",
-    }
-def inspect_and_postprocess(target, **kwargs):
-    return _mk(target)
-def batch_inspect_and_postprocess(files, **kwargs):
-    return [_mk(f) for f in files]
+            &fake_bin,
+            r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+if len(sys.argv) < 2 or sys.argv[1] != "mcp":
+    sys.exit(2)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-maiyulao", "version": "9.0.0"}}}
+        print(json.dumps(resp), flush=True)
+    elif m == "tools/call":
+        f = Path(req["params"]["arguments"]["file"])
+        payload = {
+            "ok": True,
+            "active_layout": "Model",
+            "visible_entities": 42,
+            "title_block": {"drawing_title": f"图名-{f.stem}", "drawing_no": "202E63-01"},
+            "design_notes": [{"text": "1. 锚杆间距1.5m"}],
+            "callout_clusters": [{"text": "7#变配电站 （630KVA）", "has_leader_bar": True}],
+            "native_tables": [],
+            "grid_tables": [],
+            "ole_tables": [],
+            "dims": [{"shown": "11.6m"}],
+            "texts": [{"text": f"全文内容 {f.name}", "x": 0.0, "y": 0.0}],
+        }
+        resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": False}}
+        print(json.dumps(resp), flush=True)
 "#,
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&fake_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fake_bin, perms).unwrap();
+        }
 
         let ws = Arc::new(Workspace::new(tmp_dir.clone()).unwrap());
         let file_res = execute_cadpeek_extract(
             ws.clone(),
             json!({
                 "path": "section_a.dxf",
-                "cadpeek_bin": fake_bin.to_string_lossy(),
-                "postprocessor_path": mock_pp.to_string_lossy()
+                "cadpeek_bin": fake_bin.to_string_lossy()
             }),
         )
         .await
@@ -1733,10 +2050,12 @@ def batch_inspect_and_postprocess(files, **kwargs):
 
         assert_eq!(file_res["ok"], true);
         assert_eq!(file_res["mode"], "file");
+        assert_eq!(file_res["transport"], "maiyulao-cad-mcp");
         assert_eq!(file_res["count"], 1);
         assert_eq!(file_res["drawings"].as_array().unwrap().len(), 1);
         assert_eq!(file_res["drawings"][0]["filename"], "section_a.dxf");
         assert_eq!(file_res["drawings"][0]["title_block"]["drawing_name"], "图名-section_a");
+        assert_eq!(file_res["callout_clusters"][0]["text"], "7#变配电站 （630KVA）");
         // Single-file compatibility fields also preserved
         assert_eq!(file_res["drawing"]["filename"], "section_a.dxf");
         assert_eq!(file_res["filename"], "section_a.dxf");
@@ -1746,8 +2065,7 @@ def batch_inspect_and_postprocess(files, **kwargs):
             ws,
             json!({
                 "path": ".",
-                "cadpeek_bin": fake_bin.to_string_lossy(),
-                "postprocessor_path": mock_pp.to_string_lossy()
+                "cadpeek_bin": fake_bin.to_string_lossy()
             }),
         )
         .await
@@ -1755,6 +2073,7 @@ def batch_inspect_and_postprocess(files, **kwargs):
 
         assert_eq!(dir_res["ok"], true);
         assert_eq!(dir_res["mode"], "directory");
+        assert_eq!(dir_res["transport"], "maiyulao-cad-mcp");
         assert_eq!(dir_res["count"], 2);
         assert_eq!(dir_res["drawings"].as_array().unwrap().len(), 2);
         assert_eq!(dir_res["drawings"][0]["filename"], "section_a.dxf");

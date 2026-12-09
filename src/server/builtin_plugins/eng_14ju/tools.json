@@ -198,7 +198,7 @@
   },
   {
     "name": "解析CAD图纸",
-    "description": "通过纯 Rust 引擎 cadpeek-rs 与 cadpeek_postprocessor.py 解析单个 DWG/DXF 图纸或图纸目录，始终返回统一结构 {\"ok\", \"mode\", \"count\", \"drawings\": [...]}（单文件模式 count=1，drawings=[single]，同时顶层保留 drawing 与各兼容字段），包含图签 title_block、设计说明 design_notes、图面标注 diagram_callouts、表格 tables 与尺寸 dims。",
+    "description": "直连纯 Rust 原生 MCP 服务（maiyulao-cad mcp，零 Python 胶水、常驻内存缓存）解析单个 DWG/DXF 图纸或图纸目录，始终返回统一结构 {\"ok\", \"mode\", \"count\", \"drawings\": [...]}（单文件模式 count=1，drawings=[single]，同时顶层保留 drawing 与各兼容字段），包含图签 title_block、设计说明 design_notes、引线标注聚类 callout_clusters/diagram_callouts、原生/线框/OLE 表格 tables 与尺寸 dims。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -208,40 +208,17 @@
         },
         "out_json": {
           "type": "string",
-          "description": "可选输出文件路径，用于落盘完整后处理 JSON。"
-        },
-        "enable_ole_vlm": {
-          "type": "boolean",
-          "description": "检测到 OLE2FRAME 嵌入表时是否启用 VLM 兜底解析。"
-        },
-        "pdf_dirs": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "可选配套 PDF 目录列表，供 OLE2FRAME VLM 兜底使用。"
-        },
-        "vlm_model": {
-          "type": "string",
-          "description": "OLE 兜底使用的 VLM 模型 ID（默认 deepseek-v4.1-flash）。"
-        },
-        "workers": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 16,
-          "description": "目录批量解析并发数（1~16，默认 4）。"
+          "description": "可选输出文件路径，用于落盘完整解析 JSON。"
         },
         "timeout_secs": {
           "type": "integer",
           "minimum": 5,
           "maximum": 600,
-          "description": "超时时间（秒，5~600，默认 120）。"
+          "description": "单图解析超时时间（秒，5~600，默认 120）。"
         },
         "cadpeek_bin": {
           "type": "string",
-          "description": "可选显式指定 cadpeek-rs 可执行文件路径。"
-        },
-        "postprocessor_path": {
-          "type": "string",
-          "description": "可选显式指定 cadpeek_postprocessor.py 脚本路径。"
+          "description": "可选显式指定 maiyulao-cad / cadpeek-rs 可执行文件路径。"
         }
       },
       "required": ["path"]
