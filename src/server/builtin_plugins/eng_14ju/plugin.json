@@ -7,6 +7,9 @@
   "tools": [
     "cadpeek_extract",
     "shield_v3_review",
-    "rag_v2_search"
+    "rag_v2_search",
+    "scan_blueprint_extract",
+    "rag_v2_kg_query",
+    "plan_build_and_deliver"
   ]
 }

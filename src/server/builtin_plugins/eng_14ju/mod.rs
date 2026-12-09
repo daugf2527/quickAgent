@@ -2,6 +2,9 @@
 //! - `cadpeek_extract`: bridges external 14MB Rust `cadpeek-rs` + `cadpeek_postprocessor.py`
 //! - `shield_v3_review`: bridges `universal_shield_v3.py` for construction plan review + OOXML comments
 //! - `rag_v2_search`: bridges `rag-go` v2 3D taxonomy retrieval + `/api/v1/documents/{id}/outline`
+//! - `scan_blueprint_extract`: bridges `scan_blueprint_parser.py` (Bailian VLM + intranet PaddleOCR VL fallback)
+//! - `rag_v2_kg_query`: bridges `rag-go` v2 Knowledge Graph APIs (`/api/v1/kg/tools/*` + `/api/v1/kg/code/*`)
+//! - `plan_build_and_deliver`: orchestrates 2.1.31 two-phase 10-chapter plan build + zero-Docker LibreOffice 3-round TOC + Shield V3 gate
 //! - `check_word_server_guardrail`: blocks `word-server` from exporting/editing/annotating engineering `.docx`
 
 use crate::{
@@ -24,7 +27,11 @@ const DEFAULT_CADPEEK_BIN: &str =
     "/home/sunsun/work/cadpeek/rust/cadpeek_rs/target/release/cadpeek-rs";
 const FALLBACK_CADPEEK_BIN: &str = ".local/bin/cadpeek-rs";
 const DEFAULT_CADPEEK_POSTPROCESSOR: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/pkg-toolkit/cadpeek_postprocessor.py";
-const DEFAULT_SHIELD_V3_SCRIPT: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/shield-v3/universal_shield_v3.py";
+const DEFAULT_SHIELD_V3_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/universal_shield_v3.py";
+const LEGACY_SHIELD_V3_SCRIPT: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/shield-v3/universal_shield_v3.py";
+const DEFAULT_SCAN_BLUEPRINT_2131_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31/skills/v5-autonomous-engine/scripts/scan_blueprint_parser.py";
+const DEFAULT_PACKAGE_2131_DIR: &str = "/home/sunsun/work/v2-landing/agent-v5/packages/14ju-excavation-plan/2.1.31";
+const DEFAULT_DELIVERY_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/skills/document-renderer/scripts/delivery.py";
 const DEFAULT_TOKEN_CFG_REL: &str = ".config/14ju-qianwen-token-plan.json";
 const DEFAULT_RAG_V2_URL: &str = "http://127.0.0.1:9100";
 
@@ -171,13 +178,65 @@ fn resolve_shield_script(explicit: Option<&str>) -> Result<PathBuf> {
         ensure!(path.is_file(), "SHIELD_V3_SCRIPT not found: {}", path.display());
         return Ok(path);
     }
-    let default = PathBuf::from(DEFAULT_SHIELD_V3_SCRIPT);
+    for candidate in [DEFAULT_SHIELD_V3_SCRIPT, LEGACY_SHIELD_V3_SCRIPT] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    bail!(
+        "universal_shield_v3.py not found (checked SHIELD_V3_SCRIPT, {}, and {})",
+        DEFAULT_SHIELD_V3_SCRIPT,
+        LEGACY_SHIELD_V3_SCRIPT
+    )
+}
+
+fn resolve_scan_blueprint_script(explicit: Option<&str>) -> Result<PathBuf> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        ensure!(
+            path.is_file(),
+            "scan_blueprint_parser script not found: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    if let Ok(raw) = env::var("SCAN_BLUEPRINT_PARSER_SCRIPT")
+        && !raw.trim().is_empty()
+    {
+        let path = PathBuf::from(raw.trim());
+        ensure!(
+            path.is_file(),
+            "SCAN_BLUEPRINT_PARSER_SCRIPT not found: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    let builtin = crate::resources::root()
+        .join("src/server/builtin_plugins/eng_14ju/scan_blueprint_parser.py");
+    if builtin.is_file() {
+        return Ok(builtin);
+    }
+    let fallback = PathBuf::from(DEFAULT_SCAN_BLUEPRINT_2131_SCRIPT);
+    if fallback.is_file() {
+        return Ok(fallback);
+    }
+    bail!(
+        "scan_blueprint_parser.py not found (checked SCAN_BLUEPRINT_PARSER_SCRIPT, {}, and {})",
+        builtin.display(),
+        fallback.display()
+    )
+}
+
+fn plan_orchestrator_bridge_path() -> Result<PathBuf> {
+    let path = crate::resources::root()
+        .join("src/server/builtin_plugins/eng_14ju/plan_orchestrator_bridge.py");
     ensure!(
-        default.is_file(),
-        "universal_shield_v3.py not found at {}",
-        default.display()
+        path.is_file(),
+        "plan_orchestrator_bridge.py missing at {}",
+        path.display()
     );
-    Ok(default)
+    Ok(path)
 }
 
 fn bridge_script_path() -> Result<PathBuf> {
@@ -721,6 +780,490 @@ async fn execute_rag_v2_search(
     }
 }
 
+fn kg_auth_header(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let key = env::var("KG_PLUGIN_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("RAG_V2_KG_TOKEN").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| env::var("RAG_V2_API_KEY").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| env::var("RAG_API_KEY").ok().filter(|s| !s.trim().is_empty()));
+    match key {
+        Some(token) => req.bearer_auth(token.trim()),
+        None => req,
+    }
+}
+
+async fn execute_scan_blueprint_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    let raw_pdf = args["pdf_path"]
+        .as_str()
+        .context("scan_blueprint_extract requires `pdf_path`")?;
+    let pdf_path = resolve_input_path(&workspace, raw_pdf)?;
+    ensure!(
+        pdf_path.is_file(),
+        "blueprint PDF not found: {}",
+        pdf_path.display()
+    );
+    ensure!(
+        pdf_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf")),
+        "pdf_path must be a .pdf file: {}",
+        pdf_path.display()
+    );
+
+    let script = resolve_scan_blueprint_script(args["script_path"].as_str())?;
+    let state_root = crate::context::database::resolve_state_root(workspace.root());
+    let work_dir = state_root
+        .join(".codex-workspace-mcp")
+        .join("scan_blueprint_work")
+        .join(format!("run_{}", crate::server::agent_service::uuid_like()));
+    std::fs::create_dir_all(&work_dir)?;
+
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(180)
+        .clamp(15, 600);
+    let backend = args["backend"].as_str().unwrap_or("auto");
+
+    let mut cmd = tokio::process::Command::new(python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-B")
+        .arg(&script)
+        .arg("--pdf")
+        .arg(&pdf_path)
+        .arg("--work-dir")
+        .arg(&work_dir)
+        .arg("--backend")
+        .arg(backend)
+        .arg("--timeout")
+        .arg(timeout_secs.to_string())
+        .arg("--stdout-json");
+
+    if let Some(pages_str) = args["pages"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--pages").arg(pages_str);
+    } else if let Some(pages_arr) = args["pages"].as_array() {
+        let page_tokens: Vec<String> = pages_arr
+            .iter()
+            .filter_map(|v| {
+                v.as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            })
+            .collect();
+        if !page_tokens.is_empty() {
+            cmd.arg("--pages");
+            for tok in page_tokens {
+                cmd.arg(tok);
+            }
+        }
+    }
+
+    if let Some(models) = args["models"].as_array() {
+        let model_names: Vec<&str> = models
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !model_names.is_empty() {
+            cmd.arg("--models");
+            for m in model_names {
+                cmd.arg(m);
+            }
+        }
+    }
+
+    if let Some(ocr_url) = args["ocr_api_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--ocr-api-url").arg(ocr_url);
+    } else if let Ok(env_ocr) = env::var("OCR_API_URL")
+        && !env_ocr.trim().is_empty()
+    {
+        cmd.arg("--ocr-api-url").arg(env_ocr.trim());
+    }
+
+    if let Some(cfg_raw) = args["token_cfg"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cfg_path = resolve_input_path(&workspace, cfg_raw)?;
+        ensure!(
+            cfg_path.is_file(),
+            "scan_blueprint_extract token_cfg missing: {}",
+            cfg_path.display()
+        );
+        cmd.arg("--config").arg(cfg_path);
+    }
+
+    if let Some(out_raw) = args["out_json"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let out_path = resolve_input_path(&workspace, out_raw)?;
+        cmd.arg("--out-json").arg(out_path);
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 15), cmd.output())
+        .await
+        .context("scan_blueprint_extract timed out")??;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !output.status.success() {
+        bail!(
+            "scan_blueprint_extract failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr,
+            stdout
+        );
+    }
+    let parsed: Value = serde_json::from_str(&stdout)
+        .with_context(|| format!("invalid JSON from scan_blueprint_parser: {stdout}"))?;
+    Ok(parsed)
+}
+
+async fn execute_rag_v2_kg_query(
+    _workspace: Arc<Workspace>,
+    client: reqwest::Client,
+    args: Value,
+) -> Result<Value> {
+    let base_url = rag_base_url(&args)?;
+    let action = args["action"].as_str().unwrap_or("query_graph").trim();
+    let library_name = args["library_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_owned();
+
+    let (route, resp) = match action {
+        "query_graph" => {
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            for key in ["anchors", "aspect_keywords", "direct_terms", "doc_ids"] {
+                if let Some(arr) = args.get(key).filter(|v| v.is_array()) {
+                    payload.insert(key.into(), arr.clone());
+                }
+            }
+            if let Some(mode) = args["relation_mode"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                payload.insert("relation_mode".into(), json!(mode));
+            }
+            if let Some(v) = args["max_entries"].as_u64() {
+                payload.insert("max_entries".into(), json!(v.clamp(1, 30)));
+            }
+            if let Some(v) = args["max_chunks"].as_u64() {
+                payload.insert("max_chunks".into(), json!(v.clamp(1, 16)));
+            }
+            let route = "/api/v1/kg/tools/query-graph";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "search_subjects" => {
+            let query = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=search_subjects requires non-empty `query`")?;
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            payload.insert("query".into(), json!(query));
+            if let Some(limit) = args["limit"].as_u64() {
+                payload.insert("limit".into(), json!(limit.clamp(1, 100)));
+            }
+            let route = "/api/v1/kg/tools/search-subjects";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "subject_entries" => {
+            let subject_name = args["subject_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=subject_entries requires non-empty `subject_name`")?;
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            payload.insert("subject_name".into(), json!(subject_name));
+            if let Some(role) = args["role"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                payload.insert("role".into(), json!(role));
+            }
+            if let Some(q) = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                payload.insert("query".into(), json!(q));
+            }
+            if let Some(arr) = args.get("doc_ids").filter(|v| v.is_array()) {
+                payload.insert("doc_ids".into(), arr.clone());
+            }
+            if let Some(limit) = args["limit"].as_u64() {
+                payload.insert("limit".into(), json!(limit.clamp(1, 100)));
+            }
+            let route = "/api/v1/kg/tools/subject-entries";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "search_chunks" => {
+            let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let chunks = args.get("chunk_ids").and_then(Value::as_array);
+            ensure!(
+                query.is_some() || chunks.is_some_and(|c| !c.is_empty()),
+                "rag_v2_kg_query action=search_chunks requires `query` or `chunk_ids`"
+            );
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            if let Some(q) = query {
+                payload.insert("query".into(), json!(q));
+            }
+            if let Some(arr) = chunks {
+                payload.insert("chunk_ids".into(), Value::Array(arr.clone()));
+            }
+            if let Some(arr) = args.get("doc_ids").filter(|v| v.is_array()) {
+                payload.insert("doc_ids".into(), arr.clone());
+            }
+            if let Some(top_k) = args["top_k"].as_u64() {
+                payload.insert("top_k".into(), json!(top_k.clamp(1, 100)));
+            }
+            let route = "/api/v1/kg/tools/search-chunks";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "find_classes" => {
+            let query = args["query"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let subjects = args.get("subjects").and_then(Value::as_array);
+            ensure!(
+                query.is_some() || subjects.is_some_and(|s| !s.is_empty()),
+                "rag_v2_kg_query action=find_classes requires `query` or `subjects`"
+            );
+            let mut payload = serde_json::Map::new();
+            payload.insert("library_name".into(), json!(library_name));
+            if let Some(q) = query {
+                payload.insert("query".into(), json!(q));
+            }
+            if let Some(arr) = subjects {
+                payload.insert("subjects".into(), Value::Array(arr.clone()));
+            }
+            if let Some(limit) = args["limit"].as_u64() {
+                payload.insert("limit".into(), json!(limit.clamp(1, 8)));
+            }
+            let route = "/api/v1/kg/tools/find-classes";
+            let url = format!("{base_url}{route}");
+            let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "code_search" => {
+            let query = args["query"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=code_search requires non-empty `query`")?;
+            let route = "/api/v1/kg/code/search";
+            let mut url = reqwest::Url::parse(&format!("{base_url}{route}"))?;
+            {
+                let mut qp = url.query_pairs_mut();
+                qp.append_pair("library_name", &library_name);
+                qp.append_pair("q", query);
+                if let Some(limit) = args["limit"].as_u64() {
+                    qp.append_pair("limit", &limit.clamp(1, 50).to_string());
+                }
+            }
+            let r = kg_auth_header(client.get(url.clone()))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        "code_class" => {
+            let subject_name = args["subject_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_kg_query action=code_class requires non-empty `subject_name`")?;
+            let workspace_param = args["workspace"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("prod");
+            let route = "/api/v1/kg/code/class";
+            let mut url = reqwest::Url::parse(&format!("{base_url}{route}"))?;
+            {
+                let mut qp = url.query_pairs_mut();
+                qp.append_pair("library_name", &library_name);
+                qp.append_pair("subject_name", subject_name);
+                qp.append_pair("workspace", workspace_param);
+            }
+            let r = kg_auth_header(client.get(url.clone()))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go KG {url}"))?;
+            (route, r)
+        }
+        other => bail!("unsupported rag_v2_kg_query action `{other}`"),
+    };
+
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    ensure!(
+        status.is_success(),
+        "rag-go KG {route} returned HTTP {}: {}",
+        status.as_u16(),
+        body
+    );
+    let data: Value = serde_json::from_str(&body)
+        .with_context(|| format!("invalid JSON from rag-go KG {route}"))?;
+    Ok(json!({
+        "ok": true,
+        "action": action,
+        "route": route,
+        "base_url": base_url,
+        "library_name": library_name,
+        "data": data,
+    }))
+}
+
+async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    let plan_ws = match args["workspace_dir"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => resolve_input_path(&workspace, raw)?,
+        None => workspace.root().to_path_buf(),
+    };
+    std::fs::create_dir_all(plan_ws.join("work"))?;
+
+    let stage = args["stage"].as_str().unwrap_or("full").trim();
+    ensure!(
+        matches!(
+            stage,
+            "check" | "phase1" | "apply_confirm" | "phase2" | "deliver" | "full"
+        ),
+        "unsupported plan_build_and_deliver stage `{stage}`"
+    );
+
+    let bridge = plan_orchestrator_bridge_path()?;
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(600)
+        .clamp(30, 1800);
+    let toc_rounds = args["toc_rounds"].as_u64().unwrap_or(3).clamp(1, 5);
+
+    let overrides_path: Option<PathBuf> = if let Some(raw) = args["overrides_json"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = resolve_input_path(&workspace, raw)?;
+        ensure!(p.is_file(), "overrides_json not found: {}", p.display());
+        Some(p)
+    } else if let Some(obj) = args.get("overrides").filter(|v| v.is_object()) {
+        let p = plan_ws.join("work").join("quickagent_overrides.json");
+        std::fs::write(&p, serde_json::to_string_pretty(obj)?)?;
+        Some(p)
+    } else {
+        None
+    };
+
+    let mut cmd = tokio::process::Command::new(shield_python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-B")
+        .arg(&bridge)
+        .arg("--workspace")
+        .arg(&plan_ws)
+        .arg("--stage")
+        .arg(stage)
+        .arg("--toc-rounds")
+        .arg(toc_rounds.to_string())
+        .arg("--timeout")
+        .arg(timeout_secs.to_string());
+
+    if let Some(pkg) = args["package_dir"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--package-dir").arg(resolve_input_path(&workspace, pkg)?);
+    } else if let Ok(env_pkg) = env::var("ENG_14JU_PACKAGE_DIR")
+        && !env_pkg.trim().is_empty()
+    {
+        cmd.arg("--package-dir").arg(env_pkg.trim());
+    } else if Path::new(DEFAULT_PACKAGE_2131_DIR).is_dir() {
+        cmd.arg("--package-dir").arg(DEFAULT_PACKAGE_2131_DIR);
+    }
+
+    if let Some(ds) = args["delivery_script"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        cmd.arg("--delivery-script").arg(resolve_input_path(&workspace, ds)?);
+    } else if let Ok(env_ds) = env::var("DOCUMENT_RENDERER_SCRIPT")
+        && !env_ds.trim().is_empty()
+    {
+        cmd.arg("--delivery-script").arg(env_ds.trim());
+    } else if Path::new(DEFAULT_DELIVERY_SCRIPT).is_file() {
+        cmd.arg("--delivery-script").arg(DEFAULT_DELIVERY_SCRIPT);
+    }
+
+    if let Some(ref ov_path) = overrides_path {
+        cmd.arg("--overrides-json").arg(ov_path);
+    }
+    if args["skip_toc_refresh"].as_bool() == Some(true) {
+        cmd.arg("--skip-toc-refresh");
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 30), cmd.output())
+        .await
+        .context("plan_build_and_deliver timed out")??;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !output.status.success() {
+        bail!(
+            "plan_build_and_deliver failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr,
+            stdout
+        );
+    }
+    let parsed: Value = serde_json::from_str(&stdout)
+        .with_context(|| format!("invalid JSON from plan_orchestrator_bridge: {stdout}"))?;
+    Ok(parsed)
+}
+
 pub fn package() -> Result<Package> {
     let definitions: Vec<Value> = serde_json::from_str(include_str!("tools.json"))?;
     let http = reqwest::Client::builder()
@@ -758,6 +1301,30 @@ pub fn package() -> Result<Package> {
                         ToolPermission::ReadOnly,
                     )
                 }
+                "scan_blueprint_extract" => (
+                    Arc::new(|workspace, _, args| {
+                        Box::pin(async move { execute_scan_blueprint_extract(workspace, args).await })
+                    }),
+                    ToolPermission::ReadOnly,
+                ),
+                "rag_v2_kg_query" => {
+                    let client = http.clone();
+                    (
+                        Arc::new(move |workspace, _, args| {
+                            let client = client.clone();
+                            Box::pin(async move {
+                                execute_rag_v2_kg_query(workspace, client, args).await
+                            })
+                        }),
+                        ToolPermission::ReadOnly,
+                    )
+                }
+                "plan_build_and_deliver" => (
+                    Arc::new(|workspace, _, args| {
+                        Box::pin(async move { execute_plan_build_and_deliver(workspace, args).await })
+                    }),
+                    ToolPermission::WorkspaceWrite,
+                ),
                 other => bail!("unknown eng_14ju tool `{other}`"),
             };
         tools.insert(
@@ -792,13 +1359,20 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn builtin_package_registers_three_14ju_tools_under_eng14ju_library() {
+    fn builtin_package_registers_six_14ju_tools_under_eng14ju_library() {
         let pkg = package().expect("eng-14ju builtin plugin must load");
         assert_eq!(pkg.manifest.id, "eng-14ju");
         assert_eq!(pkg.manifest.library.as_deref(), Some("eng14ju"));
         assert_eq!(
             pkg.manifest.tools,
-            vec!["cadpeek_extract", "shield_v3_review", "rag_v2_search"]
+            vec![
+                "cadpeek_extract",
+                "shield_v3_review",
+                "rag_v2_search",
+                "scan_blueprint_extract",
+                "rag_v2_kg_query",
+                "plan_build_and_deliver",
+            ]
         );
 
         let catalog = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
@@ -838,6 +1412,9 @@ mod tests {
         assert_eq!(libs["eng14ju"]["cadpeek_extract"], "cadpeek_extract");
         assert_eq!(libs["eng14ju"]["shield_v3_review"], "shield_v3_review");
         assert_eq!(libs["eng14ju"]["rag_v2_search"], "rag_v2_search");
+        assert_eq!(libs["eng14ju"]["scan_blueprint_extract"], "scan_blueprint_extract");
+        assert_eq!(libs["eng14ju"]["rag_v2_kg_query"], "rag_v2_kg_query");
+        assert_eq!(libs["eng14ju"]["plan_build_and_deliver"], "plan_build_and_deliver");
         runtime.shutdown().unwrap();
     }
 
@@ -1080,5 +1657,255 @@ mod tests {
         assert_eq!(state.outline_calls.lock().unwrap().len(), 2);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn rag_v2_kg_query_routes_to_exact_rag_go_kg_endpoints() {
+        use axum::extract::Query;
+
+        #[derive(Clone, Default)]
+        struct KgMockState {
+            calls: Arc<Mutex<Vec<(String, Value)>>>,
+        }
+
+        let state = KgMockState::default();
+        let app = Router::new()
+            .route(
+                "/api/v1/kg/tools/query-graph",
+                post(|State(st): State<KgMockState>, Json(body): Json<Value>| async move {
+                    st.calls.lock().unwrap().push(("query-graph".into(), body.clone()));
+                    Json(json!({
+                        "library_name": body["library_name"],
+                        "entries": [{"entry_id": "e1", "summary": "深竖井>40m禁止使用钢爬梯作常规或主要逃生通道"}],
+                        "chunks": [{"chunk_id": "c-5407", "content": "DL/T 5407-2019 强条"}]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/search-subjects",
+                post(|State(st): State<KgMockState>, Json(body): Json<Value>| async move {
+                    st.calls.lock().unwrap().push(("search-subjects".into(), body));
+                    Json(json!({"subjects": [{"subject_name": "深竖井提升红线"}]}))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/subject-entries",
+                post(|State(st): State<KgMockState>, Json(body): Json<Value>| async move {
+                    st.calls.lock().unwrap().push(("subject-entries".into(), body));
+                    Json(json!({"entries": [{"entry_id": "e-sub-1"}]}))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/search-chunks",
+                post(|State(st): State<KgMockState>, Json(body): Json<Value>| async move {
+                    st.calls.lock().unwrap().push(("search-chunks".into(), body));
+                    Json(json!({"chunks": [{"chunk_id": "ck1", "text": "九条禁令"}]}))
+                }),
+            )
+            .route(
+                "/api/v1/kg/code/search",
+                get(|State(st): State<KgMockState>, Query(q): Query<BTreeMap<String, String>>| async move {
+                    st.calls.lock().unwrap().push(("code-search".into(), json!(q)));
+                    Json(json!({"matches": [{"subject_name": "DL/T 5099-2026"}]}))
+                }),
+            )
+            .route(
+                "/api/v1/kg/code/class",
+                get(|State(st): State<KgMockState>, Query(q): Query<BTreeMap<String, String>>| async move {
+                    st.calls.lock().unwrap().push(("code-class".into(), json!(q)));
+                    Json(json!({"subject_name": q.get("subject_name"), "workspace": q.get("workspace")}))
+                }),
+            )
+            .with_state(state.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let ws = Arc::new(Workspace::new(env::current_dir().unwrap()).unwrap());
+        let client = reqwest::Client::new();
+
+        // Blocked IP policy must apply to KG queries too.
+        let blocked = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": "http://10.83.252.3:8082", "action": "query_graph", "anchors": ["竖井"]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(blocked.to_string().contains("FORBIDDEN_TARGET"));
+
+        let qg = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "action": "query_graph",
+                "library_name": "14ju-standards",
+                "anchors": ["深竖井", "钢爬梯"],
+                "relation_mode": "both",
+                "aspect_keywords": ["逃生通道", "红线"],
+                "max_entries": 10,
+                "max_chunks": 6
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(qg["ok"], true);
+        assert_eq!(qg["route"], "/api/v1/kg/tools/query-graph");
+        assert_eq!(qg["data"]["entries"][0]["entry_id"], "e1");
+
+        let ss = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "search_subjects", "library_name": "14ju-standards", "query": "深竖井"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ss["data"]["subjects"][0]["subject_name"], "深竖井提升红线");
+
+        let se = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "subject_entries", "library_name": "14ju-standards", "subject_name": "深竖井提升红线", "role": "primary"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(se["data"]["entries"][0]["entry_id"], "e-sub-1");
+
+        let sc = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "search_chunks", "library_name": "14ju-standards", "chunk_ids": ["ck1"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sc["data"]["chunks"][0]["chunk_id"], "ck1");
+
+        let cs = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "action": "code_search", "library_name": "14ju-standards", "query": "5099", "limit": 5}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cs["route"], "/api/v1/kg/code/search");
+        assert_eq!(cs["data"]["matches"][0]["subject_name"], "DL/T 5099-2026");
+
+        let cc = execute_rag_v2_kg_query(
+            ws,
+            client,
+            json!({"base_url": base_url, "action": "code_class", "library_name": "14ju-standards", "subject_name": "DL/T 5099-2026", "workspace": "prod"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cc["data"]["workspace"], "prod");
+        assert_eq!(state.calls.lock().unwrap().len(), 6);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn scan_blueprint_extract_invokes_parser_and_parses_structured_json() {
+        let tmp_dir = env::temp_dir().join(format!(
+            "qa_scan_bp_test_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let fake_pdf = tmp_dir.join("tailrace_blueprint.pdf");
+        std::fs::write(&fake_pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+
+        let mock_script = tmp_dir.join("mock_scan_parser.py");
+        std::fs::write(
+            &mock_script,
+            r#"import argparse, json
+p = argparse.ArgumentParser()
+p.add_argument("--pdf", required=True)
+p.add_argument("--work-dir", required=True)
+p.add_argument("--backend", default="auto")
+p.add_argument("--pages", nargs="*", default=None)
+p.add_argument("--ocr-api-url", default=None)
+p.add_argument("--timeout", default="120")
+p.add_argument("--stdout-json", action="store_true")
+a = p.parse_args()
+print(json.dumps({
+    "ok": True,
+    "pdf_path": a.pdf,
+    "backend_requested": a.backend,
+    "pages_arg": a.pages,
+    "ocr_api_url": a.ocr_api_url,
+    "processed_pages": [{
+        "page": 1,
+        "parsed": {
+            "drawing_title": "尾水主洞开挖支护图",
+            "drawing_no": "202E63-04-06-04R",
+            "cavern_dimensions": {"width_m": "11.6", "height_m": "11.6", "area_m2": "108.6"},
+            "support_params": [{"section_name": "III类围岩", "bolt_spec": "Φ25 L=4.5m @1.5×1.5m"}],
+            "raw_text": "尾水主洞断面 11.6m×11.6m"
+        }
+    }]
+}, ensure_ascii=False))
+"#,
+        )
+        .unwrap();
+
+        let ws = Arc::new(Workspace::new(tmp_dir.clone()).unwrap());
+        let res = execute_scan_blueprint_extract(
+            ws,
+            json!({
+                "pdf_path": "tailrace_blueprint.pdf",
+                "pages": "1-2",
+                "backend": "ocr",
+                "ocr_api_url": "http://10.83.252.2:18071",
+                "script_path": mock_script.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["backend_requested"], "ocr");
+        assert_eq!(res["pages_arg"], json!(["1-2"]));
+        assert_eq!(res["ocr_api_url"], "http://10.83.252.2:18071");
+        assert_eq!(
+            res["processed_pages"][0]["parsed"]["drawing_title"],
+            "尾水主洞开挖支护图"
+        );
+        assert_eq!(
+            res["processed_pages"][0]["parsed"]["cavern_dimensions"]["width_m"],
+            "11.6"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_build_and_deliver_check_stage_verifies_all_13_units() {
+        let pkg_dir = Path::new(DEFAULT_PACKAGE_2131_DIR);
+        if !pkg_dir.is_dir() {
+            return;
+        }
+        let tmp_ws = env::temp_dir().join(format!(
+            "qa_plan_check_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&tmp_ws).unwrap();
+        let ws = Arc::new(Workspace::new(tmp_ws.clone()).unwrap());
+        let res = execute_plan_build_and_deliver(
+            ws,
+            json!({
+                "workspace_dir": tmp_ws.to_string_lossy(),
+                "stage": "check",
+                "overrides": {"width_m": 11.6, "height_m": 11.6}
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["stage"], "check");
+        assert_eq!(res["units_checked"], 13);
+        assert!(tmp_ws.join("work/quickagent_overrides.json").is_file());
     }
 }

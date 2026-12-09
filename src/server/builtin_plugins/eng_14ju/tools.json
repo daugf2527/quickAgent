@@ -199,5 +199,196 @@
         }
       }
     }
+  },
+  {
+    "name": "scan_blueprint_extract",
+    "description": "Parse scanned or vector-outlined engineering PDF blueprints via `scan_blueprint_parser.py` (smart multi-crop + Bailian VLM primary + intranet PaddleOCR VL API `POST /parse` fallback), returning structured drawing_title, drawing_no, cavern_dimensions, support_params, technical_notes, quantities_table, raw_text, and markdown.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pdf_path": {
+          "type": "string",
+          "description": "Path to the scanned/vector PDF blueprint file (workspace-relative or absolute)."
+        },
+        "pages": {
+          "description": "Optional 1-based page numbers or range string (e.g. \"1-3,5\" or [1, 2]). Defaults to all non-native pages."
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["auto", "vlm", "ocr"],
+          "description": "Extraction backend: auto (Bailian VLM primary -> intranet PaddleOCR VL fallback), vlm, or ocr."
+        },
+        "models": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Bailian VLM model IDs (default: [\"qwen3.6-flash\"])."
+        },
+        "ocr_api_url": {
+          "type": "string",
+          "description": "Optional intranet PaddleOCR VL API base URL (defaults to OCR_API_URL or http://10.83.252.2:18071)."
+        },
+        "token_cfg": {
+          "type": "string",
+          "description": "Optional path to Bailian Token Plan JSON config (defaults to QUICKAGENT_TOKEN_PLAN_CONFIG; never logged)."
+        },
+        "out_json": {
+          "type": "string",
+          "description": "Optional path to persist the parsed JSON artifact."
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 600
+        },
+        "script_path": {
+          "type": "string",
+          "description": "Optional explicit path to scan_blueprint_parser.py (overrides SCAN_BLUEPRINT_PARSER_SCRIPT)."
+        }
+      },
+      "required": ["pdf_path"]
+    }
+  },
+  {
+    "name": "rag_v2_kg_query",
+    "description": "Query the rag-go (`RAG_V2_BASE_URL` / 8082) Knowledge Graph APIs (`/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes}` and `/api/v1/kg/code/{search,class}`) for engineering redlines, construction methods, standards, and verified source chunks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["query_graph", "search_subjects", "subject_entries", "search_chunks", "find_classes", "code_search", "code_class"],
+          "description": "KG operation to invoke (default: query_graph)."
+        },
+        "base_url": {
+          "type": "string",
+          "description": "rag-go base URL (defaults to RAG_V2_BASE_URL or http://127.0.0.1:9100)."
+        },
+        "library_name": {
+          "type": "string",
+          "description": "Target KG library name (default: default)."
+        },
+        "query": {
+          "type": "string",
+          "description": "Search query (used by search_subjects, subject_entries, search_chunks, find_classes, code_search)."
+        },
+        "subject_name": {
+          "type": "string",
+          "description": "Canonical subject/entity name (required for subject_entries and code_class)."
+        },
+        "anchors": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Anchor entities/concepts for action=query_graph."
+        },
+        "relation_mode": {
+          "type": "string",
+          "enum": ["self", "related", "both", "bridge"],
+          "description": "Graph traversal mode for action=query_graph (default: both)."
+        },
+        "aspect_keywords": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Aspect keywords for action=query_graph."
+        },
+        "direct_terms": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Direct source-text terms for action=query_graph."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["all", "primary", "related"],
+          "description": "Subject role filter for action=subject_entries."
+        },
+        "subjects": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Explicit subject names for action=find_classes."
+        },
+        "doc_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional document ID scope."
+        },
+        "chunk_ids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Exact chunk IDs for action=search_chunks."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "max_entries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "max_chunks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "workspace": {
+          "type": "string",
+          "description": "KG workspace for action=code_class (e.g. prod or draft)."
+        }
+      }
+    }
+  },
+  {
+    "name": "plan_build_and_deliver",
+    "description": "Orchestrate the two-phase 10-chapter 14th Bureau危大工程 construction plan workflow natively inside quickAgent (2.1.31 Phase 1 Ch1~3 + Confirm Card -> Chief Engineer parameter lock -> Phase 2 Ch4~10 -> review-and-delivery + zero-Docker host LibreOffice 3-round TOC refresh + Shield V3 hard veto gate).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspace_dir": {
+          "type": "string",
+          "description": "Plan workspace directory containing input/, work/, output/ (defaults to current workspace root)."
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["check", "phase1", "apply_confirm", "phase2", "deliver", "full"],
+          "description": "Stage to execute (default: full)."
+        },
+        "overrides": {
+          "type": "object",
+          "description": "Optional inline chief-engineer parameter overrides object (persisted to work/quickagent_overrides.json for confirm-card lock)."
+        },
+        "overrides_json": {
+          "type": "string",
+          "description": "Optional path to chief-engineer overrides JSON file for stage=apply_confirm or stage=full."
+        },
+        "toc_rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "Maximum host LibreOffice headless TOC refresh rounds (default: 3)."
+        },
+        "skip_toc_refresh": {
+          "type": "boolean",
+          "description": "Skip LibreOffice TOC refresh (default: false)."
+        },
+        "package_dir": {
+          "type": "string",
+          "description": "Optional explicit path to 14ju-excavation-plan/2.1.31 package (overrides ENG_14JU_PACKAGE_DIR)."
+        },
+        "delivery_script": {
+          "type": "string",
+          "description": "Optional explicit path to skills/document-renderer/scripts/delivery.py (overrides DOCUMENT_RENDERER_SCRIPT)."
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 1800
+        }
+      }
+    }
   }
 ]
