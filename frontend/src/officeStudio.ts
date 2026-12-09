@@ -154,7 +154,7 @@ export function buildStudioCatalog(packages: readonly SkillPackage[]): StudioMod
       page: primary.id,
       title: primary.title || pkg.title,
       subtitle: pkg.description || '已装配的独立扩展工作台模块。',
-      formats: [],
+      formats: pkg.id === 'cad-viewer' ? ['.dwg', '.dxf'] : pkg.id === 'shield-review' ? ['.docx'] : [],
       icon,
       accent,
       ready: true,

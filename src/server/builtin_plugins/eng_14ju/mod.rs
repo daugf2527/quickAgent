@@ -1,10 +1,10 @@
-//! 14th Bureau Hydropower Engineering Special Toolkit built-in plugin:
-//! - `cadpeek_extract`: bridges external 14MB Rust `cadpeek-rs` + `cadpeek_postprocessor.py`
-//! - `shield_v3_review`: bridges `universal_shield_v3.py` for construction plan review + OOXML comments
-//! - `rag_v2_search`: bridges `rag-go` v2 3D taxonomy retrieval + `/api/v1/documents/{id}/outline`
-//! - `scan_blueprint_extract`: bridges `scan_blueprint_parser.py` (Bailian VLM + intranet PaddleOCR VL fallback)
-//! - `rag_v2_kg_query`: bridges `rag-go` v2 Knowledge Graph APIs (`/api/v1/kg/tools/*` + `/api/v1/kg/code/*`)
-//! - `plan_build_and_deliver`: orchestrates 2.1.31 two-phase 10-chapter plan build + zero-Docker LibreOffice 3-round TOC + Shield V3 gate
+//! 14th Bureau Hydropower Engineering Special Toolkit built-in plugin (namespace: `十四局工程`):
+//! - `检索知识库` (alias `rag_v2_search`): bridges `rag-go` v2 3D taxonomy retrieval + `/api/v1/documents/{id}/outline`
+//! - `查询知识图谱` (alias `rag_v2_kg_query`): bridges `rag-go` v2 Knowledge Graph APIs (`/api/v1/kg/tools/*` + `/api/v1/kg/code/*`)
+//! - `解析CAD图纸` (alias `cadpeek_extract`): bridges external 14MB Rust `cadpeek-rs` + `cadpeek_postprocessor.py` with unified `{ok, mode, count, drawings}` output
+//! - `识别扫描蓝图` (alias `scan_blueprint_extract`): bridges `scan_blueprint_parser.py` (native text fast-path + Bailian VLM + intranet PaddleOCR VL fallback)
+//! - `方案合规审稿` (alias `shield_v3_review`): bridges `universal_shield_v3.py` for construction plan review + OOXML comments
+//! - `生成十章方案` (alias `plan_build_and_deliver`): orchestrates 2.1.31 two-phase 10-chapter plan build + zero-Docker LibreOffice 3-round TOC + Shield V3 gate
 //! - `check_word_server_guardrail`: blocks `word-server` from exporting/editing/annotating engineering `.docx`
 
 use crate::{
@@ -35,7 +35,7 @@ const DEFAULT_DELIVERY_SCRIPT: &str = "/home/sunsun/work/v2-landing/agent-v5/ski
 const DEFAULT_TOKEN_CFG_REL: &str = ".config/14ju-qianwen-token-plan.json";
 const DEFAULT_RAG_V2_URL: &str = "http://127.0.0.1:9100";
 
-const ENGINEERING_WORD_GUARDRAIL_MSG: &str = "ENGINEERING_WORD_GUARDRAIL: 严禁使用 word-server (office/crates/word-server) 编辑、导出或批注施工方案 .docx（不支持 comments.xml 批注、TOC 目录刷新及合并单元格表格）。请改走 Python OOXML 外置引擎（如 document-renderer）或调用 eng14ju.shield_v3_review (universal_shield_v3.py)。";
+const ENGINEERING_WORD_GUARDRAIL_MSG: &str = "ENGINEERING_WORD_GUARDRAIL: 严禁使用 word-server (office/crates/word-server) 编辑、导出或批注施工方案 .docx（不支持 comments.xml 批注、TOC 目录刷新及合并单元格表格）。请改走 Python OOXML 外置引擎（如 document-renderer）或调用 十四局工程.方案合规审稿 (universal_shield_v3.py)。";
 
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME")
@@ -356,6 +356,10 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
         .arg(workers.to_string())
         .arg("--timeout")
         .arg(timeout_secs.to_string());
+
+    if args["force_ocr"].as_bool() == Some(true) {
+        cmd.arg("--force-ocr");
+    }
 
     if let Some(out_raw) = args["out_json"].as_str().filter(|s| !s.trim().is_empty()) {
         let out_path = resolve_input_path(&workspace, out_raw)?;
@@ -901,6 +905,10 @@ async fn execute_scan_blueprint_extract(workspace: Arc<Workspace>, args: Value) 
         cmd.arg("--config").arg(cfg_path);
     }
 
+    if args["force_ocr"].as_bool() == Some(true) {
+        cmd.arg("--force-ocr");
+    }
+
     if let Some(out_raw) = args["out_json"]
         .as_str()
         .map(str::trim)
@@ -939,7 +947,7 @@ async fn execute_rag_v2_kg_query(
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("default")
+        .unwrap_or("红线安全库")
         .to_owned();
 
     let (route, resp) = match action {
@@ -1277,19 +1285,19 @@ pub fn package() -> Result<Package> {
             .to_owned();
         let (handler, permission): (crate::server::builtin_plugins::ToolHandler, ToolPermission) =
             match name.as_str() {
-                "cadpeek_extract" => (
+                "解析CAD图纸" | "cadpeek_extract" => (
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_cadpeek_extract(workspace, args).await })
                     }),
                     ToolPermission::ReadOnly,
                 ),
-                "shield_v3_review" => (
+                "方案合规审稿" | "shield_v3_review" => (
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_shield_v3_review(workspace, args).await })
                     }),
                     ToolPermission::WorkspaceWrite,
                 ),
-                "rag_v2_search" => {
+                "检索知识库" | "rag_v2_search" => {
                     let client = http.clone();
                     (
                         Arc::new(move |workspace, _, args| {
@@ -1301,13 +1309,13 @@ pub fn package() -> Result<Package> {
                         ToolPermission::ReadOnly,
                     )
                 }
-                "scan_blueprint_extract" => (
+                "识别扫描蓝图" | "scan_blueprint_extract" => (
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_scan_blueprint_extract(workspace, args).await })
                     }),
                     ToolPermission::ReadOnly,
                 ),
-                "rag_v2_kg_query" => {
+                "查询知识图谱" | "rag_v2_kg_query" => {
                     let client = http.clone();
                     (
                         Arc::new(move |workspace, _, args| {
@@ -1319,7 +1327,7 @@ pub fn package() -> Result<Package> {
                         ToolPermission::ReadOnly,
                     )
                 }
-                "plan_build_and_deliver" => (
+                "生成十章方案" | "plan_build_and_deliver" => (
                     Arc::new(|workspace, _, args| {
                         Box::pin(async move { execute_plan_build_and_deliver(workspace, args).await })
                     }),
@@ -1359,19 +1367,20 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn builtin_package_registers_six_14ju_tools_under_eng14ju_library() {
+    fn builtin_package_registers_six_14ju_tools_under_chinese_library() {
         let pkg = package().expect("eng-14ju builtin plugin must load");
         assert_eq!(pkg.manifest.id, "eng-14ju");
-        assert_eq!(pkg.manifest.library.as_deref(), Some("eng14ju"));
+        assert_eq!(pkg.manifest.title, "十四局工程工具集");
+        assert_eq!(pkg.manifest.library.as_deref(), Some("十四局工程"));
         assert_eq!(
             pkg.manifest.tools,
             vec![
-                "cadpeek_extract",
-                "shield_v3_review",
-                "rag_v2_search",
-                "scan_blueprint_extract",
-                "rag_v2_kg_query",
-                "plan_build_and_deliver",
+                "检索知识库",
+                "查询知识图谱",
+                "解析CAD图纸",
+                "识别扫描蓝图",
+                "方案合规审稿",
+                "生成十章方案",
             ]
         );
 
@@ -1409,13 +1418,347 @@ mod tests {
         let defs = catalog.packages.tools(&catalog.packages.enabled());
         let libs =
             crate::runtime::agent_program::libraries::catalog(&defs, &catalog.packages.catalog());
-        assert_eq!(libs["eng14ju"]["cadpeek_extract"], "cadpeek_extract");
-        assert_eq!(libs["eng14ju"]["shield_v3_review"], "shield_v3_review");
-        assert_eq!(libs["eng14ju"]["rag_v2_search"], "rag_v2_search");
-        assert_eq!(libs["eng14ju"]["scan_blueprint_extract"], "scan_blueprint_extract");
-        assert_eq!(libs["eng14ju"]["rag_v2_kg_query"], "rag_v2_kg_query");
-        assert_eq!(libs["eng14ju"]["plan_build_and_deliver"], "plan_build_and_deliver");
+        for tool in [
+            "检索知识库",
+            "查询知识图谱",
+            "解析CAD图纸",
+            "识别扫描蓝图",
+            "方案合规审稿",
+            "生成十章方案",
+        ] {
+            assert_eq!(libs["十四局工程"][tool], tool);
+        }
+        let dir = crate::runtime::agent_program::declarations::directory(&libs);
+        assert!(dir.contains("十四局工程"), "directory missing 十四局工程: {dir}");
+        assert!(dir.contains("检索知识库"), "directory missing 检索知识库: {dir}");
+        let headers = crate::runtime::agent_program::declarations::headers(&libs, &defs);
+        assert!(headers.contains("declare namespace 十四局工程"), "headers missing Chinese namespace: {headers}");
+        assert!(headers.contains("function 检索知识库("), "headers missing 检索知识库: {headers}");
+        assert!(headers.contains("function 解析CAD图纸("), "headers missing 解析CAD图纸: {headers}");
         runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn js_vm_compiles_and_invokes_chinese_namespace_require_and_import() {
+        use crate::runtime::agent_program::{Runtime, State, libraries::Libraries, runtime::ActionKind};
+
+        let mut libs: Libraries = BTreeMap::new();
+        libs.insert(
+            "十四局工程".to_owned(),
+            BTreeMap::from([
+                ("检索知识库".to_owned(), "检索知识库".to_owned()),
+                ("查询知识图谱".to_owned(), "查询知识图谱".to_owned()),
+                ("解析CAD图纸".to_owned(), "解析CAD图纸".to_owned()),
+                ("识别扫描蓝图".to_owned(), "识别扫描蓝图".to_owned()),
+                ("方案合规审稿".to_owned(), "方案合规审稿".to_owned()),
+                ("生成十章方案".to_owned(), "生成十章方案".to_owned()),
+            ]),
+        );
+
+        // 1. Direct pre-injected Chinese namespace call: 十四局工程.检索知识库(...)
+        let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+        run.install_static_libraries(&libs).unwrap();
+        run.prepare_segment(
+            r#"const res = 十四局工程.检索知识库({
+                message: "深竖井提升规范",
+                selected_libraries: ["现行规范库", "红线安全库"]
+            });
+            return res.hit;"#,
+            libs.clone(),
+            false,
+        )
+        .unwrap();
+        match run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Tool { name, args } => {
+                    assert_eq!(name, "检索知识库");
+                    assert_eq!(args["selected_libraries"], json!(["现行规范库", "红线安全库"]));
+                }
+                other => panic!("expected Tool action, got {other:?}"),
+            },
+            other => panic!("expected Action, got {other:?}"),
+        }
+        run.resume(json!({"hit": "DL/T 5407-2019"}), false).unwrap();
+        assert!(matches!(run.next(), State::Returned(v) if v == json!("DL/T 5407-2019")));
+
+        // 2. require("十四局工程") + Chinese method invocation
+        let mut req_run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+        req_run.install_static_libraries(&libs).unwrap();
+        req_run
+            .prepare_segment(
+                r#"const eng = require("十四局工程");
+                const kg = eng.查询知识图谱({ anchors: ["钢爬梯"] });
+                return kg.lib;"#,
+                libs.clone(),
+                false,
+            )
+            .unwrap();
+        match req_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Require { library } => {
+                    assert_eq!(library, "十四局工程");
+                }
+                other => panic!("expected Require action, got {other:?}"),
+            },
+            other => panic!("expected Action, got {other:?}"),
+        }
+        req_run
+            .resume(json!({"methods": libs["十四局工程"]}), false)
+            .unwrap();
+        match req_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Tool { name, args } => {
+                    assert_eq!(name, "查询知识图谱");
+                    assert_eq!(args["anchors"], json!(["钢爬梯"]));
+                }
+                other => panic!("expected Tool action after require, got {other:?}"),
+            },
+            other => panic!("expected Action after require, got {other:?}"),
+        }
+        req_run.resume(json!({"lib": "红线安全库"}), false).unwrap();
+        assert!(matches!(req_run.next(), State::Returned(v) if v == json!("红线安全库")));
+
+        // 3. Static ES import + async /promises require with Chinese identifiers
+        let mut imp_run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+        imp_run.install_static_libraries(&libs).unwrap();
+        imp_run
+            .prepare_segment(
+                r#"import { 解析CAD图纸 } from "十四局工程";
+                const cad = 解析CAD图纸({ path: "断面图.dxf" });
+                const asyncEng = require("十四局工程/promises");
+                const bp = await asyncEng.识别扫描蓝图({ pdf_path: "蓝图.pdf" });
+                return [cad.count, bp.ok];"#,
+                libs.clone(),
+                false,
+            )
+            .unwrap();
+        match imp_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Tool { name, .. } => assert_eq!(name, "解析CAD图纸"),
+                other => panic!("expected 解析CAD图纸 Tool, got {other:?}"),
+            },
+            other => panic!("expected Action, got {other:?}"),
+        }
+        imp_run.resume(json!({"count": 1}), false).unwrap();
+        match imp_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Require { library } => assert_eq!(library, "十四局工程/promises"),
+                other => panic!("expected Require /promises, got {other:?}"),
+            },
+            other => panic!("expected Action, got {other:?}"),
+        }
+        imp_run
+            .resume(json!({"methods": libs["十四局工程"]}), false)
+            .unwrap();
+        match imp_run.next() {
+            State::Action(action) => match action.kind {
+                ActionKind::Tool { name, .. } => assert_eq!(name, "识别扫描蓝图"),
+                other => panic!("expected 识别扫描蓝图 Tool, got {other:?}"),
+            },
+            other => panic!("expected Action, got {other:?}"),
+        }
+        imp_run.resume(json!({"ok": true}), false).unwrap();
+        assert!(matches!(imp_run.next(), State::Returned(v) if v == json!([1, true])));
+    }
+
+    #[tokio::test]
+    async fn http_route_invokes_percent_encoded_chinese_tool_names() {
+        let mock_rag = Router::new()
+            .route(
+                "/api/v1/retriever",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "used_libraries": body["selected_libraries"],
+                        "tag_filter_mode": "tag_priority",
+                        "text_matches": [{"doc_id": "d1", "content": "命中现行规范库"}],
+                        "image_matches": []
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/kg/tools/query-graph",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({
+                        "library_name": body["library_name"],
+                        "entries": [{"entry_id": "kg-1", "summary": "红线默认库命中"}]
+                    }))
+                }),
+            );
+        let rag_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rag_addr = rag_listener.local_addr().unwrap();
+        let rag_server = tokio::spawn(async move {
+            let _ = axum::serve(rag_listener, mock_rag).await;
+        });
+
+        let catalog = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
+        let runtime = crate::server::plugin_runtime::PluginRuntime::new();
+        struct ToolsProvider(Arc<crate::server::builtin_plugins::ToolCatalog>);
+        impl crate::server::plugin_runtime::Plugin for ToolsProvider {
+            fn id(&self) -> &str {
+                "test-http-tools"
+            }
+            fn start(
+                &self,
+                ctx: &crate::server::plugin_runtime::PluginContext<'_>,
+            ) -> anyhow::Result<()> {
+                ctx.provide("tools", self.0.clone())?;
+                ctx.provide("skill-packages", self.0.packages.clone())
+            }
+        }
+        let s = runtime
+            .mount(
+                crate::server::plugin_runtime::ROOT,
+                ToolsProvider(catalog.clone()),
+            )
+            .unwrap();
+        runtime
+            .mount(s, crate::server::skill_packages::PackagePlugin(package().unwrap()))
+            .unwrap();
+
+        let ws_root = env::temp_dir().join(format!(
+            "qa_eng14ju_http_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let mut agent_state =
+            crate::server::agent_service::tests::test_state(&ws_root, rag_addr);
+        agent_state.tool_catalog = Some(catalog.clone());
+
+        let app = Router::new()
+            .route(
+                "/agent/skill-packages/{id}/tools/{name}",
+                post(crate::server::skill_packages::call_tool),
+            )
+            .with_state(agent_state);
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let api_server = tokio::spawn(async move {
+            let _ = axum::serve(api_listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rag_base = format!("http://{rag_addr}");
+
+        // Percent-encoded "检索知识库"
+        let resp1 = client
+            .post(format!(
+                "http://{api_addr}/agent/skill-packages/eng-14ju/tools/%E6%A3%80%E7%B4%A2%E7%9F%A5%E8%AF%86%E5%BA%93"
+            ))
+            .json(&json!({
+                "base_url": rag_base,
+                "message": "竖井提升",
+                "selected_libraries": ["现行规范库"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), reqwest::StatusCode::OK);
+        let body1: Value = resp1.json().await.unwrap();
+        assert_eq!(body1["ok"], true);
+        assert_eq!(body1["used_libraries"], json!(["现行规范库"]));
+
+        // Percent-encoded "查询知识图谱" without explicit library_name -> defaults to "红线安全库"
+        let resp2 = client
+            .post(format!(
+                "http://{api_addr}/agent/skill-packages/eng-14ju/tools/%E6%9F%A5%E8%AF%A2%E7%9F%A5%E8%AF%86%E5%9B%BE%E8%B0%B1"
+            ))
+            .json(&json!({
+                "base_url": rag_base,
+                "anchors": ["深竖井"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), reqwest::StatusCode::OK);
+        let body2: Value = resp2.json().await.unwrap();
+        assert_eq!(body2["ok"], true);
+        assert_eq!(body2["library_name"], "红线安全库");
+        assert_eq!(body2["data"]["library_name"], "红线安全库");
+
+        api_server.abort();
+        rag_server.abort();
+        runtime.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cadpeek_extract_returns_unified_structure_for_file_and_directory() {
+        let tmp_dir = env::temp_dir().join(format!(
+            "qa_cadpeek_unified_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let dxf1 = tmp_dir.join("section_a.dxf");
+        let dxf2 = tmp_dir.join("section_b.dxf");
+        std::fs::write(&dxf1, "0\nEOF\n").unwrap();
+        std::fs::write(&dxf2, "0\nEOF\n").unwrap();
+        let fake_bin = tmp_dir.join("fake_cadpeek_rs");
+        std::fs::write(&fake_bin, "#!/bin/sh\necho ok\n").unwrap();
+
+        let mock_pp = tmp_dir.join("mock_postprocessor.py");
+        std::fs::write(
+            &mock_pp,
+            r#"from pathlib import Path
+def _mk(p):
+    p = Path(p)
+    return {
+        "file": str(p),
+        "filename": p.name,
+        "elapsed_s": 0.012,
+        "title_block": {"drawing_name": f"图名-{p.stem}", "drawing_no": "202E63-01"},
+        "design_notes": ["1. 锚杆间距1.5m"],
+        "diagram_callouts": ["EL320.0"],
+        "tables": [],
+        "dims": [{"val": "11.6m"}],
+        "full_text": f"全文内容 {p.name}",
+    }
+def inspect_and_postprocess(target, **kwargs):
+    return _mk(target)
+def batch_inspect_and_postprocess(files, **kwargs):
+    return [_mk(f) for f in files]
+"#,
+        )
+        .unwrap();
+
+        let ws = Arc::new(Workspace::new(tmp_dir.clone()).unwrap());
+        let file_res = execute_cadpeek_extract(
+            ws.clone(),
+            json!({
+                "path": "section_a.dxf",
+                "cadpeek_bin": fake_bin.to_string_lossy(),
+                "postprocessor_path": mock_pp.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(file_res["ok"], true);
+        assert_eq!(file_res["mode"], "file");
+        assert_eq!(file_res["count"], 1);
+        assert_eq!(file_res["drawings"].as_array().unwrap().len(), 1);
+        assert_eq!(file_res["drawings"][0]["filename"], "section_a.dxf");
+        assert_eq!(file_res["drawings"][0]["title_block"]["drawing_name"], "图名-section_a");
+        // Single-file compatibility fields also preserved
+        assert_eq!(file_res["drawing"]["filename"], "section_a.dxf");
+        assert_eq!(file_res["filename"], "section_a.dxf");
+        assert_eq!(file_res["title_block"]["drawing_name"], "图名-section_a");
+
+        let dir_res = execute_cadpeek_extract(
+            ws,
+            json!({
+                "path": ".",
+                "cadpeek_bin": fake_bin.to_string_lossy(),
+                "postprocessor_path": mock_pp.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(dir_res["ok"], true);
+        assert_eq!(dir_res["mode"], "directory");
+        assert_eq!(dir_res["count"], 2);
+        assert_eq!(dir_res["drawings"].as_array().unwrap().len(), 2);
+        assert_eq!(dir_res["drawings"][0]["filename"], "section_a.dxf");
+        assert_eq!(dir_res["drawings"][1]["filename"], "section_b.dxf");
     }
 
     #[test]
@@ -1459,7 +1802,7 @@ mod tests {
                 err.to_string().contains("ENGINEERING_WORD_GUARDRAIL"),
                 "unexpected error for {tool}: {err}"
             );
-            assert!(err.to_string().contains("shield_v3_review"));
+            assert!(err.to_string().contains("方案合规审稿"));
         }
     }
 
@@ -1738,13 +2081,28 @@ mod tests {
         .unwrap_err();
         assert!(blocked.to_string().contains("FORBIDDEN_TARGET"));
 
+        // Omitting library_name must default to "红线安全库".
+        let qg_default = execute_rag_v2_kg_query(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "action": "query_graph",
+                "anchors": ["深竖井"]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(qg_default["library_name"], "红线安全库");
+        assert_eq!(qg_default["data"]["library_name"], "红线安全库");
+
         let qg = execute_rag_v2_kg_query(
             ws.clone(),
             client.clone(),
             json!({
                 "base_url": base_url,
                 "action": "query_graph",
-                "library_name": "14ju-standards",
+                "library_name": "现行规范库",
                 "anchors": ["深竖井", "钢爬梯"],
                 "relation_mode": "both",
                 "aspect_keywords": ["逃生通道", "红线"],
@@ -1803,7 +2161,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cc["data"]["workspace"], "prod");
-        assert_eq!(state.calls.lock().unwrap().len(), 6);
+        assert_eq!(state.calls.lock().unwrap().len(), 7);
 
         server.abort();
     }
@@ -1828,6 +2186,7 @@ p.add_argument("--work-dir", required=True)
 p.add_argument("--backend", default="auto")
 p.add_argument("--pages", nargs="*", default=None)
 p.add_argument("--ocr-api-url", default=None)
+p.add_argument("--force-ocr", action="store_true")
 p.add_argument("--timeout", default="120")
 p.add_argument("--stdout-json", action="store_true")
 a = p.parse_args()
@@ -1835,6 +2194,7 @@ print(json.dumps({
     "ok": True,
     "pdf_path": a.pdf,
     "backend_requested": a.backend,
+    "force_ocr": a.force_ocr,
     "pages_arg": a.pages,
     "ocr_api_url": a.ocr_api_url,
     "processed_pages": [{
@@ -1854,7 +2214,7 @@ print(json.dumps({
 
         let ws = Arc::new(Workspace::new(tmp_dir.clone()).unwrap());
         let res = execute_scan_blueprint_extract(
-            ws,
+            ws.clone(),
             json!({
                 "pdf_path": "tailrace_blueprint.pdf",
                 "pages": "1-2",
@@ -1868,6 +2228,7 @@ print(json.dumps({
 
         assert_eq!(res["ok"], true);
         assert_eq!(res["backend_requested"], "ocr");
+        assert_eq!(res["force_ocr"], false);
         assert_eq!(res["pages_arg"], json!(["1-2"]));
         assert_eq!(res["ocr_api_url"], "http://10.83.252.2:18071");
         assert_eq!(
@@ -1878,6 +2239,18 @@ print(json.dumps({
             res["processed_pages"][0]["parsed"]["cavern_dimensions"]["width_m"],
             "11.6"
         );
+
+        let forced = execute_scan_blueprint_extract(
+            ws,
+            json!({
+                "pdf_path": "tailrace_blueprint.pdf",
+                "force_ocr": true,
+                "script_path": mock_script.to_string_lossy()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(forced["force_ocr"], true);
     }
 
     #[tokio::test]

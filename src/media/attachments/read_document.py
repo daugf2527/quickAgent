@@ -1,6 +1,27 @@
-import json,shutil,sys,subprocess,zipfile,xml.etree.ElementTree as ET
+import json,os,shutil,sys,subprocess,tempfile,zipfile,xml.etree.ElementTree as ET
 from pathlib import Path
 path=Path(sys.argv[1]);name=sys.argv[2];ext=Path(name).suffix.lower();warnings=[]
+
+def extract_cad_text(cad_path: Path, cad_name: str, cad_ext: str) -> str:
+    candidates = [
+        os.environ.get('CADPEEK_BIN') or '',
+        shutil.which('cadpeek-rs') or '',
+        '/home/user10/v2-deploy/agent-v2/bin/cadpeek-rs',
+    ]
+    cadpeek = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not cadpeek:
+        raise ValueError('已保存 CAD 图纸，但未找到 cadpeek-rs 解析引擎。请直接调用 十四局工程.解析CAD图纸 工具。')
+    cache_dir = Path(tempfile.gettempdir()) / 'qa_cad_read_cache'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = cache_dir / f'{cad_path.name}{cad_ext}'
+    if not target.exists():
+        shutil.copyfile(cad_path, target)
+    result = subprocess.run([cadpeek, 'inspect', str(target)], capture_output=True, timeout=60, check=False)
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout).decode('utf-8', errors='replace')[:300]
+        raise RuntimeError(f'cadpeek-rs 解析失败: {err}')
+    raw = result.stdout.decode('utf-8', errors='replace').strip()
+    return f'CAD 图纸: {cad_name}\n工作区镜像路径: uploads/{cad_name}\n\n{raw}'
 
 def extract_pdf_text(pdf_path: Path) -> str:
     if shutil.which('pdftotext'):
@@ -40,6 +61,9 @@ try:
             # itertext includes inline text and preserves paragraph/table traversal order.
             if z.namelist().count('word/document.xml')!=1:raise ValueError('DOCX 正文结构无效')
             warnings.append('已提取正文和表格文字；图片和复杂版式不包含在文字提取结果中。')
+    elif ext in ('.dwg', '.dxf'):
+        text=extract_cad_text(path, name, ext)
+        warnings.append(f'已通过 cadpeek-rs 提取 CAD 结构化摘要；工作区原始图纸位于 uploads/{name}，可进一步调用 十四局工程.解析CAD图纸。')
     elif ext in ('.txt','.md','.csv','.json','.xml','.html','.css','.js','.ts','.py','.rs','.go','.yaml','.yml','.svg'):
         raw=path.read_bytes()
         try:text=raw.decode('utf-8-sig')

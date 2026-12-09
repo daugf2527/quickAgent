@@ -567,7 +567,7 @@ export function Composer({
                   <polyline points="17 8 12 3 7 8" />
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
-                <span>松开即可上传文件（支持图片、文档、表格、代码等）</span>
+                <span>松开即可上传文件（支持图片、文档、表格、CAD图纸 .dwg/.dxf、代码等）</span>
               </div>
             </div>
           )}
@@ -625,11 +625,11 @@ export function Composer({
 
           <div className={codexCss.toolbar}>
             <div className={codexCss.leftControls}>
-              <Tooltip label="上传文件（支持拖拽或粘贴图片/文件）" side="top" delayMs={400}>
+              <Tooltip label="上传文件（支持图片、Word/PDF/Excel、CAD图纸 .dwg/.dxf 等，可拖拽或粘贴）" side="top" delayMs={400}>
                 <button
                   type="button"
                   className={codexCss.uploadPlusBtn}
-                  title="上传文件（支持拖拽、粘贴图片或文件）"
+                  title="上传文件（支持图片、Word/PDF/Excel、CAD图纸 .dwg/.dxf 等，可拖拽或粘贴）"
                   aria-label="添加附件"
                   disabled={disabled || running || submitting}
                   onClick={() => fileInput.current?.click()}

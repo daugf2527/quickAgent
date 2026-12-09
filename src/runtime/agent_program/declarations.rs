@@ -546,7 +546,7 @@ pub fn directory(libraries: &Libraries) -> String {
         ]),
         ("Documents and office workflows", &[
             ("excel", "Inspect, read, edit, format, search, create `.xlsx` spreadsheets, and highlight/select whole columns, rows, cells, or ranges in Excel Studio (`excel.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"excel\"] })`."),
-            ("word", "Inspect outlines, read, edit, replace, and create plain `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`. NEVER use `word` (`word-server`) to export, edit, or annotate engineering construction plan `.docx` files — use `eng14ju.shield_v3_review` or external Python OOXML instead."),
+            ("word", "Inspect outlines, read, edit, replace, and create plain `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`. NEVER use `word` (`word-server`) to export, edit, or annotate engineering construction plan `.docx` files — use `十四局工程.方案合规审稿` or external Python OOXML instead."),
             ("pdf", "Inspect, read, search, merge, split, annotate, and render PDF pages; discover full schemas on demand with `host.contracts({ libraries: [\"pdf\"] })`."),
             ("daily_report", "Read/update daily-report guides, inspect today's activity, list past reports, and prepare or submit drafts; discover full schemas on demand with `host.contracts({ libraries: [\"daily_report\"] })`."),
         ]),

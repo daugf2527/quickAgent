@@ -80,6 +80,8 @@ const EXT_META: Record<string, { iconUrl: string; label: string; tone: FileVisua
   webp: { iconUrl: imageIcon, label: 'WebP 图片', tone: 'image' },
   gif: { iconUrl: imageIcon, label: 'GIF 动图', tone: 'image' },
   svg: { iconUrl: imageIcon, label: 'SVG 矢量图', tone: 'image' },
+  dwg: { iconUrl: imageIcon, label: 'CAD 图纸', tone: 'image' },
+  dxf: { iconUrl: imageIcon, label: 'CAD 图纸', tone: 'image' },
   bmp: { iconUrl: imageIcon, label: 'BMP 图片', tone: 'image' },
   ico: { iconUrl: imageIcon, label: 'ICO 图标', tone: 'image' },
   zip: { iconUrl: zipIcon, label: 'ZIP 压缩包', tone: 'archive' },

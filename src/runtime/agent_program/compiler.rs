@@ -75,7 +75,7 @@ fn required_name(call: &ast::CallExpr) -> Option<String> {
 /// A library name, optionally with /promises for its async methods.
 fn valid_library(spec: &str) -> bool {
     let name = spec.strip_suffix("/promises").unwrap_or(spec);
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
 }
 /// `host:` is a compatibility alias, independent of import/require syntax.
 /// A `node:` prefix is dropped too, so `require("node:fs")` gets the same
@@ -833,7 +833,11 @@ fn preprocess_raw_triple_quotes(source: &str) -> Result<String> {
             && bytes[i + 1] == b'"'
             && bytes[i + 2] == b'"'
             && bytes[i + 3] == b'"'
-            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'$'))
+            && (i == 0
+                || !source[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$')))
         {
             Some((1usize, true))
         } else {

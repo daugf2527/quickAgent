@@ -30,8 +30,8 @@ impl CommandTool {
                 && self.name.len() <= 128
                 && self
                     .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_'),
             "invalid command tool name"
         );
         ensure!(

@@ -36,8 +36,8 @@ fn valid_library_name(name: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphanumeric() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    (first.is_alphanumeric() || first == '_')
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
         && name != "host"
         && !is_host_builtin(name)
         && !agent_program::libraries::reserved(name)

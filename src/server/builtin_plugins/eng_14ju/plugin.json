@@ -1,15 +1,15 @@
 {
   "version": 1,
   "id": "eng-14ju",
-  "library": "eng14ju",
-  "title": "十四局水电工程特种工具集",
+  "library": "十四局工程",
+  "title": "十四局工程工具集",
   "skill": "SKILL.md",
   "tools": [
-    "cadpeek_extract",
-    "shield_v3_review",
-    "rag_v2_search",
-    "scan_blueprint_extract",
-    "rag_v2_kg_query",
-    "plan_build_and_deliver"
+    "检索知识库",
+    "查询知识图谱",
+    "解析CAD图纸",
+    "识别扫描蓝图",
+    "方案合规审稿",
+    "生成十章方案"
   ]
 }

@@ -29,6 +29,8 @@ from typing import Any
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "14ju-qianwen-token-plan.json"
 DEFAULT_OCR_API_URL = "http://10.83.252.2:18071"
 DEFAULT_VLM_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+NATIVE_TEXT_MIN_CHARS = 80
+NATIVE_TEXT_MIN_DENSITY = 1.5
 
 REQUIRED_KEYS = (
     "drawing_title",
@@ -164,6 +166,12 @@ def _run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def extract_native_page_text(pdf_path: str | Path, page: int, *, timeout: int = 30) -> str:
+    """Extract embedded native text layer of a single 1-based PDF page via pdftotext."""
+    txt_res = _run_cmd(["pdftotext", "-f", str(page), "-l", str(page), str(pdf_path), "-"], timeout=timeout)
+    return (txt_res.stdout or "").strip() if txt_res.returncode == 0 else ""
+
+
 def inspect_pdf_pages(pdf_path: str | Path) -> list[PageDensityInfo]:
     """Inspect every page's dimensions, rotation, and text density using pdfinfo + pdftotext."""
     pdf_str = str(pdf_path)
@@ -191,13 +199,12 @@ def inspect_pdf_pages(pdf_path: str | Path) -> list[PageDensityInfo]:
         rot = rots.get(pno, 0)
         vis_w, vis_h = (h_pt, w_pt) if rot in (90, 270) else (w_pt, h_pt)
 
-        txt_res = _run_cmd(["pdftotext", "-f", str(pno), "-l", str(pno), pdf_str, "-"], timeout=30)
-        txt = (txt_res.stdout or "").strip() if txt_res.returncode == 0 else ""
+        txt = extract_native_page_text(pdf_str, pno)
         chars = len(re.sub(r"\s+", "", txt))
         area_10k = max(0.01, (vis_w * vis_h) / 10000.0)
         density = round(chars / area_10k, 4)
 
-        if chars >= 50:
+        if chars >= NATIVE_TEXT_MIN_CHARS and density >= NATIVE_TEXT_MIN_DENSITY:
             cls = "native_text"
         elif chars >= 5:
             cls = "low_text_mixed"
@@ -788,8 +795,9 @@ def parse_pdf_blueprint(
     backend: str = "auto",
     ocr_api_url: str | None = None,
     timeout: int = 120,
+    force_ocr: bool = False,
 ) -> dict[str, Any]:
-    """End-to-end blueprint density scan -> smart multi-crop -> Bailian VLM / PaddleOCR VL extraction."""
+    """End-to-end blueprint density scan -> native-text fast path or smart multi-crop VLM/PaddleOCR extraction."""
     pdf_p = Path(pdf_path)
     work_p = Path(work_dir)
     work_p.mkdir(parents=True, exist_ok=True)
@@ -802,14 +810,35 @@ def parse_pdf_blueprint(
     density_pages = inspect_pdf_pages(pdf_p)
     scan_s = round(time.perf_counter() - t_scan0, 3)
 
-    target_pages = pages if pages else [p.page for p in density_pages if p.classification != "native_text"]
-    if not target_pages and density_pages:
-        target_pages = [p.page for p in density_pages]
+    target_pages = pages if pages else [p.page for p in density_pages]
     page_results: list[dict[str, Any]] = []
 
     for p_info in density_pages:
         if p_info.page not in target_pages:
             continue
+
+        if not force_ocr and p_info.classification == "native_text":
+            t_txt0 = time.perf_counter()
+            native_text = extract_native_page_text(pdf_p, p_info.page)
+            primary_parsed = structure_blueprint_from_ocr_text(native_text)
+            extract_s = round(time.perf_counter() - t_txt0, 4)
+            page_results.append(
+                {
+                    "page": p_info.page,
+                    "page_info": asdict(p_info),
+                    "render_s": 0.0,
+                    "extract_s": extract_s,
+                    "crops": [],
+                    "backend_used": "native_pdf_text_direct",
+                    "skipped_ocr": True,
+                    "fallback_reason": None,
+                    "parsed": primary_parsed,
+                    "markdown": render_extracted_markdown(primary_parsed, p_info.page),
+                    "model_outputs": {},
+                }
+            )
+            continue
+
         t_ren0 = time.perf_counter()
         crops = render_blueprint_crops(pdf_p, p_info, work_p / f"crops_p{p_info.page:02d}")
         render_s = round(time.perf_counter() - t_ren0, 3)
@@ -849,6 +878,7 @@ def parse_pdf_blueprint(
                 "render_s": render_s,
                 "crops": [asdict(c) for c in crops],
                 "backend_used": next(iter(model_outputs.values())).get("backend", backend_norm),
+                "skipped_ocr": False,
                 "fallback_reason": fallback_reason,
                 "parsed": primary_parsed,
                 "markdown": render_extracted_markdown(primary_parsed, p_info.page),
@@ -863,6 +893,8 @@ def parse_pdf_blueprint(
         "total_pages": len(density_pages),
         "scan_s": scan_s,
         "backend_requested": backend_norm,
+        "force_ocr": bool(force_ocr),
+        "native_text_pages_skipped_ocr": sum(1 for r in page_results if r.get("skipped_ocr")),
         "pages_summary": [asdict(p) for p in density_pages],
         "processed_pages": page_results,
     }
@@ -872,9 +904,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scanned/vector engineering PDF blueprint parser (Bailian VLM + PaddleOCR VL fallback)")
     parser.add_argument("--pdf", required=True, help="Path to PDF file")
     parser.add_argument("--work-dir", required=True, help="Directory for rendered crops and output JSON")
-    parser.add_argument("--pages", nargs="*", default=None, help="1-based page numbers or ranges like 1-3,5 (default: all non-native pages)")
+    parser.add_argument("--pages", nargs="*", default=None, help="1-based page numbers or ranges like 1-3,5 (default: all pages)")
     parser.add_argument("--models", nargs="+", default=["qwen3.6-flash"], help="Bailian VLM model IDs to run")
     parser.add_argument("--backend", choices=["auto", "vlm", "ocr"], default="auto", help="Execution backend: auto (Bailian VLM -> intranet PaddleOCR VL), vlm, or ocr")
+    parser.add_argument("--force-ocr", action="store_true", help="Force image tiling and VLM/OCR even on native_text PDF pages (default: skip OCR on native_text pages)")
     parser.add_argument("--config", default=None, help="Optional Token-plan JSON config path (defaults to QUICKAGENT_TOKEN_PLAN_CONFIG / env)")
     parser.add_argument("--ocr-api-url", default=None, help="Intranet PaddleOCR VL API base URL (defaults to OCR_API_URL or http://10.83.252.2:18071)")
     parser.add_argument("--timeout", type=int, default=120, help="HTTP request timeout seconds")
@@ -892,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
         backend=args.backend,
         ocr_api_url=args.ocr_api_url,
         timeout=args.timeout,
+        force_ocr=args.force_ocr,
     )
     out_path = Path(args.out_json) if args.out_json else Path(args.work_dir) / "parsed_result.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)

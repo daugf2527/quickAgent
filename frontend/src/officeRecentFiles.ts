@@ -30,9 +30,11 @@ const EXTENSION_TO_SLOT: Readonly<Record<string, string>> = {
   xlsx: 'excel',
   pptx: 'ppt',
   pdf: 'pdf',
+  dwg: 'cad-viewer',
+  dxf: 'cad-viewer',
 }
 
-export const OFFICE_FILE_EXTENSIONS = ['md', 'markdown', 'docx', 'xlsx', 'pptx', 'pdf'] as const
+export const OFFICE_FILE_EXTENSIONS = ['md', 'markdown', 'docx', 'xlsx', 'pptx', 'pdf', 'dwg', 'dxf'] as const
 
 export function inferOfficeSlotId(filename: string): string | undefined {
   const clean = filename.trim()

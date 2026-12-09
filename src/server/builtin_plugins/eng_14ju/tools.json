@@ -1,392 +1,416 @@
 [
   {
-    "name": "cadpeek_extract",
-    "description": "Parse a DWG/DXF drawing (or directory of drawings) via the external pure-Rust `cadpeek-rs` engine and `cadpeek_postprocessor.py`, returning structured title_block, design_notes, diagram_callouts, tables, dimensions, and optional full JSON artifact path.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string",
-          "description": "Path to a .dwg/.dxf file or directory containing CAD drawings (workspace-relative or absolute)."
-        },
-        "out_json": {
-          "type": "string",
-          "description": "Optional output file path to persist the full postprocessed JSON."
-        },
-        "enable_ole_vlm": {
-          "type": "boolean",
-          "description": "Whether to enable VLM fallback when OLE2FRAME embedded tables are detected."
-        },
-        "pdf_dirs": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Optional PDF directories for OLE2FRAME VLM fallback."
-        },
-        "vlm_model": {
-          "type": "string",
-          "description": "VLM model ID for OLE fallback (default: deepseek-v4.1-flash)."
-        },
-        "workers": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 16,
-          "description": "Concurrent workers in directory mode."
-        },
-        "timeout_secs": {
-          "type": "integer",
-          "minimum": 5,
-          "maximum": 600
-        },
-        "cadpeek_bin": {
-          "type": "string",
-          "description": "Optional explicit path to cadpeek-rs binary."
-        },
-        "postprocessor_path": {
-          "type": "string",
-          "description": "Optional explicit path to cadpeek_postprocessor.py."
-        }
-      },
-      "required": ["path"]
-    }
-  },
-  {
-    "name": "shield_v3_review",
-    "description": "Review a construction plan .docx via `universal_shield_v3.py` (L1 deterministic engineering rules + L2 chunked LLM audit + L3 lossless OOXML comment injection). Always use this (or Python OOXML) instead of `word-server` for engineering .docx annotation.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "input_docx": {
-          "type": "string",
-          "description": "Path to the input construction plan .docx file."
-        },
-        "out_dir": {
-          "type": "string",
-          "description": "Directory for annotated .docx output and review_ledger.json."
-        },
-        "token_cfg": {
-          "type": "string",
-          "description": "Optional path to Token Plan JSON config (never echoed or logged)."
-        },
-        "xiaozhi_db": {
-          "type": "string",
-          "description": "Optional path to XiaoZhi SQLite knowledge base."
-        },
-        "no_xiaozhi": {
-          "type": "boolean",
-          "description": "Disable XiaoZhi local KB mount."
-        },
-        "chunk_chars": {
-          "type": "integer",
-          "minimum": 1000,
-          "maximum": 60000
-        },
-        "max_chunks": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 200
-        },
-        "workers": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 16
-        },
-        "max_comments": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 200
-        },
-        "timeout_secs": {
-          "type": "integer",
-          "minimum": 10,
-          "maximum": 900
-        },
-        "script_path": {
-          "type": "string",
-          "description": "Optional explicit path to universal_shield_v3.py."
-        }
-      },
-      "required": ["input_docx"]
-    }
-  },
-  {
-    "name": "rag_v2_search",
-    "description": "Query rag-go v2 with 3D taxonomy/lifecycle tags (`POST /api/v1/retriever`) and fetch document outlines (`GET /api/v1/documents/{id}/outline`), designed to work alongside the `/kg-plugin` knowledge graph plugin.",
+    "name": "检索知识库",
+    "description": "面向中水十四局工程知识库（rag-go v2）执行三维标签与规范生命周期检索（POST /api/v1/retriever）及文档大纲查询（GET /api/v1/documents/{id}/outline），可与知识图谱接口配合使用。推荐显式指定目标库，例如 [\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
           "enum": ["search", "outline", "libraries"],
-          "description": "Operation to perform (default: search)."
+          "description": "操作类型：search（检索，默认）、outline（获取文档大纲）、libraries（列出可用知识库）。"
         },
         "base_url": {
           "type": "string",
-          "description": "rag-go v2 base URL (defaults to RAG_V2_BASE_URL or http://127.0.0.1:9100)."
+          "description": "rag-go v2 服务地址（默认读取环境变量 RAG_V2_BASE_URL 或 http://127.0.0.1:9100）。"
         },
         "message": {
           "type": "string",
-          "description": "Search query text (required for action=search)."
+          "description": "检索查询语句（action=search 时必填）。"
         },
         "selected_libraries": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Explicit target knowledge libraries (required for search unless doc_ids is provided)."
+          "description": "显式指定的目标知识库列表（action=search 时与 doc_ids 二选一必填，禁止全局兜底）；常用库名示例：[\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。"
         },
         "doc_id": {
           "type": "string",
-          "description": "Document ID for action=outline."
+          "description": "目标文档 ID（action=outline 时必填）。"
         },
         "doc_ids": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Explicit target document IDs (allowed in place of selected_libraries; scoped without global ActiveLibrary fallback)."
+          "description": "显式指定的文档 ID 列表（可替代 selected_libraries，限定检索范围而不触发全局库兜底）。"
         },
         "domain": {
           "type": "string",
-          "description": "Engineering domain filter (e.g. hydropower, water_conservancy, blasting)."
+          "description": "工程专业领域过滤（如 hydropower、water_conservancy、blasting）。"
         },
         "chapter_tags": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "3D taxonomy chapter tags filter."
+          "description": "三维标签中的章节标签过滤列表。"
         },
         "domain_tags": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "3D taxonomy domain tags filter."
+          "description": "三维标签中的专业/工种标签过滤列表。"
         },
         "norm_status": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Standard lifecycle statuses (e.g. [\"active\"], [\"active\", \"superseded\"], [\"active\", \"superseded\", \"abolished\"])."
+          "description": "规范生命周期状态过滤（如 [\"active\"]、[\"active\", \"superseded\"]、[\"active\", \"superseded\", \"abolished\"]）。"
         },
         "include_superseded": {
           "type": "boolean",
-          "description": "Whether to include superseded/abolished standards (auto-enabled when norm_status contains superseded or abolished)."
+          "description": "是否包含已替代或废止规范（当 norm_status 包含 superseded 或 abolished 时自动开启）。"
         },
         "project_id": {
           "type": "string",
-          "description": "Project isolation ID for private/hybrid retrieval."
+          "description": "项目隔离 ID，用于项目私有库或混合检索。"
         },
         "tag_value_ids": {
           "type": "array",
-          "items": { "type": "integer" }
+          "items": { "type": "integer" },
+          "description": "精确标签值 ID 过滤列表。"
         },
         "tag_match": {
           "type": "string",
-          "enum": ["any", "all"]
+          "enum": ["any", "all"],
+          "description": "多标签匹配策略：any（任一命中）或 all（全部命中）。"
         },
         "text_top_k": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 20
+          "maximum": 20,
+          "description": "返回文本切片数量上限（1~20，默认 8）。"
         },
         "image_top_k": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 5
+          "maximum": 5,
+          "description": "返回图像切片数量上限（1~5，默认 2）。"
         },
         "search_mode": {
           "type": "string",
-          "enum": ["hybrid", "vector", "keyword"]
+          "enum": ["hybrid", "vector", "keyword"],
+          "description": "检索模式：hybrid（混合，默认）、vector（向量）、keyword（关键词）。"
         },
         "enable_rerank": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "是否启用重排模型精排。"
         },
         "include_outline": {
           "type": "boolean",
-          "description": "When true, automatically fetch /api/v1/documents/{doc_id}/outline for top matched documents."
+          "description": "为 true 时自动为命中前列文档调用 /api/v1/documents/{doc_id}/outline 附带大纲信息。"
         }
       }
     }
   },
   {
-    "name": "scan_blueprint_extract",
-    "description": "Parse scanned or vector-outlined engineering PDF blueprints via `scan_blueprint_parser.py` (smart multi-crop + Bailian VLM primary + intranet PaddleOCR VL API `POST /parse` fallback), returning structured drawing_title, drawing_no, cavern_dimensions, support_params, technical_notes, quantities_table, raw_text, and markdown.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "pdf_path": {
-          "type": "string",
-          "description": "Path to the scanned/vector PDF blueprint file (workspace-relative or absolute)."
-        },
-        "pages": {
-          "description": "Optional 1-based page numbers or range string (e.g. \"1-3,5\" or [1, 2]). Defaults to all non-native pages."
-        },
-        "backend": {
-          "type": "string",
-          "enum": ["auto", "vlm", "ocr"],
-          "description": "Extraction backend: auto (Bailian VLM primary -> intranet PaddleOCR VL fallback), vlm, or ocr."
-        },
-        "models": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Bailian VLM model IDs (default: [\"qwen3.6-flash\"])."
-        },
-        "ocr_api_url": {
-          "type": "string",
-          "description": "Optional intranet PaddleOCR VL API base URL (defaults to OCR_API_URL or http://10.83.252.2:18071)."
-        },
-        "token_cfg": {
-          "type": "string",
-          "description": "Optional path to Bailian Token Plan JSON config (defaults to QUICKAGENT_TOKEN_PLAN_CONFIG; never logged)."
-        },
-        "out_json": {
-          "type": "string",
-          "description": "Optional path to persist the parsed JSON artifact."
-        },
-        "timeout_secs": {
-          "type": "integer",
-          "minimum": 15,
-          "maximum": 600
-        },
-        "script_path": {
-          "type": "string",
-          "description": "Optional explicit path to scan_blueprint_parser.py (overrides SCAN_BLUEPRINT_PARSER_SCRIPT)."
-        }
-      },
-      "required": ["pdf_path"]
-    }
-  },
-  {
-    "name": "rag_v2_kg_query",
-    "description": "Query the rag-go (`RAG_V2_BASE_URL` / 8082) Knowledge Graph APIs (`/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes}` and `/api/v1/kg/code/{search,class}`) for engineering redlines, construction methods, standards, and verified source chunks.",
+    "name": "查询知识图谱",
+    "description": "查询 rag-go 知识图谱接口（/api/v1/kg/tools/{query-graph,search-subjects,subject-entries,search-chunks,find-classes} 与 /api/v1/kg/code/{search,class}），用于检索水电工程红线禁令、企业工法关系、现行规范条文与可核验原文证据块。默认查询“红线安全库”，支持“现行规范库”/“企业工法库”/“红线安全库”。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
           "enum": ["query_graph", "search_subjects", "subject_entries", "search_chunks", "find_classes", "code_search", "code_class"],
-          "description": "KG operation to invoke (default: query_graph)."
+          "description": "图谱操作类型（默认 query_graph）。"
         },
         "base_url": {
           "type": "string",
-          "description": "rag-go base URL (defaults to RAG_V2_BASE_URL or http://127.0.0.1:9100)."
+          "description": "rag-go 服务地址（默认读取 RAG_V2_BASE_URL 或 http://127.0.0.1:9100）。"
         },
         "library_name": {
           "type": "string",
-          "description": "Target KG library name (default: default)."
+          "default": "红线安全库",
+          "description": "目标知识图谱库名（默认：\"红线安全库\"；常用可选：\"现行规范库\"、\"企业工法库\"、\"红线安全库\"）。"
         },
         "query": {
           "type": "string",
-          "description": "Search query (used by search_subjects, subject_entries, search_chunks, find_classes, code_search)."
+          "description": "检索关键词（用于 search_subjects、subject_entries、search_chunks、find_classes、code_search）。"
         },
         "subject_name": {
           "type": "string",
-          "description": "Canonical subject/entity name (required for subject_entries and code_class)."
+          "description": "规范化实体/主体名称（subject_entries 与 code_class 必填）。"
         },
         "anchors": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Anchor entities/concepts for action=query_graph."
+          "description": "action=query_graph 使用的图谱锚点实体或概念列表。"
         },
         "relation_mode": {
           "type": "string",
           "enum": ["self", "related", "both", "bridge"],
-          "description": "Graph traversal mode for action=query_graph (default: both)."
+          "description": "action=query_graph 图谱遍历模式（默认 both）。"
         },
         "aspect_keywords": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Aspect keywords for action=query_graph."
+          "description": "action=query_graph 的关注维度关键词列表。"
         },
         "direct_terms": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Direct source-text terms for action=query_graph."
+          "description": "action=query_graph 的原文直检词列表。"
         },
         "role": {
           "type": "string",
           "enum": ["all", "primary", "related"],
-          "description": "Subject role filter for action=subject_entries."
+          "description": "action=subject_entries 的主体角色过滤。"
         },
         "subjects": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Explicit subject names for action=find_classes."
+          "description": "action=find_classes 的显式主体列表。"
         },
         "doc_ids": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Optional document ID scope."
+          "description": "可选限定文档 ID 范围。"
         },
         "chunk_ids": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Exact chunk IDs for action=search_chunks."
+          "description": "action=search_chunks 的精确证据块 ID 列表。"
         },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 100
+          "maximum": 100,
+          "description": "返回条目数量上限（1~100）。"
         },
         "top_k": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 100
+          "maximum": 100,
+          "description": "证据块检索返回上限（1~100）。"
         },
         "max_entries": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 30
+          "maximum": 30,
+          "description": "图谱单次最大返回关系条目数（1~30）。"
         },
         "max_chunks": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 16
+          "maximum": 16,
+          "description": "图谱单次最大返回原文证据块数（1~16）。"
         },
         "workspace": {
           "type": "string",
-          "description": "KG workspace for action=code_class (e.g. prod or draft)."
+          "description": "action=code_class 的图谱工作区（如 prod 或 draft）。"
         }
       }
     }
   },
   {
-    "name": "plan_build_and_deliver",
-    "description": "Orchestrate the two-phase 10-chapter 14th Bureau危大工程 construction plan workflow natively inside quickAgent (2.1.31 Phase 1 Ch1~3 + Confirm Card -> Chief Engineer parameter lock -> Phase 2 Ch4~10 -> review-and-delivery + zero-Docker host LibreOffice 3-round TOC refresh + Shield V3 hard veto gate).",
+    "name": "解析CAD图纸",
+    "description": "通过纯 Rust 引擎 cadpeek-rs 与 cadpeek_postprocessor.py 解析单个 DWG/DXF 图纸或图纸目录，始终返回统一结构 {\"ok\", \"mode\", \"count\", \"drawings\": [...]}（单文件模式 count=1，drawings=[single]，同时顶层保留 drawing 与各兼容字段），包含图签 title_block、设计说明 design_notes、图面标注 diagram_callouts、表格 tables 与尺寸 dims。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "单个 .dwg/.dxf 文件路径或包含 CAD 图纸的目录路径（支持工作区相对路径或绝对路径）。"
+        },
+        "out_json": {
+          "type": "string",
+          "description": "可选输出文件路径，用于落盘完整后处理 JSON。"
+        },
+        "enable_ole_vlm": {
+          "type": "boolean",
+          "description": "检测到 OLE2FRAME 嵌入表时是否启用 VLM 兜底解析。"
+        },
+        "pdf_dirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "可选配套 PDF 目录列表，供 OLE2FRAME VLM 兜底使用。"
+        },
+        "vlm_model": {
+          "type": "string",
+          "description": "OLE 兜底使用的 VLM 模型 ID（默认 deepseek-v4.1-flash）。"
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "目录批量解析并发数（1~16，默认 4）。"
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 600,
+          "description": "超时时间（秒，5~600，默认 120）。"
+        },
+        "cadpeek_bin": {
+          "type": "string",
+          "description": "可选显式指定 cadpeek-rs 可执行文件路径。"
+        },
+        "postprocessor_path": {
+          "type": "string",
+          "description": "可选显式指定 cadpeek_postprocessor.py 脚本路径。"
+        }
+      },
+      "required": ["path"]
+    }
+  },
+  {
+    "name": "识别扫描蓝图",
+    "description": "解析扫描或矢量化 PDF 施工蓝图（驱动 scan_blueprint_parser.py）：自动检测每页内嵌文字密度，纯文本页（native_text 且 force_ocr=false）直接提取原生文字层结构化并跳过切片与 OCR/VLM（毫秒级返回）；扫描/矢量页执行多区域高清切块，优先百炼 VLM 并支持内网 PaddleOCR VL 兜底，输出结构化图名、图号、洞室尺寸、支护参数、工程量表与 Markdown。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pdf_path": {
+          "type": "string",
+          "description": "待解析的 PDF 工程蓝图路径（工作区相对路径或绝对路径）。"
+        },
+        "pages": {
+          "description": "可选 1-based 页码或范围（如 \"1-3,5\" 或 [1, 2]），不传则处理全部页面（原生文本页自动走快速直出路径）。"
+        },
+        "force_ocr": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否强制对包含原生内嵌文字层的页面也执行切块与 OCR/VLM 识别（默认 false：纯文本页直接提取文字层并跳过 OCR/VLM）。"
+        },
+        "backend": {
+          "type": "string",
+          "enum": ["auto", "vlm", "ocr"],
+          "description": "视觉识别后端：auto（百炼 VLM 优先，失败自动切内网 PaddleOCR VL）、vlm 或 ocr。"
+        },
+        "models": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "百炼 VLM 模型 ID 列表（默认 [\"qwen3.6-flash\"]）。"
+        },
+        "ocr_api_url": {
+          "type": "string",
+          "description": "可选内网 PaddleOCR VL API 地址（默认读取 OCR_API_URL 或 http://10.83.252.2:18071）。"
+        },
+        "token_cfg": {
+          "type": "string",
+          "description": "可选百炼 Token Plan JSON 配置文件路径（默认读取 QUICKAGENT_TOKEN_PLAN_CONFIG，绝不打印密钥）。"
+        },
+        "out_json": {
+          "type": "string",
+          "description": "可选输出 JSON 落盘路径。"
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 600,
+          "description": "超时时间（秒，15~600，默认 180）。"
+        },
+        "script_path": {
+          "type": "string",
+          "description": "可选显式指定 scan_blueprint_parser.py 脚本路径（覆盖环境变量 SCAN_BLUEPRINT_PARSER_SCRIPT）。"
+        }
+      },
+      "required": ["pdf_path"]
+    }
+  },
+  {
+    "name": "方案合规审稿",
+    "description": "通过 universal_shield_v3.py 对施工方案 .docx 执行三层合规审查（L1 确定性工程红线规则 + L2 分块大模型深审 + L3 无损 OOXML 批注注入）。所有工程施工方案 .docx 审稿与批注必须调用本工具（或外部 Python OOXML），严禁使用 word-server。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_docx": {
+          "type": "string",
+          "description": "待审查的施工方案 .docx 文件路径。"
+        },
+        "out_dir": {
+          "type": "string",
+          "description": "批注版 .docx 与 review_ledger.json 的输出目录。"
+        },
+        "token_cfg": {
+          "type": "string",
+          "description": "可选 Token Plan JSON 配置文件路径（绝不回显或写入日志）。"
+        },
+        "xiaozhi_db": {
+          "type": "string",
+          "description": "可选小智本地 SQLite 知识库路径。"
+        },
+        "no_xiaozhi": {
+          "type": "boolean",
+          "description": "是否禁用小智本地知识库挂载。"
+        },
+        "chunk_chars": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000,
+          "description": "L2 分块审查单块字符数上限（1000~60000）。"
+        },
+        "max_chunks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200,
+          "description": "L2 最大审查分块数（0~200）。"
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "并发审查工作线程数（1~16）。"
+        },
+        "max_comments": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "最多注入的 OOXML 批注条数（1~200）。"
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 900,
+          "description": "审稿超时时间（秒，10~900，默认 300）。"
+        },
+        "script_path": {
+          "type": "string",
+          "description": "可选显式指定 universal_shield_v3.py 脚本路径。"
+        }
+      },
+      "required": ["input_docx"]
+    }
+  },
+  {
+    "name": "生成十章方案",
+    "description": "在 quickAgent 原生编排中水十四局两阶段 10 章危大工程专项施工方案工作流（2.1.31 阶段一 1~3 章 + 确认卡 -> 总工参数锁定 -> 阶段二 4~10 章零漂移生成 -> 审校交付 + 宿主机无 Docker LibreOffice 3 轮 TOC 目录刷新 + Shield V3 硬否决门禁）。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "workspace_dir": {
           "type": "string",
-          "description": "Plan workspace directory containing input/, work/, output/ (defaults to current workspace root)."
+          "description": "包含 input/、work/、output/ 的方案工作区目录（默认为当前工作区根目录）。"
         },
         "stage": {
           "type": "string",
           "enum": ["check", "phase1", "apply_confirm", "phase2", "deliver", "full"],
-          "description": "Stage to execute (default: full)."
+          "description": "执行阶段：check（自检）、phase1（1~3章与确认卡）、apply_confirm（总工参数锁定）、phase2（4~10章）、deliver（交付与门禁）、full（全流程，默认）。"
         },
         "overrides": {
           "type": "object",
-          "description": "Optional inline chief-engineer parameter overrides object (persisted to work/quickagent_overrides.json for confirm-card lock)."
+          "description": "可选内联总工改定参数对象（自动落盘至 work/quickagent_overrides.json 供确认卡锁定）。"
         },
         "overrides_json": {
           "type": "string",
-          "description": "Optional path to chief-engineer overrides JSON file for stage=apply_confirm or stage=full."
+          "description": "可选总工改定参数 JSON 文件路径（用于 stage=apply_confirm 或 stage=full）。"
         },
         "toc_rounds": {
           "type": "integer",
           "minimum": 1,
           "maximum": 5,
-          "description": "Maximum host LibreOffice headless TOC refresh rounds (default: 3)."
+          "description": "宿主机 LibreOffice 无头 TOC 目录刷新最大轮数（1~5，默认 3）。"
         },
         "skip_toc_refresh": {
           "type": "boolean",
-          "description": "Skip LibreOffice TOC refresh (default: false)."
+          "description": "是否跳过 LibreOffice TOC 目录刷新（默认 false）。"
         },
         "package_dir": {
           "type": "string",
-          "description": "Optional explicit path to 14ju-excavation-plan/2.1.31 package (overrides ENG_14JU_PACKAGE_DIR)."
+          "description": "可选显式指定 14ju-excavation-plan/2.1.31 方案包目录（覆盖环境变量 ENG_14JU_PACKAGE_DIR）。"
         },
         "delivery_script": {
           "type": "string",
-          "description": "Optional explicit path to skills/document-renderer/scripts/delivery.py (overrides DOCUMENT_RENDERER_SCRIPT)."
+          "description": "可选显式指定 skills/document-renderer/scripts/delivery.py 路径（覆盖环境变量 DOCUMENT_RENDERER_SCRIPT）。"
         },
         "timeout_secs": {
           "type": "integer",
           "minimum": 30,
-          "maximum": 1800
+          "maximum": 1800,
+          "description": "超时时间（秒，30~1800，默认 600）。"
         }
       }
     }

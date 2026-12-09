@@ -86,9 +86,22 @@ def main() -> int:
             work_dir=work_dir,
             timeout=args.timeout,
         )
-        summary = summarize_drawing(raw_res)
-        summary["ok"] = "error" not in raw_res
-        summary["mode"] = "file"
+        single = summarize_drawing(raw_res)
+        elapsed_s = single.get("elapsed_s")
+        if elapsed_s is None:
+            elapsed_s = round(time.perf_counter() - t0, 3)
+        is_ok = "error" not in raw_res
+        # Unified response contract: always expose ok, mode, count, drawings[],
+        # while retaining `drawing` and flat top-level compatibility fields for single-file callers.
+        summary = {
+            **single,
+            "ok": is_ok,
+            "mode": "file",
+            "count": 1,
+            "elapsed_s": elapsed_s,
+            "drawing": single,
+            "drawings": [single],
+        }
     else:
         files = sorted(
             [p for p in target.rglob("*") if p.is_file() and p.suffix.lower() in (".dwg", ".dxf")]
@@ -102,6 +115,7 @@ def main() -> int:
             vlm_model=args.vlm_model,
             work_dir=work_dir,
         )
+        summarized = [summarize_drawing(item) for item in items]
         raw_res = {
             "count": len(items),
             "elapsed_s": round(time.perf_counter() - t0, 3),
@@ -110,10 +124,13 @@ def main() -> int:
         summary = {
             "ok": True,
             "mode": "directory",
-            "count": len(items),
+            "count": len(summarized),
             "elapsed_s": raw_res["elapsed_s"],
-            "drawings": [summarize_drawing(item) for item in items],
+            "error_count": sum(1 for item in items if "error" in item),
+            "drawings": summarized,
         }
+        if len(summarized) == 1:
+            summary["drawing"] = summarized[0]
 
     if args.out_json:
         out_path = Path(args.out_json)

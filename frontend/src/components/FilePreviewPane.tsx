@@ -741,7 +741,7 @@ export function FilePreviewPane({ taskId, files, active, hidden, theme, events, 
             <button type="button" aria-label="刷新文件" title="刷新文件" onClick={() => setRefresh(state => ({ ...state, [file.url]: (state[file.url] ?? 0) + 1 }))}>↻</button>
             <button type="button" aria-label="复制路径" title="复制路径" onClick={() => void writeClipboard(file.path).then(ok => setCopied(ok ? file.url : ''))}>{copied === file.url ? '✓' : '⧉'}</button>
             <a download={file.name} href={file.url} aria-label="下载文件" title="下载文件">↓</a>
-            {module && <button type="button" title="在办公创作台编辑" onClick={() => onEdit(module.slotId, file)}>工作台</button>}
+            {module && module.slotId !== 'cad-viewer' && <button type="button" title="在办公创作台编辑" onClick={() => onEdit(module.slotId, file)}>工作台</button>}
           </div>
         </div>
         {kind === 'image' ? <ImagePreview key={revision} file={file} revision={revision} />

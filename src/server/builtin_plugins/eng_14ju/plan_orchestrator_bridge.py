@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two-phase 10-chapter engineering plan orchestrator bridge for quickAgent `eng14ju.plan_build_and_deliver`.
+"""Two-phase 10-chapter engineering plan orchestrator bridge for quickAgent `十四局工程.生成十章方案`.
 
 Encapsulates 14ju-excavation-plan/2.1.31 (Phase 1 Ch1~3 + Confirm Card -> Phase 2 Ch4~10 ->
 review-and-delivery + Shield V3 hard veto gate + zero-Docker host LibreOffice 3-round TOC refresh)

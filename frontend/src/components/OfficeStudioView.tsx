@@ -104,7 +104,9 @@ export function OfficeStudioView({
   const api = useAgentApi()
   const { packages } = usePluginPagesSnapshot()
   const catalog = useMemo(() => buildStudioCatalog(packages), [packages])
+  const hubCatalog = useMemo(() => catalog.filter(item => item.slotId !== 'cad-viewer'), [catalog])
   const readyCards = useMemo(() => catalog.filter(item => item.ready && item.owner && item.page), [catalog])
+  const hubReadyCards = useMemo(() => hubCatalog.filter(item => item.ready && item.owner && item.page), [hubCatalog])
   const [opened, setOpened] = useState<OpenedModule[]>([])
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const moduleContexts = useRef<Map<string, StudioViewContext | null>>(new Map())
@@ -329,6 +331,7 @@ export function OfficeStudioView({
             { name: 'Excel 表格', extensions: ['xlsx'] },
             { name: 'PPT 演示文稿', extensions: ['pptx'] },
             { name: 'PDF 文档', extensions: ['pdf'] },
+            { name: 'CAD 图纸', extensions: ['dwg', 'dxf'] },
           ],
         })
         if (picked) openLocalPath(picked)
@@ -410,7 +413,7 @@ export function OfficeStudioView({
       <input
         ref={browserFileInputRef}
         type="file"
-        accept=".md,.markdown,.docx,.xlsx,.pptx,.pdf"
+        accept=".md,.markdown,.docx,.xlsx,.pptx,.pdf,.dwg,.dxf"
         hidden
         onChange={event => {
           handleBrowserFileSelected(event.target.files?.[0])
@@ -761,7 +764,7 @@ export function OfficeStudioView({
                   <span>打开本地文件…</span>
                 </button>
                 <span className={css.countPill}>
-                  已装配 {readyCards.length} 个模块
+                  已装配 {hubReadyCards.length} 个模块
                 </span>
                 <button type="button" className={css.manageBtn} onClick={onManagePlugins}>
                   插件管理
@@ -770,7 +773,7 @@ export function OfficeStudioView({
             </div>
 
             <div className={css.grid}>
-              {catalog.map(card => {
+              {hubCatalog.map(card => {
                 const isRunning = openedSet.has(card.key)
                 return (
                   <button
