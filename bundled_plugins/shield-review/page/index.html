@@ -1,0 +1,1602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>方案审稿（盾）— Shield V3</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-2: #475569;
+      --text-3: #64748b;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --primary-soft: #eff6ff;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --red-border: #fecaca;
+      --orange: #d97706;
+      --orange-soft: #fffbeb;
+      --orange-border: #fde68a;
+      --amber: #0284c7;
+      --amber-soft: #f0f9ff;
+      --amber-border: #bae6fd;
+      --blue: #4f46e5;
+      --blue-soft: #eef2ff;
+      --blue-border: #c7d2fe;
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --green-border: #a7f3d0;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.22);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #263244;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --text-3: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --red: #f87171;
+      --red-soft: rgba(220, 38, 38, 0.16);
+      --red-border: rgba(248, 113, 113, 0.35);
+      --orange: #fbbf24;
+      --orange-soft: rgba(217, 119, 6, 0.16);
+      --orange-border: rgba(251, 191, 36, 0.35);
+      --amber: #38bdf8;
+      --amber-soft: rgba(2, 132, 199, 0.16);
+      --amber-border: rgba(56, 189, 248, 0.35);
+      --blue: #818cf8;
+      --blue-soft: rgba(79, 70, 229, 0.16);
+      --blue-border: rgba(129, 140, 248, 0.35);
+      --green: #34d399;
+      --green-soft: rgba(5, 150, 105, 0.16);
+      --green-border: rgba(52, 211, 153, 0.35);
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.65);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .sidebar-header {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #1d4ed8, #0f766e);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 4px 10px rgba(29, 78, 216, 0.25);
+    }
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-3);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-2);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 4px 9px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+      max-width: 100%;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-3);
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--orange); }
+    .dot.err { background: var(--red); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: inherit;
+      text-decoration: none;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-2);
+      border-color: var(--primary);
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+    .btn-success {
+      background: var(--green);
+      border-color: var(--green);
+      color: #ffffff;
+    }
+    .btn-success:hover:not(:disabled) {
+      filter: brightness(0.93);
+    }
+    .btn-block { width: 100%; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+    .history-head {
+      padding: 12px 16px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .history-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 10px 14px;
+    }
+    .history-empty {
+      padding: 28px 14px;
+      text-align: center;
+      color: var(--text-3);
+      font-size: 12px;
+    }
+    .history-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      padding: 10px 11px;
+      margin-bottom: 6px;
+      cursor: pointer;
+      color: var(--text);
+      font-family: inherit;
+      transition: all 0.14s ease;
+      display: block;
+    }
+    .history-item:hover {
+      background: var(--surface-2);
+      border-color: var(--border);
+    }
+    .history-item.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+    }
+    .history-name {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 4px;
+    }
+    .history-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-3);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .badge-red { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+    .badge-orange { background: var(--orange-soft); color: var(--orange); border-color: var(--orange-border); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-border); }
+    .badge-green { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+    .badge-neutral { background: var(--surface-2); color: var(--text-2); border-color: var(--border); }
+
+    /* Main Content */
+    .main {
+      overflow-y: auto;
+      padding: 22px 26px 40px;
+      min-width: 0;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 20px;
+      margin-bottom: 18px;
+    }
+    .card-title {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 0 0 4px;
+    }
+    .card-desc {
+      font-size: 13px;
+      color: var(--text-3);
+      margin: 0 0 16px;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed var(--border-strong);
+      border-radius: var(--radius);
+      padding: 28px 20px;
+      text-align: center;
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .dropzone-icon {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 10px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--primary);
+    }
+    .dropzone-main {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .dropzone-sub {
+      font-size: 12px;
+      color: var(--text-3);
+    }
+    .selected-file {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .selected-file strong {
+      word-break: break-all;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 12px;
+      align-items: end;
+      margin-top: 16px;
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-2);
+      margin-bottom: 5px;
+    }
+    .select, .input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .select:focus, .input:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    /* Running Banner */
+    .running-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 20px;
+      border-radius: var(--radius);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary);
+      margin-bottom: 18px;
+    }
+    .running-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .spinner {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 3px solid var(--border-strong);
+      border-top-color: var(--primary);
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .timer {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--primary);
+      min-width: 96px;
+      text-align: right;
+    }
+
+    /* Alert */
+    .alert {
+      padding: 12px 15px;
+      border-radius: var(--radius-sm);
+      margin-bottom: 16px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+    }
+    .alert-err { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .alert-warn { background: var(--orange-soft); border-color: var(--orange-border); color: var(--orange); }
+    .alert-info { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+
+    /* Verdict Banner */
+    .verdict-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .verdict-banner.BLOCKED { background: var(--red-soft); border-color: var(--red-border); }
+    .verdict-banner.WARNING { background: var(--orange-soft); border-color: var(--orange-border); }
+    .verdict-banner.PASS { background: var(--green-soft); border-color: var(--green-border); }
+    .verdict-title {
+      font-size: 19px;
+      font-weight: 800;
+      margin: 6px 0 4px;
+    }
+    .verdict-banner.BLOCKED .verdict-title { color: var(--red); }
+    .verdict-banner.WARNING .verdict-title { color: var(--orange); }
+    .verdict-banner.PASS .verdict-title { color: var(--green); }
+    .verdict-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-2);
+    }
+    .verdict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    /* KPI Row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 15px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-3);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 24px;
+      font-weight: 800;
+      font-family: var(--mono);
+      line-height: 1.2;
+    }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-3);
+      margin-top: 4px;
+    }
+    .kpi.red .kpi-val { color: var(--red); }
+    .kpi.orange .kpi-val { color: var(--orange); }
+    .kpi.amber .kpi-val { color: var(--amber); }
+    .kpi.blue .kpi-val { color: var(--blue); }
+    .kpi.green .kpi-val { color: var(--green); }
+
+    /* Filters */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .tab.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .filter-right {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .filter-right .select { width: auto; min-width: 124px; padding: 6px 10px; font-size: 12px; }
+    .filter-right .input { width: 210px; padding: 6px 10px; font-size: 12px; }
+
+    /* Findings */
+    .finding-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 15px 17px;
+      margin-bottom: 11px;
+      box-shadow: var(--shadow);
+    }
+    .finding-card.sev-redline { border-left-color: var(--red); }
+    .finding-card.sev-high { border-left-color: var(--orange); }
+    .finding-card.sev-medium { border-left-color: var(--amber); }
+    .finding-card.sev-low { border-left-color: var(--blue); }
+
+    .finding-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .finding-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .finding-loc {
+      font-size: 12px;
+      color: var(--text-3);
+      margin-left: auto;
+    }
+    .quote-box {
+      background: var(--surface-2);
+      border-left: 3px solid var(--border-strong);
+      padding: 8px 12px;
+      border-radius: 0 6px 6px 0;
+      font-size: 12.5px;
+      color: var(--text-2);
+      margin: 8px 0 10px;
+      word-break: break-word;
+    }
+    .finding-row {
+      margin: 6px 0;
+      font-size: 13px;
+    }
+    .finding-row strong {
+      color: var(--text-2);
+      margin-right: 4px;
+    }
+    .std-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    /* Modal for ONLYOFFICE */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      width: 100%;
+      max-width: 1400px;
+      height: 92vh;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-header {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .modal-sub {
+      font-size: 12px;
+      color: var(--text-3);
+    }
+    .modal-body {
+      flex: 1;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--surface-2);
+    }
+    .oo-host {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+    }
+    .oo-status-box {
+      padding: 28px;
+      max-width: 680px;
+      margin: 36px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    .oo-code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; height: auto; overflow: visible; }
+      .sidebar { border-right: none; border-bottom: 1px solid var(--border); max-height: 260px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .form-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">方案审稿（盾）</div>
+            <div class="brand-sub">Universal Shield V3 · OOXML</div>
+          </div>
+        </div>
+        <div class="status-pill" id="healthPill">
+          <span class="dot" id="healthDot"></span>
+          <span id="healthText">正在探测审稿引擎…</span>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" id="btnNewReview">
+          + 新建方案审稿
+        </button>
+      </div>
+
+      <div class="history-head">
+        <span>历史审稿记录</span>
+        <button type="button" class="btn btn-sm" id="btnRefreshHistory" title="刷新列表">刷新</button>
+      </div>
+      <div class="history-list" id="historyList">
+        <div class="history-empty">暂无审稿记录</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <div class="container">
+        <div id="globalAlert" class="alert alert-err hidden" role="alert"></div>
+
+        <!-- Upload Panel -->
+        <section class="card" id="uploadPanel">
+          <h2 class="card-title">上传施工方案文档（.docx）</h2>
+          <p class="card-desc">
+            支持危大工程专项施工方案与施工组织设计；自动执行 L1 确定性工程红线规则、L2 章节并发深审与 L3 原生 Word OOXML 批注注入。
+          </p>
+
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="拖拽或点击上传 .docx 文件">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div class="dropzone-main">将 .docx 施工方案拖拽至此，或点击选择文件</div>
+            <div class="dropzone-sub">仅支持标准 Word (.docx) 格式，单文件上限 80 MB；自动保留原文样式与目录不损坏</div>
+            <input type="file" id="fileInput" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden" />
+          </div>
+
+          <div class="selected-file hidden" id="selectedFileBox">
+            <div>
+              <span>已选文件：</span>
+              <strong id="selectedFileName"></strong>
+              <span id="selectedFileSize" style="color: var(--text-3); margin-left: 8px;"></span>
+            </div>
+            <button type="button" class="btn btn-sm" id="btnClearFile">重新选择</button>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="engTypeSelect">工程类型</label>
+              <select id="engTypeSelect" class="select">
+                <option value="auto">自动识别（推荐）</option>
+                <option value="UNDERGROUND_CAVERN">地下洞室与隧洞</option>
+                <option value="DEEP_SHAFT">深竖井</option>
+                <option value="SURFACE_BUILDING_SCAFFOLD">地面高支模</option>
+                <option value="OPEN_SLOPE_PIT">露天边坡/深基坑</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="modeSelect">审稿深度</label>
+              <select id="modeSelect" class="select">
+                <option value="full">完整三层深审（L1 规则 + L2 并发深审 + L3 批注）</option>
+                <option value="l1_only">快速红线规则预检（L1 确定性规则 + L3 批注）</option>
+              </select>
+            </div>
+            <div>
+              <button type="button" class="btn btn-primary" id="btnStartReview" disabled style="height: 37px; min-width: 170px;">
+                开始 Shield V3 审稿
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Running Progress -->
+        <section class="running-box hidden" id="runningPanel" aria-live="polite">
+          <div class="running-left">
+            <div class="spinner" aria-hidden="true"></div>
+            <div>
+              <div style="font-weight: 700; font-size: 15px;" id="runningTitle">正在执行 Shield V3 三层审稿…</div>
+              <div style="font-size: 12.5px; color: var(--text-2);" id="runningSub">
+                正在解析文档结构、执行红线规则与章节深审，并注入原生 OOXML 批注气泡，请稍候…
+              </div>
+            </div>
+          </div>
+          <div class="timer" id="runningTimer">00:00.0</div>
+        </section>
+
+        <!-- Result Dashboard -->
+        <section id="resultPanel" class="hidden">
+          <div class="verdict-banner" id="verdictBanner">
+            <div style="flex: 1; min-width: 260px;">
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                <span class="badge badge-neutral" id="resEngineBadge">Universal Shield V3</span>
+                <span class="badge badge-neutral" id="resDomainBadge">工种识别</span>
+                <span class="badge badge-neutral" id="resModeBadge">完整深审</span>
+              </div>
+              <div class="verdict-title" id="resVerdictTitle">—</div>
+              <div style="font-size: 13px; font-weight: 600;" id="resDocTitle"></div>
+              <div class="verdict-meta" id="resMetaLine"></div>
+            </div>
+            <div class="verdict-actions">
+              <a class="btn btn-success" id="btnDownloadDocx" href="#" download>
+                下载原生批注 Word (.docx)
+              </a>
+              <button type="button" class="btn btn-primary" id="btnOpenOnlyOffice">
+                ONLYOFFICE 在线预览批注
+              </button>
+            </div>
+          </div>
+
+          <div id="domainMismatchAlert" class="alert alert-info hidden"></div>
+          <div id="l1FallbackAlert" class="alert alert-warn hidden"></div>
+
+          <!-- KPI Cards -->
+          <div class="kpi-grid">
+            <div class="kpi red">
+              <div class="kpi-label">红线否决（拦截）</div>
+              <div class="kpi-val" id="kpiRedline">0</div>
+              <div class="kpi-sub">强制整改项</div>
+            </div>
+            <div class="kpi orange">
+              <div class="kpi-label">高危 / 跨章冲突</div>
+              <div class="kpi-val" id="kpiHigh">0</div>
+              <div class="kpi-sub">逻辑与参数矛盾</div>
+            </div>
+            <div class="kpi amber">
+              <div class="kpi-label">中危 / 规范更新</div>
+              <div class="kpi-val" id="kpiMedium">0</div>
+              <div class="kpi-sub">废止标准与错号</div>
+            </div>
+            <div class="kpi blue">
+              <div class="kpi-label">低危 / 缺项补齐</div>
+              <div class="kpi-val" id="kpiLow">0</div>
+              <div class="kpi-sub">完整性建议</div>
+            </div>
+            <div class="kpi green">
+              <div class="kpi-label">原生 OOXML 批注</div>
+              <div class="kpi-val" id="kpiOoxml">0/0</div>
+              <div class="kpi-sub" id="kpiOoxmlSub">四元闭环校验</div>
+            </div>
+          </div>
+
+          <!-- Defect Filter & List -->
+          <div class="card">
+            <div class="filter-bar">
+              <div class="tabs" id="severityTabs">
+                <button type="button" class="tab active" data-sev="all">全部 (<span id="cntAll">0</span>)</button>
+                <button type="button" class="tab" data-sev="redline">红线否决 (<span id="cntRed">0</span>)</button>
+                <button type="button" class="tab" data-sev="high">高危冲突 (<span id="cntHigh">0</span>)</button>
+                <button type="button" class="tab" data-sev="medium">规范更新 (<span id="cntMed">0</span>)</button>
+                <button type="button" class="tab" data-sev="low">缺项补齐 (<span id="cntLow">0</span>)</button>
+              </div>
+              <div class="filter-right">
+                <select id="layerFilter" class="select" aria-label="按审稿层筛选">
+                  <option value="all">全部来源层</option>
+                  <option value="L1">L1 确定性规则</option>
+                  <option value="L2">L2 AI 并发深审</option>
+                </select>
+                <input type="search" id="searchInput" class="input" placeholder="搜索缺陷标题、原文、规范号…" />
+              </div>
+            </div>
+            <div id="findingsContainer"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- ONLYOFFICE Preview Modal -->
+  <div class="modal-backdrop" id="ooModal" role="dialog" aria-modal="true" aria-label="ONLYOFFICE 在线批注预览">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="ooModalTitle">ONLYOFFICE 在线批注预览</h3>
+          <div class="modal-sub" id="ooModalSub">正在初始化 Document Server…</div>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <select id="ooModeSelect" class="select" style="width: auto; padding: 5px 10px; font-size: 12px;">
+            <option value="builtin" selected>内置批注气泡预览（推荐）</option>
+            <option value="qa-word">quickAgent 内置 Word 预览</option>
+            <option value="view">ONLYOFFICE 只读预览（需 JWT）</option>
+            <option value="review">ONLYOFFICE 审阅模式（需 JWT）</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="btnCloseOoModal">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="ooWarningBar" class="alert alert-warn hidden" style="margin: 10px 14px 0;"></div>
+        <div id="ooStatusBox" class="oo-status-box hidden"></div>
+        <div id="ooEditorMount" class="oo-host"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Auto-detect quickAgent local-api proxy vs standalone server
+      const isProxied = window.location.pathname.includes('/agent/skill-packages/shield-review/');
+      const API_BASE = isProxied ? '/agent/skill-packages/shield-review/local-api' : '';
+
+      // Theme sync with quickAgent host
+      const params = new URLSearchParams(window.location.search);
+      const initTheme = params.get('theme');
+      if (initTheme === 'dark' || initTheme === 'light') {
+        document.documentElement.setAttribute('data-theme', initTheme);
+      }
+      window.addEventListener('message', function (ev) {
+        if (!ev.data || typeof ev.data !== 'object') return;
+        if (ev.data.type === 'quickagent:theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
+          document.documentElement.setAttribute('data-theme', ev.data.theme);
+        } else if (ev.data.type === 'quickagent:open-file' && ev.data.file) {
+          preloadRemoteFile(ev.data.file, ev.data.name || 'workspace.docx');
+        }
+      });
+
+      const state = {
+        health: null,
+        selectedFile: null,
+        reviews: [],
+        currentReview: null,
+        activeReviewId: null,
+        filterSev: 'all',
+        filterLayer: 'all',
+        searchQuery: '',
+        timerHandle: null,
+        pollHandle: null,
+        runStartMs: 0,
+        ooEditor: null,
+        ooApiLoadedUrl: null,
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function escapeHtml(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let v = bytes;
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) {
+          v /= 1024;
+          idx += 1;
+        }
+        return v.toFixed(idx === 0 ? 0 : 1) + ' ' + units[idx];
+      }
+
+      function formatTimer(ms) {
+        const totalTenths = Math.floor(ms / 100);
+        const tenths = totalTenths % 10;
+        const totalSec = Math.floor(totalTenths / 10);
+        const sec = totalSec % 60;
+        const min = Math.floor(totalSec / 60);
+        return String(min).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + '.' + tenths;
+      }
+
+      function showError(msg) {
+        const el = $('globalAlert');
+        if (!msg) {
+          el.classList.add('hidden');
+          el.textContent = '';
+          return;
+        }
+        el.textContent = msg;
+        el.classList.remove('hidden');
+      }
+
+      async function apiFetch(path, init) {
+        const resp = await fetch(API_BASE + path, Object.assign({ credentials: 'same-origin' }, init || {}));
+        const text = await resp.text();
+        let data = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (_) {
+          data = null;
+        }
+        if (!resp.ok) {
+          const msg = (data && data.error) ? data.error : ('请求失败 (HTTP ' + resp.status + ')');
+          throw new Error(msg);
+        }
+        return data;
+      }
+
+      async function checkHealth() {
+        const dot = $('healthDot');
+        const txt = $('healthText');
+        try {
+          const h = await apiFetch('/health');
+          state.health = h;
+          if (h && h.ok && h.shield_script_available) {
+            dot.className = 'dot ok';
+            const ooTag = h.onlyoffice_document_server_configured ? ' · ONLYOFFICE 就绪' : '';
+            const l2Tag = h.token_cfg_available && !h.l1_only_forced ? 'L1+L2+L3' : 'L1+L3 规则模式';
+            txt.textContent = '引擎在线 · ' + l2Tag + ooTag;
+          } else {
+            dot.className = 'dot warn';
+            txt.textContent = '服务在线，但未检测到 Shield V3 脚本';
+          }
+        } catch (err) {
+          dot.className = 'dot err';
+          txt.textContent = '本地审稿服务未就绪';
+        }
+      }
+
+      async function loadHistory() {
+        try {
+          const data = await apiFetch('/api/reviews');
+          state.reviews = (data && Array.isArray(data.reviews)) ? data.reviews : [];
+          renderHistory();
+        } catch (err) {
+          console.error('loadHistory failed:', err);
+        }
+      }
+
+      function verdictMiniBadge(item) {
+        if (item.status === 'running') return '<span class="badge badge-blue">审稿中…</span>';
+        if (item.status === 'failed') return '<span class="badge badge-red">失败</span>';
+        if (item.verdict === 'BLOCKED') return '<span class="badge badge-red">红线拦截 ' + (item.redline_count || 0) + '</span>';
+        if (item.verdict === 'WARNING') return '<span class="badge badge-orange">缺陷 ' + (item.total_findings || 0) + '</span>';
+        return '<span class="badge badge-green">通过</span>';
+      }
+
+      function renderHistory() {
+        const box = $('historyList');
+        if (!state.reviews.length) {
+          box.innerHTML = '<div class="history-empty">暂无历史审稿记录<br/>上传 .docx 方案即可开始</div>';
+          return;
+        }
+        box.innerHTML = state.reviews.map(function (item) {
+          const active = item.review_id === state.activeReviewId ? ' active' : '';
+          const timeStr = (item.created_at || '').replace('T', ' ').replace('Z', '').slice(5, 16);
+          return (
+            '<button type="button" class="history-item' + active + '" data-id="' + escapeHtml(item.review_id) + '">' +
+              '<div class="history-name" title="' + escapeHtml(item.filename) + '">' + escapeHtml(item.filename || item.review_id) + '</div>' +
+              '<div class="history-meta">' +
+                verdictMiniBadge(item) +
+                '<span>' + escapeHtml(timeStr) + (item.elapsed_sec ? (' · ' + item.elapsed_sec + 's') : '') + '</span>' +
+              '</div>' +
+            '</button>'
+          );
+        }).join('');
+
+        box.querySelectorAll('.history-item').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            const id = btn.getAttribute('data-id');
+            if (id) openReview(id);
+          });
+        });
+      }
+
+      function setSelectedFile(file) {
+        showError('');
+        if (!file) {
+          state.selectedFile = null;
+          $('selectedFileBox').classList.add('hidden');
+          $('btnStartReview').disabled = true;
+          $('fileInput').value = '';
+          return;
+        }
+        if (!file.name.toLowerCase().endsWith('.docx')) {
+          showError('仅支持 .docx 格式的施工方案 Word 文档（已拦截：' + file.name + '）');
+          return;
+        }
+        state.selectedFile = file;
+        $('selectedFileName').textContent = file.name;
+        $('selectedFileSize').textContent = formatBytes(file.size);
+        $('selectedFileBox').classList.remove('hidden');
+        $('btnStartReview').disabled = false;
+      }
+
+      async function preloadRemoteFile(fileUrl, filename) {
+        try {
+          if (!String(filename || '').toLowerCase().endsWith('.docx')) return;
+          const resp = await fetch(fileUrl, { credentials: 'same-origin' });
+          if (!resp.ok) return;
+          const blob = await resp.blob();
+          const file = new File([blob], filename, {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          });
+          setSelectedFile(file);
+        } catch (_) {}
+      }
+
+      function startTimer() {
+        stopTimer();
+        state.runStartMs = Date.now();
+        $('runningTimer').textContent = '00:00.0';
+        state.timerHandle = setInterval(function () {
+          $('runningTimer').textContent = formatTimer(Date.now() - state.runStartMs);
+        }, 100);
+      }
+
+      function stopTimer() {
+        if (state.timerHandle) {
+          clearInterval(state.timerHandle);
+          state.timerHandle = null;
+        }
+        if (state.pollHandle) {
+          clearInterval(state.pollHandle);
+          state.pollHandle = null;
+        }
+      }
+
+      async function startReview() {
+        if (!state.selectedFile) return;
+        showError('');
+        const file = state.selectedFile;
+        const engType = $('engTypeSelect').value;
+        const mode = $('modeSelect').value;
+
+        $('btnStartReview').disabled = true;
+        $('runningPanel').classList.remove('hidden');
+        $('resultPanel').classList.add('hidden');
+        $('runningTitle').textContent = '正在审稿：' + file.name;
+        $('runningSub').textContent = mode === 'l1_only'
+          ? '正在执行 L1 确定性工程规则与 L3 原生 OOXML 批注注入…'
+          : '正在执行 L1 规则 + L2 章节全覆盖并发深审 + L3 原生 OOXML 批注注入，请稍候…';
+        startTimer();
+
+        try {
+          const form = new FormData();
+          form.append('file', file, file.name);
+          form.append('engineering_type', engType);
+          form.append('mode', mode);
+          form.append('async', '1');
+
+          const created = await apiFetch('/api/reviews?async=1', {
+            method: 'POST',
+            body: form,
+          });
+          state.activeReviewId = created.review_id;
+          await loadHistory();
+
+          if (created.status === 'completed') {
+            stopTimer();
+            $('runningPanel').classList.add('hidden');
+            renderResult(created);
+            $('btnStartReview').disabled = false;
+            return;
+          }
+
+          // Poll until finished
+          state.pollHandle = setInterval(async function () {
+            try {
+              const detail = await apiFetch('/api/reviews/' + encodeURIComponent(created.review_id));
+              if (detail.status === 'running') return;
+              stopTimer();
+              $('runningPanel').classList.add('hidden');
+              $('btnStartReview').disabled = false;
+              await loadHistory();
+              if (detail.status === 'completed') {
+                renderResult(detail);
+              } else {
+                showError(detail.error || '审稿执行失败，请检查日志');
+              }
+            } catch (pollErr) {
+              stopTimer();
+              $('runningPanel').classList.add('hidden');
+              $('btnStartReview').disabled = false;
+              showError('查询审稿进度失败：' + pollErr.message);
+            }
+          }, 1200);
+        } catch (err) {
+          stopTimer();
+          $('runningPanel').classList.add('hidden');
+          $('btnStartReview').disabled = false;
+          showError('提交审稿失败：' + err.message);
+        }
+      }
+
+      async function openReview(reviewId) {
+        showError('');
+        stopTimer();
+        $('runningPanel').classList.add('hidden');
+        state.activeReviewId = reviewId;
+        renderHistory();
+        try {
+          const detail = await apiFetch('/api/reviews/' + encodeURIComponent(reviewId));
+          if (detail.status === 'running') {
+            $('resultPanel').classList.add('hidden');
+            $('runningPanel').classList.remove('hidden');
+            $('runningTitle').textContent = '审稿进行中：' + (detail.filename || reviewId);
+            startTimer();
+            state.pollHandle = setInterval(async function () {
+              const latest = await apiFetch('/api/reviews/' + encodeURIComponent(reviewId));
+              if (latest.status !== 'running') {
+                stopTimer();
+                $('runningPanel').classList.add('hidden');
+                await loadHistory();
+                if (latest.status === 'completed') renderResult(latest);
+                else showError(latest.error || '审稿失败');
+              }
+            }, 1500);
+            return;
+          }
+          if (detail.status === 'failed') {
+            $('resultPanel').classList.add('hidden');
+            showError('审稿失败：' + (detail.error || '未知错误'));
+            return;
+          }
+          renderResult(detail);
+        } catch (err) {
+          showError('加载审稿报告失败：' + err.message);
+        }
+      }
+
+      function renderResult(doc) {
+        state.currentReview = doc;
+        state.activeReviewId = doc.review_id;
+        state.filterSev = 'all';
+        state.filterLayer = 'all';
+        state.searchQuery = '';
+        $('layerFilter').value = 'all';
+        $('searchInput').value = '';
+        renderHistory();
+
+        const summary = doc.summary || {};
+        const domain = doc.domain_classification || {};
+        const stats = doc.doc_stats || {};
+        const ver = doc.ooxml_verification || {};
+        const timings = doc.timings_sec || {};
+        const llm = doc.llm_stats || {};
+
+        const banner = $('verdictBanner');
+        banner.className = 'verdict-banner ' + (summary.verdict || 'WARNING');
+        $('resDomainBadge').textContent = '识别工种：' + (domain.domain_label || domain.domain || '未识别');
+        $('resModeBadge').textContent = doc.mode === 'l1_only' ? '规则预检 (L1+L3)' : '三层深审 (L1+L2+L3)';
+        $('resVerdictTitle').textContent = summary.verdict_label || '审稿完成';
+        $('resDocTitle').textContent = (doc.cover_title || doc.filename || '') + '  (' + (doc.filename || '') + ')';
+
+        const metaParts = [
+          '段落 ' + (stats.paragraphs || 0),
+          '表格 ' + (stats.tables || 0),
+          '正文约 ' + (stats.non_toc_chars || 0) + ' 字',
+          '总耗时 ' + (doc.elapsed_sec || timings.total || 0) + 's',
+          'L1 规则 ' + (summary.l1_count || 0) + ' 条 / L2 深审 ' + (summary.l2_count || 0) + ' 条',
+        ];
+        if (llm.total_tokens) {
+          metaParts.push('Tokens ' + llm.total_tokens);
+        }
+        $('resMetaLine').innerHTML = metaParts.map(function (m) {
+          return '<span>• ' + escapeHtml(m) + '</span>';
+        }).join('');
+
+        // Download button
+        const dlBtn = $('btnDownloadDocx');
+        const dlUrl = API_BASE + '/api/reviews/' + encodeURIComponent(doc.review_id) + '/annotated.docx';
+        dlBtn.href = dlUrl;
+        dlBtn.setAttribute('download', doc.annotated_filename || 'annotated.docx');
+        if (!doc.annotated_ready) {
+          dlBtn.classList.add('hidden');
+        } else {
+          dlBtn.classList.remove('hidden');
+        }
+
+        // Domain mismatch alert
+        const mmAlert = $('domainMismatchAlert');
+        if (doc.domain_mismatch_note) {
+          mmAlert.textContent = '工种路由提示：' + doc.domain_mismatch_note;
+          mmAlert.classList.remove('hidden');
+        } else {
+          mmAlert.classList.add('hidden');
+        }
+
+        // L1 fallback notice
+        const l1Alert = $('l1FallbackAlert');
+        if (llm.mode === 'l1_only_no_token_cfg') {
+          l1Alert.textContent = '提示：当前环境未检测到 L2 大模型 Token 配置文件（SHIELD_V3_TOKEN_CFG），本次已自动执行完整 L1 确定性工程规则与 L3 原生 OOXML 批注注入。';
+          l1Alert.classList.remove('hidden');
+        } else {
+          l1Alert.classList.add('hidden');
+        }
+
+        // KPIs
+        $('kpiRedline').textContent = String(summary.redline_count || 0);
+        $('kpiHigh').textContent = String(summary.high_count || 0);
+        $('kpiMedium').textContent = String(summary.medium_count || 0);
+        $('kpiLow').textContent = String(summary.low_count || 0);
+
+        const exact = ver.injected_verified_exact != null ? ver.injected_verified_exact : (summary.total_findings || 0);
+        const expected = ver.injected_expected != null ? ver.injected_expected : (summary.total_findings || 0);
+        $('kpiOoxml').textContent = exact + '/' + expected;
+        $('kpiOoxmlSub').textContent = summary.ooxml_ok ? 'ZIP/XML/锚点 100% 校验通过' : '请核查 OOXML 回读结果';
+
+        // Tab counts
+        $('cntAll').textContent = String(summary.total_findings || 0);
+        $('cntRed').textContent = String(summary.redline_count || 0);
+        $('cntHigh').textContent = String(summary.high_count || 0);
+        $('cntMed').textContent = String(summary.medium_count || 0);
+        $('cntLow').textContent = String(summary.low_count || 0);
+
+        document.querySelectorAll('#severityTabs .tab').forEach(function (t) {
+          t.classList.toggle('active', t.getAttribute('data-sev') === 'all');
+        });
+
+        renderFindings();
+        $('resultPanel').classList.remove('hidden');
+      }
+
+      function sevBadgeClass(sev) {
+        if (sev === 'redline') return 'badge-red';
+        if (sev === 'high') return 'badge-orange';
+        if (sev === 'medium') return 'badge-amber';
+        return 'badge-blue';
+      }
+
+      function renderFindings() {
+        const container = $('findingsContainer');
+        const all = (state.currentReview && Array.isArray(state.currentReview.findings))
+          ? state.currentReview.findings
+          : [];
+        const q = state.searchQuery.trim().toLowerCase();
+
+        const filtered = all.filter(function (f) {
+          if (state.filterSev !== 'all' && f.severity !== state.filterSev) return false;
+          if (state.filterLayer !== 'all' && f.source_layer !== state.filterLayer) return false;
+          if (q) {
+            const hay = [
+              f.title, f.anchor_text, f.opinion, f.action_required,
+              f.section, f.finding_id, (f.standard_refs || []).join(' ')
+            ].join(' ').toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (!filtered.length) {
+          container.innerHTML = '<div class="history-empty" style="padding: 34px 10px;">当前筛选条件下无缺陷记录。</div>';
+          return;
+        }
+
+        container.innerHTML = filtered.map(function (f) {
+          const refsHtml = (f.standard_refs && f.standard_refs.length)
+            ? '<div class="std-tags"><span style="font-size:12px;color:var(--text-3);font-weight:600;">规范依据：</span>' +
+              f.standard_refs.map(function (r) {
+                return '<span class="badge badge-neutral">' + escapeHtml(r) + '</span>';
+              }).join('') + '</div>'
+            : '';
+          const quoteHtml = f.anchor_text
+            ? '<div class="quote-box"><strong>原文锚点：</strong>“' + escapeHtml(f.anchor_text) + '”</div>'
+            : '';
+          const actHtml = f.action_required
+            ? '<div class="finding-row"><strong>整改要求：</strong>' + escapeHtml(f.action_required) + '</div>'
+            : '';
+
+          return (
+            '<article class="finding-card sev-' + escapeHtml(f.severity) + '">' +
+              '<div class="finding-head">' +
+                '<span class="badge ' + sevBadgeClass(f.severity) + '">' + escapeHtml(f.tag || f.severity_label) + '</span>' +
+                '<span class="badge badge-neutral">' + escapeHtml(f.source_layer === 'L1' ? 'L1 确定性规则' : 'L2 AI 深审') + '</span>' +
+                '<span class="badge badge-neutral">批注 #' + escapeHtml(f.comment_id) + ' · ' + escapeHtml(f.finding_id) + '</span>' +
+                '<h4 class="finding-title">' + escapeHtml(f.title) + '</h4>' +
+                '<span class="finding-loc">' + escapeHtml(f.section || '正文') + '</span>' +
+              '</div>' +
+              quoteHtml +
+              '<div class="finding-row"><strong>审查意见：</strong>' + escapeHtml(f.opinion) + '</div>' +
+              actHtml +
+              refsHtml +
+            '</article>'
+          );
+        }).join('');
+      }
+
+      // ONLYOFFICE Preview Modal
+      function destroyOnlyOfficeEditor() {
+        if (state.ooEditor && typeof state.ooEditor.destroyEditor === 'function') {
+          try { state.ooEditor.destroyEditor(); } catch (_) {}
+        }
+        state.ooEditor = null;
+        $('ooEditorMount').innerHTML = '';
+      }
+
+      function loadOnlyOfficeScript(apiUrl) {
+        if (window.DocsAPI && window.DocsAPI.DocEditor) {
+          return Promise.resolve();
+        }
+        return new Promise(function (resolve, reject) {
+          const existing = document.querySelector('script[data-oo-api="' + apiUrl + '"]');
+          if (existing) {
+            existing.addEventListener('load', () => resolve(), { once: true });
+            existing.addEventListener('error', () => reject(new Error('无法加载 ONLYOFFICE API 脚本：' + apiUrl)), { once: true });
+            return;
+          }
+          const script = document.createElement('script');
+          script.src = apiUrl;
+          script.async = true;
+          script.setAttribute('data-oo-api', apiUrl);
+          const timer = setTimeout(function () {
+            reject(new Error('加载 ONLYOFFICE API 脚本超时：' + apiUrl));
+          }, 15000);
+          script.onload = function () {
+            clearTimeout(timer);
+            resolve();
+          };
+          script.onerror = function () {
+            clearTimeout(timer);
+            reject(new Error('无法加载 ONLYOFFICE API 脚本（请检查网络与 ONLYOFFICE 服务端口）：' + apiUrl));
+          };
+          document.head.appendChild(script);
+        });
+      }
+
+      async function openOnlyOfficePreview(mode) {
+        if (!state.currentReview) return;
+        const doc = state.currentReview;
+        const modal = $('ooModal');
+        const statusBox = $('ooStatusBox');
+        const warnBar = $('ooWarningBar');
+        const mount = $('ooEditorMount');
+
+        destroyOnlyOfficeEditor();
+        modal.classList.add('open');
+        warnBar.classList.add('hidden');
+        statusBox.classList.remove('hidden');
+        mount.classList.add('hidden');
+        $('ooModalTitle').textContent = '在线批注预览 — ' + (doc.annotated_filename || doc.filename);
+        const selectedMode = mode || $('ooModeSelect').value || 'builtin';
+        if (selectedMode === 'builtin') {
+          $('ooModalSub').textContent = '内置 OOXML 原生批注渲染引擎 · 正文高亮与右侧批注双向联动定位';
+          statusBox.classList.add('hidden');
+          mount.classList.remove('hidden');
+          const previewUrl = apiBase + '/api/reviews/' + encodeURIComponent(doc.review_id) + '/preview-html?t=' + Date.now();
+          mount.innerHTML = '<iframe src="' + escapeHtml(previewUrl) + '" style="width:100%;height:100%;border:0;background:#eef2f7;" title="批注预览"></iframe>';
+          return;
+        }
+        if (selectedMode === 'qa-word') {
+          $('ooModalSub').textContent = 'quickAgent 内置 Word 引擎 (word-server) · A4 纸张排版（注：查看批注气泡请切回「内置批注气泡预览」）';
+          statusBox.classList.add('hidden');
+          mount.classList.remove('hidden');
+          const fileUrl = window.location.origin + apiBase + '/api/reviews/' + encodeURIComponent(doc.review_id) + '/annotated.docx';
+          const fname = doc.annotated_filename || doc.filename || 'annotated.docx';
+          const q = new URLSearchParams({ mode: 'preview', file: fileUrl, name: fname });
+          const wordUrl = '/agent/skill-packages/word/pages/studio/index?' + q.toString();
+          mount.innerHTML = '<iframe src="' + escapeHtml(wordUrl) + '" style="width:100%;height:100%;border:0;background:#fff;" title="quickAgent Word 预览"></iframe>';
+          return;
+        }
+        $('ooModalSub').textContent = '正在获取 ONLYOFFICE 文档会话配置…';
+        statusBox.innerHTML = '<div style="font-weight:600;">正在连接 ONLYOFFICE Document Server…</div>';
+
+        try {
+          const qs = new URLSearchParams({
+            mode: selectedMode,
+            public_base_url: window.location.origin,
+          });
+          if (!isProxied) {
+            qs.set('api_prefix', 'direct');
+          }
+          const cfgResp = await apiFetch(
+            '/api/reviews/' + encodeURIComponent(doc.review_id) + '/onlyoffice-config?' + qs.toString()
+          );
+
+          if (!cfgResp || !cfgResp.enabled) {
+            $('ooModalSub').textContent = '未配置 ONLYOFFICE Document Server';
+            statusBox.innerHTML =
+              '<h4 style="margin:0 0 8px;">尚未启用 ONLYOFFICE 在线预览</h4>' +
+              '<p style="margin:0 0 12px;color:var(--text-2);">' + escapeHtml((cfgResp && cfgResp.reason) || '缺少 ONLYOFFICE 环境变量配置。') + '</p>' +
+              '<div class="oo-code">export ONLYOFFICE_DOCUMENT_SERVER_URL="http://&lt;HOST&gt;:18086"\n' +
+              'export ONLYOFFICE_PUBLIC_BASE_URL="http://&lt;HOST&gt;:9002"\n' +
+              'export ONLYOFFICE_JWT_SECRET="&lt;与 ONLYOFFICE 容器一致的 JWT 密钥&gt;"</div>' +
+              '<p style="margin:12px 0 0;font-size:12px;color:var(--text-3);">配置生效后即可在审稿台内直接渲染带原生批注气泡的 Word 文档；当前您仍可点击「下载原生批注 Word (.docx)」在 WPS / Microsoft Word 中查看全部批注。</p>';
+            return;
+          }
+
+          if (cfgResp.jwt_warning) {
+            warnBar.textContent = cfgResp.jwt_warning;
+            warnBar.classList.remove('hidden');
+          }
+
+          $('ooModalSub').textContent =
+            'Document Server: ' + cfgResp.document_server_url +
+            ' · JWT: ' + (cfgResp.jwt_enabled ? '已签名' : '未签名') +
+            ' · 模式: ' + (cfgResp.mode === 'review' ? '审阅批注' : '只读预览');
+
+          await loadOnlyOfficeScript(cfgResp.document_server_api_url);
+          if (!window.DocsAPI || !window.DocsAPI.DocEditor) {
+            throw new Error('ONLYOFFICE DocsAPI.DocEditor 未正确初始化');
+          }
+
+          statusBox.classList.add('hidden');
+          mount.classList.remove('hidden');
+          const holderId = 'oo-editor-frame-' + Date.now();
+          mount.innerHTML = '<div id="' + holderId + '" style="width:100%;height:100%;"></div>';
+          state.ooEditor = new window.DocsAPI.DocEditor(holderId, cfgResp.config);
+        } catch (err) {
+          $('ooModalSub').textContent = 'ONLYOFFICE 加载失败';
+          mount.classList.add('hidden');
+          statusBox.classList.remove('hidden');
+          statusBox.innerHTML =
+            '<h4 style="margin:0 0 8px;color:var(--red);">ONLYOFFICE 在线预览打开失败</h4>' +
+            '<p style="margin:0 0 10px;">' + escapeHtml(err.message) + '</p>' +
+            '<p style="margin:0;font-size:12px;color:var(--text-3);">请确认 ONLYOFFICE Document Server 已启动、浏览器可访问其 api.js，且 ONLYOFFICE 容器能够回源下载 quickAgent 的批注文档地址。</p>';
+        }
+      }
+
+      function closeOnlyOfficeModal() {
+        destroyOnlyOfficeEditor();
+        $('ooModal').classList.remove('open');
+      }
+
+      // Wire events
+      const dropzone = $('dropzone');
+      const fileInput = $('fileInput');
+      dropzone.addEventListener('click', () => fileInput.click());
+      dropzone.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('dragover');
+      });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          setSelectedFile(e.dataTransfer.files[0]);
+        }
+      });
+      fileInput.addEventListener('change', () => {
+        if (fileInput.files && fileInput.files[0]) {
+          setSelectedFile(fileInput.files[0]);
+        }
+      });
+
+      $('btnClearFile').addEventListener('click', () => setSelectedFile(null));
+      $('btnStartReview').addEventListener('click', startReview);
+      $('btnRefreshHistory').addEventListener('click', loadHistory);
+      $('btnNewReview').addEventListener('click', () => {
+        showError('');
+        state.activeReviewId = null;
+        renderHistory();
+        $('uploadPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+
+      document.querySelectorAll('#severityTabs .tab').forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          state.filterSev = tab.getAttribute('data-sev') || 'all';
+          document.querySelectorAll('#severityTabs .tab').forEach(function (t) {
+            t.classList.toggle('active', t === tab);
+          });
+          renderFindings();
+        });
+      });
+
+      $('layerFilter').addEventListener('change', function () {
+        state.filterLayer = $('layerFilter').value;
+        renderFindings();
+      });
+
+      $('searchInput').addEventListener('input', function () {
+        state.searchQuery = $('searchInput').value;
+        renderFindings();
+      });
+
+      $('btnOpenOnlyOffice').addEventListener('click', () => openOnlyOfficePreview($('ooModeSelect').value));
+      $('ooModeSelect').addEventListener('change', () => {
+        if ($('ooModal').classList.contains('open')) {
+          openOnlyOfficePreview($('ooModeSelect').value);
+        }
+      });
+      $('btnCloseOoModal').addEventListener('click', closeOnlyOfficeModal);
+      $('ooModal').addEventListener('click', (e) => {
+        if (e.target === $('ooModal')) closeOnlyOfficeModal();
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && $('ooModal').classList.contains('open')) {
+          closeOnlyOfficeModal();
+        }
+      });
+
+      // Boot
+      checkHealth();
+      loadHistory();
+    })();
+  </script>
+</body>
+</html>

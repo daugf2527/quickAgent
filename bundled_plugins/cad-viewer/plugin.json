@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "cad-viewer",
+  "library": "cad_viewer",
+  "title": "CAD 图纸中心",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "CAD 图纸预览与解析",
+      "entry": "page/index.html",
+      "renderer": "html"
+    }
+  ],
+  "local_service": {
+    "program": "bin/cad-viewer-server"
+  },
+  "attachment_extensions": [
+    "dwg",
+    "dxf",
+    "pdf"
+  ],
+  "tools": []
+}

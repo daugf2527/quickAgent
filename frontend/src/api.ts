@@ -113,6 +113,40 @@ export interface AgentInfo {
   readonly ready: boolean
   readonly workspace: string
   readonly model: string
+  readonly daily_report_available?: boolean | undefined
+}
+
+export interface BackendMemorySnapshot {
+  readonly pid: number
+  readonly rss_bytes: number
+  readonly peak_rss_bytes: number
+  readonly pss_bytes?: number | undefined
+  readonly threads?: number | undefined
+  readonly active_tasks: number
+}
+
+export interface PluginMemorySnapshot {
+  readonly id: string
+  readonly pid: number
+  readonly port?: number | undefined
+  readonly rss_bytes: number
+  readonly peak_rss_bytes: number
+  readonly pss_bytes?: number | undefined
+  readonly threads?: number | undefined
+}
+
+export interface MemoryDiagnosticsSnapshot {
+  readonly sampled_at_ms: number
+  readonly platform: string
+  readonly warn_threshold_bytes: number
+  readonly alert: boolean
+  readonly backend: BackendMemorySnapshot
+  readonly plugins: readonly PluginMemorySnapshot[]
+  readonly plugins_total_rss_bytes: number
+  readonly plugins_peak_rss_bytes: number
+  readonly total_rss_bytes: number
+  readonly total_peak_rss_bytes: number
+  readonly total_peak_at_ms: number
 }
 
 export type ProviderApiType = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
@@ -664,6 +698,13 @@ export const api = {
   updateTask: (id: string, payload: { model?: string | undefined; provider?: string | undefined; reasoning_effort?: string | null | undefined; fast_mode?: boolean | undefined; permission_mode?: PermissionMode | undefined }) =>
     patch<Task>(task(id), payload),
   events: async (id: string) => (await request<{ events: AgentEvent[] }>(`${task(id)}/events`)).events,
+  eventsAfter: (id: string, afterSeq: number) =>
+    request<{ events: AgentEvent[]; reset?: boolean; high_water_seq?: number }>(
+      `${task(id)}/events?after_seq=${encodeURIComponent(String(afterSeq))}`,
+      { cache: 'no-store' },
+    ),
+  memoryDiagnostics: () => request<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory', { cache: 'no-store' }),
+  reclaimMemory: () => post<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory/reclaim', {}),
   event: (id: string, seq: number) => request<AgentEvent>(`${task(id)}/events/${seq}`, { cache: 'no-store' }),
   contextDebug: (id: string) => request<{ enabled: boolean }>(`${task(id)}/context-debug`, { cache: 'no-store' }),
   setContextDebug: (id: string, enabled: boolean) => put<{ enabled: boolean }>(`${task(id)}/context-debug`, { enabled }),

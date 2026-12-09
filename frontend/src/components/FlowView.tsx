@@ -156,6 +156,13 @@ export function FlowView({ taskId, events, task, running }: {
       <div className={styles.topBar}>
         <strong className={styles.heading}>流程图</strong>
         {turns.length > 0 && (
+          <ScrollableTurnBar
+            turns={turns}
+            shown={shown}
+            onPick={turn => { setChosen(turn); setSelectedId(null) }}
+          />
+        )}
+        {turns.length > 6 && (
           <TurnPicker
             turns={turns}
             shown={shown}
@@ -207,6 +214,43 @@ export function FlowView({ taskId, events, task, running }: {
           </ConversationTaskProvider>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Horizontal scrollable turn strip (anchor_right to latest turn, matching desktop-iced fb48d75). */
+function ScrollableTurnBar({ turns, shown, onPick }: {
+  turns: readonly FlowTurn[]
+  shown: FlowTurn | undefined
+  onPick: (turn: number) => void
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = scrollerRef.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [turns.length])
+
+  return (
+    <div className={styles.turnStrip} ref={scrollerRef} role="tablist" aria-label="选择要查看的轮次">
+      {turns.map(turn => {
+        const active = turn.turn === shown?.turn
+        return (
+          <button
+            key={turn.turn}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={styles.turnChip}
+            data-active={active || undefined}
+            title={`第 ${turn.turn} 轮 · ${turn.title}`}
+            onClick={() => onPick(turn.turn)}
+          >
+            <span className={styles.pickerDot} data-status={turn.status} />
+            <span className={styles.turnChipNum}>第 {turn.turn} 轮</span>
+            <span className={styles.turnChipTitle}>{turn.title}</span>
+          </button>
+        )
+      })}
     </div>
   )
 }

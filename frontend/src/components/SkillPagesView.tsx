@@ -9,9 +9,10 @@ import { Icon } from './WorkbenchIcon.tsx'
 import styles from './SkillPagesView.module.css'
 
 /** Installed skill packages with their pages, and the forms that add more. */
-export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, onBack, theme, sessions, onOpenInChat, onFilePreview }: {
+export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, dailyReportAvailable = true, onBack, theme, sessions, onOpenInChat, onFilePreview }: {
   workspaceRoot: string
   stateWorkspaceRoot?: string | undefined
+  dailyReportAvailable?: boolean | undefined
   onBack: () => void
   theme?: PreviewTheme | undefined
   sessions?: readonly Task[] | undefined
@@ -20,7 +21,7 @@ export function SkillPagesView({ workspaceRoot, stateWorkspaceRoot, onBack, them
 }) {
   const api = useAgentApi()
   const { packages: allPackages, pages, errors } = usePluginPagesSnapshot()
-  const packages = allPackages.filter(item => !item.mcp)
+  const packages = allPackages.filter(item => !item.mcp && (dailyReportAvailable || item.id !== 'daily-report'))
   const [selected, setSelected] = useState<{ owner: string; page: string }>()
   const [pageDraft, setPageDraft] = useState<{ text: string; kind: 'prompt' }>()
   const [pageViewContext, setPageViewContext] = useState<StudioViewContext | null>(null)

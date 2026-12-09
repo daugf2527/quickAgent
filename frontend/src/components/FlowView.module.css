@@ -658,3 +658,68 @@
   font-size: 11.5px;
   font-weight: 500;
 }
+
+/* Horizontal scrollable turn pill bar (desktop-iced fb48d75 parity) */
+.turnStrip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(56vw, 560px);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 2px 0;
+}
+
+.turnChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 24, 40, 0.1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #4b5563);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.turnChip:hover {
+  background: var(--codex-hover-bg, #f5f6f7);
+  color: var(--dsw-alias-label-primary, #111827);
+}
+
+.turnChip[data-active] {
+  border-color: rgba(29, 158, 117, 0.45);
+  background: rgba(29, 158, 117, 0.1);
+  color: var(--sprout-strong, #0f6e56);
+  font-weight: 600;
+}
+
+:global(body[data-ds-dark-theme]) .turnChip {
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+:global(body[data-ds-dark-theme]) .turnChip[data-active] {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(22, 51, 41, 0.78);
+  color: #5dcaa5;
+}
+
+.turnChipNum {
+  flex: none;
+  white-space: nowrap;
+}
+
+.turnChipTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}

@@ -9,6 +9,8 @@
 /desktop/gen
 /bundled_plugins/*
 !/bundled_plugins/.gitkeep
+!/bundled_plugins/shield-review/
+!/bundled_plugins/cad-viewer/
 /ai_proxy_config.json
 /.codex-workspace-mcp/
 

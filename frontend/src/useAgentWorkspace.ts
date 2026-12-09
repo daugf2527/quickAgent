@@ -11,7 +11,7 @@ import { useAgentApi } from './host/runtime.tsx'
 import { t } from './i18n.ts'
 import { useSession } from './useSession.ts'
 
-export type SettingsTab = 'general' | 'models' | 'tools' | 'plugins'
+export type SettingsTab = 'general' | 'models' | 'tools' | 'plugins' | 'diagnostics'
 
 type ModelPick = Readonly<{ model: string; provider: string }>
 

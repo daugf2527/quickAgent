@@ -102,6 +102,7 @@ export function SkillPackagesPage({ workspace, theme, onBack, onOpenInChat, onFi
     <SkillPagesView
       workspaceRoot={workspace.activeWorkspace ?? workspace.info?.workspace ?? ''}
       stateWorkspaceRoot={workspace.info?.workspace ?? ''}
+      dailyReportAvailable={workspace.info?.daily_report_available ?? false}
       onBack={onBack}
       theme={theme}
       sessions={workspace.allTasks}

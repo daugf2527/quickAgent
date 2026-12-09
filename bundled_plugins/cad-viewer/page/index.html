@@ -1,0 +1,2232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CAD 图纸中心 — 矢量预览与工程结构化解析</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --surface-3: #eff6ff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-2: #475569;
+      --text-3: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --teal: #0d9488;
+      --teal-soft: #f0fdfa;
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --green-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --red-border: #fecaca;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+      --radius: 10px;
+      --radius-sm: 7px;
+      --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --surface-3: rgba(37, 99, 235, 0.14);
+      --border: #263244;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --text-3: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(5, 150, 105, 0.16);
+      --green-border: rgba(52, 211, 153, 0.35);
+      --amber: #fbbf24;
+      --amber-soft: rgba(217, 119, 6, 0.16);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --red: #f87171;
+      --red-soft: rgba(220, 38, 38, 0.16);
+      --red-border: rgba(248, 113, 113, 0.35);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* Top Header */
+    .topbar {
+      height: 52px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 30;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1d4ed8 0%, #0f766e 100%);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.5px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(29, 78, 216, 0.3);
+    }
+    .brand-title {
+      font-weight: 700;
+      font-size: 14px;
+      white-space: nowrap;
+    }
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--text-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 280px;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      white-space: nowrap;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-3);
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.2); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+      font-family: inherit;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--primary); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+    .btn-success {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+    }
+    .btn-success:hover:not(:disabled) { filter: brightness(0.95); }
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+    }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); }
+    .btn-icon {
+      width: 30px;
+      padding: 0;
+      font-size: 14px;
+    }
+    .btn-sm { height: 26px; padding: 0 8px; font-size: 11.5px; }
+    .btn.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .input, .select {
+      height: 30px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-family: inherit;
+      outline: none;
+    }
+    .input:focus, .select:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
+
+    /* Main 3-Column Workspace */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 276px 1fr 372px;
+      transition: grid-template-columns 0.18s ease;
+      position: relative;
+    }
+    .workspace.compact-preview {
+      grid-template-columns: 0px 1fr 372px;
+    }
+    .workspace.hide-right {
+      grid-template-columns: 276px 1fr 0px;
+    }
+    .workspace.compact-preview.hide-right {
+      grid-template-columns: 0px 1fr 0px;
+    }
+
+    /* Left Sidebar */
+    .sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .workspace.compact-preview .sidebar {
+      border-right: none;
+    }
+
+    .upload-box {
+      margin: 12px;
+      padding: 14px 12px;
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius);
+      background: var(--surface-2);
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .upload-box:hover, .upload-box.drag-over {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .upload-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text);
+      margin-bottom: 3px;
+    }
+    .upload-sub {
+      font-size: 11px;
+      color: var(--text-3);
+    }
+    .upload-progress {
+      margin: 0 12px 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 11.5px;
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+    .upload-progress.show { display: flex; }
+
+    .sidebar-search {
+      padding: 0 12px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sidebar-search .input { width: 100%; height: 28px; }
+
+    .list-header {
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-3);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      display: flex;
+      justify-content: space-between;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .drawing-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .drawing-item {
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      cursor: pointer;
+      margin-bottom: 6px;
+      background: var(--surface);
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .drawing-item:hover {
+      background: var(--surface-2);
+      border-color: var(--border);
+    }
+    .drawing-item.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+    }
+    .di-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .fmt-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      flex-shrink: 0;
+    }
+    .fmt-dwg { background: #dbeafe; color: #1d4ed8; }
+    .fmt-dxf { background: #ccfbf1; color: #0f766e; }
+    .fmt-pdf { background: #ffe4e6; color: #be123c; }
+    html[data-theme="dark"] .fmt-dwg { background: rgba(37, 99, 235, 0.25); color: #93c5fd; }
+    html[data-theme="dark"] .fmt-dxf { background: rgba(13, 148, 136, 0.25); color: #5eead4; }
+    html[data-theme="dark"] .fmt-pdf { background: rgba(225, 29, 72, 0.25); color: #fda4af; }
+
+    .di-name {
+      font-weight: 600;
+      font-size: 12.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .di-sub {
+      font-size: 11px;
+      color: var(--text-3);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .di-code {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--mono);
+    }
+    .pill-synced {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid var(--green-border);
+      flex-shrink: 0;
+    }
+    .empty-list {
+      padding: 32px 14px;
+      text-align: center;
+      color: var(--text-3);
+      font-size: 12px;
+    }
+
+    /* Center Interactive Canvas */
+    .canvas-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      background: #0d1117;
+    }
+    .canvas-pane.theme-light {
+      background: #e2e8f0;
+    }
+
+    .canvas-toolbar {
+      height: 42px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 20;
+    }
+    .tb-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: nowrap;
+    }
+    .tb-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 3px;
+    }
+    .zoom-readout {
+      min-width: 52px;
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-2);
+    }
+
+    .canvas-viewport {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+      user-select: none;
+      cursor: grab;
+    }
+    .canvas-viewport.dragging { cursor: grabbing; }
+    .canvas-viewport.pdf-mode { cursor: default; background: #334155; }
+
+    .svg-stage {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+    .svg-stage svg {
+      display: block;
+      shape-rendering: geometricPrecision;
+    }
+    .svg-stage img {
+      display: block;
+      pointer-events: none;
+      max-width: none;
+    }
+
+    .pdf-frame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+      background: #fff;
+    }
+
+    .pdf-ocr-bar {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 15;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 5px 8px 5px 14px;
+      box-shadow: var(--shadow-md);
+      display: none;
+      align-items: center;
+      gap: 8px;
+      max-width: calc(100% - 24px);
+    }
+    .pdf-ocr-bar.show { display: flex; }
+
+    /* Crosshair target overlay on SVG */
+    .crosshair-marker {
+      position: absolute;
+      pointer-events: none;
+      width: 36px;
+      height: 36px;
+      margin-left: -18px;
+      margin-top: -18px;
+      border: 2px solid #f43f5e;
+      border-radius: 50%;
+      box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.28);
+      animation: pulse-ring 1.2s ease-out infinite;
+      display: none;
+      z-index: 10;
+    }
+    .crosshair-marker::before, .crosshair-marker::after {
+      content: "";
+      position: absolute;
+      background: #f43f5e;
+    }
+    .crosshair-marker::before { left: 50%; top: -8px; width: 2px; height: 48px; margin-left: -1px; }
+    .crosshair-marker::after { top: 50%; left: -8px; height: 2px; width: 48px; margin-top: -1px; }
+    @keyframes pulse-ring {
+      0% { transform: scale(0.85); opacity: 1; }
+      70% { transform: scale(1.25); opacity: 0.4; }
+      100% { transform: scale(0.85); opacity: 1; }
+    }
+
+    /* Coordinate HUD & Empty State */
+    .coord-hud {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      z-index: 12;
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #e2e8f0;
+      font-family: var(--mono);
+      font-size: 11px;
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+      display: none;
+    }
+    .coord-hud.show { display: block; }
+
+    .canvas-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #94a3b8;
+      text-align: center;
+      padding: 24px;
+      gap: 10px;
+    }
+    .canvas-empty h3 { margin: 0; color: #e2e8f0; font-size: 16px; }
+    .canvas-pane.theme-light .canvas-empty h3 { color: #1e293b; }
+    .canvas-pane.theme-light .canvas-empty { color: #475569; }
+
+    .canvas-loading {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 25;
+      color: #fff;
+      font-size: 13px;
+      gap: 10px;
+      backdrop-filter: blur(2px);
+    }
+    .canvas-loading.show { display: flex; }
+
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 2.5px solid rgba(255, 255, 255, 0.3);
+      border-top-color: #38bdf8;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Layer Popover */
+    .layer-popover {
+      position: absolute;
+      top: 48px;
+      left: 12px;
+      width: 300px;
+      max-height: calc(100% - 70px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-md);
+      z-index: 28;
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .layer-popover.open { display: flex; }
+    .lp-head {
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+    .lp-controls {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 6px;
+    }
+    .lp-controls .input { flex: 1; height: 26px; }
+    .lp-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 8px;
+    }
+    .layer-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .layer-row:hover { background: var(--surface-2); }
+    .layer-swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      border: 1px solid rgba(148, 163, 184, 0.5);
+      flex-shrink: 0;
+    }
+    .layer-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .layer-cnt {
+      font-size: 10.5px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+
+    /* Right Analysis Panel */
+    .right-panel {
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .workspace.hide-right .right-panel { border-left: none; }
+
+    .tabs-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      padding: 10px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-2);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      font-family: inherit;
+      transition: color 0.14s, border-color 0.14s, background 0.14s;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--surface); }
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+      background: var(--surface);
+    }
+
+    .tab-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Cards & Data Display */
+    .sec-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .sec-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 78px 1fr;
+      gap: 5px 8px;
+      font-size: 12px;
+    }
+    .kv-k { color: var(--text-3); }
+    .kv-v { color: var(--text); font-weight: 500; word-break: break-word; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .kpi-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+    }
+    .kpi-label { font-size: 11px; color: var(--text-3); }
+    .kpi-val { font-size: 17px; font-weight: 700; font-family: var(--mono); color: var(--text); }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .chip {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      font-family: var(--mono);
+    }
+    .chip-btn {
+      cursor: pointer;
+    }
+    .chip-btn:hover { border-color: var(--primary); color: var(--primary); }
+
+    .note-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--primary);
+      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      margin-bottom: 9px;
+    }
+    .note-hdr { font-weight: 700; font-size: 12px; margin-bottom: 5px; color: var(--text); }
+    .note-txt {
+      font-size: 12px;
+      color: var(--text-2);
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.65;
+    }
+
+    .tbl-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+      margin-top: 6px;
+    }
+    table.data-tbl {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: 11.5px;
+    }
+    table.data-tbl th, table.data-tbl td {
+      border: 1px solid var(--border);
+      padding: 4px 7px;
+      text-align: left;
+      white-space: nowrap;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    table.data-tbl th {
+      background: var(--surface-2);
+      font-weight: 600;
+    }
+
+    .dim-row, .hit-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+      margin-bottom: 6px;
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .dim-row:hover, .hit-card:hover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .hit-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .hit-src {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-family: var(--mono);
+    }
+    .hit-coord {
+      font-size: 10.5px;
+      color: var(--text-3);
+      font-family: var(--mono);
+    }
+    .hit-text {
+      font-size: 12px;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .hit-layer {
+      font-size: 10.5px;
+      color: var(--text-3);
+      margin-top: 2px;
+      font-family: var(--mono);
+    }
+    mark.hl {
+      background: #fde047;
+      color: #0f172a;
+      padding: 0 2px;
+      border-radius: 2px;
+    }
+
+    .alert-banner {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .alert-warn {
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      color: var(--amber);
+    }
+    .alert-err {
+      background: var(--red-soft);
+      border: 1px solid var(--red-border);
+      color: var(--red);
+    }
+    .alert-ok {
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: var(--green);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 99;
+      padding: 9px 14px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 12.5px;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      max-width: 420px;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { background: #b91c1c; }
+    .toast.ok { background: #047857; }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-badge">CAD</div>
+        <div style="min-width:0;">
+          <div class="brand-title">CAD 图纸预览与解析</div>
+          <div class="brand-sub" id="activeDrawingTitle">支持 DWG / DXF 矢量看图与扫描 PDF 蓝图解析</div>
+        </div>
+        <div class="status-pill" id="healthPill">
+          <span class="dot" id="healthDot"></span>
+          <span id="healthText">正在连接引擎…</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn" id="btnToggleSidebar" title="展开或折叠左侧图纸库">折叠左侧栏</button>
+        <button type="button" class="btn" id="btnExportPdf" disabled>下载矢量 PDF</button>
+        <button type="button" class="btn" id="btnDownloadSource" disabled>下载原图</button>
+        <button type="button" class="btn btn-primary" id="btnSyncWorkspace" disabled>一键同步至 AI 工作区</button>
+        <button type="button" class="btn btn-icon" id="btnToggleRight" title="展开或折叠右侧解析面板">☰</button>
+      </div>
+    </header>
+
+    <!-- 3-Column Workspace -->
+    <div class="workspace" id="workspaceRoot">
+      <!-- Left Sidebar -->
+      <aside class="sidebar" id="leftSidebar">
+        <div class="upload-box" id="uploadDropZone" tabindex="0" role="button" aria-label="上传 CAD 图纸">
+          <input type="file" id="fileInput" class="hidden" accept=".dwg,.dxf,.pdf" multiple />
+          <div class="upload-title">点击或拖拽上传图纸</div>
+          <div class="upload-sub">支持 .dwg / .dxf / .pdf（支持多选，单文件 ≤100MB）</div>
+        </div>
+        <div class="upload-progress" id="uploadProgress">
+          <div class="spinner" style="width:14px;height:14px;border-width:2px;"></div>
+          <span id="uploadProgressText">正在解析图纸…</span>
+        </div>
+        <div class="sidebar-search">
+          <input type="search" id="historyFilterInput" class="input" placeholder="筛选文件名或图号…" />
+          <button type="button" class="btn btn-icon" id="btnRefreshList" title="刷新列表">↻</button>
+        </div>
+        <div class="list-header">
+          <span>历史图纸</span>
+          <span id="drawingCountBadge">0 张</span>
+        </div>
+        <div class="drawing-list" id="drawingList">
+          <div class="empty-list">暂无已上传图纸<br/>拖入 .dwg / .dxf / .pdf 即可预览</div>
+        </div>
+      </aside>
+
+      <!-- Center Interactive Canvas -->
+      <main class="canvas-pane" id="canvasPane">
+        <div class="canvas-toolbar">
+          <div class="tb-group">
+            <button type="button" class="btn btn-icon btn-sm" id="btnZoomOut" title="缩小">−</button>
+            <span class="zoom-readout" id="zoomReadout">100%</span>
+            <button type="button" class="btn btn-icon btn-sm" id="btnZoomIn" title="放大">+</button>
+            <button type="button" class="btn btn-sm" id="btnZoomFit" title="适应画布">适应屏幕</button>
+            <button type="button" class="btn btn-sm" id="btnZoom100" title="原始比例 100%">100%</button>
+            <span class="tb-sep"></span>
+            <button type="button" class="btn btn-sm active" id="btnThemeDark" title="CAD 经典黑底">CAD 黑底</button>
+            <button type="button" class="btn btn-sm" id="btnThemeLight" title="打印白底">打印白底</button>
+            <span class="tb-sep"></span>
+            <button type="button" class="btn btn-sm" id="btnLayerToggle" disabled>图层 (<span id="layerCountNum">0</span>)</button>
+          </div>
+          <div class="tb-group">
+            <button type="button" class="btn btn-sm active" id="btnModeSvg" title="矢量 SVG 模式">矢量 SVG</button>
+            <button type="button" class="btn btn-sm" id="btnModeRaster" title="高清光栅兜底模式">光栅图</button>
+          </div>
+        </div>
+
+        <!-- Layer Manager Popover -->
+        <div class="layer-popover" id="layerPopover">
+          <div class="lp-head">
+            <span>SVG 图层控制</span>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn btn-sm" id="btnLayersAllOn">全显</button>
+              <button type="button" class="btn btn-sm" id="btnLayersAllOff">全隐</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnCloseLayers">✕</button>
+            </div>
+          </div>
+          <div class="lp-controls">
+            <input type="search" id="layerSearchInput" class="input" placeholder="过滤图层名…" />
+          </div>
+          <div class="lp-list" id="layerList"></div>
+        </div>
+
+        <!-- Viewport -->
+        <div class="canvas-viewport" id="canvasViewport">
+          <div class="canvas-empty" id="canvasEmpty">
+            <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" opacity="0.65">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M3 15h18M15 3v18M7 7l4 4m0-4l-4 4" />
+            </svg>
+            <h3>选择或上传工程图纸开始交互预览</h3>
+            <div style="font-size:12px;max-width:420px;">
+              支持 DWG / DXF 纯矢量无级缩放（10%–2000%）、鼠标拖拽平移、图层开关、CAD 黑白底切换、图内坐标检索，以及扫描 PDF 蓝图原生浏览与 AI 结构化识别。
+            </div>
+          </div>
+
+          <div class="svg-stage hidden" id="svgStage">
+            <div class="crosshair-marker" id="crosshairMarker"></div>
+          </div>
+
+          <iframe class="pdf-frame hidden" id="pdfFrame" title="PDF 图纸预览"></iframe>
+
+          <div class="pdf-ocr-bar" id="pdfOcrBar">
+            <span id="pdfInfoLabel" style="font-size:12px;color:var(--text-2);white-space:nowrap;">PDF 蓝图</span>
+            <select id="ocrBackendSelect" class="select" style="height:26px;font-size:11.5px;">
+              <option value="auto">自动 (VLM → 内网 OCR)</option>
+              <option value="ocr">内网 PaddleOCR VL</option>
+              <option value="vlm">百炼 VLM</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="btnTriggerOcr">AI 识别扫描蓝图</button>
+          </div>
+
+          <div class="coord-hud" id="coordHud">X: 0.00  Y: 0.00</div>
+          <div class="canvas-loading" id="canvasLoading">
+            <div class="spinner"></div>
+            <span id="canvasLoadingText">正在渲染矢量图纸…</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Engineering Analysis Panel -->
+      <aside class="right-panel" id="rightPanel">
+        <div class="tabs-bar" id="rightTabs">
+          <button type="button" class="tab-btn active" data-tab="overview">图签与概况</button>
+          <button type="button" class="tab-btn" data-tab="notes">设计说明</button>
+          <button type="button" class="tab-btn" data-tab="tables">表格与标注</button>
+          <button type="button" class="tab-btn" data-tab="search">图内搜索</button>
+        </div>
+        <div class="tab-body">
+          <!-- Tab 1: Overview -->
+          <div class="tab-pane active" id="tab-overview">
+            <div class="empty-list">请先上传或选择一张图纸</div>
+          </div>
+
+          <!-- Tab 2: Design Notes -->
+          <div class="tab-pane" id="tab-notes">
+            <div class="empty-list">暂无设计说明</div>
+          </div>
+
+          <!-- Tab 3: Tables & Dimensions -->
+          <div class="tab-pane" id="tab-tables">
+            <div class="empty-list">暂无表格与标注</div>
+          </div>
+
+          <!-- Tab 4: In-Drawing Search -->
+          <div class="tab-pane" id="tab-search">
+            <div style="display:flex;gap:6px;margin-bottom:8px;">
+              <input type="search" id="cadSearchInput" class="input" style="flex:1;" placeholder="输入关键词，如 锚杆 / C30 / 纵坡…" />
+              <button type="button" class="btn btn-primary" id="btnCadSearch">搜索</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:11.5px;color:var(--text-3);">
+              <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                <input type="checkbox" id="cadSearchRegex" /> 正则模式
+              </label>
+              <div class="chips">
+                <span class="chip chip-btn" data-quick-q="锚杆">锚杆</span>
+                <span class="chip chip-btn" data-quick-q="C30">C30</span>
+                <span class="chip chip-btn" data-quick-q="纵坡">纵坡</span>
+                <span class="chip chip-btn" data-quick-q="标高">标高</span>
+              </div>
+            </div>
+            <div id="searchStatusLine" style="font-size:11.5px;color:var(--text-3);margin-bottom:8px;"></div>
+            <div id="searchResultsBox">
+              <div class="empty-list">输入关键词检索图内文字、表格、说明与尺寸标注，点击命中项可定位坐标</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="toast" id="toastEl"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Auto-detect quickAgent local-api proxy vs standalone server
+      const isProxied = window.location.pathname.includes('/agent/skill-packages/cad-viewer/');
+      const API_BASE = isProxied ? '/agent/skill-packages/cad-viewer/local-api' : '';
+
+      const urlParams = new URLSearchParams(window.location.search);
+      const initTheme = urlParams.get('theme');
+      if (initTheme === 'dark' || initTheme === 'light') {
+        document.documentElement.setAttribute('data-theme', initTheme);
+      }
+
+      function notifyPreviewReady() {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'quickagent:preview-ready' }, window.location.origin);
+          }
+        } catch (_) {}
+      }
+
+      function notifyPreviewError(message) {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(
+              { type: 'quickagent:preview-error', message: String(message || 'CAD 预览加载失败') },
+              window.location.origin
+            );
+          }
+        } catch (_) {}
+      }
+
+      function isAgentHttpFileUrl(fileParam) {
+        if (!fileParam) return false;
+        const s = String(fileParam).trim();
+        return (s.startsWith('/') && s.includes('/agent/')) || /^https?:\/\//i.test(s);
+      }
+
+      const $ = (id) => document.getElementById(id);
+
+      const state = {
+        health: null,
+        drawings: [],
+        activeMode: 'none',       // 'none' | 'drawing' | 'workspace'
+        activeDrawing: null,      // full meta object for uploaded drawing OR workspace inspect object
+        workspacePath: null,      // current workspacePath when activeMode === 'workspace'
+        canvasTheme: initTheme === 'light' ? 'light' : 'dark',      // 'dark' | 'light'
+        renderMode: 'svg',        // 'svg' | 'raster' | 'pdf'
+        compactPreview: false,
+        rightCollapsed: false,
+        // Transform state
+        scale: 1,
+        tx: 0,
+        ty: 0,
+        contentW: 1600,
+        contentH: 1000,
+        svgBBox: null,            // [xmin, ymin, xmax, ymax]
+        // Drag state
+        dragging: false,
+        dragStartX: 0,
+        dragStartY: 0,
+        dragOrigTx: 0,
+        dragOrigTy: 0,
+        // Layers
+        layers: [],               // [{name, color, count, visible, nodes}]
+        hiddenLayers: new Set(),
+      };
+
+      function escapeHtml(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let v = bytes;
+        let idx = 0;
+        while (v >= 1024 && idx < units.length - 1) { v /= 1024; idx += 1; }
+        return v.toFixed(idx === 0 ? 0 : 1) + ' ' + units[idx];
+      }
+
+      function formatShortTime(iso) {
+        if (!iso) return '';
+        try {
+          const d = new Date(iso);
+          if (isNaN(d.getTime())) return iso.slice(0, 16);
+          const pad = (n) => String(n).padStart(2, '0');
+          return (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+        } catch (_) { return iso.slice(0, 16); }
+      }
+
+      let toastTimer = null;
+      function showToast(msg, kind) {
+        const el = $('toastEl');
+        el.textContent = msg;
+        el.className = 'toast show' + (kind ? ' ' + kind : '');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { el.className = 'toast'; }, 3400);
+      }
+
+      function setCanvasLoading(show, text) {
+        const el = $('canvasLoading');
+        if (text) $('canvasLoadingText').textContent = text;
+        el.classList.toggle('show', !!show);
+      }
+
+      async function apiFetch(path, init) {
+        const resp = await fetch(API_BASE + path, Object.assign({ credentials: 'same-origin' }, init || {}));
+        const text = await resp.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+        if (!resp.ok) {
+          throw new Error((data && data.error) ? data.error : ('请求失败 (HTTP ' + resp.status + ')'));
+        }
+        return data;
+      }
+
+      // ---- Layout toggles (compact preview vs full mode) ----
+      function setCompactPreview(compact) {
+        state.compactPreview = !!compact;
+        $('workspaceRoot').classList.toggle('compact-preview', state.compactPreview);
+        $('btnToggleSidebar').textContent = state.compactPreview ? '完整模式' : '折叠左侧栏';
+        setTimeout(() => { if (state.activeMode !== 'none' && state.renderMode !== 'pdf') fitCanvas(); }, 220);
+      }
+
+      function setRightCollapsed(collapsed) {
+        state.rightCollapsed = !!collapsed;
+        $('workspaceRoot').classList.toggle('hide-right', state.rightCollapsed);
+        setTimeout(() => { if (state.activeMode !== 'none' && state.renderMode !== 'pdf') fitCanvas(); }, 220);
+      }
+
+      // ---- Health & History ----
+      async function checkHealth() {
+        const dot = $('healthDot');
+        const txt = $('healthText');
+        try {
+          const h = await apiFetch('/health');
+          state.health = h;
+          if (h && h.ok && h.cadpeek_available) {
+            dot.className = 'dot ok';
+            txt.textContent = h.scan_parser_available ? 'cadpeek-rs + 蓝图OCR 就绪' : 'cadpeek-rs 引擎就绪';
+          } else {
+            dot.className = 'dot warn';
+            txt.textContent = '服务在线（未检测到 cadpeek-rs）';
+          }
+        } catch (err) {
+          dot.className = 'dot err';
+          txt.textContent = '本地 CAD 服务未就绪';
+        }
+      }
+
+      async function loadDrawingsList() {
+        try {
+          const data = await apiFetch('/api/drawings');
+          state.drawings = (data && Array.isArray(data.drawings)) ? data.drawings : [];
+          renderDrawingList();
+        } catch (err) {
+          console.error('loadDrawingsList:', err);
+        }
+      }
+
+      function renderDrawingList() {
+        const q = ($('historyFilterInput').value || '').trim().toLowerCase();
+        const filtered = state.drawings.filter((d) => {
+          if (!q) return true;
+          const no = (d.title_summary && d.title_summary.drawing_no) || '';
+          const title = (d.title_summary && d.title_summary.drawing_title) || '';
+          return (d.filename || '').toLowerCase().includes(q) ||
+                 no.toLowerCase().includes(q) ||
+                 title.toLowerCase().includes(q);
+        });
+        $('drawingCountBadge').textContent = filtered.length + ' 张';
+        const box = $('drawingList');
+        if (!filtered.length) {
+          box.innerHTML = '<div class="empty-list">' + (q ? '未匹配到图纸' : '暂无已上传图纸<br/>拖入 .dwg / .dxf / .pdf 即可预览') + '</div>';
+          return;
+        }
+        const activeId = (state.activeMode === 'drawing' && state.activeDrawing) ? state.activeDrawing.id : null;
+        box.innerHTML = filtered.map((d) => {
+          const fmt = String(d.file_type || 'dwg').toLowerCase();
+          const no = (d.title_summary && d.title_summary.drawing_no) || '';
+          const subLeft = no || formatBytes(d.size_bytes);
+          return '<div class="drawing-item' + (d.id === activeId ? ' active' : '') + '" data-id="' + escapeHtml(d.id) + '">' +
+            '<div class="di-top">' +
+              '<span class="fmt-badge fmt-' + escapeHtml(fmt) + '">' + escapeHtml(fmt.toUpperCase()) + '</span>' +
+              '<span class="di-name" title="' + escapeHtml(d.filename) + '">' + escapeHtml(d.filename) + '</span>' +
+              (d.synced_to_workspace ? '<span class="pill-synced">已同步AI</span>' : '') +
+            '</div>' +
+            '<div class="di-sub">' +
+              '<span class="di-code" title="' + escapeHtml(subLeft) + '">' + escapeHtml(subLeft) + '</span>' +
+              '<span>' + escapeHtml(formatBytes(d.size_bytes)) + ' · ' + escapeHtml(formatShortTime(d.uploaded_at)) + '</span>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      // ---- Upload Handling ----
+      async function uploadFiles(fileList) {
+        const files = Array.from(fileList || []);
+        if (!files.length) return;
+        const prog = $('uploadProgress');
+        const progTxt = $('uploadProgressText');
+        prog.classList.add('show');
+        let lastUploaded = null;
+        let successCount = 0;
+
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          progTxt.textContent = '上传解析 (' + (i + 1) + '/' + files.length + '): ' + f.name;
+          try {
+            const fd = new FormData();
+            fd.append('file', f, f.name);
+            const meta = await apiFetch('/api/drawings', { method: 'POST', body: fd });
+            lastUploaded = meta;
+            successCount += 1;
+          } catch (err) {
+            showToast(f.name + ' 上传失败：' + err.message, 'err');
+          }
+        }
+
+        prog.classList.remove('show');
+        await loadDrawingsList();
+        if (lastUploaded) {
+          showToast('已解析 ' + successCount + ' 张图纸', 'ok');
+          await openUploadedDrawing(lastUploaded.id, lastUploaded);
+        }
+      }
+
+      // ---- Open Uploaded Drawing ----
+      async function openUploadedDrawing(drawingId, preloadedMeta) {
+        setCanvasLoading(true, '正在加载图纸数据…');
+        try {
+          const meta = preloadedMeta || await apiFetch('/api/drawings/' + encodeURIComponent(drawingId));
+          state.activeMode = 'drawing';
+          state.activeDrawing = meta;
+          state.workspacePath = null;
+          state.hiddenLayers.clear();
+          state.svgBBox = meta.svg_bbox || null;
+
+          updateTopbarForActive();
+          renderDrawingList();
+          renderRightPanels(meta);
+          resetSearchPanel();
+
+          if (meta.file_type === 'pdf') {
+            showPdfCanvas(meta);
+          } else {
+            const preferRaster = (meta.preview_mode === 'raster');
+            await loadCadVisual(preferRaster ? 'raster' : 'svg');
+          }
+        } catch (err) {
+          showToast('打开图纸失败：' + err.message, 'err');
+        } finally {
+          setCanvasLoading(false);
+        }
+      }
+
+      // ---- Open Workspace CAD Directly (?workspacePath=...) ----
+      async function openWorkspaceCad(wsPath, displayName, fallbackFileUrl) {
+        setCanvasLoading(true, '正在从工作区渲染矢量图纸…');
+        try {
+          state.activeMode = 'workspace';
+          state.workspacePath = wsPath;
+          state.hiddenLayers.clear();
+          const enc = encodeURIComponent(wsPath);
+
+          // Load inspect + SVG in parallel
+          const inspectPromise = apiFetch('/api/workspace-inspect?path=' + enc).catch((e) => ({
+            ok: false,
+            source: 'workspace',
+            workspace_path: wsPath,
+            filename: displayName || wsPath.split('/').pop() || 'drawing.dwg',
+            file_type: (wsPath.toLowerCase().endsWith('.dxf') ? 'dxf' : 'dwg'),
+            inspect: { title_block: {}, design_notes: [], tables: [], dims: [], stats: {} },
+            warnings: [e.message],
+          }));
+
+          const svgUrl = API_BASE + '/api/workspace-svg?path=' + enc + '&theme=' + encodeURIComponent(state.canvasTheme);
+          const svgResp = await fetch(svgUrl, { credentials: 'same-origin' });
+          if (!svgResp.ok) {
+            if (fallbackFileUrl) {
+              setCanvasLoading(false);
+              await preloadRemoteFileUrl(fallbackFileUrl, displayName);
+              return;
+            }
+            const errTxt = await svgResp.text();
+            throw new Error(errTxt || ('HTTP ' + svgResp.status));
+          }
+          const bboxHdr = svgResp.headers.get('X-CAD-BBox');
+          const svgText = await svgResp.text();
+          const meta = await inspectPromise;
+          if (displayName && !meta.filename) meta.filename = displayName;
+          if (bboxHdr) {
+            try { meta.svg_bbox = JSON.parse(bboxHdr); } catch (_) {}
+          }
+          state.activeDrawing = meta;
+          state.svgBBox = meta.svg_bbox || null;
+
+          updateTopbarForActive();
+          renderDrawingList();
+          renderRightPanels(meta);
+          resetSearchPanel();
+          mountSvgText(svgText, true);
+          notifyPreviewReady();
+        } catch (err) {
+          showToast('工作区图纸预览失败：' + err.message, 'err');
+          notifyPreviewError(err.message);
+        } finally {
+          setCanvasLoading(false);
+        }
+      }
+
+      // ---- Fetch Remote File URL (?file=/agent/...) and Auto-Upload ----
+      async function preloadRemoteFileUrl(fileUrl, explicitName) {
+        setCanvasLoading(true, '正在拉取图纸文件并生成矢量视图…');
+        try {
+          const resp = await fetch(fileUrl, { credentials: 'same-origin' });
+          if (!resp.ok) throw new Error('拉取文件失败 (HTTP ' + resp.status + ')');
+          const blob = await resp.blob();
+          let fname = explicitName || '';
+          if (!fname) {
+            try {
+              const u = new URL(fileUrl, window.location.origin);
+              const qp = u.searchParams.get('path') || u.searchParams.get('name') || u.pathname;
+              fname = decodeURIComponent(qp.split('/').pop() || '');
+            } catch (_) {}
+          }
+          if (!fname || !/\.(dwg|dxf|pdf)$/i.test(fname)) {
+            const ctype = (resp.headers.get('Content-Type') || '').toLowerCase();
+            fname = (fname && !/\./.test(fname) ? fname : 'drawing') + (ctype.includes('pdf') ? '.pdf' : '.dwg');
+          }
+          const fd = new FormData();
+          fd.append('file', blob, fname);
+          const meta = await apiFetch('/api/drawings', { method: 'POST', body: fd });
+          await loadDrawingsList();
+          await openUploadedDrawing(meta.id, meta);
+          notifyPreviewReady();
+        } catch (err) {
+          showToast('自动加载图纸失败：' + err.message, 'err');
+          notifyPreviewError(err.message);
+        } finally {
+          setCanvasLoading(false);
+        }
+      }
+
+      async function loadPreviewTarget(opts) {
+        const wsParam = (opts && (opts.workspacePath || opts.workspace_path)) ? String(opts.workspacePath || opts.workspace_path).trim() : '';
+        const fileParam = (opts && opts.file) ? String(opts.file).trim() : '';
+        const nameParam = (opts && opts.name) ? String(opts.name).trim() : '';
+
+        if (fileParam && isAgentHttpFileUrl(fileParam) && !wsParam) {
+          await preloadRemoteFileUrl(fileParam, nameParam);
+          return;
+        }
+        if (wsParam) {
+          await openWorkspaceCad(wsParam, nameParam, isAgentHttpFileUrl(fileParam) ? fileParam : '');
+          return;
+        }
+        if (fileParam) {
+          await openWorkspaceCad(fileParam, nameParam, '');
+          return;
+        }
+        notifyPreviewReady();
+      }
+
+      function updateTopbarForActive() {
+        const d = state.activeDrawing;
+        if (!d) {
+          $('activeDrawingTitle').textContent = '支持 DWG / DXF 矢量看图与扫描 PDF 蓝图解析';
+          $('btnExportPdf').disabled = true;
+          $('btnDownloadSource').disabled = true;
+          $('btnSyncWorkspace').disabled = true;
+          return;
+        }
+        const tb = (d.inspect && d.inspect.title_block) || {};
+        const sub = [d.filename, tb.drawing_no, tb.drawing_title].filter(Boolean).join(' · ');
+        $('activeDrawingTitle').textContent = sub;
+        $('btnExportPdf').disabled = false;
+        $('btnDownloadSource').disabled = false;
+        $('btnSyncWorkspace').disabled = (state.activeMode !== 'drawing');
+        if (state.activeMode === 'drawing' && d.synced_to_workspace) {
+          $('btnSyncWorkspace').textContent = '已同步（再次同步）';
+          $('btnSyncWorkspace').className = 'btn btn-success';
+        } else {
+          $('btnSyncWorkspace').textContent = '一键同步至 AI 工作区';
+          $('btnSyncWorkspace').className = 'btn btn-primary';
+        }
+      }
+
+      // ---- Canvas Rendering: SVG / Raster / PDF ----
+      function setCadToolbarEnabled(isCad) {
+        $('btnZoomOut').disabled = !isCad;
+        $('btnZoomIn').disabled = !isCad;
+        $('btnZoomFit').disabled = !isCad;
+        $('btnZoom100').disabled = !isCad;
+        $('btnThemeDark').disabled = !isCad;
+        $('btnThemeLight').disabled = !isCad;
+        $('btnModeSvg').disabled = !isCad;
+        $('btnModeRaster').disabled = !isCad;
+        if (!isCad) {
+          $('btnLayerToggle').disabled = true;
+          $('layerPopover').classList.remove('open');
+        }
+      }
+
+      function showPdfCanvas(meta) {
+        state.renderMode = 'pdf';
+        setCadToolbarEnabled(false);
+        $('canvasEmpty').classList.add('hidden');
+        $('svgStage').classList.add('hidden');
+        $('coordHud').classList.remove('show');
+        $('canvasViewport').classList.add('pdf-mode');
+
+        const iframe = $('pdfFrame');
+        iframe.classList.remove('hidden');
+        iframe.src = API_BASE + '/api/drawings/' + encodeURIComponent(meta.id) + '/export.pdf?inline=1';
+
+        const pi = meta.pdf_info || {};
+        const clsMap = {
+          native_text: '原生文本型',
+          low_text_mixed: '图文混合型',
+          scanned_or_vector: '扫描/矢量蓝图',
+        };
+        const clsLabel = clsMap[pi.classification] || '工程蓝图';
+        $('pdfInfoLabel').textContent = 'PDF 共 ' + (pi.page_count || 1) + ' 页 · ' + clsLabel +
+          (meta.ocr_status === 'completed' ? ' · 已完成 AI 识别' : '');
+        $('pdfOcrBar').classList.add('show');
+      }
+
+      async function loadCadVisual(mode, preserveView) {
+        state.renderMode = mode;
+        setCadToolbarEnabled(true);
+        $('pdfFrame').classList.add('hidden');
+        $('pdfFrame').src = 'about:blank';
+        $('pdfOcrBar').classList.remove('show');
+        $('canvasViewport').classList.remove('pdf-mode');
+        $('btnModeSvg').classList.toggle('active', mode === 'svg');
+        $('btnModeRaster').classList.toggle('active', mode === 'raster');
+        $('canvasPane').classList.toggle('theme-light', state.canvasTheme === 'light');
+
+        if (mode === 'svg') {
+          setCanvasLoading(true, '正在加载矢量 SVG…');
+          try {
+            let url = '';
+            if (state.activeMode === 'workspace') {
+              url = API_BASE + '/api/workspace-svg?path=' + encodeURIComponent(state.workspacePath) + '&theme=' + encodeURIComponent(state.canvasTheme);
+            } else {
+              url = API_BASE + '/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/svg?theme=' + encodeURIComponent(state.canvasTheme);
+            }
+            const resp = await fetch(url, { credentials: 'same-origin' });
+            if (!resp.ok) throw new Error('SVG HTTP ' + resp.status);
+            const bboxHdr = resp.headers.get('X-CAD-BBox');
+            if (bboxHdr) {
+              try { state.svgBBox = JSON.parse(bboxHdr); } catch (_) {}
+            }
+            const svgText = await resp.text();
+            mountSvgText(svgText, !preserveView);
+          } catch (err) {
+            showToast('矢量 SVG 加载失败，自动切换高清光栅预览', 'err');
+            await loadCadVisual('raster', preserveView);
+          } finally {
+            setCanvasLoading(false);
+          }
+        } else {
+          setCanvasLoading(true, '正在生成高清光栅预览…');
+          try {
+            let url = '';
+            if (state.activeMode === 'workspace') {
+              url = API_BASE + '/api/workspace-raster.jpg?path=' + encodeURIComponent(state.workspacePath);
+            } else {
+              url = API_BASE + '/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/raster.jpg';
+            }
+            await mountRasterImage(url, !preserveView);
+          } catch (err) {
+            showToast('光栅预览失败：' + err.message, 'err');
+          } finally {
+            setCanvasLoading(false);
+          }
+        }
+      }
+
+      function mountSvgText(svgText, shouldFit) {
+        const stage = $('svgStage');
+        const marker = $('crosshairMarker');
+        marker.style.display = 'none';
+        stage.innerHTML = '';
+        stage.appendChild(marker);
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(svgText, 'image/svg+xml');
+        const svgEl = doc.documentElement;
+        if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') {
+          throw new Error('返回的 SVG 文档结构无效');
+        }
+        const imported = document.importNode(svgEl, true);
+        let vbW = parseFloat(imported.getAttribute('width')) || 1600;
+        let vbH = parseFloat(imported.getAttribute('height')) || 1000;
+        const vb = imported.getAttribute('viewBox');
+        if (vb) {
+          const parts = vb.trim().split(/[\s,]+/).map(Number);
+          if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+            vbW = parts[2];
+            vbH = parts[3];
+          }
+        }
+        imported.setAttribute('width', String(vbW));
+        imported.setAttribute('height', String(vbH));
+        state.contentW = vbW;
+        state.contentH = vbH;
+
+        stage.insertBefore(imported, marker);
+        stage.classList.remove('hidden');
+        $('canvasEmpty').classList.add('hidden');
+        $('canvasPane').classList.toggle('theme-light', state.canvasTheme === 'light');
+
+        extractSvgLayers(imported);
+        if (shouldFit) fitCanvas();
+        else applyTransform();
+        $('coordHud').classList.toggle('show', Array.isArray(state.svgBBox) && state.svgBBox.length === 4);
+      }
+
+      function mountRasterImage(url, shouldFit) {
+        return new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            const stage = $('svgStage');
+            const marker = $('crosshairMarker');
+            marker.style.display = 'none';
+            stage.innerHTML = '';
+            stage.appendChild(img);
+            stage.appendChild(marker);
+            state.contentW = img.naturalWidth || 1600;
+            state.contentH = img.naturalHeight || 1000;
+            stage.classList.remove('hidden');
+            $('canvasEmpty').classList.add('hidden');
+            state.layers = [];
+            $('layerCountNum').textContent = '0';
+            $('btnLayerToggle').disabled = true;
+            $('layerPopover').classList.remove('open');
+            if (shouldFit) fitCanvas();
+            else applyTransform();
+            resolve();
+          };
+          img.onerror = () => reject(new Error('光栅图像加载失败'));
+          img.src = url;
+        });
+      }
+
+      // ---- SVG Layer Control ----
+      function extractSvgLayers(svgEl) {
+        const groups = Array.from(svgEl.querySelectorAll('g[data-layer], g[id]'));
+        const byName = new Map();
+        for (const g of groups) {
+          const name = g.getAttribute('data-layer') || g.getAttribute('id') || '';
+          if (!name) continue;
+          let entry = byName.get(name);
+          if (!entry) {
+            let color = g.getAttribute('stroke') || '';
+            if (!color) {
+              const firstStyled = g.querySelector('[stroke],[fill]');
+              if (firstStyled) color = firstStyled.getAttribute('stroke') || firstStyled.getAttribute('fill') || '#94a3b8';
+            }
+            entry = { name, color: (color && color !== 'none') ? color : '#94a3b8', count: 0, nodes: [] };
+            byName.set(name, entry);
+          }
+          entry.nodes.push(g);
+          entry.count += g.children.length;
+        }
+        state.layers = Array.from(byName.values()).sort((a, b) => b.count - a.count);
+        for (const layer of state.layers) {
+          const visible = !state.hiddenLayers.has(layer.name);
+          for (const n of layer.nodes) n.style.display = visible ? '' : 'none';
+        }
+        $('layerCountNum').textContent = String(state.layers.length);
+        $('btnLayerToggle').disabled = state.layers.length === 0;
+        renderLayerList();
+      }
+
+      function renderLayerList() {
+        const q = ($('layerSearchInput').value || '').trim().toLowerCase();
+        const box = $('layerList');
+        const list = state.layers.filter((l) => !q || l.name.toLowerCase().includes(q));
+        if (!list.length) {
+          box.innerHTML = '<div class="empty-list" style="padding:16px;">无匹配图层</div>';
+          return;
+        }
+        box.innerHTML = list.map((l) => {
+          const checked = !state.hiddenLayers.has(l.name);
+          return '<label class="layer-row">' +
+            '<input type="checkbox" data-layer-name="' + escapeHtml(l.name) + '"' + (checked ? ' checked' : '') + ' />' +
+            '<span class="layer-swatch" style="background:' + escapeHtml(l.color) + '"></span>' +
+            '<span class="layer-name" title="' + escapeHtml(l.name) + '">' + escapeHtml(l.name) + '</span>' +
+            '<span class="layer-cnt">' + l.count + '</span>' +
+          '</label>';
+        }).join('');
+      }
+
+      function toggleLayer(name, visible) {
+        if (visible) state.hiddenLayers.delete(name);
+        else state.hiddenLayers.add(name);
+        const layer = state.layers.find((l) => l.name === name);
+        if (layer) {
+          for (const n of layer.nodes) n.style.display = visible ? '' : 'none';
+        }
+      }
+
+      // ---- Zoom & Pan Engine (10% - 2000%, pointer-centered) ----
+      function applyTransform() {
+        $('svgStage').style.transform = 'translate3d(' + state.tx.toFixed(2) + 'px,' + state.ty.toFixed(2) + 'px,0) scale(' + state.scale.toFixed(5) + ')';
+        $('zoomReadout').textContent = Math.round(state.scale * 100) + '%';
+      }
+
+      function fitCanvas() {
+        const vp = $('canvasViewport');
+        const vw = vp.clientWidth || 800;
+        const vh = vp.clientHeight || 600;
+        const pad = 28;
+        const s = Math.min((vw - pad * 2) / Math.max(1, state.contentW), (vh - pad * 2) / Math.max(1, state.contentH));
+        state.scale = Math.max(0.1, Math.min(20, s));
+        state.tx = (vw - state.contentW * state.scale) / 2;
+        state.ty = (vh - state.contentH * state.scale) / 2;
+        applyTransform();
+      }
+
+      function zoomAt(factor, clientX, clientY) {
+        const vp = $('canvasViewport');
+        const rect = vp.getBoundingClientRect();
+        const px = clientX - rect.left;
+        const py = clientY - rect.top;
+        const nextScale = Math.max(0.1, Math.min(20, state.scale * factor));
+        const ratio = nextScale / state.scale;
+        state.tx = px - (px - state.tx) * ratio;
+        state.ty = py - (py - state.ty) * ratio;
+        state.scale = nextScale;
+        applyTransform();
+      }
+
+      function zoomCenter(factor) {
+        const vp = $('canvasViewport');
+        const rect = vp.getBoundingClientRect();
+        zoomAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      }
+
+      function focusCadCoord(wx, wy) {
+        if (state.renderMode === 'pdf' || !Array.isArray(state.svgBBox) || state.svgBBox.length !== 4) {
+          showToast('坐标 (' + wx + ', ' + wy + ')', '');
+          return;
+        }
+        const [xmin, ymin, xmax, ymax] = state.svgBBox;
+        if (xmax <= xmin || ymax <= ymin) return;
+        const sx = ((wx - xmin) / (xmax - xmin)) * state.contentW;
+        const sy = (1 - (wy - ymin) / (ymax - ymin)) * state.contentH;
+
+        const vp = $('canvasViewport');
+        const vw = vp.clientWidth || 800;
+        const vh = vp.clientHeight || 600;
+        state.scale = Math.max(state.scale, 2.2);
+        state.tx = vw / 2 - sx * state.scale;
+        state.ty = vh / 2 - sy * state.scale;
+        applyTransform();
+
+        const marker = $('crosshairMarker');
+        marker.style.left = sx.toFixed(1) + 'px';
+        marker.style.top = sy.toFixed(1) + 'px';
+        marker.style.display = 'block';
+      }
+
+      // ---- Right Panels Rendering ----
+      function renderRightPanels(meta) {
+        const ins = meta.inspect || {};
+        const tb = ins.title_block || {};
+        const stats = ins.stats || {};
+        const notes = ins.design_notes || [];
+        const tables = ins.tables || [];
+        const dims = ins.dims || [];
+
+        // 1. Overview Tab
+        let ovHtml = '';
+        if (meta.warnings && meta.warnings.length) {
+          ovHtml += '<div class="alert-banner alert-warn">' + meta.warnings.map(escapeHtml).join('<br/>') + '</div>';
+        }
+        if (stats.needs_oda_fallback) {
+          ovHtml += '<div class="alert-banner alert-warn">提示：该图纸包含 3D 实体或专有对象（' + escapeHtml(stats.oda_fallback_reason || '需人工复核') + '）。</div>';
+        }
+
+        const kvRows = [
+          ['文件名', meta.filename],
+          ['格式/版本', String(meta.file_type || '').toUpperCase() + (stats.version_code ? ' (' + stats.version_code + ')' : '')],
+          ['图号', tb.drawing_no],
+          ['图名', tb.drawing_title],
+          ['工程项目', tb.project],
+          ['设计阶段', tb.stage],
+          ['比例', tb.scale],
+          ['设计单位', tb.company],
+          ['设计', tb.designer],
+          ['校核', tb.checker],
+          ['审查', tb.reviewer],
+          ['日期', tb.date],
+          ['活动布局', stats.active_layout],
+        ].filter((r) => r[1] != null && String(r[1]).trim() !== '');
+
+        ovHtml += '<div class="sec-card"><div class="sec-title"><span>图签与基本信息</span></div><div class="kv-grid">' +
+          kvRows.map((r) => '<div class="kv-k">' + escapeHtml(r[0]) + '</div><div class="kv-v">' + escapeHtml(r[1]) + '</div>').join('') +
+          '</div></div>';
+
+        // Extra custom title_block fields
+        const extraFields = tb.fields && typeof tb.fields === 'object' ? Object.entries(tb.fields) : [];
+        if (extraFields.length) {
+          ovHtml += '<div class="sec-card"><div class="sec-title"><span>图签明细字段</span></div><div class="kv-grid">' +
+            extraFields.slice(0, 20).map(([k, v]) => '<div class="kv-k">' + escapeHtml(k) + '</div><div class="kv-v">' + escapeHtml(v) + '</div>').join('') +
+            '</div></div>';
+        }
+
+        // KPI Stats
+        ovHtml += '<div class="kpi-grid">' +
+          '<div class="kpi-box"><div class="kpi-label">可见实体数</div><div class="kpi-val">' + (stats.visible_entities || 0).toLocaleString() + '</div></div>' +
+          '<div class="kpi-box"><div class="kpi-label">图层数</div><div class="kpi-val">' + (stats.layer_count || 0) + '</div></div>' +
+          '<div class="kpi-box"><div class="kpi-label">提取表格</div><div class="kpi-val">' + tables.length + '</div></div>' +
+          '<div class="kpi-box"><div class="kpi-label">尺寸标注</div><div class="kpi-val">' + (stats.dim_count || dims.length) + '</div></div>' +
+        '</div>';
+
+        // Entity types chips
+        const etEntries = stats.entity_types ? Object.entries(stats.entity_types).sort((a, b) => b[1] - a[1]) : [];
+        if (etEntries.length) {
+          ovHtml += '<div class="sec-card"><div class="sec-title"><span>实体类型统计</span></div><div class="chips">' +
+            etEntries.slice(0, 18).map(([k, v]) => '<span class="chip">' + escapeHtml(k) + ': ' + v + '</span>').join('') +
+            '</div></div>';
+        }
+
+        // PDF Cavern Dimensions if OCR ran
+        if (Array.isArray(ins.cavern_dimensions) && ins.cavern_dimensions.length) {
+          ovHtml += '<div class="sec-card"><div class="sec-title"><span>AI 识别洞室几何参数</span></div>';
+          ins.cavern_dimensions.forEach((c) => {
+            const pairs = Object.entries(c).filter(([k, v]) => k !== 'page' && v);
+            ovHtml += '<div style="font-size:11px;font-weight:700;margin:4px 0;">第 ' + c.page + ' 页</div><div class="kv-grid">' +
+              pairs.map(([k, v]) => '<div class="kv-k">' + escapeHtml(k) + '</div><div class="kv-v">' + escapeHtml(v) + '</div>').join('') +
+              '</div>';
+          });
+          ovHtml += '</div>';
+        }
+
+        if (meta.synced_files) {
+          ovHtml += '<div class="alert-banner alert-ok">已同步至 AI 工作区：<br/><code>' + escapeHtml(meta.synced_files.drawing_filename) + '</code><br/><code>' + escapeHtml(meta.synced_files.ledger_filename) + '</code></div>';
+        }
+
+        $('tab-overview').innerHTML = ovHtml;
+
+        // 2. Design Notes Tab
+        if (!notes.length) {
+          $('tab-notes').innerHTML = '<div class="empty-list">未从该图纸提取到设计说明条文' +
+            (meta.file_type === 'pdf' ? '<br/>可点击画布上方「AI 识别扫描蓝图」进行抽取' : '') + '</div>';
+        } else {
+          let nHtml = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+            '<span style="font-size:12px;color:var(--text-3);">共 ' + notes.length + ' 组说明</span>' +
+            '<button type="button" class="btn btn-sm" id="btnCopyNotes">复制全部说明</button>' +
+          '</div>';
+          nHtml += notes.map((n, idx) =>
+            '<div class="note-card">' +
+              '<div class="note-hdr">' + escapeHtml(n.header || ('设计说明 #' + (idx + 1))) + '</div>' +
+              '<div class="note-txt">' + escapeHtml(n.text || (n.lines || []).join('\n')) + '</div>' +
+            '</div>'
+          ).join('');
+          $('tab-notes').innerHTML = nHtml;
+          const btnCopy = $('btnCopyNotes');
+          if (btnCopy) {
+            btnCopy.onclick = () => {
+              const allTxt = notes.map((n) => n.text || (n.lines || []).join('\n')).join('\n\n');
+              navigator.clipboard && navigator.clipboard.writeText(allTxt).then(() => showToast('设计说明已复制', 'ok'));
+            };
+          }
+        }
+
+        // 3. Tables & Dimensions Tab
+        let tHtml = '';
+        if (tables.length) {
+          tHtml += '<div style="font-size:12px;font-weight:700;margin-bottom:6px;">提取表格（' + tables.length + '）</div>';
+          tables.forEach((tbl, tIdx) => {
+            const rows = tbl.rows || [];
+            if (!rows.length) return;
+            const colN = Math.max(...rows.map((r) => r.length));
+            tHtml += '<div class="sec-card"><div class="sec-title"><span>' + escapeHtml(tbl.title || ('表格 #' + (tIdx + 1))) +
+              '</span><span class="chip">' + rows.length + '×' + colN + '</span></div>' +
+              '<div class="tbl-wrap"><table class="data-tbl"><thead><tr>' +
+              Array.from({ length: colN }, (_, c) => '<th>' + escapeHtml(rows[0][c] || '') + '</th>').join('') +
+              '</tr></thead><tbody>' +
+              rows.slice(1, 60).map((r) => '<tr>' + Array.from({ length: colN }, (_, c) => '<td title="' + escapeHtml(r[c] || '') + '">' + escapeHtml(r[c] || '') + '</td>').join('') + '</tr>').join('') +
+              '</tbody></table></div></div>';
+          });
+        }
+        if (dims.length) {
+          tHtml += '<div style="font-size:12px;font-weight:700;margin:10px 0 6px;">尺寸标注（显示前 ' + Math.min(dims.length, 80) + ' / ' + dims.length + ' 项，点击定位）</div>';
+          tHtml += dims.slice(0, 80).map((d) => {
+            const hasCoord = (typeof d.x === 'number' && typeof d.y === 'number');
+            return '<div class="dim-row"' + (hasCoord ? (' data-wx="' + d.x + '" data-wy="' + d.y + '"') : '') + '>' +
+              '<div class="hit-top">' +
+                '<span style="font-weight:600;font-family:var(--mono);">' + escapeHtml(d.shown || d.measured_cad || '') + '</span>' +
+                (hasCoord ? '<span class="hit-coord">(' + d.x.toFixed(1) + ', ' + d.y.toFixed(1) + ')</span>' : '') +
+              '</div>' +
+              '<div class="hit-layer">图层: ' + escapeHtml(d.layer || '-') + (d.measured_cad != null ? (' · 实测: ' + d.measured_cad) : '') + '</div>' +
+            '</div>';
+          }).join('');
+        }
+        if (!tHtml) {
+          tHtml = '<div class="empty-list">未提取到结构化表格或尺寸标注</div>';
+        }
+        $('tab-tables').innerHTML = tHtml;
+      }
+
+      // ---- In-Drawing Search ----
+      function resetSearchPanel() {
+        $('searchStatusLine').textContent = '';
+        $('searchResultsBox').innerHTML = '<div class="empty-list">输入关键词检索图内文字、表格、说明与尺寸标注，点击命中项可定位坐标</div>';
+      }
+
+      function highlightText(text, q, isRegex) {
+        const safe = escapeHtml(text);
+        if (!q || isRegex) return safe;
+        try {
+          const escQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return safe.replace(new RegExp(escQ, 'gi'), (m) => '<mark class="hl">' + m + '</mark>');
+        } catch (_) { return safe; }
+      }
+
+      async function runCadSearch() {
+        if (state.activeMode === 'none') {
+          showToast('请先选择一张图纸', 'err');
+          return;
+        }
+        const q = ($('cadSearchInput').value || '').trim();
+        if (!q) {
+          showToast('请输入搜索关键词', 'err');
+          return;
+        }
+        const useRegex = $('cadSearchRegex').checked;
+        $('searchStatusLine').textContent = '正在搜索 "' + q + '"…';
+        try {
+          let data;
+          if (state.activeMode === 'workspace') {
+            data = await apiFetch('/api/workspace-search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: state.workspacePath, query: q, regex: useRegex, limit: 100 }),
+            });
+          } else {
+            data = await apiFetch('/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: q, regex: useRegex, limit: 100 }),
+            });
+          }
+          const hits = Array.isArray(data.hits) ? data.hits : [];
+          $('searchStatusLine').textContent = '共命中 ' + (data.hit_count != null ? data.hit_count : hits.length) + ' 条' +
+            (data.truncated ? '（仅显示前 ' + hits.length + ' 条）' : '');
+          if (!hits.length) {
+            $('searchResultsBox').innerHTML = '<div class="empty-list">未找到匹配 "' + escapeHtml(q) + '" 的内容</div>';
+            return;
+          }
+          $('searchResultsBox').innerHTML = hits.map((h) => {
+            const hasXY = (typeof h.x === 'number' && typeof h.y === 'number');
+            return '<div class="hit-card"' + (hasXY ? (' data-wx="' + h.x + '" data-wy="' + h.y + '"') : '') + '>' +
+              '<div class="hit-top">' +
+                '<span class="hit-src">' + escapeHtml(h.source || 'TEXT') + '</span>' +
+                '<span class="hit-coord">' + (hasXY ? ('(' + h.x.toFixed(2) + ', ' + h.y.toFixed(2) + ')') : '无坐标') + '</span>' +
+              '</div>' +
+              '<div class="hit-text">' + highlightText(h.text || '', q, useRegex) + '</div>' +
+              (h.layer ? '<div class="hit-layer">图层: ' + escapeHtml(h.layer) + '</div>' : '') +
+            '</div>';
+          }).join('');
+        } catch (err) {
+          $('searchStatusLine').textContent = '搜索失败';
+          showToast('图内搜索失败：' + err.message, 'err');
+        }
+      }
+
+      // ---- Event Wiring ----
+      $('btnToggleSidebar').onclick = () => setCompactPreview(!state.compactPreview);
+      $('btnToggleRight').onclick = () => setRightCollapsed(!state.rightCollapsed);
+
+      const dropZone = $('uploadDropZone');
+      const fileInput = $('fileInput');
+      dropZone.onclick = () => fileInput.click();
+      dropZone.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } };
+      fileInput.onchange = () => { if (fileInput.files && fileInput.files.length) { uploadFiles(fileInput.files); fileInput.value = ''; } };
+      ['dragenter', 'dragover'].forEach((ev) => dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); }));
+      ['dragleave', 'drop'].forEach((ev) => dropZone.addEventListener(ev, (e) => { e.preventDefault(); dropZone.classList.remove('drag-over'); }));
+      dropZone.addEventListener('drop', (e) => { if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files); });
+
+      $('historyFilterInput').oninput = renderDrawingList;
+      $('btnRefreshList').onclick = loadDrawingsList;
+      $('drawingList').onclick = (e) => {
+        const item = e.target.closest('.drawing-item');
+        if (!item) return;
+        const id = item.getAttribute('data-id');
+        if (id) openUploadedDrawing(id);
+      };
+
+      // Canvas toolbar
+      $('btnZoomIn').onclick = () => zoomCenter(1.25);
+      $('btnZoomOut').onclick = () => zoomCenter(0.8);
+      $('btnZoomFit').onclick = fitCanvas;
+      $('btnZoom100').onclick = () => {
+        const vp = $('canvasViewport');
+        state.scale = 1;
+        state.tx = (vp.clientWidth - state.contentW) / 2;
+        state.ty = (vp.clientHeight - state.contentH) / 2;
+        applyTransform();
+      };
+
+      function applyCanvasTheme(nextTheme, reloadSvg) {
+        const normalized = nextTheme === 'light' ? 'light' : 'dark';
+        const changed = state.canvasTheme !== normalized;
+        state.canvasTheme = normalized;
+        $('btnThemeDark').classList.toggle('active', normalized === 'dark');
+        $('btnThemeLight').classList.toggle('active', normalized === 'light');
+        $('canvasPane').classList.toggle('theme-light', normalized === 'light');
+        if (reloadSvg && changed && state.activeMode !== 'none' && state.renderMode === 'svg') {
+          loadCadVisual('svg', true);
+        }
+      }
+
+      $('btnThemeDark').onclick = () => applyCanvasTheme('dark', true);
+      $('btnThemeLight').onclick = () => applyCanvasTheme('light', true);
+
+      $('btnModeSvg').onclick = () => { if (state.activeMode !== 'none' && state.renderMode !== 'svg') loadCadVisual('svg', false); };
+      $('btnModeRaster').onclick = () => { if (state.activeMode !== 'none' && state.renderMode !== 'raster') loadCadVisual('raster', false); };
+
+      // Layer popover
+      $('btnLayerToggle').onclick = () => $('layerPopover').classList.toggle('open');
+      $('btnCloseLayers').onclick = () => $('layerPopover').classList.remove('open');
+      $('layerSearchInput').oninput = renderLayerList;
+      $('layerList').onchange = (e) => {
+        const cb = e.target.closest('input[type="checkbox"]');
+        if (!cb) return;
+        toggleLayer(cb.getAttribute('data-layer-name'), cb.checked);
+      };
+      $('btnLayersAllOn').onclick = () => {
+        state.hiddenLayers.clear();
+        for (const l of state.layers) for (const n of l.nodes) n.style.display = '';
+        renderLayerList();
+      };
+      $('btnLayersAllOff').onclick = () => {
+        for (const l of state.layers) {
+          state.hiddenLayers.add(l.name);
+          for (const n of l.nodes) n.style.display = 'none';
+        }
+        renderLayerList();
+      };
+
+      // Mouse wheel pointer-centered zoom & left-drag pan
+      const vp = $('canvasViewport');
+      vp.addEventListener('wheel', (e) => {
+        if (state.activeMode === 'none' || state.renderMode === 'pdf') return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.16 : (1 / 1.16);
+        zoomAt(factor, e.clientX, e.clientY);
+      }, { passive: false });
+
+      vp.addEventListener('mousedown', (e) => {
+        if (state.activeMode === 'none' || state.renderMode === 'pdf') return;
+        if (e.button !== 0 && e.button !== 1) return;
+        e.preventDefault();
+        state.dragging = true;
+        state.dragStartX = e.clientX;
+        state.dragStartY = e.clientY;
+        state.dragOrigTx = state.tx;
+        state.dragOrigTy = state.ty;
+        vp.classList.add('dragging');
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (state.dragging) {
+          state.tx = state.dragOrigTx + (e.clientX - state.dragStartX);
+          state.ty = state.dragOrigTy + (e.clientY - state.dragStartY);
+          applyTransform();
+        }
+        if (state.activeMode !== 'none' && state.renderMode !== 'pdf' && Array.isArray(state.svgBBox) && state.svgBBox.length === 4) {
+          const rect = vp.getBoundingClientRect();
+          if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+            const sx = (e.clientX - rect.left - state.tx) / state.scale;
+            const sy = (e.clientY - rect.top - state.ty) / state.scale;
+            const [xmin, ymin, xmax, ymax] = state.svgBBox;
+            const wx = xmin + (sx / Math.max(1, state.contentW)) * (xmax - xmin);
+            const wy = ymax - (sy / Math.max(1, state.contentH)) * (ymax - ymin);
+            $('coordHud').textContent = 'X: ' + wx.toFixed(2) + '   Y: ' + wy.toFixed(2);
+          }
+        }
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (state.dragging) {
+          state.dragging = false;
+          vp.classList.remove('dragging');
+        }
+      });
+
+      vp.addEventListener('dblclick', () => {
+        if (state.activeMode !== 'none' && state.renderMode !== 'pdf') fitCanvas();
+      });
+
+      // Topbar download & sync actions
+      $('btnExportPdf').onclick = () => {
+        if (state.activeMode === 'workspace') {
+          window.open(API_BASE + '/api/workspace-export.pdf?path=' + encodeURIComponent(state.workspacePath), '_blank');
+        } else if (state.activeMode === 'drawing' && state.activeDrawing) {
+          window.open(API_BASE + '/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/export.pdf?download=1', '_blank');
+        }
+      };
+      $('btnDownloadSource').onclick = () => {
+        if (state.activeMode === 'workspace') {
+          window.open(API_BASE + '/api/workspace-source?path=' + encodeURIComponent(state.workspacePath), '_blank');
+        } else if (state.activeMode === 'drawing' && state.activeDrawing) {
+          window.open(API_BASE + '/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/source', '_blank');
+        }
+      };
+      $('btnSyncWorkspace').onclick = async () => {
+        if (state.activeMode !== 'drawing' || !state.activeDrawing) return;
+        const btn = $('btnSyncWorkspace');
+        btn.disabled = true;
+        btn.textContent = '正在同步…';
+        try {
+          const res = await apiFetch('/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/sync-workspace', { method: 'POST' });
+          state.activeDrawing.synced_to_workspace = true;
+          state.activeDrawing.synced_at = res.synced_at;
+          state.activeDrawing.synced_files = res.synced_files;
+          updateTopbarForActive();
+          renderRightPanels(state.activeDrawing);
+          await loadDrawingsList();
+          showToast('已同步图纸与解析台账至 AI 工作区', 'ok');
+        } catch (err) {
+          showToast('同步失败：' + err.message, 'err');
+          updateTopbarForActive();
+        }
+      };
+
+      // PDF OCR trigger
+      $('btnTriggerOcr').onclick = async () => {
+        if (state.activeMode !== 'drawing' || !state.activeDrawing || state.activeDrawing.file_type !== 'pdf') return;
+        const btn = $('btnTriggerOcr');
+        btn.disabled = true;
+        btn.textContent = 'AI 识别中…';
+        setCanvasLoading(true, '正在调用蓝图 OCR / VLM 抽取图签、说明与工程量表…');
+        try {
+          const backend = $('ocrBackendSelect').value;
+          const updated = await apiFetch('/api/drawings/' + encodeURIComponent(state.activeDrawing.id) + '/ocr', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ backend }),
+          });
+          state.activeDrawing = updated;
+          renderRightPanels(updated);
+          showPdfCanvas(updated);
+          await loadDrawingsList();
+          showToast('扫描蓝图识别完成', 'ok');
+        } catch (err) {
+          showToast('AI 蓝图识别失败：' + err.message, 'err');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'AI 识别扫描蓝图';
+          setCanvasLoading(false);
+        }
+      };
+
+      // Right Tabs & Search & Click-to-locate
+      $('rightTabs').onclick = (e) => {
+        const btn = e.target.closest('.tab-btn');
+        if (!btn) return;
+        const tab = btn.getAttribute('data-tab');
+        document.querySelectorAll('#rightTabs .tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
+      };
+
+      $('btnCadSearch').onclick = runCadSearch;
+      $('cadSearchInput').onkeydown = (e) => { if (e.key === 'Enter') runCadSearch(); };
+      document.querySelectorAll('[data-quick-q]').forEach((el) => {
+        el.onclick = () => {
+          $('cadSearchInput').value = el.getAttribute('data-quick-q') || '';
+          runCadSearch();
+        };
+      });
+
+      document.addEventListener('click', (e) => {
+        const loc = e.target.closest('[data-wx][data-wy]');
+        if (!loc) return;
+        const wx = parseFloat(loc.getAttribute('data-wx'));
+        const wy = parseFloat(loc.getAttribute('data-wy'));
+        if (!isNaN(wx) && !isNaN(wy)) focusCadCoord(wx, wy);
+      });
+
+      // Host postMessage integration (OfficeFrame / FilePreviewPane protocol)
+      window.addEventListener('message', (ev) => {
+        if (!ev.data || typeof ev.data !== 'object') return;
+        if (ev.data.type === 'quickagent:theme' && (ev.data.theme === 'dark' || ev.data.theme === 'light')) {
+          document.documentElement.setAttribute('data-theme', ev.data.theme);
+          applyCanvasTheme(ev.data.theme, true);
+        } else if (ev.data.type === 'quickagent:reload-file' || ev.data.type === 'quickagent:open-file') {
+          if (ev.data.mode === 'preview' || ev.data.workspacePath || ev.data.file) {
+            setCompactPreview(true);
+          }
+          loadPreviewTarget({
+            workspacePath: ev.data.workspacePath || ev.data.workspace_path || '',
+            file: ev.data.file || '',
+            name: ev.data.name || '',
+          });
+        }
+      });
+
+      // ---- Bootstrap ----
+      async function init() {
+        try {
+          applyCanvasTheme(state.canvasTheme, false);
+          await checkHealth();
+          await loadDrawingsList();
+
+          const wsPath = urlParams.get('workspacePath') || urlParams.get('workspace_path');
+          const fileUrl = urlParams.get('file');
+          const nameParam = urlParams.get('name') || '';
+          const modeParam = (urlParams.get('mode') || '').toLowerCase();
+
+          if (modeParam === 'preview' || wsPath || fileUrl) {
+            setCompactPreview(true);
+          }
+          if (wsPath || fileUrl) {
+            await loadPreviewTarget({ workspacePath: wsPath, file: fileUrl, name: nameParam });
+          } else {
+            if (state.drawings.length > 0) {
+              await openUploadedDrawing(state.drawings[0].id);
+            }
+            notifyPreviewReady();
+          }
+        } catch (err) {
+          notifyPreviewError(err && err.message ? err.message : '初始化 CAD 预览失败');
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

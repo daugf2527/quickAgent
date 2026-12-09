@@ -2556,6 +2556,10 @@ impl AgentServices {
                 "/api/diagnostics/memory",
                 get(crate::server::memory_monitor::memory_diagnostics_handler),
             )
+            .route(
+                "/api/diagnostics/memory/reclaim",
+                post(crate::server::memory_monitor::memory_reclaim_handler),
+            )
             .with_state((memory_monitor, agent_state.clone()));
 
         let app = Router::new()

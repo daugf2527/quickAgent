@@ -343,27 +343,81 @@ fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
         .unwrap_or_else(|| s.state.workspace.root().to_path_buf());
     let mut items: Vec<Value> = crate::runtime::flow_skills::list(&project)
         .into_iter()
-        .map(|sk| json!({"name": sk.name, "description": sk.description}))
+        .map(|sk| json!({"name": sk.name, "description": sk.description, "scope": "project"}))
         .collect();
+    if let Some(catalog) = &s.state.tool_catalog
+        && let Some(arr) = catalog.packages.skills().as_array()
+    {
+        for pkg in arr {
+            if let Some(name) = pkg["name"].as_str()
+                && !items.iter().any(|it| it["name"] == name)
+            {
+                items.push(json!({
+                    "name": name,
+                    "description": pkg["description"].as_str().unwrap_or(""),
+                    "scope": "package",
+                }));
+            }
+        }
+    }
     for (name, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if !items.iter().any(|it| it["name"] == name) {
-            items.push(json!({"name": name, "description": desc, "library": true}));
+            items.push(json!({"name": name, "description": desc, "library": true, "scope": "library"}));
         }
     }
     (Value::Array(items), false)
 }
 
 fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
-    let name = args["name"].as_str().unwrap_or("");
+    let name = args["name"].as_str().unwrap_or("").trim();
+    if name.is_empty() {
+        return (json!({"error": "skill name is required"}), true);
+    }
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
         .flatten()
         .unwrap_or_else(|| s.state.workspace.root().to_path_buf());
-    match crate::runtime::flow_skills::read(&project, name) {
-        Some(Ok(val)) => (val, false),
-        Some(Err(err)) => (json!({"error": format!("{err:#}")}), true),
-        None => (json!({"error": format!("skill '{name}' not found")}), true),
+    if let Some(res) = crate::runtime::flow_skills::read(&project, name) {
+        return match res {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        };
     }
+    if let Some(catalog) = &s.state.tool_catalog
+        && catalog
+            .packages
+            .skills()
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|it| it["name"] == name))
+    {
+        return match catalog.packages.read(name) {
+            Ok(val) => (val, false),
+            Err(err) => (json!({"error": format!("{err:#}")}), true),
+        };
+    }
+    if let Some(lib) = crate::runtime::flow_libraries::find_library(s, name) {
+        let modules: Vec<&str> = lib.files.iter().map(|(f, _)| f.as_str()).collect();
+        let mut content = format!(
+            "# Built-in JS Library: `{}`\n\n{}\n\nUsage inside `run_js`: `const lib = require(\"{}\");`\n",
+            lib.name, lib.description, lib.name
+        );
+        for (file, body) in &lib.files {
+            content.push_str(&format!("\n## `{file}`\n```js\n{body}\n```\n"));
+        }
+        return (
+            json!({
+                "skill": lib.name,
+                "scope": "library",
+                "library": true,
+                "description": lib.description,
+                "modules": modules,
+                "content": content,
+                "note": format!("Built-in JS orchestration library. Load via require(\"{}\") inside run_js.", lib.name),
+            }),
+            false,
+        );
+    }
+    (json!({"error": format!("skill '{name}' not found")}), true)
 }
 
 #[cfg(test)]

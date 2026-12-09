@@ -102,12 +102,23 @@ export function useSession(taskId: string | undefined, onSettled: () => void): S
               return
             }
             // The connection may have dropped before the final events arrived.
-            // Refresh the durable history before settling this task.
-            void api.events(id).then((history) => {
+            // Prefer incremental cursor sync (`after_seq`) to avoid re-fetching full long histories.
+            const fetchDelta = typeof api.eventsAfter === 'function' && lastSeq.current >= 0
+              ? api.eventsAfter(id, lastSeq.current)
+              : api.events(id).then(events => ({ events, reset: true as const }))
+            void fetchDelta.then((page) => {
               if (stale()) return
               discardPending()
-              setEvents(history)
-              lastSeq.current = history.at(-1)?.seq ?? -1
+              if (page.reset) {
+                setEvents(page.events)
+                lastSeq.current = page.events.at(-1)?.seq ?? -1
+              } else if (page.events.length > 0) {
+                const fresh = page.events.filter(event => event.seq > lastSeq.current)
+                if (fresh.length > 0) {
+                  setEvents(current => [...current, ...fresh])
+                  lastSeq.current = fresh.at(-1)?.seq ?? lastSeq.current
+                }
+              }
               if (outageTimer !== undefined) window.clearTimeout(outageTimer)
               outageTimer = undefined
               stop()

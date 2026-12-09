@@ -38,9 +38,9 @@
 .hubInner {
   box-sizing: border-box;
   width: 100%;
-  max-width: 920px;
+  max-width: 1060px;
   margin: 0 auto;
-  padding: 44px 32px 56px;
+  padding: 40px 32px 56px;
   display: flex;
   flex-direction: column;
   gap: 28px;
@@ -152,15 +152,21 @@
   color: #f9fafb;
 }
 
-/* --- Module Grid & Cards --- */
+/* --- Module Grid & Cards (Pure Paper 3x2 borderless, desktop-iced parity) --- */
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 960px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
   .grid {
     grid-template-columns: 1fr;
   }
@@ -173,23 +179,24 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 20px 20px 18px;
-  border-radius: 16px;
-  border: 1px solid var(--codex-card-border, #e2e6ec);
-  background: var(--codex-card-bg, #ffffff);
+  gap: 12px;
+  padding: 18px 18px 16px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
   text-align: left;
   font: inherit;
   color: inherit;
   cursor: pointer;
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: none;
 }
 
 .card:hover:not(:disabled) {
   transform: translateY(-2px);
-  border-color: var(--codex-accent-border, rgba(29, 158, 117, 0.48));
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.07);
+  background: var(--codex-card-bg, rgba(255, 255, 255, 0.92));
+  border-color: var(--codex-accent-border, rgba(29, 158, 117, 0.36));
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
 }
 
 .card:focus-visible {
@@ -198,15 +205,15 @@
 }
 
 :global(body[data-ds-dark-theme]) .card {
-  background: #1e2026;
-  border-color: #2b2f38;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 :global(body[data-ds-dark-theme]) .card:hover:not(:disabled) {
   background: #22252d;
-  border-color: rgba(52, 211, 153, 0.48);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+  border-color: rgba(52, 211, 153, 0.42);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
 }
 
 .cardPending {

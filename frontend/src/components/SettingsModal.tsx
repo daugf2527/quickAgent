@@ -23,6 +23,7 @@ import {
   type ModelPresetSpec,
   type ModelPresetsCatalog,
   type McpServerStatus,
+  type MemoryDiagnosticsSnapshot,
   type ModelUseSettings,
   type PluginsSnapshot,
   type ProviderApiType,
@@ -158,6 +159,23 @@ function capabilityFromPreset(preset: ModelPresetSpec | undefined): ModelCapabil
   }
 }
 
+function formatBytesDetailed(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const mib = bytes / (1024 * 1024)
+  if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GiB`
+  if (mib >= 1) return `${mib.toFixed(1)} MiB`
+  return `${(bytes / 1024).toFixed(0)} KiB`
+}
+
+function formatHms(ms: number): string {
+  if (!ms) return '—'
+  try {
+    return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false })
+  } catch {
+    return '—'
+  }
+}
+
 export function SettingsModal({
   open,
   activeTab,
@@ -199,7 +217,30 @@ export function SettingsModal({
   const [shellStatus, setShellStatus] = useState<ShellStatus | null>(null)
   const [modelPresets, setModelPresets] = useState<ModelPresetsCatalog | null>(null)
   const [detectingShell, setDetectingShell] = useState(false)
+  const [memDiag, setMemDiag] = useState<MemoryDiagnosticsSnapshot | null>(null)
+  const [memDiagLoading, setMemDiagLoading] = useState(false)
+  const [memDiagError, setMemDiagError] = useState<string | null>(null)
   const opening = useRef(0)
+
+  const refreshMemoryDiagnostics = useCallback(async (reclaim = false) => {
+    setMemDiagLoading(true)
+    setMemDiagError(null)
+    try {
+      const snap = reclaim ? await api.reclaimMemory() : await api.memoryDiagnostics()
+      setMemDiag(snap)
+    } catch (err) {
+      setMemDiagError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setMemDiagLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open || activeTab !== 'diagnostics') return
+    void refreshMemoryDiagnostics(false)
+    const timer = window.setInterval(() => { void refreshMemoryDiagnostics(false) }, 10_000)
+    return () => window.clearInterval(timer)
+  }, [open, activeTab, refreshMemoryDiagnostics])
   const windowsShell = shellStatus?.platform.os === 'windows'
 
   async function toggleDesktop(plugin: SkillPackage) {
@@ -506,6 +547,7 @@ export function SettingsModal({
     { id: 'models', label: '模型与提供商', icon: <IconDatabaseOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'tools', label: '专用模型', icon: <IconCodeOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'plugins', label: '插件状态', icon: <IconPluginOutlineRegular className={rootCss.navIcon} size={18} /> },
+    { id: 'diagnostics', label: '运行诊断', icon: <IconRefreshOutlineRegular className={rootCss.navIcon} size={18} /> },
   ]
 
   return createPortal(
@@ -1430,6 +1472,107 @@ export function SettingsModal({
                       })}
                   </ul>
                 </div>
+              </div>
+            )}
+
+            {activeTab === 'diagnostics' && (
+              <div className={modelsCss.section}>
+                <div className={modelsCss.pageHead} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                  <div>
+                    <h2 className={modelsCss.title}>内存与进程树诊断</h2>
+                    <p className={modelsCss.intro}>每 10 秒原生采样后端与托管插件子进程，展示当前物理内存（RSS）与运行期历史峰值。</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className={modelsCss.secondaryButton}
+                      disabled={memDiagLoading}
+                      onClick={() => { void refreshMemoryDiagnostics(true) }}
+                    >
+                      释放空闲内存
+                    </button>
+                    <button
+                      type="button"
+                      className={modelsCss.secondaryButton}
+                      disabled={memDiagLoading}
+                      onClick={() => { void refreshMemoryDiagnostics(false) }}
+                    >
+                      {memDiagLoading ? '采集中…' : '立即采样'}
+                    </button>
+                  </div>
+                </div>
+
+                {memDiagError && <p className={modelsCss.error}>{memDiagError}</p>}
+                {!memDiag && !memDiagError && <p className={modelsCss.intro}>正在采集进程树内存快照…</p>}
+
+                {memDiag && (
+                  <>
+                    <div className={appearanceCss.block}>
+                      <div className={appearanceCss.label} style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>{memDiag.alert ? '总内存已超过警戒阈值' : '整机进程树总占用'}</span>
+                        <span>警戒线 {formatBytesDetailed(memDiag.warn_threshold_bytes)} · 平台 {memDiag.platform} · 采样 {formatHms(memDiag.sampled_at_ms)}</span>
+                      </div>
+                      <div className={appearanceCss.group}>
+                        <div className={appearanceCss.row}>
+                          <div className={appearanceCss.rowText}>
+                            <span className={appearanceCss.rowTitle}>当前总 RSS</span>
+                            <span className={appearanceCss.rowHint}>后端 + 全部托管插件子进程常驻物理内存</span>
+                          </div>
+                          <strong style={{ fontFamily: 'monospace', color: memDiag.alert ? '#dc2626' : undefined }}>
+                            {formatBytesDetailed(memDiag.total_rss_bytes)}
+                          </strong>
+                        </div>
+                        <div className={appearanceCss.row}>
+                          <div className={appearanceCss.rowText}>
+                            <span className={appearanceCss.rowTitle}>运行期峰值 RSS</span>
+                            <span className={appearanceCss.rowHint}>峰值时刻 {formatHms(memDiag.total_peak_at_ms)}</span>
+                          </div>
+                          <strong style={{ fontFamily: 'monospace' }}>{formatBytesDetailed(memDiag.total_peak_rss_bytes)}</strong>
+                        </div>
+                        <div className={appearanceCss.row}>
+                          <div className={appearanceCss.rowText}>
+                            <span className={appearanceCss.rowTitle}>Rust 后端核心 (PID {memDiag.backend.pid})</span>
+                            <span className={appearanceCss.rowHint}>
+                              活跃任务 {memDiag.backend.active_tasks}
+                              {memDiag.backend.threads !== undefined ? ` · 线程 ${memDiag.backend.threads}` : ''}
+                              {memDiag.backend.pss_bytes !== undefined ? ` · PSS ${formatBytesDetailed(memDiag.backend.pss_bytes)}` : ''}
+                            </span>
+                          </div>
+                          <span style={{ fontFamily: 'monospace', fontSize: 13 }}>
+                            {formatBytesDetailed(memDiag.backend.rss_bytes)} / 峰值 {formatBytesDetailed(memDiag.backend.peak_rss_bytes)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className={appearanceCss.block}>
+                      <div className={appearanceCss.label}>
+                        托管插件子进程（{memDiag.plugins.length} 个 · 合计 {formatBytesDetailed(memDiag.plugins_total_rss_bytes)}）
+                      </div>
+                      <div className={appearanceCss.group}>
+                        {memDiag.plugins.length === 0 ? (
+                          <div className={appearanceCss.row}>
+                            <span className={appearanceCss.rowHint}>当前无常驻本地插件子进程运行。</span>
+                          </div>
+                        ) : memDiag.plugins.map(proc => (
+                          <div key={`${proc.id}-${proc.pid}`} className={appearanceCss.row}>
+                            <div className={appearanceCss.rowText}>
+                              <span className={appearanceCss.rowTitle}>{proc.id}</span>
+                              <span className={appearanceCss.rowHint}>
+                                PID {proc.pid}
+                                {proc.port !== undefined ? ` · 端口 :${proc.port}` : ''}
+                                {proc.threads !== undefined ? ` · 线程 ${proc.threads}` : ''}
+                              </span>
+                            </div>
+                            <span style={{ fontFamily: 'monospace', fontSize: 13 }}>
+                              {formatBytesDetailed(proc.rss_bytes)} / 峰值 {formatBytesDetailed(proc.peak_rss_bytes)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </fieldset>

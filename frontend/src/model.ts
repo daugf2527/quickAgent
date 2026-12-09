@@ -186,6 +186,79 @@ export function failedToolNames(items: readonly ChatItem[]): string[] {
   }))]
 }
 
+export interface ToolFailureDetail {
+  readonly name: string
+  readonly reason: string
+}
+
+export interface ToolFailureSummary {
+  readonly gateBlocked: readonly ToolFailureDetail[]
+  readonly hardFailed: readonly ToolFailureDetail[]
+  readonly recovered: readonly string[]
+}
+
+const GATE_BLOCK_PATTERN = /(?:veto_passed|hard_vetoes|confirm_card|needs?_?confirm|pending_fields|G[0-3]-[A-Z0-9-]+|待人工确认|待核实|确认卡|门禁|红线拦截|合规否决|否决项|未通过审查|请先确认|NEEDS_USER)/iu
+
+/** Classify tool errors into business gate blocks vs real execution faults, filtering out tools that later succeeded in the same turn. */
+export function classifyToolFailures(items: readonly ChatItem[]): ToolFailureSummary {
+  const flat = flattenItems(items)
+  const latestByTool = new Map<string, { isError: boolean; text: string; everFailed: boolean }>()
+  for (const item of flat) {
+    if (item.kind !== 'tool' || !item.result) continue
+    if (isAskUserPause(item.name, item.result)) continue
+    const prev = latestByTool.get(item.name)
+    latestByTool.set(item.name, {
+      isError: item.result.isError,
+      text: item.result.text,
+      everFailed: Boolean(prev?.everFailed || item.result.isError),
+    })
+  }
+  const gateBlocked: ToolFailureDetail[] = []
+  const hardFailed: ToolFailureDetail[] = []
+  const recovered: string[] = []
+  for (const [name, state] of latestByTool) {
+    if (!state.everFailed) continue
+    if (!state.isError) {
+      recovered.push(name)
+      continue
+    }
+    const reason = cleanToolError(state.text).split('\n').map(s => s.trim()).filter(Boolean).slice(0, 2).join(' · ').slice(0, 180)
+    if (GATE_BLOCK_PATTERN.test(state.text)) {
+      gateBlocked.push({ name, reason })
+    } else {
+      hardFailed.push({ name, reason })
+    }
+  }
+  return { gateBlocked, hardFailed, recovered }
+}
+
+export interface LiveTrailStep {
+  readonly key: string
+  readonly name: string
+  readonly state: 'running' | 'ok' | 'gate' | 'error'
+}
+
+/** Recent tool steps for the borderless Pure Paper live execution trail (desktop-iced parity). */
+export function liveToolTrail(process: readonly ChatItem[], limit = 4): readonly LiveTrailStep[] {
+  const tools = flattenItems(process).filter((item): item is ToolItem => item.kind === 'tool')
+  return tools.slice(-limit).map(tool => {
+    let state: LiveTrailStep['state'] = 'running'
+    if (tool.result) {
+      if (!tool.result.isError || isAskUserPause(tool.name, tool.result)) state = 'ok'
+      else if (GATE_BLOCK_PATTERN.test(tool.result.text)) state = 'gate'
+      else state = 'error'
+    }
+    return { key: tool.key, name: tool.name, state }
+  })
+}
+
+/** Non-empty intermediate assistant progress messages emitted before the final conclusion. */
+export function intermediateProgressNotes(process: readonly ChatItem[]): readonly AssistantItem[] {
+  return process.filter((item): item is AssistantItem =>
+    item.kind === 'assistant' && item.program === undefined && item.text.trim() !== '',
+  )
+}
+
 /** A step of the process: one model reply with the tools it called, or calls nobody's reply made. */
 export type ProcessEntry =
   | { readonly kind: 'step'; readonly key: string; readonly reply: AssistantItem; readonly tools: readonly ToolItem[] }

@@ -268,6 +268,13 @@ pub async fn memory_diagnostics_handler(
     Json(monitor.sample(&agent_state))
 }
 
+pub async fn memory_reclaim_handler(
+    State((monitor, agent_state)): State<(MemoryMonitor, AgentServiceState)>,
+) -> Json<MemoryDiagnosticsSnapshot> {
+    crate::memory_trim::reclaim_memory();
+    Json(monitor.sample(&agent_state))
+}
+
 fn bytes_to_mb_rounded(bytes: u64) -> f64 {
     ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
 }

@@ -25,7 +25,7 @@ import { markdownLabels } from '../dsh/markdown-labels.ts'
 import { writeClipboard } from '../dsh/ui-primitives/clipboard.ts'
 import { useCopyFeedback } from '../dsh/ui-primitives/use-copy-feedback.ts'
 import { t } from '../i18n.ts'
-import { awaitingModel, chatItems, failedToolNames, flattenItems, formatDuration, latestUserQuestion, splitTurnItems, type ChatItem, type TurnEndReason, type UserQuestion } from '../model.ts'
+import { awaitingModel, chatItems, classifyToolFailures, flattenItems, formatDuration, intermediateProgressNotes, latestUserQuestion, liveToolTrail, splitTurnItems, type ChatItem, type TurnEndReason, type UserQuestion } from '../model.ts'
 import { useTaskDuration } from '../useTaskDuration.ts'
 import { AssistantMessage } from './AssistantMessage.tsx'
 import type { OpenFilePreview } from '../filePreview.ts'
@@ -381,18 +381,24 @@ function AssistantTurnView({
   const { process, conclusion } = splitTurnItems(turn.entries.filter(item => !isNote(item)))
   const hasReasoning = Boolean(conclusion?.reasoning && conclusion.reasoning.trim() !== '')
   const duration = turn.durationMs ?? (isTurnRunning ? liveDurationMs : undefined)
+  const toolCount = useMemo(() => flattenItems(process).filter(item => item.kind === 'tool').length, [process])
+  const trail = useMemo(() => (isTurnRunning ? liveToolTrail(process, 4) : []), [isTurnRunning, process])
+  const progressNotes = useMemo(() => intermediateProgressNotes(process), [process])
+  const failureSummary = useMemo(() => (turn.closed ? classifyToolFailures(turn.entries) : null), [turn.closed, turn.entries])
+  const [diagExpanded, setDiagExpanded] = useState(false)
 
   const headerLabel = useMemo(() => {
+    const toolSuffix = toolCount > 0 ? ` · ${toolCount} 次工具` : ''
     if (isTurnRunning) {
       return duration !== undefined
-        ? `思考与执行中 · 已用时 ${formatDuration(duration)}`
-        : '思考与执行中…'
+        ? `思考与执行中 · 已用时 ${formatDuration(duration)}${toolSuffix}`
+        : `思考与执行中…${toolSuffix}`
     }
     if (duration !== undefined) {
-      return `用时 ${formatDuration(duration)}`
+      return `用时 ${formatDuration(duration)}${toolSuffix}`
     }
-    return '执行过程'
-  }, [duration, isTurnRunning])
+    return `执行过程${toolSuffix}`
+  }, [duration, isTurnRunning, toolCount])
 
   const conclusionText = conclusion?.text ?? ''
 
@@ -442,6 +448,17 @@ function AssistantTurnView({
         </div>
       )}
 
+      {/* 2b. Intermediate Assistant Progress kept visible when process drawer is collapsed (desktop-iced parity) */}
+      {!open && progressNotes.length > 0 && (
+        <div className={css.intermediateTrail}>
+          {progressNotes.slice(-2).map(note => (
+            <div key={note.key} className={css.intermediateItem}>
+              <SmoothMarkdown text={note.text} labels={labels} variant="compact" />
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* 3. Conclusion (Final Answer Text) */}
       {conclusion?.userQuestion ? (
         <div className={css.conclusionBody} data-event-seq={conclusion.key}>
@@ -454,14 +471,53 @@ function AssistantTurnView({
         </div>
       )}
 
+      {isTurnRunning && trail.length > 0 && (
+        <div className={css.liveTrail} aria-label="实时执行轨迹">
+          {trail.map(step => (
+            <span key={step.key} className={css.liveTrailChip} data-state={step.state}>
+              <span className={css.liveTrailDot} aria-hidden="true" />
+              <span>{step.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
       {isTurnRunning && conclusion?.streaming && !!conclusion.toolProgress?.length && (
         <div className={css.inFlightAnalyzing} role="status">{toolProgressLabel(conclusion)}</div>
       )}
 
-      {turn.closed && turn.turnEnd?.reason.kind === 'completed' && (() => {
-        const names = failedToolNames(turn.entries)
-        return names.length > 0 ? <p className={css.turnNote} role="status">本轮曾有工具调用失败（{names.join('、')}）；请查看执行过程，确认是否已解决及相关检查是否完成。</p> : null
-      })()}
+      {turn.closed && turn.turnEnd?.reason.kind === 'completed' && failureSummary && (
+        <>
+          {failureSummary.gateBlocked.length > 0 && (
+            <div className={css.gateNotice} role="status">
+              <span className={css.gateNoticeBadge}>门禁校验 / 待确认</span>
+              <span className={css.gateNoticeText}>
+                {failureSummary.gateBlocked.map(f => f.name).join('、')} 返回业务门禁拦截或待人工确认项（非程序故障），请按正文指引核定后继续。
+              </span>
+            </div>
+          )}
+          {failureSummary.hardFailed.length > 0 && (
+            <div className={css.faultNotice} role="alert">
+              <div className={css.faultNoticeTop}>
+                <span className={css.faultNoticeBadge}>工具执行异常</span>
+                <span className={css.faultNoticeText}>
+                  {failureSummary.hardFailed.map(f => f.name).join('、')} 未能在重试中恢复
+                </span>
+                <button type="button" className={css.faultToggleBtn} onClick={() => setDiagExpanded(v => !v)}>
+                  {diagExpanded ? '收起诊断' : '查看详情'}
+                </button>
+              </div>
+              {diagExpanded && (
+                <ul className={css.faultDetailList}>
+                  {failureSummary.hardFailed.map(f => (
+                    <li key={f.name}><code>{f.name}</code>：{f.reason || '未返回详细错误文本'}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </>
+      )}
 
       {/* 4. In-flight Indicator when concluding text hasn't arrived yet (Figure 2) */}
       {isTurnRunning && conclusionText === '' && (
