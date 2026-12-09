@@ -146,6 +146,69 @@ impl QuickAgentApp {
                             summary: "合并并验证身份校验与会话持久化边界".into(),
                         }];
                     }
+                    Some("flow_branches") => {
+                        const TASK: &str = "demo-flow-branches";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "请先阅读仓库里的 AGENTS.md 和 docs/GRADE4_AI_TEACHER_HANDOFF.md，完成四年级训练并审计".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":"请先阅读仓库里的 AGENTS.md 和 docs/GRADE4_AI_TEACHER_HANDOFF.md，完成四年级训练并审计"})),
+                            event(2, "assistant/message", json!({"turn":1,"text":"我先读仓库铁律和四年级交接文档，再跑指定的三年级基线；确认继承和审计的要求后再动代码。"})),
+                            event(3, "tool/call", json!({"callId":"p1","name":"plan_set","input":{"steps":[{"id":"read","title":"读铁律与四年级交接文档","status":"in_progress"},{"id":"baseline","title":"复现三年级基线与零遗忘边界","status":"pending"},{"id":"grade4","title":"实现四年级增量训练与联合审计","status":"pending"}]}})),
+                            event(4, "tool/result", json!({"callId":"p1","name":"plan_set","ok":true,"output":{}})),
+                            event(5, "tool/call", json!({"callId":"t1","name":"io.read","input":{"path":"AGENTS.md"}})),
+                            event(6, "tool/result", json!({"callId":"t1","name":"io.read","ok":true,"output":{}})),
+                            event(7, "tool/call", json!({"callId":"u1","name":"plan_update","input":{"id":"read","status":"done","note":"已确认零遗忘审计规则"}})),
+                            event(8, "tool/result", json!({"callId":"u1","name":"plan_update","ok":true,"output":{}})),
+                            event(9, "tool/call", json!({"callId":"u2","name":"plan_update","input":{"id":"baseline","status":"in_progress"}})),
+                            event(10, "tool/result", json!({"callId":"u2","name":"plan_update","ok":true,"output":{}})),
+                            event(11, "tool/call", json!({"callId":"t2","name":"exec_command","input":{"command":"cargo test school_grade3"}})),
+                            event(12, "tool/result", json!({"callId":"t2","name":"exec_command","ok":true,"output":{}})),
+                            event(13, "assistant/message", json!({"turn":1,"text":"三年级基线已跑通，低年级短查询召回各 5/6，准备切换四年级训练。"})),
+                            event(14, "tool/call", json!({"callId":"u3","name":"plan_update","input":{"id":"baseline","status":"done"}})),
+                            event(15, "tool/result", json!({"callId":"u3","name":"plan_update","ok":true,"output":{}})),
+                            event(16, "tool/call", json!({"callId":"u4","name":"plan_update","input":{"id":"grade4","status":"in_progress"}})),
+                            event(17, "tool/result", json!({"callId":"u4","name":"plan_update","ok":true,"output":{}})),
+                            event(18, "tool/call", json!({"callId":"t3","name":"edit_file","input":{"path":"hermitcrab_rs/src/school_grade4.rs"}})),
+                            event(19, "tool/result", json!({"callId":"t3","name":"edit_file","ok":true,"output":{}})),
+                            event(20, "tool/call", json!({"callId":"u5","name":"plan_update","input":{"id":"grade4","status":"done","note":"联合零遗忘审计最大漂移 0.0000000000"}})),
+                            event(21, "tool/result", json!({"callId":"u5","name":"plan_update","ok":true,"output":{}})),
+                            event(22, "assistant/message", json!({"turn":1,"reasoning":"检查四年级增量与 1–3 年级联合复考边界，确认最大漂移严格为 0。","text":"`test-grade4` 已实现并提交为 `269360d`。**1–4 年级联合零遗忘审计通过**，最大漂移为 `0.0000000000`。\n\n### 已完成\n- 增量记忆从 `12,539` 房扩到 `21,471` 房\n- 复考使用旧课原题：C2、C3 各 60/60，C8 零样本 4/4\n\n### 主要文件\n- [school_grade4.rs](hermitcrab_rs/src/school_grade4.rs#L274)：四年级入口、评分和联合审计\n- [school_grade3.rs](hermitcrab_rs/src/school_grade3.rs#L730)：共享毕业入口"})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                        self.state.flow.selected_frame_id = Some("t1-reply-22".into());
+                    }
+                    Some("math_preview") => {
+                        const TASK: &str = "demo-math-preview";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "在线训练 CausalActionRoom 公式验证".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        let katex_user = "与基础自然例一起在线训练 CausalActionRoom（\ns\n(\nA\n,\nV\n,\nB\n)\n=\n(\ne\nA\n×\ne\nB\n)\n·\nv\ns(A,V,B)=(e\nA\n\n×e\nB\n)⋅v），结合双极闭包 \n𝑇\n∗\nT\n∗\n) 一起验证。";
+                        let math_reply = "已按给定公式完成校验：行内公式 $s(A, V, B) = (e_A \\times e_B) \\cdot v$ 与双极闭包 $T^*$ 均已正确排版（成本 \\$100 与 $200 不受影响）。\n\n$$\n\\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} \\left( s(A_i, V_i, B_i) - y_i \\right)^2 + \\lambda \\sqrt{\\alpha^2 + \\beta_1^2}\n$$\n\n- 支持行内公式 \\(\\forall x \\in \\mathbb{R},\\; x^2 \\ge 0\\) 与块级公式复制。";
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":katex_user})),
+                            event(2, "assistant/message", json!({"turn":1,"text":math_reply})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Transcript)));
+                    }
                     Some("perm_menu") => {
                         self.state.perm_menu_open = true;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {

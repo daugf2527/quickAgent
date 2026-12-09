@@ -20,26 +20,7 @@ use std::time::Duration;
 pub(super) const RUN_JS_TOOL_NAME: &str = "run_js";
 
 fn retryable_stream_transport_error(error: &anyhow::Error) -> bool {
-    if error.chain().any(|cause| {
-        cause
-            .downcast_ref::<crate::media::visual_probe::HttpModelFailure>()
-            .is_some_and(|failure| (400..500).contains(&failure.status))
-    }) {
-        return false;
-    }
-    let text = format!("{error:#}").to_ascii_lowercase();
-    !text.contains("cancelled")
-        && [
-            "upstream_http2_stream_error",
-            "http/2 stream",
-            "stream reset",
-            "unexpected eof",
-            "connection reset",
-            "broken pipe",
-            "connection closed before message completed",
-        ]
-        .iter()
-        .any(|marker| text.contains(marker))
+    crate::model::model_transport::is_retryable_stream_transport_error(error)
 }
 
 fn run_js_tool_definition() -> Value {
@@ -818,23 +799,41 @@ fn build_request_body_for_doc_with_plan(
     if !is_messages {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
+    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
     } else if is_messages {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
-    } else if let Some(msgs) = body["messages"].as_array_mut() {
-        // Plain OpenAI-compatible Chat Completions: strip internal-only
-        // Responses/Anthropic reasoning metadata and non-standard `reasoning_content`
-        // heading summaries so upstream Chat Completions routes stay strictly spec-clean.
-        for msg in msgs {
-            if let Some(obj) = msg.as_object_mut() {
-                obj.remove(crate::model::model_stream::REASONING_ITEMS);
-                obj.remove(crate::model::model_stream::THINKING_BLOCKS);
-                obj.remove("reasoning_content");
-            }
-        }
+    } else {
+        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
     body
+}
+
+fn thinking_mode_active(reasoning_effort: Option<&str>) -> bool {
+    reasoning_effort.is_some_and(|effort| !matches!(effort.trim(), "" | "none" | "off"))
+}
+
+/// Strip internal Responses/Anthropic reasoning metadata from plain OpenAI
+/// Chat Completions requests, while retaining `reasoning_content` on
+/// current-turn assistant tool calls whenever thinking mode is active so
+/// DeepSeek/Qwen thinking-mode endpoints do not reject HTTP 400.
+fn strip_non_completions_reasoning_fields(body: &mut Value, preserve_current_turn_reasoning: bool) {
+    let Some(msgs) = body["messages"].as_array_mut() else {
+        return;
+    };
+    let last_user_idx = msgs.iter().rposition(|msg| msg["role"] == "user");
+    for (idx, msg) in msgs.iter_mut().enumerate() {
+        let Some(obj) = msg.as_object_mut() else {
+            continue;
+        };
+        obj.remove(crate::model::model_stream::REASONING_ITEMS);
+        obj.remove(crate::model::model_stream::THINKING_BLOCKS);
+        let in_current_turn = last_user_idx.is_some_and(|u| idx > u);
+        if !(preserve_current_turn_reasoning && in_current_turn) {
+            obj.remove("reasoning_content");
+        }
+    }
 }
 
 pub(super) async fn call_model(
@@ -948,18 +947,13 @@ fn build_pure_json_virtual_request_body(
     if !is_messages {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
+    let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
     } else if is_messages {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
-    } else if let Some(msgs) = body["messages"].as_array_mut() {
-        for msg in msgs {
-            if let Some(obj) = msg.as_object_mut() {
-                obj.remove(crate::model::model_stream::REASONING_ITEMS);
-                obj.remove(crate::model::model_stream::THINKING_BLOCKS);
-                obj.remove("reasoning_content");
-            }
-        }
+    } else {
+        strip_non_completions_reasoning_fields(&mut body, thinking_active);
     }
     body
 }
@@ -1813,5 +1807,33 @@ mod tests {
             }
             other => panic!("expected INVALID_BUFFERS rejection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn strip_non_completions_preserves_current_turn_reasoning_when_thinking_active() {
+        let mut body = json!({
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "turn 1"},
+                {"role": "assistant", "content": null, "reasoning_content": "old", "_reasoning_items": [1], "_thinking_blocks": [2], "tool_calls": []},
+                {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+                {"role": "assistant", "content": "turn 1 done"},
+                {"role": "user", "content": "turn 2"},
+                {"role": "assistant", "content": null, "reasoning_content": "keep-me", "_reasoning_items": [3], "_thinking_blocks": [4], "tool_calls": []},
+                {"role": "tool", "tool_call_id": "t2", "content": "ok"}
+            ]
+        });
+        let mut off = body.clone();
+        super::strip_non_completions_reasoning_fields(&mut off, false);
+        assert!(off["messages"][2].get("reasoning_content").is_none());
+        assert!(off["messages"][6].get("reasoning_content").is_none());
+        assert!(off["messages"][6].get("_reasoning_items").is_none());
+        assert!(off["messages"][6].get("_thinking_blocks").is_none());
+
+        super::strip_non_completions_reasoning_fields(&mut body, true);
+        assert!(body["messages"][2].get("reasoning_content").is_none(), "prior turn reasoning should strip");
+        assert_eq!(body["messages"][6]["reasoning_content"], json!("keep-me"));
+        assert!(body["messages"][6].get("_reasoning_items").is_none());
+        assert!(body["messages"][6].get("_thinking_blocks").is_none());
     }
 }

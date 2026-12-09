@@ -1369,6 +1369,7 @@ mod context_guard_tests {
                 })),
                 tool_call_id: Some("call-old".into()),
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
         doc.finish_turn("old assistant reply");

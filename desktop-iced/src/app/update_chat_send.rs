@@ -13,6 +13,13 @@ impl QuickAgentApp {
     pub(super) fn update_chat_send(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::DraftEditorAction(action) => {
+                let action = match action {
+                    text_editor::Action::Edit(text_editor::Edit::Paste(text)) => {
+                        let cleaned = crate::math_format::sanitize_pasted_katex_text(&text);
+                        text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(cleaned)))
+                    }
+                    other => other,
+                };
                 self.state.draft_editor.perform(action);
                 let txt = self.state.draft_editor.text();
                 let changed = txt != self.state.draft;
@@ -45,7 +52,8 @@ impl QuickAgentApp {
                     };
                 }
                 if let Some(text) = fallback_text {
-                    let (text, references) = split_copied_file_links(&text);
+                    let cleaned = crate::math_format::sanitize_pasted_katex_text(&text);
+                    let (text, references) = split_copied_file_links(&cleaned);
                     return self.apply_composer_clipboard(origin, references, text).1;
                 }
                 clipboard::read().then(move |value| {

@@ -104,6 +104,9 @@ cat > "$APP_DIR/run-quickagent.sh" <<'EOF'
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export GROW_RESOURCES_DIR="$HERE"
+if [[ -d "${HOME:-}/.local/bin" && ":${PATH:-}:" != *":${HOME}/.local/bin:"* ]]; then
+  export PATH="${HOME}/.local/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+fi
 exec "$HERE/quickagent-iced" "$@"
 EOF
 chmod 0755 "$APP_DIR/run-quickagent.sh"
@@ -130,6 +133,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 #!/usr/bin/env bash
 set -euo pipefail
 export GROW_RESOURCES_DIR="/opt/quickagent"
+if [[ -d "${HOME:-}/.local/bin" && ":${PATH:-}:" != *":${HOME}/.local/bin:"* ]]; then
+  export PATH="${HOME}/.local/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+fi
 exec /opt/quickagent/quickagent-iced "$@"
 EOF
   chmod 0755 "$DEB_ROOT/usr/bin/quickagent"

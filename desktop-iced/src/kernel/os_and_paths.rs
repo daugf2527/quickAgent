@@ -233,6 +233,21 @@ return out"#;
     }
     #[cfg(target_os = "linux")]
     {
+        // Primary: native in-process XDG Desktop Portal dialog via `rfd` (zero `zenity`/`kdialog` needed).
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            return rfd::FileDialog::new()
+                .set_title("选择要附加的文件")
+                .pick_files()
+                .map(|paths| {
+                    paths
+                        .into_iter()
+                        .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        // Fallback for minimal environments without XDG Desktop Portal / D-Bus session.
         if let Ok(out) = Command::new("zenity")
             .args([
                 "--file-selection",
@@ -295,6 +310,15 @@ pub fn pick_local_folder_dialog_with_title(title: &str) -> Option<String> {
     }
     #[cfg(target_os = "linux")]
     {
+        // Primary: native in-process XDG Desktop Portal dialog via `rfd` (zero `zenity`/`kdialog` needed).
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            return rfd::FileDialog::new()
+                .set_title(title)
+                .pick_folder()
+                .map(|dir| strip_verbatim_prefix(&dir.to_string_lossy()))
+                .filter(|s| !s.is_empty());
+        }
+        // Fallback for minimal environments without XDG Desktop Portal / D-Bus session.
         let title_arg = format!("--title={title}");
         if let Ok(out) = Command::new("zenity")
             .args(["--file-selection", "--directory", &title_arg])

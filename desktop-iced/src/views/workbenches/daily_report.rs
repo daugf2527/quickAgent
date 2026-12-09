@@ -1116,6 +1116,20 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                                 .style(move |_| flat_surface(p.bg_code, 10.0.into())),
                             );
                         }
+                        MdBlock::Math(latex) => {
+                            let pretty = crate::math_format::prettify_latex_math(&latex);
+                            preview_col = preview_col.push(
+                                container(
+                                    text(pretty)
+                                        .size(13.5)
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(rgba(p.brand_deep)),
+                                )
+                                .padding([8, 12])
+                                .width(Length::Fill)
+                                .style(move |_| flat_surface(p.brand_mist, 10.0.into())),
+                            );
+                        }
                         MdBlock::Rule => {
                             preview_col = preview_col.push(
                                 container(space())

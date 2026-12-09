@@ -161,6 +161,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     None,
                     None,
                 );
+                w.context_doc.mark_last_segment_host_program();
                 w.program = Some(runtime);
                 w.nudges.observe_step(&step_obs, libs);
                 context.save_window(w).await?;
@@ -233,6 +234,9 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                         assistant_msg,
                         call_id,
                     );
+                    if fixed_resource.is_some() {
+                        w.context_doc.mark_last_segment_host_program();
+                    }
                     let options = err["options"].as_array();
                     let mut event =
                         json!({"actor":actor,"turn":s.turn,"step":step,"question":question});
@@ -292,6 +296,9 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             assistant_msg,
             call_id,
         );
+        if fixed_resource.is_some() {
+            w.context_doc.mark_last_segment_host_program();
+        }
         w.program = Some(runtime);
         step_obs.failed = true;
         w.nudges.observe_step(&step_obs, libs);

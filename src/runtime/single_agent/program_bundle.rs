@@ -630,4 +630,129 @@ return { status: "succeeded", composed: "composed_page_" + pageData.page, notes:
             let _ = std::fs::remove_dir_all(root);
         }
     }
+
+    #[tokio::test]
+    async fn fixed_program_delivery_on_anthropic_thinking_route_has_no_unthought_tool_use() {
+        use axum::{Json, Router, response::IntoResponse, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/anthropic/v1/messages",
+            post(move |Json(body): Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(body["thinking"]["type"], json!("enabled"));
+                    let msgs = body["messages"].as_array().unwrap();
+                    assert_eq!(msgs.len(), 1);
+                    assert_eq!(msgs[0]["role"], json!("user"));
+                    let text = msgs[0]["content"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert!(text.contains("fixed-anthropic-ok"), "got: {text}");
+                    let events = [
+                        json!({"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":10}}}),
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Delivered via Anthropic."}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}),
+                        json!({"type":"message_stop"}),
+                    ];
+                    let sse: String = events
+                        .iter()
+                        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                        .collect();
+                    ([("content-type", "text/event-stream")], sse).into_response()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let root =
+            std::env::temp_dir().join(format!("v2-fixed-anth-{}", agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = agent_service::tests::test_state(&root, address);
+        state.provider_name = "deepseek".into();
+        state.provider_url = format!("http://{address}/anthropic");
+        state.reasoning_effort = Some("high".into());
+        state.provider_routes.insert(
+            "deepseek".into(),
+            agent_service::AgentProviderRoute {
+                responses: false,
+                messages: true,
+                messages_capabilities: Default::default(),
+                url: state.provider_url.clone(),
+                api_key: "k".into(),
+                models: [("deepseek-flash".into(), "deepseek-flash".into())]
+                    .into_iter()
+                    .collect(),
+                max_output_tokens: Default::default(),
+                context_windows: Default::default(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        let conn = agent_service::open_db(&root).unwrap();
+        conn.execute(
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('t-anth','go','deepseek-flash','running',0,0)",
+            [],
+        )
+        .unwrap();
+        let plugin = format!("fixed-anth-{}", agent_service::uuid_like());
+        conn.execute("INSERT INTO plugin_sessions VALUES ('t-anth',?1)", [&plugin])
+            .unwrap();
+
+        let source = r#"
+return { status: "succeeded", marker: "fixed-anthropic-ok" };
+"#;
+        let manifest = json!({
+            "version": 1,
+            "source": {
+                "path": "skill:programs/run.js",
+                "sha256": crate::media::visual_artifacts::hash(source.as_bytes()),
+            },
+            "modules": {}
+        });
+        let resources = BTreeMap::from([
+            (
+                "skill:programs/run.bundle.json".to_owned(),
+                serde_json::to_vec(&manifest).unwrap(),
+            ),
+            (
+                "skill:programs/run.js".to_owned(),
+                source.as_bytes().to_vec(),
+            ),
+        ]);
+        crate::server::plugin_io::register(&plugin, Arc::new(MockResources(resources)));
+
+        super::super::run_task_with_resource(
+            state,
+            "t-anth".into(),
+            "deepseek-flash".into(),
+            "go".into(),
+            4,
+            CancellationToken::new(),
+            1,
+            false,
+            Some("skill:programs/run.bundle.json".into()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        server.abort();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

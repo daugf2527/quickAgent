@@ -12,6 +12,8 @@ mod db_diagnostics;
 mod downloads;
 mod extractors;
 mod git;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_clipboard;
 mod links_and_diff;
 mod memory;
 mod os_and_paths;

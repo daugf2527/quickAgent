@@ -463,102 +463,31 @@ pub fn parse_clipboard_file_uri_list(raw: &str) -> Vec<String> {
     out
 }
 
-/// Decode an uncompressed Windows clipboard DIB (`BITMAPINFOHEADER`, 24-bit BGR or 32-bit BGRA,
-/// `BI_RGB` or `BI_BITFIELDS`, bottom-up or top-down) into tightly packed RGBA8 pixels.
-pub(crate) fn decode_dib_to_rgba(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    if dib.len() < 40 {
-        return None;
-    }
-    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
-    if header_size < 40 || header_size > dib.len() {
-        return None;
-    }
-    let width = i32::from_le_bytes(dib[4..8].try_into().ok()?);
-    let height_raw = i32::from_le_bytes(dib[8..12].try_into().ok()?);
-    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
-    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
-    let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
-
-    if width <= 0 || height_raw == 0 || width > 16_384 || height_raw.unsigned_abs() > 16_384 {
-        return None;
-    }
-    // BI_RGB = 0, BI_BITFIELDS = 3
-    if compression != 0 && compression != 3 {
-        return None;
-    }
-    if bit_count != 24 && bit_count != 32 {
-        return None;
-    }
-    let w = width as usize;
-    let h = height_raw.unsigned_abs() as usize;
-    let top_down = height_raw < 0;
-
-    let extra_masks = if header_size == 40 && compression == 3 {
-        12usize
-    } else {
-        0usize
-    };
-    let palette_bytes = clr_used.checked_mul(4)?;
-    let pixel_offset = header_size.checked_add(extra_masks)?.checked_add(palette_bytes)?;
-    let bpp = (bit_count / 8) as usize;
-    let src_stride = (w.checked_mul(bpp)? + 3) & !3;
-    let needed = pixel_offset.checked_add(src_stride.checked_mul(h)?)?;
-    if dib.len() < needed {
-        return None;
-    }
-
-    let pixels = &dib[pixel_offset..needed];
-    let mut rgba = vec![0u8; w.checked_mul(h)?.checked_mul(4)?];
-    let mut any_nonzero_alpha = false;
-    for y in 0..h {
-        let src_y = if top_down { y } else { h - 1 - y };
-        let src_row = &pixels[src_y * src_stride..(src_y + 1) * src_stride];
-        let dst_row = &mut rgba[y * w * 4..(y + 1) * w * 4];
-        if bpp == 4 {
-            for x in 0..w {
-                let s = x * 4;
-                let a = src_row[s + 3];
-                if a != 0 {
-                    any_nonzero_alpha = true;
-                }
-                dst_row[s] = src_row[s + 2];
-                dst_row[s + 1] = src_row[s + 1];
-                dst_row[s + 2] = src_row[s];
-                dst_row[s + 3] = a;
+/// Resolve Linux clipboard CLI (`wl-paste` / `xclip`) even when launched from a GUI desktop
+/// session whose `PATH` omits `$HOME/.local/bin`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn resolve_linux_clipboard_bin(name: &str) -> PathBuf {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
             }
-        } else {
-            for x in 0..w {
-                let s = x * 3;
-                let d = x * 4;
-                dst_row[d] = src_row[s + 2];
-                dst_row[d + 1] = src_row[s + 1];
-                dst_row[d + 2] = src_row[s];
-                dst_row[d + 3] = 255;
-            }
-            any_nonzero_alpha = true;
         }
     }
-    // Many Windows apps (Snipping Tool / GDI BitBlt) leave alpha = 0 on 32-bit opaque DIBs.
-    if bpp == 4 && !any_nonzero_alpha {
-        for chunk in rgba.chunks_exact_mut(4) {
-            chunk[3] = 255;
+    if let Some(home) = std::env::var_os("HOME") {
+        let local_bin = PathBuf::from(home).join(".local/bin").join(name);
+        if local_bin.is_file() {
+            return local_bin;
         }
     }
-    Some((w as u32, h as u32, rgba))
-}
-
-#[cfg(windows)]
-fn open_windows_clipboard() -> bool {
-    use windows_sys::Win32::System::DataExchange::OpenClipboard;
-    for attempt in 0..4 {
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
-            return true;
-        }
-        if attempt < 3 {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+    for fallback_dir in ["/usr/local/bin", "/usr/bin"] {
+        let candidate = Path::new(fallback_dir).join(name);
+        if candidate.is_file() {
+            return candidate;
         }
     }
-    false
+    PathBuf::from(name)
 }
 
 /// Cross-platform clipboard reader for pasted files or screenshot bitmaps (no console flash on Windows).
@@ -572,73 +501,7 @@ pub fn read_os_clipboard_files_or_image() -> Vec<String> {
 
     #[cfg(windows)]
     {
-        use windows_sys::Win32::{
-            System::{
-                DataExchange::{
-                    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
-                },
-                Memory::{GlobalLock, GlobalSize, GlobalUnlock},
-                Ole::{CF_DIB, CF_HDROP},
-            },
-            UI::Shell::{DragQueryFileW, HDROP},
-        };
-        if !open_windows_clipboard() {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        unsafe {
-            if IsClipboardFormatAvailable(CF_HDROP as u32) != 0 {
-                let handle = GetClipboardData(CF_HDROP as u32);
-                if !handle.is_null() {
-                    let hdrop = handle as HDROP;
-                    let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
-                    for idx in 0..count {
-                        let len = DragQueryFileW(hdrop, idx, std::ptr::null_mut(), 0);
-                        if len == 0 {
-                            continue;
-                        }
-                        let mut buf = vec![0u16; len as usize + 1];
-                        let written = DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), buf.len() as u32);
-                        if written > 0 {
-                            let raw = String::from_utf16_lossy(&buf[..written as usize]);
-                            let clean = strip_verbatim_prefix(raw.trim());
-                            if std::path::Path::new(&clean).is_file() {
-                                out.push(clean);
-                            }
-                        }
-                    }
-                }
-            } else if IsClipboardFormatAvailable(CF_DIB as u32) != 0 {
-                let handle = GetClipboardData(CF_DIB as u32);
-                if !handle.is_null() {
-                    let ptr = GlobalLock(handle);
-                    let size = GlobalSize(handle);
-                    let dib_opt = if !ptr.is_null() && size >= 40 {
-                        let bytes = std::slice::from_raw_parts(ptr as *const u8, size);
-                        decode_dib_to_rgba(bytes)
-                    } else {
-                        None
-                    };
-                    if !ptr.is_null() {
-                        let _ = GlobalUnlock(handle);
-                    }
-                    if let Some((w, h, rgba)) = dib_opt
-                        && let Ok(file) = std::fs::File::create(&temp_png)
-                    {
-                        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
-                        enc.set_color(png::ColorType::Rgba);
-                        enc.set_depth(png::BitDepth::Eight);
-                        if let Ok(mut writer) = enc.write_header()
-                            && writer.write_image_data(&rgba).is_ok()
-                        {
-                            out.push(strip_verbatim_prefix(&temp_png.to_string_lossy()));
-                        }
-                    }
-                }
-            }
-            let _ = CloseClipboard();
-        }
-        return out;
+        return read_win32_clipboard_files_or_image(&temp_png);
     }
 
     #[cfg(target_os = "macos")]
@@ -674,7 +537,9 @@ end try"#
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let try_uri = |cmd: &str, args: &[&str]| -> Vec<String> {
+        let wl_paste = resolve_linux_clipboard_bin("wl-paste");
+        let xclip = resolve_linux_clipboard_bin("xclip");
+        let try_uri = |cmd: &Path, args: &[&str]| -> Vec<String> {
             Command::new(cmd)
                 .args(args)
                 .output()
@@ -692,14 +557,14 @@ end try"#
         // On Wayland, inspect active MIME types first so plain text copy NEVER falls through
         // to a stale X11/XWayland screenshot PNG in `xclip`!
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output()
+            && let Ok(types_out) = Command::new(&wl_paste).arg("--list-types").output()
             && types_out.status.success()
         {
             let types = String::from_utf8_lossy(&types_out.stdout);
             let has_type = |mime: &str| types.lines().any(|l| l.trim() == mime);
             for uri_mime in ["text/uri-list", "x-special/gnome-copied-files"] {
                 if has_type(uri_mime) {
-                    let files = try_uri("wl-paste", &["-n", "-t", uri_mime]);
+                    let files = try_uri(&wl_paste, &["-n", "-t", uri_mime]);
                     if !files.is_empty() {
                         return files;
                     }
@@ -715,7 +580,7 @@ end try"#
                     ("image/webp", "webp"),
                 ] {
                     if has_type(mime)
-                        && let Ok(out) = Command::new("wl-paste").args(["-t", mime]).output()
+                        && let Ok(out) = Command::new(&wl_paste).args(["-t", mime]).output()
                         && out.status.success()
                         && out.stdout.len() > 32
                     {
@@ -730,8 +595,13 @@ end try"#
             return Vec::new();
         }
 
-        // X11 fallback: inspect TARGETS first to avoid grabbing stale images over plain text
-        if let Ok(targets_out) = Command::new("xclip")
+        // Pure-Rust in-process X11 / XWayland fallback (zero external `xclip` / `wl-paste` needed)
+        if let Some(files) = super::linux_clipboard::read_x11_clipboard_files_or_image(ts) {
+            return files;
+        }
+
+        // Last-resort CLI fallback when X11 connection is unavailable
+        if let Ok(targets_out) = Command::new(&xclip)
             .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
             .output()
             && targets_out.status.success()
@@ -741,7 +611,7 @@ end try"#
             for uri_mime in ["text/uri-list", "x-special/gnome-copied-files"] {
                 if has_type(uri_mime) {
                     let files =
-                        try_uri("xclip", &["-selection", "clipboard", "-t", uri_mime, "-o"]);
+                        try_uri(&xclip, &["-selection", "clipboard", "-t", uri_mime, "-o"]);
                     if !files.is_empty() {
                         return files;
                     }
@@ -757,7 +627,7 @@ end try"#
                     ("image/webp", "webp"),
                 ] {
                     if has_type(mime)
-                        && let Ok(out) = Command::new("xclip")
+                        && let Ok(out) = Command::new(&xclip)
                             .args(["-selection", "clipboard", "-t", mime, "-o"])
                             .output()
                         && out.status.success()
@@ -782,8 +652,9 @@ end try"#
 pub fn read_os_clipboard_text_fallback() -> Option<String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let wl_paste = resolve_linux_clipboard_bin("wl-paste");
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && let Ok(out) = Command::new("wl-paste").arg("-n").output()
+            && let Ok(out) = Command::new(&wl_paste).arg("-n").output()
             && out.status.success()
         {
             let s = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -791,7 +662,11 @@ pub fn read_os_clipboard_text_fallback() -> Option<String> {
                 return Some(s);
             }
         }
-        if let Ok(out) = Command::new("xclip")
+        if let Some(s) = super::linux_clipboard::read_x11_clipboard_text() {
+            return Some(s);
+        }
+        let xclip = resolve_linux_clipboard_bin("xclip");
+        if let Ok(out) = Command::new(&xclip)
             .args(["-selection", "clipboard", "-o"])
             .output()
             && out.status.success()
@@ -814,38 +689,7 @@ pub fn read_os_clipboard_text_fallback() -> Option<String> {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::{
-            DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable},
-            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::CF_UNICODETEXT,
-        };
-        if !open_windows_clipboard() {
-            return None;
-        }
-        let mut result = None;
-        unsafe {
-            if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) != 0 {
-                let handle = GetClipboardData(CF_UNICODETEXT as u32);
-                if !handle.is_null() {
-                    let ptr = GlobalLock(handle);
-                    let byte_len = GlobalSize(handle);
-                    if !ptr.is_null() && byte_len >= 2 {
-                        let units =
-                            std::slice::from_raw_parts(ptr as *const u16, byte_len / 2);
-                        let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
-                        let text = String::from_utf16_lossy(&units[..end]);
-                        if !text.is_empty() {
-                            result = Some(text);
-                        }
-                    }
-                    if !ptr.is_null() {
-                        let _ = GlobalUnlock(handle);
-                    }
-                }
-            }
-            let _ = CloseClipboard();
-        }
-        result
+        read_win32_clipboard_text()
     }
 }
 

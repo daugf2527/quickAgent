@@ -37,7 +37,7 @@ pub(super) fn view_conversation<'a>(
         .padding(Padding { bottom: 14.0, ..Padding::ZERO });
         return column![
             top_header,
-            crate::views::right_panel::view_flow_canvas(app, p),
+            crate::views::right_panel::view_flow_canvas(app, p, cache),
             centered_composer,
         ]
         .spacing(0)
