@@ -138,7 +138,8 @@
         },
         "doc_ids": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": { "type": "string" },
+          "description": "Explicit target document IDs (allowed in place of selected_libraries; scoped without global ActiveLibrary fallback)."
         },
         "domain": {
           "type": "string",
@@ -157,7 +158,11 @@
         "norm_status": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Standard lifecycle statuses (e.g. [\"active\"])."
+          "description": "Standard lifecycle statuses (e.g. [\"active\"], [\"active\", \"superseded\"], [\"active\", \"superseded\", \"abolished\"])."
+        },
+        "include_superseded": {
+          "type": "boolean",
+          "description": "Whether to include superseded/abolished standards (auto-enabled when norm_status contains superseded or abolished)."
         },
         "project_id": {
           "type": "string",

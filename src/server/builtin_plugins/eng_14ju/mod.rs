@@ -614,10 +614,38 @@ async fn execute_rag_v2_search(
             if let Some(domain) = args["domain"].as_str().filter(|s| !s.trim().is_empty()) {
                 payload.insert("domain".into(), json!(domain.trim()));
             }
-            for key in ["chapter_tags", "domain_tags", "norm_status", "tag_value_ids"] {
+            for key in ["chapter_tags", "domain_tags", "tag_value_ids"] {
                 if let Some(arr) = args.get(key).filter(|v| v.is_array()) {
                     payload.insert(key.into(), arr.clone());
                 }
+            }
+            let norm_status_values: Vec<String> = args["norm_status"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !norm_status_values.is_empty() {
+                payload.insert("norm_status".into(), json!(norm_status_values));
+            }
+            let norm_status_includes_legacy = norm_status_values.iter().any(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "superseded" | "abolished"
+                )
+            });
+            if let Some(include_superseded) = args["include_superseded"].as_bool() {
+                payload.insert(
+                    "include_superseded".into(),
+                    json!(include_superseded || norm_status_includes_legacy),
+                );
+            } else if norm_status_includes_legacy {
+                payload.insert("include_superseded".into(), json!(true));
             }
             if let Some(project_id) = args["project_id"].as_str().filter(|s| !s.trim().is_empty()) {
                 payload.insert("project_id".into(), json!(project_id.trim()));
@@ -669,11 +697,20 @@ async fn execute_rag_v2_search(
                 }
             }
 
+            let tag_filter_mode = result
+                .get("tag_filter_mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             if let Some(obj) = result.as_object_mut() {
                 obj.insert("ok".into(), json!(true));
                 obj.insert("action".into(), json!("search"));
                 obj.insert("base_url".into(), json!(base_url));
                 obj.insert("kg_plugin_endpoint".into(), json!(kg_plugin_endpoint));
+                if let Some(mode) = tag_filter_mode {
+                    obj.insert("tag_filter_mode".into(), json!(mode));
+                }
                 if !outlines.is_empty() {
                     obj.insert("outlines".into(), Value::Object(outlines));
                 }
@@ -863,9 +900,15 @@ mod tests {
                 "/api/v1/retriever",
                 post(
                     |State(st): State<MockState>, Json(body): Json<Value>| async move {
+                        let mode = if body.get("doc_ids").is_some() {
+                            "fallback_widened"
+                        } else {
+                            "tag_priority"
+                        };
                         st.retriever_payloads.lock().unwrap().push(body);
                         Json(json!({
                             "used_libraries": ["hydropower-std"],
+                            "tag_filter_mode": mode,
                             "text_matches": [
                                 {"doc_id": "doc-5099-2026", "chunk_id": "c1", "content": "DL/T 5099-2026 条文"}
                             ],
@@ -930,18 +973,97 @@ mod tests {
         .unwrap();
 
         assert_eq!(res["ok"], true);
+        assert_eq!(res["tag_filter_mode"], "tag_priority");
         assert_eq!(res["kg_plugin_endpoint"], format!("{base_url}/kg-plugin"));
         assert_eq!(
             res["outlines"]["doc-5099-2026"]["standard_code"],
             "DL/T 5099-2026"
         );
-        let payloads = state.retriever_payloads.lock().unwrap();
-        assert_eq!(payloads.len(), 1);
-        assert_eq!(payloads[0]["chapter_tags"], json!(["ch5_construction_method"]));
-        assert_eq!(payloads[0]["domain_tags"], json!(["shaft", "vertical_transport"]));
-        assert_eq!(payloads[0]["norm_status"], json!(["active"]));
-        assert_eq!(payloads[0]["project_id"], "proj-14ju-test");
-        assert_eq!(payloads[0]["enable_rerank"], true);
+        {
+            let payloads = state.retriever_payloads.lock().unwrap();
+            assert_eq!(payloads.len(), 1);
+            assert_eq!(payloads[0]["chapter_tags"], json!(["ch5_construction_method"]));
+            assert_eq!(payloads[0]["domain_tags"], json!(["shaft", "vertical_transport"]));
+            assert_eq!(payloads[0]["norm_status"], json!(["active"]));
+            assert!(payloads[0].get("include_superseded").is_none());
+            assert_eq!(payloads[0]["project_id"], "proj-14ju-test");
+            assert_eq!(payloads[0]["enable_rerank"], true);
+        }
+
+        // doc_ids without selected_libraries + superseded norm_status auto-sets include_superseded=true
+        let doc_only_res = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "message": "废止版本对比",
+                "doc_ids": ["doc-5099-2011"],
+                "norm_status": ["active", "superseded"]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(doc_only_res["ok"], true);
+        assert_eq!(doc_only_res["tag_filter_mode"], "fallback_widened");
+
+        // explicit include_superseded=true without norm_status is forwarded
+        let explicit_superseded = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "message": "历史标准",
+                "selected_libraries": ["hydropower-std"],
+                "include_superseded": true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_superseded["tag_filter_mode"], "tag_priority");
+
+        // norm_status=["abolished"] auto-enables include_superseded=true even if false was passed
+        let _abolished_res = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "message": "已废止规范",
+                "selected_libraries": ["hydropower-std"],
+                "norm_status": ["abolished"],
+                "include_superseded": false
+            }),
+        )
+        .await
+        .unwrap();
+
+        // explicit include_superseded=false with active norm_status forwards false
+        let _active_only_res = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "message": "仅现行规范",
+                "selected_libraries": ["hydropower-std"],
+                "norm_status": ["active"],
+                "include_superseded": false
+            }),
+        )
+        .await
+        .unwrap();
+
+        {
+            let payloads = state.retriever_payloads.lock().unwrap();
+            assert_eq!(payloads.len(), 5);
+            assert!(payloads[1].get("selected_libraries").is_none());
+            assert_eq!(payloads[1]["doc_ids"], json!(["doc-5099-2011"]));
+            assert_eq!(payloads[1]["norm_status"], json!(["active", "superseded"]));
+            assert_eq!(payloads[1]["include_superseded"], true);
+            assert_eq!(payloads[2]["include_superseded"], true);
+            assert_eq!(payloads[3]["norm_status"], json!(["abolished"]));
+            assert_eq!(payloads[3]["include_superseded"], true);
+            assert_eq!(payloads[4]["norm_status"], json!(["active"]));
+            assert_eq!(payloads[4]["include_superseded"], false);
+        }
 
         let outline_res = execute_rag_v2_search(
             ws,
