@@ -34,8 +34,8 @@ pub fn styles() -> String {
     let mut out = format!(
         r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
     );
-    for level in 1..=3 {
-        let size = [48, 34, 28][level - 1];
+    for level in 1..=6 {
+        let size = [48, 34, 28, 24, 22, 20][level - 1];
         let outline = level - 1;
         out.push_str(&format!(r#"<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="{outline}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>"#));
     }

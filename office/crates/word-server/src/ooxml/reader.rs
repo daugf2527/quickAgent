@@ -16,6 +16,24 @@ pub struct Source {
     pub root_range: std::ops::Range<usize>,
     pub sections: Option<std::ops::Range<usize>>,
     pub blocks: BTreeMap<String, std::ops::Range<usize>>,
+    pub sdt_containers: BTreeMap<String, std::ops::Range<usize>>,
+}
+
+pub(crate) fn collect_block_nodes<'a, 'input>(
+    container: Node<'a, 'input>,
+    out: &mut Vec<Node<'a, 'input>>,
+) {
+    for item in container.children().filter(Node::is_element) {
+        if w(item, "sdt") {
+            if let Some(content) = child(item, "sdtContent") {
+                collect_block_nodes(content, out);
+            }
+        } else if w(item, "customXml") {
+            collect_block_nodes(item, out);
+        } else {
+            out.push(item);
+        }
+    }
 }
 
 pub fn decode(parts: &package::Parts) -> Result<Source> {
@@ -46,11 +64,32 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
     let sect = child(body, "sectPr");
     let mut blocks = Vec::new();
     let mut positions = BTreeMap::new();
-    for item in body.children().filter(Node::is_element) {
-        let fallback = format!("b_{}", blocks.len() + 1);
-        if let Some(block) = ctx.block(item, &fallback)? {
-            positions.insert(block.id().to_owned(), item.range());
-            blocks.push(block);
+    let mut sdt_containers = BTreeMap::new();
+    for top in body.children().filter(Node::is_element) {
+        if w(top, "sdt") || w(top, "customXml") {
+            let mut inner_nodes = Vec::new();
+            if w(top, "sdt") {
+                if let Some(content) = child(top, "sdtContent") {
+                    collect_block_nodes(content, &mut inner_nodes);
+                }
+            } else {
+                collect_block_nodes(top, &mut inner_nodes);
+            }
+            for item in inner_nodes {
+                let fallback = format!("b_{}", blocks.len() + 1);
+                if let Some(block) = ctx.block(item, &fallback)? {
+                    let bid = block.id().to_owned();
+                    positions.insert(bid.clone(), item.range());
+                    sdt_containers.insert(bid, top.range());
+                    blocks.push(block);
+                }
+            }
+        } else {
+            let fallback = format!("b_{}", blocks.len() + 1);
+            if let Some(block) = ctx.block(top, &fallback)? {
+                positions.insert(block.id().to_owned(), top.range());
+                blocks.push(block);
+            }
         }
     }
     let core = xml(parts, CORE)?;
@@ -75,6 +114,7 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
         root_range: root.range(),
         sections: sect.map(|n| n.range()),
         blocks: positions,
+        sdt_containers,
     })
 }
 
@@ -159,7 +199,7 @@ impl Reader<'_, '_> {
                             .and_then(heading_level)
                     })
                 })
-                .filter(|n| (1..=3).contains(n));
+                .filter(|n| (1..=6).contains(n));
             return Ok(Some(if let Some(level) = level {
                 Block::Heading {
                     id,
@@ -173,36 +213,68 @@ impl Reader<'_, '_> {
         }
         if w(n, "tbl") {
             let id = self.id(n, fallback);
-            let mut rows = Vec::new();
-            for (ri, row) in n.children().filter(|&n| w(n, "tr")).enumerate() {
-                let row_id = self.id(row, &format!("{id}_r{ri}"));
-                let mut cells = Vec::new();
-                for (ci, cell) in row.children().filter(|&n| w(n, "tc")).enumerate() {
-                    let cell_id = self.id(cell, &format!("{row_id}_c{ci}"));
-                    let mut blocks = Vec::new();
-                    for (pi, p) in cell.children().filter(|&n| w(n, "p")).enumerate() {
-                        let id = self.id(p, &format!("{cell_id}_p{pi}"));
-                        let align = child(p, "pPr")
+            return Ok(Some(self.read_table(n, id)?));
+        }
+        Ok(None)
+    }
+    fn read_table(&mut self, n: Node<'_, '_>, id: String) -> Result<Block> {
+        let mut rows = Vec::new();
+        for (ri, row) in n.children().filter(|&n| w(n, "tr")).enumerate() {
+            let row_id = self.id(row, &format!("{id}_r{ri}"));
+            let mut cells = Vec::new();
+            for (ci, cell) in row.children().filter(|&n| w(n, "tc")).enumerate() {
+                let cell_id = self.id(cell, &format!("{row_id}_c{ci}"));
+                let tc_pr = child(cell, "tcPr");
+                let col_span = tc_pr
+                    .and_then(|pr| child(pr, "gridSpan"))
+                    .and_then(val)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&span| span > 1);
+                let row_merge = tc_pr
+                    .and_then(|pr| child(pr, "vMerge"))
+                    .map(|vm| match val(vm) {
+                        Some("restart") => "restart".to_owned(),
+                        _ => "continue".to_owned(),
+                    });
+                let mut cell_nodes = Vec::new();
+                collect_block_nodes(cell, &mut cell_nodes);
+                let mut blocks = Vec::new();
+                for (bi, node) in cell_nodes.into_iter().enumerate() {
+                    if w(node, "p") {
+                        let pid = self.id(node, &format!("{cell_id}_p{bi}"));
+                        let align = child(node, "pPr")
                             .and_then(|n| child(n, "jc"))
                             .and_then(val)
                             .map(Align::from)
                             .unwrap_or_default();
                         blocks.push(Block::Paragraph {
-                            id,
+                            id: pid,
                             align,
-                            runs: read_runs(p),
+                            runs: read_runs(node),
                         });
+                    } else if w(node, "tbl") {
+                        let sub_id = self.id(node, &format!("{cell_id}_t{bi}"));
+                        blocks.push(self.read_table(node, sub_id)?);
                     }
-                    cells.push(Cell {
-                        id: cell_id,
-                        blocks,
+                }
+                if blocks.is_empty() {
+                    let pid = self.id(cell, &format!("{cell_id}_p0"));
+                    blocks.push(Block::Paragraph {
+                        id: pid,
+                        align: Align::default(),
+                        runs: Vec::new(),
                     });
                 }
-                rows.push(Row { id: row_id, cells });
+                cells.push(Cell {
+                    id: cell_id,
+                    blocks,
+                    col_span,
+                    row_merge,
+                });
             }
-            return Ok(Some(Block::Table { id, rows }));
+            rows.push(Row { id: row_id, cells });
         }
-        Ok(None)
+        Ok(Block::Table { id, rows })
     }
     fn ordered(&self, num_id: &str, level: u8) -> bool {
         let Some(root) = self.numbering.map(|n| n.root_element()) else {
@@ -325,11 +397,35 @@ fn resolve_target(target: &str) -> Option<String> {
     Some(path.join("/"))
 }
 fn heading_level(name: &str) -> Option<u8> {
-    name.to_ascii_lowercase()
-        .strip_prefix("heading")?
-        .trim()
-        .parse()
-        .ok()
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let suffix = lower
+        .strip_prefix("heading")
+        .or_else(|| trimmed.strip_prefix("标题"))?;
+    let s = suffix.trim();
+    if let Ok(n) = s.parse::<u8>() {
+        return Some(n);
+    }
+    match s {
+        "１" | "一" => Some(1),
+        "２" | "二" => Some(2),
+        "３" | "三" => Some(3),
+        "４" | "四" => Some(4),
+        "５" | "五" => Some(5),
+        "６" | "六" => Some(6),
+        _ => None,
+    }
+}
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\u{2E80}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FF00}'..='\u{FFEF}'
+                | '\u{20000}'..='\u{323AF}'
+        )
+    })
 }
 fn read_page(sect: Node<'_, '_>) -> Page {
     if let Some(page) = sect
@@ -389,6 +485,7 @@ pub fn read_runs(p: Node<'_, '_>) -> Vec<Run> {
                     text.push('\n');
                 }
             }
+            let is_cjk = contains_cjk(&text);
             Run {
                 text,
                 bold: on("b"),
@@ -404,7 +501,17 @@ pub fn read_runs(p: Node<'_, '_>) -> Vec<Run> {
                     .and_then(|s| s.parse::<f64>().ok())
                     .map(|n| n / 2.),
                 font_family: prop("rFonts")
-                    .and_then(|n| attr(n, "ascii").or_else(|| attr(n, "eastAsia")))
+                    .and_then(|n| {
+                        if is_cjk {
+                            attr(n, "eastAsia")
+                                .or_else(|| attr(n, "ascii"))
+                                .or_else(|| attr(n, "hAnsi"))
+                        } else {
+                            attr(n, "ascii")
+                                .or_else(|| attr(n, "hAnsi"))
+                                .or_else(|| attr(n, "eastAsia"))
+                        }
+                    })
                     .map(str::to_owned),
             }
         })

@@ -26,22 +26,20 @@ pub fn heading(b: &Block) -> Option<Heading<'_>> {
 pub fn text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
-fn visit(b: &Block, mut f: impl FnMut(&[Run])) {
+fn visit(b: &Block, f: &mut impl FnMut(&[Run])) {
     if let Some(r) = b.runs() {
         f(r);
     }
     if let Block::Table { rows, .. } = b {
         for p in rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks) {
-            if let Some(r) = p.runs() {
-                f(r);
-            }
+            visit(p, f);
         }
     }
 }
 pub fn word_count(d: &Document) -> usize {
     let mut count = 0;
     for b in &d.blocks {
-        visit(b, |runs| {
+        visit(b, &mut |runs| {
             let mut in_word = false;
             for c in runs.iter().flat_map(|r| r.text.chars()) {
                 if matches!(c,'\u{3400}'..='\u{9fff}'|'\u{20000}'..='\u{323af}') {
@@ -103,7 +101,7 @@ pub fn replace(
             *r = replace_runs(r, matches, value);
         }
     };
-    for b in &mut d.blocks {
+    fn replace_block(b: &mut Block, update: &mut impl FnMut(&mut Vec<Run>)) {
         if let Some(r) = b.runs_mut() {
             update(r);
         }
@@ -113,11 +111,12 @@ pub fn replace(
                 .flat_map(|r| &mut r.cells)
                 .flat_map(|c| &mut c.blocks)
             {
-                if let Some(r) = p.runs_mut() {
-                    update(r);
-                }
+                replace_block(p, update);
             }
         }
+    }
+    for b in &mut d.blocks {
+        replace_block(b, &mut update);
     }
     Ok(count)
 }

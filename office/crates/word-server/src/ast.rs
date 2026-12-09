@@ -111,9 +111,14 @@ pub struct Row {
     pub cells: Vec<Cell>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cell {
     pub id: String,
     pub blocks: Vec<Block>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_span: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_merge: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -213,24 +218,36 @@ impl Document {
             );
             Ok(())
         };
-        for block in &self.blocks {
+        fn validate_block(
+            block: &Block,
+            media: &BTreeMap<String, Media>,
+            id: &mut impl FnMut(&str) -> Result<()>,
+            in_cell: bool,
+        ) -> Result<()> {
             id(block.id())?;
             match block {
                 Block::Heading { level, .. } => {
-                    ensure!((1..=3).contains(level), "invalid heading level")
+                    ensure!(!in_cell, "headings are not supported in table cells");
+                    ensure!((1..=6).contains(level), "invalid heading level")
                 }
-                Block::ListItem { level, .. } => ensure!(*level < 9, "invalid list level"),
+                Block::ListItem { level, .. } => {
+                    ensure!(!in_cell, "list items are not supported in table cells");
+                    ensure!(*level < 9, "invalid list level")
+                }
                 Block::Image {
                     media_id,
                     width_px,
                     height_px,
                     ..
-                } => ensure!(
-                    self.media.contains_key(media_id)
-                        && (0.01..=100_000.).contains(width_px)
-                        && (0.01..=100_000.).contains(height_px),
-                    "invalid image"
-                ),
+                } => {
+                    ensure!(!in_cell, "images are not supported in table cells");
+                    ensure!(
+                        media.contains_key(media_id)
+                            && (0.01..=100_000.).contains(width_px)
+                            && (0.01..=100_000.).contains(height_px),
+                        "invalid image"
+                    )
+                }
                 Block::Table { rows, .. } => {
                     ensure!(!rows.is_empty(), "table is empty");
                     for row in rows {
@@ -240,17 +257,24 @@ impl Document {
                             id(&cell.id)?;
                             ensure!(!cell.blocks.is_empty(), "cell is empty");
                             for p in &cell.blocks {
-                                id(p.id())?;
                                 ensure!(
-                                    matches!(p, Block::Paragraph { .. }),
-                                    "only paragraphs are supported in table cells"
+                                    matches!(p, Block::Paragraph { .. } | Block::Table { .. }),
+                                    "only paragraphs and nested tables are supported in table cells"
                                 );
+                                validate_block(p, media, id, true)?;
                             }
                         }
                     }
                 }
-                _ => {}
+                Block::PageBreak { .. } => {
+                    ensure!(!in_cell, "page breaks are not supported in table cells");
+                }
+                Block::Paragraph { .. } => {}
             }
+            Ok(())
+        }
+        for block in &self.blocks {
+            validate_block(block, &self.media, &mut id, false)?;
         }
         Ok(())
     }

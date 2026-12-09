@@ -69,6 +69,8 @@ fn sample() -> Document {
                     .map(|c| Cell {
                         id: format!("cell{r}{c}"),
                         blocks: vec![para(&format!("p{r}{c}"), "单元格")],
+                        col_span: None,
+                        row_merge: None,
                     })
                     .collect(),
             })
@@ -384,4 +386,75 @@ fn engineering_construction_plan_docx_mutations_are_blocked_by_guardrail() {
         msg.contains("ENGINEERING_WORD_GUARDRAIL"),
         "expected engineering guardrail error, got: {blocked}"
     );
+}
+
+#[test]
+fn parses_sdt_six_level_chinese_headings_cjk_fonts_and_merged_nested_tables() {
+    let mut parts = package::read(&export(&Document::default()).unwrap()).unwrap();
+    let doc_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="标题 1"/></w:pPr><w:r><w:t>第一章 工程概况</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>1.1.1.1 爆破参数</w:t></w:r></w:p>
+    <w:sdt><w:sdtPr/><w:sdtContent>
+      <w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="宋体"/></w:rPr><w:t>SDT控件正文</w:t></w:r></w:p>
+    </w:sdtContent></w:sdt>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>
+          <w:p><w:r><w:t>合并表头</w:t></w:r></w:p>
+          <w:tbl><w:tr><w:tc><w:p><w:r><w:t>嵌套表格内容</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:sectPr/>
+  </w:body>
+</w:document>"#;
+    parts.insert("word/document.xml".into(), doc_xml.as_bytes().to_vec());
+    let bytes = package::write(&parts).unwrap();
+    let parsed = parse(&bytes).unwrap();
+    let headings: Vec<(u8, String)> = parsed
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Heading { level, runs, .. } => {
+                Some((*level, runs.iter().map(|r| r.text.as_str()).collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        vec![
+            (1, "第一章 工程概况".to_owned()),
+            (4, "1.1.1.1 爆破参数".to_owned()),
+        ]
+    );
+    let sdt_para = parsed
+        .blocks
+        .iter()
+        .find(|b| b.runs().is_some_and(|rs| rs.iter().any(|r| r.text.contains("SDT控件正文"))))
+        .expect("SDT paragraph must be extracted");
+    assert_eq!(
+        sdt_para.runs().unwrap()[0].font_family.as_deref(),
+        Some("宋体")
+    );
+    let tbl = parsed
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .expect("table must be parsed");
+    let cell = &tbl[0].cells[0];
+    assert_eq!(cell.col_span, Some(2));
+    assert_eq!(cell.row_merge.as_deref(), Some("restart"));
+    assert!(
+        cell.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table { .. })),
+        "nested table inside cell must be preserved"
+    );
+    parsed.validate().unwrap();
 }

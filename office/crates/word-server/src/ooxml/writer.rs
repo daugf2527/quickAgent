@@ -59,7 +59,7 @@ fn xml_check(parts: &Parts, name: &str) -> Result<()> {
 
 struct Writer {
     list: [u32; 2],
-    heading_styles: [String; 3],
+    heading_styles: [String; 6],
     images: BTreeMap<String, String>,
     drawing_id: u32,
 }
@@ -127,27 +127,98 @@ fn edit_document(
     ));
     if old.blocks != doc.blocks || old.media != doc.media {
         let span = inner(raw, body)?;
-        let old_nodes: BTreeMap<_, _> = body
+        let top_nodes: BTreeMap<_, _> = body
             .children()
             .filter(Node::is_element)
             .map(|n| (n.range().start, n))
             .collect();
+        let mut inner_nodes = Vec::new();
+        reader::collect_block_nodes(body, &mut inner_nodes);
+        let all_nodes: BTreeMap<_, _> = inner_nodes
+            .into_iter()
+            .map(|n| (n.range().start, n))
+            .collect();
         let mut anchors = BTreeMap::new();
+        let mut sdt_groups: BTreeMap<usize, Vec<(usize, &Block, Node<'_, '_>)>> = BTreeMap::new();
         for (i, b) in old.blocks.iter().enumerate() {
             let range = &source.blocks[b.id()];
-            anchors.insert(b.id(), (i, b, old_nodes[&range.start]));
+            let node = all_nodes[&range.start];
+            if let Some(top_range) = source.sdt_containers.get(b.id()) {
+                sdt_groups
+                    .entry(top_range.start)
+                    .or_default()
+                    .push((i, b, node));
+            } else {
+                anchors.insert(b.id(), (i, b, node));
+            }
         }
-        let items = doc.blocks.iter().enumerate().map(|(i,b)| -> Result<_> {
-            if let Some(&(was,old_b,n)) = anchors.get(b.id()) {
+        let mut tracked_top: Vec<Node<'_, '_>> = anchors.values().map(|x| x.2).collect();
+        for &top_start in sdt_groups.keys() {
+            tracked_top.push(top_nodes[&top_start]);
+        }
+        let new_by_id: BTreeMap<&str, (usize, &Block)> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.id(), (i, b)))
+            .collect();
+        let mut emitted_sdt = HashSet::new();
+        let mut items = Vec::new();
+        for (i, b) in doc.blocks.iter().enumerate() {
+            if let Some(top_range) = source.sdt_containers.get(b.id()) {
+                if !emitted_sdt.insert(top_range.start) {
+                    continue;
+                }
+                let top_node = top_nodes[&top_range.start];
+                let group = &sdt_groups[&top_range.start];
+                let mut inner_edits = Vec::new();
+                let mut any_changed = false;
+                for &(was, old_b, node) in group {
+                    if let Some(&(new_idx, new_b)) = new_by_id.get(old_b.id()) {
+                        let image_changed = matches!(new_b, Block::Image {media_id,..} if old.media.get(media_id)!=doc.media.get(media_id));
+                        if new_b != old_b || image_changed {
+                            any_changed = true;
+                            inner_edits.push((
+                                node.range(),
+                                patch_block(raw, node, old_b, new_b, ctx)?,
+                            ));
+                        } else if was != new_idx {
+                            any_changed = true;
+                            inner_edits.push((node.range(), ensure_id(raw, node, new_b.id())));
+                        }
+                    } else {
+                        any_changed = true;
+                        inner_edits.push((node.range(), String::new()));
+                    }
+                }
+                let rendered = if any_changed {
+                    apply(raw, top_node.range(), inner_edits)
+                } else {
+                    raw[top_node.range()].into()
+                };
+                items.push((Some(top_node), rendered));
+            } else if let Some(&(was, old_b, n)) = anchors.get(b.id()) {
                 let image_changed = matches!(b, Block::Image {media_id,..} if old.media.get(media_id)!=doc.media.get(media_id));
-                if b == old_b && !image_changed { return Ok((Some(n), if was==i { raw[n.range()].into() } else { ensure_id(raw,n,b.id()) })); }
-                Ok((Some(n), patch_block(raw,n,old_b,b,ctx)?))
-            } else { Ok((None,render_block(b,ctx)?)) }
-        }).collect::<Result<Vec<_>>>()?;
+                if b == old_b && !image_changed {
+                    items.push((
+                        Some(n),
+                        if was == i {
+                            raw[n.range()].into()
+                        } else {
+                            ensure_id(raw, n, b.id())
+                        },
+                    ));
+                } else {
+                    items.push((Some(n), patch_block(raw, n, old_b, b, ctx)?));
+                }
+            } else {
+                items.push((None, render_block(b, ctx)?));
+            }
+        }
         let mut after = weave(
             raw,
             span.clone(),
-            anchors.values().map(|x| x.2),
+            tracked_top,
             items,
             source.sections.as_ref().map(|r| r.start),
         );
@@ -565,6 +636,20 @@ fn render_row(r: &Row, ctx: &mut Writer) -> Result<String> {
 }
 fn render_cell(c: &Cell, ctx: &mut Writer) -> Result<String> {
     let mut out = format!(r#"<w:tc de:id="{}">"#, esc(&c.id));
+    if c.col_span.is_some() || c.row_merge.is_some() {
+        out += "<w:tcPr>";
+        if let Some(span) = c.col_span.filter(|&s| s > 1) {
+            out += &format!(r#"<w:gridSpan w:val="{span}"/>"#);
+        }
+        if let Some(vm) = &c.row_merge {
+            if vm == "restart" {
+                out += r#"<w:vMerge w:val="restart"/>"#;
+            } else {
+                out += "<w:vMerge/>";
+            }
+        }
+        out += "</w:tcPr>";
+    }
     for b in &c.blocks {
         out += &render_block(b, ctx)?;
     }
@@ -667,19 +752,23 @@ fn patch_cell(
     if old == new {
         return Ok(ensure_id(raw, n, &new.id));
     }
-    let xml_ps = n.children().filter(|&x| w(x, "p")).collect::<Vec<_>>();
+    let xml_blocks = n
+        .children()
+        .filter(|&x| w(x, "p") || w(x, "tbl"))
+        .collect::<Vec<_>>();
     let parts = new
         .blocks
         .iter()
         .map(|p| {
-            if let Some(i) = old.blocks.iter().position(|b| b.id() == p.id()) {
-                let e = xml_ps[i];
+            if let Some(i) = old.blocks.iter().position(|b| b.id() == p.id())
+                && let Some(&e) = xml_blocks.get(i)
+            {
                 Ok((
                     Some(e),
                     if &old.blocks[i] == p {
                         ensure_id(raw, e, p.id())
                     } else {
-                        patch_paragraph(raw, e, &old.blocks[i], p, ctx)?
+                        patch_block(raw, e, &old.blocks[i], p, ctx)?
                     },
                 ))
             } else {
@@ -691,7 +780,7 @@ fn patch_cell(
         raw,
         n,
         Some(&new.id),
-        weave(raw, inner(raw, n)?, xml_ps, parts, None),
+        weave(raw, inner(raw, n)?, xml_blocks, parts, None),
     )
 }
 fn patch_paragraph(
