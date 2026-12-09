@@ -3,6 +3,10 @@ name = "quickagent-bridge"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+internal-daily-report = ["codex-workspace-mcp/internal-daily-report"]
+
 [dependencies]
 anyhow = "1"
 codex-workspace-mcp = { path = ".." }

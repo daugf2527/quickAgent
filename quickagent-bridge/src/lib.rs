@@ -7,11 +7,11 @@ use futures::{Stream, StreamExt, TryStreamExt, stream};
 use reqwest::{Method, blocking::Client};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{path::PathBuf, pin::Pin, time::Duration};
+use std::{path::PathBuf, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
 use tokio::{io::AsyncBufReadExt, runtime::Handle};
 use tokio_util::io::StreamReader;
 
-pub use codex_workspace_mcp::{TaskEvent, TaskEventsPage};
+pub use codex_workspace_mcp::{TaskEvent, TaskEventsPage, memory_trim};
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<TaskEvent>> + Send>>;
 
 #[derive(Clone)]
@@ -24,7 +24,7 @@ enum Driver {
 pub struct Bridge {
     driver: Driver,
     pub base_url: String,
-    pub http: Client,
+    http: Arc<OnceLock<Result<Client, reqwest::Error>>>,
 }
 
 impl Bridge {
@@ -36,21 +36,23 @@ impl Bridge {
     }
 
     pub async fn embedded(options: EmbeddedKernelOptions) -> Result<Self> {
-        let http = tokio::task::spawn_blocking(Self::http_client);
         let kernel = EmbeddedKernel::start(options).await?;
         // Reserve a URL for legacy interfaces, without waiting for a route or
         // making any HTTP request. Building/serving the router is a background task.
         let base_url = format!("http://{}", kernel.http_addr().await?);
-        Ok(Self { driver: Driver::Embedded { kernel, runtime: Handle::current() }, base_url, http: http.await?? })
+        Ok(Self { driver: Driver::Embedded { kernel, runtime: Handle::current() }, base_url, http: Arc::default() })
     }
 
-    fn http_client() -> Result<Client> {
-        Ok(Client::builder().timeout(Duration::from_secs(30)).no_proxy().build()?)
+    /// Construct a blocking client only on the first HTTP path. All bridge
+    /// clones share its connection pool and internal runtime.
+    pub fn http(&self) -> Result<&Client> {
+        self.http.get_or_init(|| Client::builder().timeout(Duration::from_secs(30)).no_proxy().build())
+            .as_ref().map_err(|error| anyhow!("initialize kernel HTTP client: {error}"))
     }
 
     pub fn remote_http(url: &str) -> Result<Self> {
         let bridge = Self::remote_unchecked(url)?;
-        let info: Value = bridge.http.get(format!("{}/agent/info", bridge.base_url))
+        let info: Value = bridge.http()?.get(format!("{}/agent/info", bridge.base_url))
             .timeout(Duration::from_secs(2)).send()?.error_for_status()?.json()?;
         // Agent info reports model readiness, not transport readiness.
         if !info["ready"].is_boolean() {
@@ -63,15 +65,15 @@ impl Bridge {
         let base_url = url.trim().trim_end_matches('/').to_owned();
         let parsed = reqwest::Url::parse(&base_url)?;
         anyhow::ensure!(matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(), "invalid kernel HTTP URL");
-        Ok(Self { driver: Driver::RemoteHttp, base_url, http: Self::http_client()? })
+        Ok(Self { driver: Driver::RemoteHttp, base_url, http: Arc::default() })
     }
 
     pub fn get_json<T: DeserializeOwned>(&self, path: &str, same_origin: bool) -> Result<T> {
-        self.json_response(self.http.get(format!("{}{path}", self.base_url)), same_origin, false)
+        self.json_response(self.http()?.get(format!("{}{path}", self.base_url)), same_origin, false)
     }
 
     pub fn send_json<T: DeserializeOwned>(&self, method: Method, path: &str, body: &impl Serialize, same_origin: bool) -> Result<T> {
-        let req = self.http.request(method, format!("{}{path}", self.base_url)).json(body);
+        let req = self.http()?.request(method, format!("{}{path}", self.base_url)).json(body);
         self.json_response(req, same_origin, true)
     }
 
@@ -155,7 +157,7 @@ impl Bridge {
             Driver::Embedded { kernel, runtime } => runtime.block_on(kernel.cancel_task(task_id)),
             Driver::RemoteHttp => {
                 let id = urlencoding::encode(task_id);
-                let response = self.http.delete(format!("{}/agent/tasks/{id}", self.base_url)).send()?;
+                let response = self.http()?.delete(format!("{}/agent/tasks/{id}", self.base_url)).send()?;
                 if response.status() != reqwest::StatusCode::NOT_FOUND { response.error_for_status()?; }
                 Ok(())
             }

@@ -1366,4 +1366,5 @@ pub struct PluginsInventory {
     pub plugins: Vec<PluginSummary>,
     pub mcp_servers: Vec<McpSummary>,
     pub packages: Vec<SkillPackageSummary>,
+    pub daily_report_available: bool,
 }

@@ -44,7 +44,7 @@ pub(super) fn with_directory(directory: PathBuf) -> Router {
         .route("/api/daily-report/guide", get(guide).put(save_guide))
         .route("/api/daily-report/today-activity", get(today_activity))
         .layer(DefaultBodyLimit::max(1024 * 1024))
-        .layer(middleware::from_fn(local_browser))
+        .route_layer(middleware::from_fn(local_browser))
         .with_state(Settings { directory })
 }
 

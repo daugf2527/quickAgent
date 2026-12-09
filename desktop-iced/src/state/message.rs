@@ -477,6 +477,7 @@ pub enum Message {
     OpenMemoryDiagnostics,
     MemoryTick,
     RefreshMemoryDiagnostics,
+    ReclaimIdleMemory,
     FrontendMemorySampled(Option<SelfProcessMemory>),
     MemoryDiagnosticsLoaded(Result<MemoryDiagnosticsReport, String>),
     FullSettingsLoaded(Result<FullSettingsData, String>),

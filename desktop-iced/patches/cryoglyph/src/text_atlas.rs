@@ -186,6 +186,18 @@ impl InnerAtlas {
     }
 
     fn trim(&mut self) {
+        const RETAINED_GLYPHS: usize = 16_384;
+        let excess = self.glyph_cache.len().saturating_sub(RETAINED_GLYPHS);
+        if excess != 0 {
+            let stale: Vec<_> = self.glyph_cache.iter().rev()
+                .filter(|(key, _)| !self.glyphs_in_use.contains(key))
+                .take(excess).map(|(key, _)| *key).collect();
+            for key in stale {
+                if let Some(id) = self.glyph_cache.pop(&key).and_then(|glyph| glyph.atlas_id) {
+                    self.packer.deallocate(id);
+                }
+            }
+        }
         self.glyphs_in_use.clear();
     }
 }

@@ -433,7 +433,7 @@ pub struct CodeChatDockState {
     pub open: bool,
     pub mode: Option<SidebarMode>,
     pub task_id: Option<String>,
-    pub blocks: Vec<TranscriptBlock>,
+    pub blocks: std::sync::Arc<Vec<TranscriptBlock>>,
     pub cached_context: Option<ContextUsageSummary>,
     pub evidence: TranscriptEvidence,
     pub expanded_process: HashSet<i64>,
@@ -464,7 +464,7 @@ impl CodeChatDockState {
     pub fn reset_history(&mut self) {
         self.events = EventIndex::default();
         self.transcript_cursor = TranscriptCursor::default();
-        self.blocks = Vec::new();
+        self.blocks = Default::default();
         self.cached_context = None;
         self.evidence = TranscriptEvidence::default();
         self.clear_transcript_disclosures();
@@ -473,7 +473,7 @@ impl CodeChatDockState {
     pub(super) fn clear_transcript_disclosures(&mut self) {
         self.expanded_process.clear();
         self.expanded_tools.clear();
-        self.tool_details.clear();
+        self.tool_details = HashMap::new();
         self.pending_tool_details.clear();
         self.toggled_json_paths.clear();
         self.plan_expanded = None;
@@ -493,11 +493,11 @@ impl CodeChatDockState {
             return false;
         };
         if from == 0 {
-            self.blocks = Vec::new();
+            self.blocks = Default::default();
             self.transcript_cursor = TranscriptCursor::default();
             self.clear_transcript_disclosures();
         }
-        super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &events[from..]);
+        super::transcript::extend_transcript(std::sync::Arc::make_mut(&mut self.blocks), &mut self.transcript_cursor, &events[from..]);
         self.cached_context = extract_context_usage(&events);
         self.evidence = TranscriptEvidence::from_events(&events, self.task_id.as_deref().unwrap_or_default());
         self.events = next;
@@ -533,7 +533,7 @@ impl CodeChatDockState {
         if fresh.is_empty() {
             return false;
         }
-        super::transcript::extend_transcript(&mut self.blocks, &mut self.transcript_cursor, &fresh);
+        super::transcript::extend_transcript(std::sync::Arc::make_mut(&mut self.blocks), &mut self.transcript_cursor, &fresh);
         self.events.extend(&fresh, high_water);
         merge_transcript_evidence(
             &fresh, self.transcript_cursor.turn, self.task_id.as_deref().unwrap_or_default(),

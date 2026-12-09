@@ -253,17 +253,65 @@
         fs::write(&path, b"old")?;
         let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
         fs::File::options().write(true).open(&path)?.set_times(fs::FileTimes::new().set_modified(past))?;
-        let (first, stat) = cached_image(&path, &mut 10, None)?;
+        let (first, stat) = cached_image(&path, &mut 10, None, None)?;
         let cached = (stat.context("missing metadata")?, first.bytes.context("missing bytes")?);
-        let (hit, _) = cached_image(&path, &mut 10, Some(&cached))?;
+        let (hit, _) = cached_image(&path, &mut 10, Some(&cached), None)?;
         assert_eq!(hit.bytes.as_deref(), Some(b"old".as_slice()));
-        let (limited, _) = cached_image(&path, &mut 2, Some(&cached))?;
+        assert!(Arc::ptr_eq(hit.bytes.as_ref().unwrap(), &cached.1));
+        let (reread, _) = cached_image(&path, &mut 10, None, Some(&cached.1))?;
+        assert!(Arc::ptr_eq(reread.bytes.as_ref().unwrap(), &cached.1));
+        let (limited, _) = cached_image(&path, &mut 2, Some(&cached), None)?;
         assert!(limited.bytes.is_none(), "cache hits must still charge the snapshot budget");
         fs::write(&path, b"new")?; // Same length, different modification time.
-        let (fresh, _) = cached_image(&path, &mut 10, Some(&cached))?;
+        let (fresh, _) = cached_image(&path, &mut 10, Some(&cached), None)?;
         assert_eq!(fresh.bytes.as_deref(), Some(b"new".as_slice()));
         let _ = fs::remove_dir_all(root);
         Ok(())
+    }
+
+    #[test]
+    fn large_binary_assets_record_hashes_without_blobs_and_preserve_text() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("model.ONNX");
+        let mut bytes = vec![0; LARGE_BINARY_MIN];
+        fs::write(&path, &bytes)?;
+        let mut budget = SNAPSHOT_LIMIT;
+        let before = image(&path, &mut budget)?;
+        assert!(before.bytes.is_none());
+        assert_eq!(budget, SNAPSHOT_LIMIT);
+        assert_eq!(before.hash(), Some(format!("{:x}", Sha256::digest(&bytes))));
+        bytes[0] = 42;
+        fs::write(&path, &bytes)?;
+        assert!(!same(&before, &image(&path, &mut budget)?));
+        let after = image(&path, &mut budget)?;
+        let conn = Connection::open_in_memory()?;
+        schema(&conn)?;
+        let scope = LedgerScope { workspace: root.path(), task: "t", turn: 1, interval_id: None };
+        scope.append(&conn, "model.ONNX", &before, &after)?;
+        record_file(&conn, "t", 1, "model.ONNX", &before, &after, false)?;
+        for table in ["agent_file_changes", "agent_change_ledger"] {
+            assert!(conn.query_row(&format!("SELECT before_bytes IS NULL AND after_bytes IS NULL FROM {table}"), [], |r| r.get::<_, bool>(0))?);
+        }
+        bytes.fill(b'a');
+        fs::write(&path, &bytes)?;
+        assert_eq!(image(&path, &mut budget)?.bytes.as_deref(), Some(bytes.as_slice()));
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_cache_drops_on_idle_or_workspace_invalidation() {
+        let root = PathBuf::from("workspace");
+        let cache = std::sync::Mutex::new(Some(CachedSnapshot {
+            root: root.clone(), files: BTreeMap::new(), last_used: Instant::now() - CACHE_IDLE,
+        }));
+        assert!(!remove_snapshot_cache_if(&cache, |entry| entry.root == Path::new("other")));
+        assert!(remove_snapshot_cache_if(&cache, |entry| entry.last_used.elapsed() >= CACHE_IDLE));
+        *cache.lock().unwrap() = Some(CachedSnapshot {
+            root: root.clone(), files: BTreeMap::new(), last_used: Instant::now(),
+        });
+        assert!(!remove_snapshot_cache_if(&cache, |entry| entry.last_used.elapsed() >= CACHE_IDLE));
+        assert!(remove_snapshot_cache_if(&cache, |entry| entry.root == root));
+        assert!(cache.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -377,7 +425,7 @@
                     let reads = SNAPSHOT_READS.with(|reads| reads.get());
                     io.0 += reads.0;
                     io.1 += reads.1;
-                    retained = snapshot.values().filter_map(|image| image.bytes.as_ref()).map(Vec::len).sum::<usize>();
+                    retained = snapshot.values().filter_map(|image| image.bytes.as_ref()).map(|bytes| bytes.len()).sum::<usize>();
                     incomplete = snapshot_is_incomplete(&snapshot);
                 }
                 samples.sort_by(f64::total_cmp);
@@ -487,7 +535,7 @@
             "a.txt".into(),
             Image {
                 exists: true,
-                bytes: Some(b"old\n".to_vec()),
+                bytes: Some(Arc::from(b"old\n".as_slice())),
                 hash: None,
                 stamp: String::new(),
             },
@@ -497,7 +545,7 @@
             "a.txt".into(),
             Image {
                 exists: true,
-                bytes: Some(b"new\n".to_vec()),
+                bytes: Some(Arc::from(b"new\n".as_slice())),
                 hash: None,
                 stamp: String::new(),
             },
@@ -576,7 +624,7 @@
             [],
         )?;
         let (before, after, changed) = edited_big_file();
-        let image = |bytes: String| Image { exists: true, bytes: Some(bytes.into_bytes()), hash: None, stamp: String::new() };
+        let image = |bytes: String| Image { exists: true, bytes: Some(Arc::from(bytes.into_bytes())), hash: None, stamp: String::new() };
         let mut before_snapshot = Snapshot::new();
         before_snapshot.insert("big.txt".into(), image(before));
         let mut after_snapshot = Snapshot::new();

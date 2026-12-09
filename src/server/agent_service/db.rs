@@ -68,6 +68,7 @@ fn agent_schema(conn: &rusqlite::Connection, root: &std::path::Path) -> anyhow::
     }
     crate::context::session_browser::schema(conn, root)?;
     crate::context::request_context::schema(conn)?;
+    crate::context::rewind::schema(conn)?;
     Ok(())
 }
 
@@ -212,27 +213,140 @@ pub(crate) fn schedule_terminal_maintenance(
     lock: Arc<ServiceLock>,
     stop: tokio_util::sync::CancellationToken,
 ) {
+    tokio::spawn(crate::memory_trim::idle_maintenance(stop.clone()));
     tokio::spawn(async move {
-        tokio::select! {
-            _ = stop.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {},
-        }
-        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let _lock = lock;
-            if !stop.is_cancelled() {
-                let mut conn = open_db(&root)?;
-                // Do not queue maintenance behind foreground writers.
-                conn.busy_timeout(Duration::ZERO)?;
-                cleanup_terminal_task_data(&mut conn, None, true)?;
+        let mut delay = Duration::from_secs(5);
+        let mut first = true;
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(delay) => {},
             }
-            Ok(())
-        }).await;
-        match result {
-            Ok(Ok(())) => {},
-            Ok(Err(error)) => tracing::warn!(%error, "terminal task maintenance did not complete"),
-            Err(error) => tracing::warn!(%error, "terminal task maintenance worker failed"),
+            let (root, stop, lock) = (root.clone(), stop.clone(), lock.clone());
+            let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                let _lock = lock;
+                if !stop.is_cancelled() {
+                    let mut conn = open_db(&root)?;
+                    // Do not queue maintenance behind foreground writers.
+                    conn.busy_timeout(Duration::ZERO)?;
+                    expire_terminal_diagnostics(&mut conn, now())?;
+                    if first {
+                        cleanup_terminal_task_data(&mut conn, None, false)?;
+                    }
+                    compact_idle_database(&conn)?;
+                }
+                Ok(())
+            }).await;
+            match result {
+                Ok(Ok(())) => first = false,
+                Ok(Err(error)) => tracing::warn!(%error, "terminal task maintenance did not complete"),
+                Err(error) => tracing::warn!(%error, "terminal task maintenance worker failed"),
+            }
+            delay = Duration::from_secs(5 * 60);
         }
     });
+}
+
+const TERMINAL: &str = "'completed','failed','cancelled','max_steps','interrupted'";
+const RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+const REWIND_POINTS: i64 = 8;
+const RETENTION_BATCH: i64 = 32;
+
+fn expire_terminal_diagnostics(conn: &mut rusqlite::Connection, at: i64) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Only discard the request body; its lightweight audit record and links remain.
+    tx.execute(&format!(
+        "UPDATE agent_request_contexts
+         SET request_json='null', metadata=json_set(metadata,'$.body_recorded',json('false'),
+             '$.body_expired',json('true'))
+         WHERE id IN (
+             SELECT r.id FROM agent_request_contexts r
+             JOIN agent_tasks t ON t.id=r.task_id
+             LEFT JOIN agent_context_debug d ON d.task_id=t.id
+             WHERE t.status IN ({TERMINAL}) AND t.updated_at<?1 AND r.request_json<>'null'
+               AND json_extract(r.metadata,'$.status') IS NOT 'pending'
+               AND COALESCE(json_extract(r.metadata,'$.created_at'),t.updated_at)
+                   < MIN(?1, ?2 - COALESCE(d.retention_days,14)*86400000)
+             ORDER BY r.id LIMIT ?3)"),
+        params![at.saturating_sub(RETENTION_MS), at, RETENTION_BATCH],
+    )?;
+    // Select rewind points using the window table, then delete both sides of each
+    // point together. Never leave a rewind that restores only half its state.
+    let points = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT w.task_id,w.turn FROM agent_window_snapshots w
+             JOIN agent_tasks t ON t.id=w.task_id
+             WHERE t.status IN ({TERMINAL}) AND t.updated_at<?1 AND w.turn < (
+                SELECT turn FROM agent_window_snapshots
+                WHERE task_id=w.task_id ORDER BY turn DESC LIMIT 1 OFFSET ?2)
+             ORDER BY w.task_id,w.turn LIMIT ?3"))?;
+        stmt.query_map(params![at.saturating_sub(RETENTION_MS), REWIND_POINTS - 1, RETENTION_BATCH],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (task, turn) in points {
+        tx.execute("DELETE FROM agent_frame_snapshots WHERE task_id=?1 AND turn=?2", params![task, turn])?;
+        tx.execute("DELETE FROM agent_window_snapshots WHERE task_id=?1 AND turn=?2", params![task, turn])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_diagnostics_retention_preserves_recent_active_and_paired_rewinds() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut conn = open_db(root.path())?;
+    let at = 2 * RETENTION_MS;
+    for (task, status, updated) in [
+        ("old", "completed", 0), ("active", "running", 0),
+        ("recent", "completed", at), ("extended", "failed", 0),
+    ] {
+        conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at)
+                      VALUES (?1,'','test',?2,0,?3)", params![task, status, updated])?;
+        conn.execute("INSERT INTO agent_request_contexts(task_id,actor,turn,step,node_id,metadata,request_json)
+                      VALUES (?1,'main',1,1,'','{\"status\":\"ok\",\"created_at\":0}','{}')", [task])?;
+        conn.execute("INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data) VALUES (?1,1,0,'assistant/message','{}')", [task])?;
+        for turn in 1..=10 {
+            conn.execute("INSERT INTO agent_window_snapshots VALUES (?1,?2,NULL)", params![task,turn])?;
+            conn.execute("INSERT INTO agent_frame_snapshots VALUES (?1,?2,'[]')", params![task,turn])?;
+        }
+    }
+    conn.execute("INSERT INTO agent_context_debug(task_id,retention_days) VALUES ('extended',30)", [])?;
+    expire_terminal_diagnostics(&mut conn, at)?;
+    for (task, first_turn, expected_body) in [
+        ("old",3,"null"), ("active",1,"{}"), ("recent",1,"{}"), ("extended",3,"{}"),
+    ] {
+        for table in ["agent_window_snapshots", "agent_frame_snapshots"] {
+            let (first, count): (i64, i64) = conn.query_row(
+                &format!("SELECT MIN(turn),COUNT(*) FROM {table} WHERE task_id=?1"),
+                [task], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!((first, count), (first_turn, 11 - first_turn), "{task}: {table}");
+        }
+        let body: String = conn.query_row("SELECT request_json FROM agent_request_contexts WHERE task_id=?1", [task], |row| row.get(0))?;
+        assert_eq!(body, expected_body);
+    }
+    let messages: i64 = conn.query_row("SELECT COUNT(*) FROM agent_task_events WHERE kind='assistant/message'", [], |row| row.get(0))?;
+    assert_eq!(messages, 4);
+    Ok(())
+}
+
+fn compact_idle_database(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE status IN ('running','queued','cancelling','in_progress'))",
+        [], |row| row.get(0),
+    )?;
+    if active {
+        return Ok(());
+    }
+    // Old non-auto-vacuum databases reuse their free pages. Never rewrite the
+    // whole file from a task callback just to enable incremental auto-vacuum.
+    if conn.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))? == 2 {
+        conn.execute_batch("PRAGMA incremental_vacuum(1024);")?;
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
 }
 
 /// Replace repeated execution snapshots with one resumable Flow record after a run ends.
@@ -303,18 +417,7 @@ pub(super) fn cleanup_terminal_task_data(
     tx.commit()?;
 
     if compact {
-        let active_tasks: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM agent_tasks WHERE status='running'",
-            [],
-            |r| r.get(0),
-        )?;
-        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        let free_pages: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        // Avoid blocking concurrent work. A one-time compaction after startup or
-        // a large purge returns the reclaimed pages to the filesystem.
-        if active_tasks == 0 && free_pages.saturating_mul(page_size) >= 16 * 1024 * 1024 {
-            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
-        }
+        compact_idle_database(conn)?;
     }
     Ok(())
 }
@@ -327,7 +430,7 @@ pub(super) async fn cleanup_finished_task_data(
     let task_id = task_id.to_owned();
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let mut conn = open_db(&root)?;
-        cleanup_terminal_task_data(&mut conn, Some(&task_id), true)
+        cleanup_terminal_task_data(&mut conn, Some(&task_id), false)
     })
     .await??;
     Ok(())

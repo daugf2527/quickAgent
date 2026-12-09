@@ -248,12 +248,24 @@ async fn mock_server() -> (String, Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<V
     (base, log, bodies)
 }
 
+#[tokio::test]
+async fn token_login_accepts_the_browser_login_page() {
+    let (base, _, _) = mock_server().await;
+    let origin = base.strip_suffix("/prod-api").unwrap();
+    let session = client::login_with_token(
+        &format!("{origin}/login?redirect=/index#/ignored"), "test-token", "client", "000000",
+    ).await.unwrap();
+    assert_eq!(session.base_url, base);
+    assert_eq!(session.user_id, "42");
+}
+
 /// The login must not put the password on the wire in readable form.
 #[tokio::test]
 async fn client_encrypts_the_login_and_reads_the_account_back() {
     let (base, _, bodies) = mock_server().await;
+    let origin = base.strip_suffix("/prod-api").unwrap();
     let session = client::login(&client::LoginRequest {
-        base_url: base,
+        base_url: format!("{origin}/login?redirect=/index"),
         client_id: "client".to_owned(),
         tenant_id: "000000".to_owned(),
         username: "liang".to_owned(),

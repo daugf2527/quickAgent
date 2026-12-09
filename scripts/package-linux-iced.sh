@@ -9,6 +9,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VERSION:-0.2.1}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
+INTERNAL_DAILY_REPORT="${INTERNAL_DAILY_REPORT:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --internal-daily-report) INTERNAL_DAILY_REPORT=1 ;;
+    *)
+      echo "ERROR: Unknown argument: $arg (supported: --internal-daily-report)" >&2
+      exit 2
+      ;;
+  esac
+done
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64)  DEB_ARCH="amd64" ;;
@@ -25,8 +35,14 @@ step() {
 
 mkdir -p "$OUT_DIR"
 
-step "Building quickagent-iced (release, Linux $ARCH)"
-cargo build --release --manifest-path "$REPO_ROOT/desktop-iced/Cargo.toml" --bin quickagent-iced
+ICED_CARGO_FEATURES=()
+if [[ "$INTERNAL_DAILY_REPORT" == "1" ]]; then
+  ICED_CARGO_FEATURES+=(--features internal-daily-report)
+  step "Building quickagent-iced (release, Linux $ARCH, internal-daily-report)"
+else
+  step "Building quickagent-iced (release, Linux $ARCH)"
+fi
+cargo build --release --manifest-path "$REPO_ROOT/desktop-iced/Cargo.toml" --bin quickagent-iced "${ICED_CARGO_FEATURES[@]}"
 
 step "Building bundled Office plugin services (release, Linux $ARCH)"
 cargo build --release --manifest-path "$REPO_ROOT/office/Cargo.toml" \
@@ -50,9 +66,13 @@ mkdir -p "$APP_DIR"
 step "Staging clean runtime bundle ($APP_DIR)"
 install -m 0755 "$MAIN_BIN" "$APP_DIR/quickagent-iced"
 
-# Copy only runtime built-in plugin manifests/skills/schemas (never leak .rs sources)
+# Copy only runtime built-in plugin manifests/skills/schemas (never leak .rs sources;
+# exclude internal daily_report assets unless INTERNAL_DAILY_REPORT=1)
 while IFS= read -r -d '' src_file; do
   rel="${src_file#"$REPO_ROOT"/}"
+  if [[ "$INTERNAL_DAILY_REPORT" != "1" && "$rel" == src/server/builtin_plugins/daily_report/* ]]; then
+    continue
+  fi
   mkdir -p "$APP_DIR/$(dirname "$rel")"
   cp -p "$src_file" "$APP_DIR/$rel"
 done < <(find "$REPO_ROOT/src/server/builtin_plugins" -type f \( -name '*.json' -o -name '*.md' -o -name '*.sql' \) -print0)

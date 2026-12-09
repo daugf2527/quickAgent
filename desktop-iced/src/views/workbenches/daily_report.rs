@@ -215,7 +215,7 @@ pub fn view_daily_report<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-                daily_input_field("服务地址", "https://...", &app.daily.auth_url, DailyField::BaseUrl, p),
+                daily_input_field("服务地址", "日报登录页链接，或 /prod-api 地址", &app.daily.auth_url, DailyField::BaseUrl, p),
                 row![
                     container(daily_input_field("账号", "用户名", &app.daily.auth_user, DailyField::Username, p))
                         .width(Length::Fill),

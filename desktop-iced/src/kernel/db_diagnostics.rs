@@ -167,7 +167,7 @@ impl KernelClient {
         let mut read_ms = None;
         let result = (|| -> Result<Value> {
             let response = self
-                .http
+                .http()?
                 .post(format!("{}{endpoint}", self.base_url))
                 .json(&body)
                 .send()?;

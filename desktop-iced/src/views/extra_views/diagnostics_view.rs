@@ -46,6 +46,11 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
         ]
         .spacing(4)
         .width(Length::Fill),
+        button(text("释放空闲内存").size(12.0).font(semibold_font())
+            .shaping(text::Shaping::Advanced).color(ink1))
+            .padding(Padding::from([6, 12]))
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 10.0.into()))
+            .on_press_maybe((!diag.loading).then_some(Message::ReclaimIdleMemory)),
         refresh_btn,
     ]
     .align_y(Alignment::Center)

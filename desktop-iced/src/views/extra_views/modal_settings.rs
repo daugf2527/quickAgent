@@ -14,7 +14,10 @@ use crate::views::{
 };
 use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::border::Radius;
 use iced::{Alignment, Color, Element, Length, Padding};
+
+const SETTINGS_MODAL_RADIUS: f32 = 22.0;
 
 
 pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -100,7 +103,16 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
             .width(Length::Fixed(186.0))
             .height(Length::Fill)
             .padding(Padding::from([20, 14]))
-            .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+            .style(move |_| {
+                flat_surface(
+                    p.bg_tint_panel,
+                    Radius {
+                        top_left: SETTINGS_MODAL_RADIUS,
+                        bottom_left: SETTINGS_MODAL_RADIUS,
+                        ..Radius::default()
+                    },
+                )
+            });
 
             let right_content: Element<'a, Message> = match app.settings_tab {
                 // T18 · General tab with user-approved 3-way Paper Tone selector + Watermark + Shell + Workspace
@@ -1093,7 +1105,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
             .max_width(1120.0)
             .max_height(780.0)
             .clip(true)
-            .style(move |_| flat_surface(p.bg_paper, 22.0.into()))
+            .style(move |_| flat_surface(p.bg_paper, SETTINGS_MODAL_RADIUS.into()))
             .into()
 }
 

@@ -5,6 +5,7 @@ mod embedded;
 mod resources;
 mod index;
 mod media;
+pub mod memory_trim;
 mod model;
 mod context;
 mod tools;

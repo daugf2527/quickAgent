@@ -23,6 +23,21 @@ mod permission_tests {
     }
 
     #[test]
+    fn daily_report_page_requires_kernel_capability() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let open = || Message::OpenPluginPage(Some("daily-report".into()));
+        let _ = app.update(open());
+        assert!(app.state.active_plugin_page.is_none());
+
+        app.state.plugins_inventory = Some(PluginsInventory {
+            daily_report_available: true,
+            ..Default::default()
+        });
+        let _ = app.update(open());
+        assert_eq!(app.state.active_plugin_page.as_deref(), Some("daily-report"));
+    }
+
+    #[test]
     fn main_drafts_follow_code_chat_and_old_sessions_independently() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         app.state.tasks = vec![
@@ -299,6 +314,29 @@ mod chat_continuation_tests {
         });
         let side = &app.state.code_chat.evidence;
         assert!(side.changes.is_empty() && side.visuals.is_empty());
+    }
+
+    #[test]
+    fn side_transcript_shares_main_history_and_survives_session_switch() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_task_id = Some("same".into());
+        app.state.code_chat.task_id = Some("same".into());
+        app.state.code_chat.open = true;
+        let _ = app.update(Message::TaskEventsLoaded { task_id: "same".into(), events: vec![
+            event(1, "user/message", json!({"text":"first"})),
+        ] });
+        assert!(std::sync::Arc::ptr_eq(&app.state.transcript_blocks, &app.state.code_chat.blocks));
+        let shared = std::sync::Arc::as_ptr(&app.state.transcript_blocks);
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: "same".into(), task: None, reset: false, high_water: Some(2),
+            events: vec![event(2, "user/message", json!({"text":"second"}))],
+        });
+        assert!(std::sync::Arc::ptr_eq(&app.state.transcript_blocks, &app.state.code_chat.blocks));
+        assert_eq!(std::sync::Arc::as_ptr(&app.state.transcript_blocks), shared);
+        assert_eq!(app.state.transcript_blocks.len(), 2);
+        let _ = app.update(Message::SelectTask("different".into()));
+        assert!(app.state.transcript_blocks.is_empty());
+        assert_eq!(app.state.code_chat.blocks.len(), 2);
     }
 
     #[test]

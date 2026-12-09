@@ -11,7 +11,7 @@ use crate::theme::*;
 use crate::views::chat::view_user_text;
 use crate::views::{bold_font, mono_font, panel_resizer, semibold_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 use super::flow_edges::{
@@ -613,7 +613,30 @@ pub fn view_flow_canvas<'a>(
                     .on_press(Message::SelectFlowTurn(Some(g.turn))),
             );
         }
-        top_bar = top_bar.push(picker);
+        // Let the status and action controls take their natural width before sizing the picker.
+        let scroll_style = paper_scrollbar_style(p);
+        top_bar = top_bar.push(
+            paper_scroll_x(picker, p)
+                .id("flow-turn-picker")
+                .width(Length::Fill)
+                .anchor_right()
+                .spacing(2)
+                .style(move |theme, status| {
+                    let mut style = scroll_style(theme, status);
+                    if let scrollable::Status::Active {
+                        is_horizontal_scrollbar_disabled: false,
+                        ..
+                    } = status
+                    {
+                        let [r, g, b, _] = p.ink_3;
+                        style.horizontal_rail.scroller.background =
+                            Background::Color(Color::from_rgba8(r, g, b, 0.28));
+                    }
+                    style
+                }),
+        );
+    } else {
+        top_bar = top_bar.push(space::horizontal());
     }
 
     if let Some(g) = shown {
@@ -670,8 +693,6 @@ pub fn view_flow_canvas<'a>(
             }
         }
     }
-
-    top_bar = top_bar.push(space::horizontal());
 
     if let Some(g) = shown
         && let Some(final_node) = &g.final_reply

@@ -67,7 +67,7 @@ pub(crate) fn router() -> Router {
             put(update_inbox).delete(delete_inbox),
         )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
-        .layer(middleware::from_fn(local_browser))
+        .route_layer(middleware::from_fn(local_browser))
 }
 
 // Same-origin browser only; this router is mounted outside permissive CORS
@@ -658,7 +658,7 @@ pub(crate) fn observer_router(state: crate::server::agent_service::AgentServiceS
         .route("/agent/blueprint/task-turns", get(task_turns))
         .with_state(state)
         .layer(DefaultBodyLimit::max(512 * 1024))
-        .layer(middleware::from_fn(local_browser))
+        .route_layer(middleware::from_fn(local_browser))
 }
 
 #[derive(Deserialize)]
@@ -804,6 +804,24 @@ async fn post_observer_reset(
 #[cfg(test)]
 mod turn_evidence_route_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_daily_report_route_does_not_inherit_blueprint_guard() {
+        let state_dir = tempfile::TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = crate::server::agent_service::tests::test_state(state_dir.path(), address);
+        let app = Router::new().merge(router()).merge(observer_router(state));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let response = client.post(format!("http://{address}/api/daily-report/login"))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = client.get(format!("http://{address}/api/blueprint/state"))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn evidence_endpoints_use_host_state_db_and_enforce_same_origin() {

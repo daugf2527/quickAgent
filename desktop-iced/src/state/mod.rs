@@ -248,7 +248,7 @@ pub struct AppRuntime {
     pub events: EventIndex,
     pub main_stream_cursor: Arc<std::sync::atomic::AtomicI64>,
     pub transcript_cursor: TranscriptCursor,
-    pub transcript_blocks: Vec<TranscriptBlock>,
+    pub transcript_blocks: std::sync::Arc<Vec<TranscriptBlock>>,
     pub cached_changes: Vec<TurnChangeSummary>,
     pub cached_approvals: Vec<PendingApproval>,
     pub cached_plan: Vec<PlanStepItem>,
@@ -337,6 +337,12 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
+    pub fn daily_report_available(&self) -> bool {
+        self.plugins_inventory
+            .as_ref()
+            .is_some_and(|inventory| inventory.daily_report_available)
+    }
+
     pub fn set_draft(&mut self, next: impl Into<String>) {
         self.draft = next.into();
         self.draft_editor = text_editor::Content::with_text(&self.draft);
@@ -767,7 +773,7 @@ impl AppRuntime {
         self.main_stream_cursor
             .store(-1, std::sync::atomic::Ordering::Relaxed);
         self.transcript_cursor = TranscriptCursor::default();
-        self.transcript_blocks = Vec::new();
+        self.transcript_blocks = Default::default();
         self.chat_history_start = None;
         self.expanded_tools = HashSet::new();
         self.tool_details = HashMap::new();
@@ -788,16 +794,33 @@ impl AppRuntime {
 
     /// Reuse projected blocks on append. A server compaction or replacement
     /// requires a rebuild, even when the most recent sequence has not changed.
+    fn append_main_transcript(&mut self, events: &[AgentEventItem]) {
+        // If both views share this exact projection, temporarily release the
+        // mirror so a normal append does not trigger a whole-history COW clone.
+        let mirrored = self.code_chat.open
+            && self.active_task_id.is_some()
+            && self.active_task_id == self.code_chat.task_id
+            && std::sync::Arc::ptr_eq(&self.transcript_blocks, &self.code_chat.blocks);
+        if mirrored {
+            self.code_chat.blocks = Default::default();
+        }
+        extend_transcript(std::sync::Arc::make_mut(&mut self.transcript_blocks),
+            &mut self.transcript_cursor, events);
+        if mirrored {
+            self.code_chat.blocks = self.transcript_blocks.clone();
+        }
+    }
+
     pub fn apply_chat_events(&mut self, events: Vec<AgentEventItem>) -> bool {
         let next = EventIndex::new(&events);
         let Some(from) = next.changed_from(&self.events) else {
             return false;
         };
         if from == 0 {
-            self.transcript_blocks = Vec::new();
+            self.transcript_blocks = Default::default();
             self.transcript_cursor = TranscriptCursor::default();
         }
-        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &events[from..]);
+        self.append_main_transcript(&events[from..]);
         self.events = next;
         self.sync_main_stream_cursor();
         self.refresh_derived_event_caches(&events);
@@ -842,7 +865,7 @@ impl AppRuntime {
             self.sync_main_stream_cursor();
             return false;
         }
-        extend_transcript(&mut self.transcript_blocks, &mut self.transcript_cursor, &fresh);
+        self.append_main_transcript(&fresh);
         self.events.extend(&fresh, high_water);
         self.sync_main_stream_cursor();
         self.merge_derived_event_caches(&fresh);
@@ -888,7 +911,7 @@ impl AppRuntime {
 
     pub fn sync_select_editor(&mut self) {
         let mut buf = String::new();
-        for blk in &self.transcript_blocks {
+        for blk in self.transcript_blocks.iter() {
             match blk {
                 TranscriptBlock::User { text, .. } => {
                     buf.push_str("【用户】\n");

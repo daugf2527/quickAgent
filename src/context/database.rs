@@ -53,6 +53,11 @@ pub(crate) fn open_initialized(
         *slot = Initialized { file: Some(file), ..Default::default() };
     }
     if !slot.base {
+        // Configure new/empty databases before creating tables or entering WAL.
+        let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        if pages == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
@@ -479,7 +484,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for _ in 0..2 {
             let conn = crate::server::agent_service::open_db(root.path()).unwrap();
-            for (name, expected) in [("cache_size", -8000), ("temp_store", 1), ("busy_timeout", 30_000)] {
+            for (name, expected) in [("cache_size", -8000), ("temp_store", 1), ("busy_timeout", 30_000), ("auto_vacuum", 2)] {
                 let value: i64 = conn.pragma_query_value(None, name, |row| row.get(0)).unwrap();
                 assert_eq!(value, expected, "{name}");
             }

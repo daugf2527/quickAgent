@@ -26,7 +26,8 @@ param(
   [string]$SmartSearchEngineBin = "D:\project\bert-simple\dist_engine\dist\smart-search-engine.exe",
   [string]$SmartSearchSeedDir = "D:\project\bert-simple\outputs\big_chinese_tree",
   [switch]$InstallDeps,
-  [switch]$SkipInstaller
+  [switch]$SkipInstaller,
+  [switch]$InternalDailyReport
 )
 
 $ErrorActionPreference = "Stop"
@@ -104,7 +105,12 @@ $env:CARGO_TARGET_DIR = $TargetDir
 Write-Step "Building quickagent-iced.exe and bundled Office plugin services (release, x86_64-pc-windows-msvc)"
 Push-Location $BuildRepo
 try {
-  & cargo build --release --manifest-path "desktop-iced\Cargo.toml" --bin quickagent-iced
+  $icedCargoArgs = @("build", "--release", "--manifest-path", "desktop-iced\Cargo.toml", "--bin", "quickagent-iced")
+  if ($InternalDailyReport) {
+    Write-Host "  -> Enabling Cargo feature: internal-daily-report" -ForegroundColor Yellow
+    $icedCargoArgs += @("--features", "internal-daily-report")
+  }
+  & cargo @icedCargoArgs
   if ($LASTEXITCODE -ne 0) {
     throw "cargo build (quickagent-iced) failed with exit code $LASTEXITCODE"
   }
@@ -133,13 +139,17 @@ if (Test-Path $StageDir) {
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item -LiteralPath $ExePath -Destination (Join-Path $StageDir "quickagent-iced.exe") -Force
 
-# Copy only runtime plugin manifests/skills/schemas (never leak .rs sources)
+# Copy only runtime plugin manifests/skills/schemas (never leak .rs sources;
+# exclude internal daily_report assets unless -InternalDailyReport is passed)
 $BuiltinSrc = Join-Path $BuildRepo "src\server\builtin_plugins"
 $BuiltinDst = Join-Path $StageDir "src\server\builtin_plugins"
 Get-ChildItem -Path $BuiltinSrc -Recurse -File | Where-Object {
   $_.Extension -in @(".json", ".md", ".sql")
 } | ForEach-Object {
   $rel = $_.FullName.Substring($BuiltinSrc.Length).TrimStart('\')
+  if ((-not $InternalDailyReport) -and ($rel -like "daily_report\*")) {
+    return
+  }
   $dstFile = Join-Path $BuiltinDst $rel
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstFile) | Out-Null
   Copy-Item -LiteralPath $_.FullName -Destination $dstFile -Force
