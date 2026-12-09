@@ -17,12 +17,18 @@ const EMBEDDED_PRESETS_JSON: &str = include_str!("../../config/model-presets.jso
 pub(crate) struct ModelPreset {
     pub context_window: usize,
     pub max_output_tokens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_output_tokens: Option<usize>,
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
     #[serde(default)]
     pub default_effort: Option<String>,
     #[serde(default)]
     pub fast_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<crate::media::visual_artifacts::ImageCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced_api_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_context_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +111,27 @@ fn strip_date_suffix(id: &str) -> &str {
 /// Look up compiled-in official vendor specifications for a known model ID.
 pub(crate) fn lookup_preset(model: &str) -> Option<&'static ModelPreset> {
     let normalized = normalize_model_id(model);
-    compiled().models.get(&normalized)
+    if let Some(preset) = compiled().models.get(&normalized) {
+        return Some(preset);
+    }
+    if normalized.starts_with("deepseek-v4.1-flash-") {
+        return compiled().models.get("deepseek-v4.1-flash");
+    }
+    None
+}
+
+pub(crate) fn forced_api_type(model: &str) -> Option<&'static str> {
+    lookup_preset(model).and_then(|preset| preset.forced_api_type.as_deref())
+}
+
+pub(crate) fn supports_native_image_input(model: &str) -> bool {
+    lookup_preset(model).is_some_and(|preset| {
+        preset.image_input == Some(crate::media::visual_artifacts::ImageCapability::Supported)
+    })
+}
+
+pub(crate) fn min_output_tokens(model: &str) -> Option<usize> {
+    lookup_preset(model).and_then(|preset| preset.min_output_tokens)
 }
 
 /// Serialize compiled-in vendor & model presets for the Settings UI.
@@ -265,6 +291,20 @@ mod tests {
         assert_eq!(gpt54.max_output_tokens, 128_000);
         assert_eq!(gpt54.default_effort.as_deref(), Some("none"));
         assert_eq!(gpt54.long_context_threshold, Some(272_000));
+
+        let flash_v41 = lookup_preset("deepseek-v4.1-flash").unwrap();
+        assert_eq!(flash_v41.context_window, 1_048_576);
+        assert_eq!(flash_v41.max_output_tokens, 393_216);
+        assert_eq!(flash_v41.min_output_tokens, Some(8_192));
+        assert_eq!(
+            flash_v41.image_input,
+            Some(crate::media::visual_artifacts::ImageCapability::Supported)
+        );
+        assert_eq!(flash_v41.forced_api_type.as_deref(), Some("openai-completions"));
+        assert_eq!(
+            lookup_preset("aliyun-token-plan/deepseek-v4.1-flash-1017"),
+            Some(flash_v41)
+        );
 
         assert!(lookup_preset("custom-local-model").is_none());
     }

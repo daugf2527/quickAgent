@@ -29,12 +29,28 @@ struct Initialized {
 
 type SchemaCache = Mutex<HashMap<PathBuf, Arc<Mutex<Initialized>>>>;
 static SCHEMAS: OnceLock<SchemaCache> = OnceLock::new();
+static ISOLATED_STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn set_isolated_state_dir(dir: &Path) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let _ = ISOLATED_STATE_DIR.set(canonical.clone());
+    Ok(canonical)
+}
+
+pub(crate) fn resolve_state_root(root: &Path) -> PathBuf {
+    ISOLATED_STATE_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| root.to_path_buf())
+}
 
 pub(crate) fn open_initialized(
     root: &Path,
     agent_schema: Option<fn(&Connection, &Path) -> anyhow::Result<()>>,
 ) -> anyhow::Result<Connection> {
-    let directory = root.join(".codex-workspace-mcp");
+    let state_root = resolve_state_root(root);
+    let directory = state_root.join(".codex-workspace-mcp");
     std::fs::create_dir_all(&directory)?;
     let path = directory.canonicalize()?.join("codex_state.db");
     let path = path.canonicalize().unwrap_or(path);
@@ -65,7 +81,7 @@ pub(crate) fn open_initialized(
     }
     if let Some(schema) = agent_schema.filter(|_| !slot.agent) {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        schema(&tx, root)?;
+        schema(&tx, &state_root)?;
         tx.commit()?;
         slot.agent = true;
     }

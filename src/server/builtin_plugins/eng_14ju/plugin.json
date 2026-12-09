@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "eng-14ju",
+  "library": "eng14ju",
+  "title": "十四局水电工程特种工具集",
+  "skill": "SKILL.md",
+  "tools": [
+    "cadpeek_extract",
+    "shield_v3_review",
+    "rag_v2_search"
+  ]
+}

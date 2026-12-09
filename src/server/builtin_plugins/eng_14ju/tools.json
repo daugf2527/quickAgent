@@ -1,0 +1,198 @@
+[
+  {
+    "name": "cadpeek_extract",
+    "description": "Parse a DWG/DXF drawing (or directory of drawings) via the external pure-Rust `cadpeek-rs` engine and `cadpeek_postprocessor.py`, returning structured title_block, design_notes, diagram_callouts, tables, dimensions, and optional full JSON artifact path.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to a .dwg/.dxf file or directory containing CAD drawings (workspace-relative or absolute)."
+        },
+        "out_json": {
+          "type": "string",
+          "description": "Optional output file path to persist the full postprocessed JSON."
+        },
+        "enable_ole_vlm": {
+          "type": "boolean",
+          "description": "Whether to enable VLM fallback when OLE2FRAME embedded tables are detected."
+        },
+        "pdf_dirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional PDF directories for OLE2FRAME VLM fallback."
+        },
+        "vlm_model": {
+          "type": "string",
+          "description": "VLM model ID for OLE fallback (default: deepseek-v4.1-flash)."
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "description": "Concurrent workers in directory mode."
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 600
+        },
+        "cadpeek_bin": {
+          "type": "string",
+          "description": "Optional explicit path to cadpeek-rs binary."
+        },
+        "postprocessor_path": {
+          "type": "string",
+          "description": "Optional explicit path to cadpeek_postprocessor.py."
+        }
+      },
+      "required": ["path"]
+    }
+  },
+  {
+    "name": "shield_v3_review",
+    "description": "Review a construction plan .docx via `universal_shield_v3.py` (L1 deterministic engineering rules + L2 chunked LLM audit + L3 lossless OOXML comment injection). Always use this (or Python OOXML) instead of `word-server` for engineering .docx annotation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "input_docx": {
+          "type": "string",
+          "description": "Path to the input construction plan .docx file."
+        },
+        "out_dir": {
+          "type": "string",
+          "description": "Directory for annotated .docx output and review_ledger.json."
+        },
+        "token_cfg": {
+          "type": "string",
+          "description": "Optional path to Token Plan JSON config (never echoed or logged)."
+        },
+        "xiaozhi_db": {
+          "type": "string",
+          "description": "Optional path to XiaoZhi SQLite knowledge base."
+        },
+        "no_xiaozhi": {
+          "type": "boolean",
+          "description": "Disable XiaoZhi local KB mount."
+        },
+        "chunk_chars": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 60000
+        },
+        "max_chunks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "max_comments": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "timeout_secs": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 900
+        },
+        "script_path": {
+          "type": "string",
+          "description": "Optional explicit path to universal_shield_v3.py."
+        }
+      },
+      "required": ["input_docx"]
+    }
+  },
+  {
+    "name": "rag_v2_search",
+    "description": "Query rag-go v2 with 3D taxonomy/lifecycle tags (`POST /api/v1/retriever`) and fetch document outlines (`GET /api/v1/documents/{id}/outline`), designed to work alongside the `/kg-plugin` knowledge graph plugin.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["search", "outline", "libraries"],
+          "description": "Operation to perform (default: search)."
+        },
+        "base_url": {
+          "type": "string",
+          "description": "rag-go v2 base URL (defaults to RAG_V2_BASE_URL or http://127.0.0.1:9100)."
+        },
+        "message": {
+          "type": "string",
+          "description": "Search query text (required for action=search)."
+        },
+        "selected_libraries": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Explicit target knowledge libraries (required for search unless doc_ids is provided)."
+        },
+        "doc_id": {
+          "type": "string",
+          "description": "Document ID for action=outline."
+        },
+        "doc_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "domain": {
+          "type": "string",
+          "description": "Engineering domain filter (e.g. hydropower, water_conservancy, blasting)."
+        },
+        "chapter_tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "3D taxonomy chapter tags filter."
+        },
+        "domain_tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "3D taxonomy domain tags filter."
+        },
+        "norm_status": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Standard lifecycle statuses (e.g. [\"active\"])."
+        },
+        "project_id": {
+          "type": "string",
+          "description": "Project isolation ID for private/hybrid retrieval."
+        },
+        "tag_value_ids": {
+          "type": "array",
+          "items": { "type": "integer" }
+        },
+        "tag_match": {
+          "type": "string",
+          "enum": ["any", "all"]
+        },
+        "text_top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "image_top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "search_mode": {
+          "type": "string",
+          "enum": ["hybrid", "vector", "keyword"]
+        },
+        "enable_rerank": {
+          "type": "boolean"
+        },
+        "include_outline": {
+          "type": "boolean",
+          "description": "When true, automatically fetch /api/v1/documents/{doc_id}/outline for top matched documents."
+        }
+      }
+    }
+  }
+]

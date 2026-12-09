@@ -431,10 +431,17 @@ fn save_settings(
             }) {
                 capability.image_input = crate::media::visual_artifacts::ImageCapability::Unknown;
             }
+            if let Some(forced) = crate::model::model_presets::forced_api_type(model) {
+                anyhow::ensure!(
+                    draft.api_type == forced,
+                    "provider {id} model {model}: requires `{forced}` protocol to preserve native image_input"
+                );
+            }
             anyhow::ensure!(
                 capability.image_input != crate::media::visual_artifacts::ImageCapability::Supported
                     || (draft.api_type == "openai-completions"
-                        && verified_image_support(&capability, url.as_str(), model)),
+                        && (verified_image_support(&capability, url.as_str(), model)
+                            || crate::model::model_presets::supports_native_image_input(model))),
                 "provider {id} model {model}: verify image input on the saved route before marking it supported"
             );
             anyhow::ensure!(

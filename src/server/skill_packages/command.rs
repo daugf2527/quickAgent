@@ -76,6 +76,7 @@ pub async fn execute(
     cancel: &CancellationToken,
 ) -> Result<Value> {
     ensure!(args.is_object(), "tool arguments must be an object");
+    crate::server::builtin_plugins::eng_14ju::check_word_server_guardrail(&tool.name, &args)?;
     let program = super::resolve_package_executable(root, &tool.program)?;
     use crate::tools::process_sandbox::{self, ExecutionBoundary};
     let mut command = process_sandbox::command(program, root, root, ExecutionBoundary::Host)?;

@@ -366,3 +366,22 @@ fn pages_by_wire_bytes_including_a_single_oversized_block() {
     let b: Block = serde_json::from_str(&buffer).unwrap();
     assert_eq!(b, d.blocks[2]);
 }
+
+#[test]
+fn engineering_construction_plan_docx_mutations_are_blocked_by_guardrail() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = rpc(
+        dir.path(),
+        "create_docx",
+        json!({
+            "path": "434m竖井专项施工方案.docx",
+            "title": "施工方案",
+            "blocks": [{"type": "paragraph", "text": "test"}]
+        }),
+    );
+    let msg = blocked["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("ENGINEERING_WORD_GUARDRAIL"),
+        "expected engineering guardrail error, got: {blocked}"
+    );
+}

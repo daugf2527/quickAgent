@@ -544,6 +544,32 @@
       }
     },
     {
+      "id": "aliyun-token-plan",
+      "name": "Aliyun Bailian Token Plan",
+      "default_base_url": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+      "default_api_type": "openai-completions",
+      "models": {
+        "deepseek-v4.1-flash": {
+          "context_window": 1048576,
+          "max_output_tokens": 393216,
+          "min_output_tokens": 8192,
+          "reasoning_efforts": ["none", "low", "high", "max"],
+          "default_effort": "low",
+          "fast_mode": false,
+          "image_input": "supported",
+          "forced_api_type": "openai-completions",
+          "cost": {
+            "input": 2.0,
+            "output": 8.0,
+            "cacheRead": 0.04,
+            "currency": "CNY",
+            "timeOfUse": "deepseek-cn",
+            "offPeakMultiplier": 0.5
+          }
+        }
+      }
+    },
+    {
       "id": "moonshot",
       "name": "Moonshot AI",
       "default_base_url": "https://api.moonshot.cn/v1",

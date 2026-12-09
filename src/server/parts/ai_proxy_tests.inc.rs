@@ -823,3 +823,83 @@
         assert_eq!(reloaded.model_capabilities["gpt-proxy"]["gpt-6.2-sol"].max_output_tokens, Some(64_000));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn bailian_deepseek_v41_flash_forces_openai_completions_min_8192_and_native_image_input() {
+        let root = std::env::temp_dir().join(format!(
+            "codex-v41-flash-{}",
+            crate::media::visual_artifacts::new_id()
+        ));
+        let path = root.join("profiles/web/cordis.patch.yml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let patch = json!([
+            {
+                "id": "llm-pi-ai",
+                "config": {
+                    "providers": {
+                        "aliyun-token-plan": {
+                            "baseURL": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+                            "api": "anthropic-messages",
+                            "models": [
+                                {"id": "deepseek-v4.1-flash", "maxTokens": 1200}
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "id": "agent-default-model",
+                "config": {
+                    "provider": "aliyun-token-plan",
+                    "model": "deepseek-v4.1-flash"
+                }
+            }
+        ]);
+        write_yaml_atomic(&path, &patch).unwrap();
+        let loaded = load_config(&path).unwrap();
+        assert_eq!(
+            loaded.providers["aliyun-token-plan"].api_type,
+            "openai-completions"
+        );
+        let cap = &loaded.model_capabilities["aliyun-token-plan"]["deepseek-v4.1-flash"];
+        assert_eq!(
+            cap.image_input,
+            crate::media::visual_artifacts::ImageCapability::Supported
+        );
+        assert_eq!(cap.max_output_tokens, Some(8192));
+        assert_eq!(cap.reasoning_efforts, vec!["none", "low", "high", "max"]);
+
+        let mut state =
+            crate::server::agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        apply_agent_config(&mut state, &loaded);
+        assert!(!state.provider_routes["aliyun-token-plan"].messages);
+        assert!(!state.provider_routes["aliyun-token-plan"].responses);
+        assert_eq!(
+            state.visual.capability("aliyun-token-plan", "deepseek-v4.1-flash"),
+            crate::media::visual_artifacts::ImageCapability::Supported
+        );
+        assert!(
+            crate::model::model_settings::output_tokens(
+                &state,
+                "deepseek-v4.1-flash",
+                1_024_000,
+                1_000
+            ) >= 8192
+        );
+
+        let mut bad_view = settings_view(&loaded, disk_revision(&path).unwrap());
+        bad_view["providers"][0]["api_type"] = json!("anthropic-messages");
+        let err = save_settings(
+            &path,
+            serde_json::from_value(json!({
+                "revision": bad_view["revision"],
+                "providers": bad_view["providers"],
+                "orchestrator_provider": "aliyun-token-plan",
+                "orchestrator_model": "deepseek-v4.1-flash"
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("openai-completions"));
+        let _ = std::fs::remove_dir_all(root);
+    }

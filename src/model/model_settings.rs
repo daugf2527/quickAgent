@@ -218,16 +218,17 @@ pub fn output_tokens(
     input_budget: usize,
     input: usize,
 ) -> usize {
-    let declared = declared_max_output(state, model).unwrap_or(DEFAULT_MAX_OUTPUT);
+    let min_floor = crate::model::model_presets::min_output_tokens(model).unwrap_or(1);
+    let declared = declared_max_output(state, model)
+        .unwrap_or(DEFAULT_MAX_OUTPUT)
+        .max(min_floor);
     let capacity = input_budget.saturating_add(OUTPUT_RESERVE.min(input_budget / 3));
-    declared
-        .min(
-            declared_context_window(state, model)
-                .unwrap_or(capacity)
-                .min(capacity)
-                .saturating_sub(input),
-        )
-        .max(1)
+    let remaining = declared_context_window(state, model)
+        .unwrap_or(capacity)
+        .min(capacity)
+        .saturating_sub(input)
+        .max(1);
+    declared.min(remaining).max(min_floor.min(remaining))
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ModelSettings {

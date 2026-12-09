@@ -250,6 +250,7 @@ pub(super) async fn business_tool_inner(
             handler(s.state.workspace.clone(), name.to_owned(), args)).await;
     }
     if agent_program::libraries::mcp_tool_name(name) {
+        crate::server::builtin_plugins::eng_14ju::check_word_server_guardrail(name, &args)?;
         // Hold the same contribution from permission check through execution. Reconnect
         // cancels the old connection instead of swapping in a handler after approval.
         let tool = s.state.tool_catalog.as_ref().context("tool catalog unavailable")?.packages.mcp_tool(name)?;
@@ -674,6 +675,7 @@ pub(super) async fn business_tool_inner(
             if let Some(catalog) = &s.state.tool_catalog
                 && catalog.packages.declares_tool(name)
             {
+                crate::server::builtin_plugins::eng_14ju::check_word_server_guardrail(name, &args)?;
                 let queried = args["task_id"].as_str().map(str::to_owned);
                 let mut output = tokio::select! {
                     result = async {

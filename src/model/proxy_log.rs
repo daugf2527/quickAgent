@@ -10,7 +10,8 @@ pub(crate) fn append_model_transport(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let _guard = MODEL_TRANSPORT_LOCK.lock().unwrap();
-    let directory = root.join("logs");
+    let state_root = crate::context::database::resolve_state_root(root);
+    let directory = state_root.join("logs");
     std::fs::create_dir_all(&directory)?;
     let path = directory.join(format!(
         "model-requests-{}.jsonl",

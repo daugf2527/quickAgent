@@ -1,0 +1,962 @@
+//! 14th Bureau Hydropower Engineering Special Toolkit built-in plugin:
+//! - `cadpeek_extract`: bridges external 14MB Rust `cadpeek-rs` + `cadpeek_postprocessor.py`
+//! - `shield_v3_review`: bridges `universal_shield_v3.py` for construction plan review + OOXML comments
+//! - `rag_v2_search`: bridges `rag-go` v2 3D taxonomy retrieval + `/api/v1/documents/{id}/outline`
+//! - `check_word_server_guardrail`: blocks `word-server` from exporting/editing/annotating engineering `.docx`
+
+use crate::{
+    server::plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
+    server::skill_packages::Package,
+    tools::Workspace,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+const DEFAULT_CADPEEK_BIN: &str =
+    "/home/sunsun/work/cadpeek/rust/cadpeek_rs/target/release/cadpeek-rs";
+const FALLBACK_CADPEEK_BIN: &str = ".local/bin/cadpeek-rs";
+const DEFAULT_CADPEEK_POSTPROCESSOR: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/pkg-toolkit/cadpeek_postprocessor.py";
+const DEFAULT_SHIELD_V3_SCRIPT: &str = "/home/sunsun/.gemini/antigravity-cli/brain/6d259934-08e4-4765-97cb-b3b417433198/scratch/tools-v3/shield-v3/universal_shield_v3.py";
+const DEFAULT_TOKEN_CFG_REL: &str = ".config/14ju-qianwen-token-plan.json";
+const DEFAULT_RAG_V2_URL: &str = "http://127.0.0.1:9100";
+
+const ENGINEERING_WORD_GUARDRAIL_MSG: &str = "ENGINEERING_WORD_GUARDRAIL: 严禁使用 word-server (office/crates/word-server) 编辑、导出或批注施工方案 .docx（不支持 comments.xml 批注、TOC 目录刷新及合并单元格表格）。请改走 Python OOXML 外置引擎（如 document-renderer）或调用 eng14ju.shield_v3_review (universal_shield_v3.py)。";
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+fn python_executable() -> String {
+    if let Ok(py) = env::var("PYTHON_BIN")
+        && !py.trim().is_empty()
+    {
+        return py;
+    }
+    if cfg!(windows) {
+        "python".to_owned()
+    } else {
+        "python3".to_owned()
+    }
+}
+
+fn shield_python_executable() -> String {
+    for env_key in ["SHIELD_V3_PYTHON", "PYTHON_BIN"] {
+        if let Ok(py) = env::var(env_key)
+            && !py.trim().is_empty()
+        {
+            return py;
+        }
+    }
+    let mut candidates = vec![PathBuf::from("/home/sunsun/work/14ju-lab/.venv-render/bin/python")];
+    if let Some(home) = home_dir() {
+        candidates.push(home.join(".venv-html-to-docx/bin/python3"));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    python_executable()
+}
+
+fn configure_subprocess(cmd: &mut tokio::process::Command) {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+}
+
+fn resolve_input_path(workspace: &Workspace, raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "path must not be empty");
+    let candidate = Path::new(trimmed);
+    ensure!(
+        !candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir)),
+        "parent traversal (`..`) is not allowed in path `{trimmed}`"
+    );
+    let resolved = if candidate.is_absolute() {
+        crate::tools::file_edit::strip_verbatim_prefix(candidate)
+    } else {
+        workspace.root().join(trimmed)
+    };
+    Ok(resolved)
+}
+
+fn resolve_cadpeek_bin(explicit: Option<&str>) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(PathBuf::from(raw));
+    }
+    if let Ok(raw) = env::var("CADPEEK_BIN")
+        && !raw.trim().is_empty()
+    {
+        candidates.push(PathBuf::from(raw.trim()));
+    }
+    candidates.push(PathBuf::from(DEFAULT_CADPEEK_BIN));
+    if let Some(home) = home_dir() {
+        candidates.push(home.join(FALLBACK_CADPEEK_BIN));
+    }
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    if let Some(found) = find_in_path(if cfg!(windows) {
+        "cadpeek-rs.exe"
+    } else {
+        "cadpeek-rs"
+    }) {
+        return Ok(found);
+    }
+    bail!(
+        "cadpeek-rs binary not found (checked CADPEEK_BIN, {}, and PATH)",
+        DEFAULT_CADPEEK_BIN
+    )
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    env::split_paths(&path_var)
+        .map(|dir| dir.join(bin))
+        .find(|p| p.is_file())
+}
+
+fn resolve_postprocessor(explicit: Option<&str>) -> Result<PathBuf> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        ensure!(path.is_file(), "postprocessor script not found: {}", path.display());
+        return Ok(path);
+    }
+    if let Ok(raw) = env::var("CADPEEK_POSTPROCESSOR")
+        && !raw.trim().is_empty()
+    {
+        let path = PathBuf::from(raw.trim());
+        ensure!(path.is_file(), "CADPEEK_POSTPROCESSOR not found: {}", path.display());
+        return Ok(path);
+    }
+    let default = PathBuf::from(DEFAULT_CADPEEK_POSTPROCESSOR);
+    ensure!(
+        default.is_file(),
+        "cadpeek_postprocessor.py not found at {}",
+        default.display()
+    );
+    Ok(default)
+}
+
+fn resolve_shield_script(explicit: Option<&str>) -> Result<PathBuf> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        ensure!(path.is_file(), "shield_v3 script not found: {}", path.display());
+        return Ok(path);
+    }
+    if let Ok(raw) = env::var("SHIELD_V3_SCRIPT")
+        && !raw.trim().is_empty()
+    {
+        let path = PathBuf::from(raw.trim());
+        ensure!(path.is_file(), "SHIELD_V3_SCRIPT not found: {}", path.display());
+        return Ok(path);
+    }
+    let default = PathBuf::from(DEFAULT_SHIELD_V3_SCRIPT);
+    ensure!(
+        default.is_file(),
+        "universal_shield_v3.py not found at {}",
+        default.display()
+    );
+    Ok(default)
+}
+
+fn bridge_script_path() -> Result<PathBuf> {
+    let path = crate::resources::root()
+        .join("src/server/builtin_plugins/eng_14ju/cadpeek_bridge.py");
+    ensure!(
+        path.is_file(),
+        "cadpeek_bridge.py missing at {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+/// Guardrail blocking `office/crates/word-server` from exporting, editing, or
+/// annotating engineering construction-plan `.docx` files.
+pub(crate) fn check_word_server_guardrail(tool_name: &str, args: &Value) -> Result<()> {
+    let normalized_tool = tool_name
+        .rsplit_once("__")
+        .filter(|(prefix, _)| prefix.starts_with("mcp_") && prefix.ends_with("word"))
+        .map(|(_, rest)| format!("word__{rest}"))
+        .unwrap_or_else(|| tool_name.to_owned());
+
+    let is_word_tool = normalized_tool.starts_with("word__")
+        || tool_name.eq_ignore_ascii_case("word-server");
+    if !is_word_tool {
+        return Ok(());
+    }
+
+    let is_readonly = matches!(
+        normalized_tool.as_str(),
+        "word__get_outline" | "word__read_blocks"
+    );
+    let lower_tool = normalized_tool.to_ascii_lowercase();
+    let is_comment_or_export = lower_tool.contains("comment")
+        || lower_tool.contains("annotate")
+        || lower_tool.contains("export")
+        || lower_tool.contains("review");
+
+    if is_readonly && !is_comment_or_export {
+        return Ok(());
+    }
+
+    let explicit_flag = args["engineering_docx"].as_bool() == Some(true)
+        || env::var("QUICKAGENT_ENGINEERING_WORD_GUARD").as_deref() == Ok("1");
+    let serialized = serde_json::to_string(args).unwrap_or_default();
+    let lower_args = serialized.to_ascii_lowercase();
+    let engineering_markers = [
+        "施工方案",
+        "专项方案",
+        "施工组织",
+        "施组",
+        "危大",
+        "专家审稿",
+        "批注",
+        "竖井",
+        "斜井",
+        "隧洞",
+        "地下工程",
+        "开挖",
+        "支护",
+        "爆破",
+        "dl/t 5099",
+        "dl/t 5407",
+        "comment",
+        "annotation",
+        "review_opinion",
+        "shield_v3",
+    ];
+    let matches_marker = engineering_markers
+        .iter()
+        .any(|marker| serialized.contains(marker) || lower_args.contains(marker));
+
+    if is_comment_or_export || explicit_flag || matches_marker {
+        bail!("{ENGINEERING_WORD_GUARDRAIL_MSG}");
+    }
+    Ok(())
+}
+
+async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    let raw_path = args["path"]
+        .as_str()
+        .context("cadpeek_extract requires `path`")?;
+    let target = resolve_input_path(&workspace, raw_path)?;
+    ensure!(
+        target.exists(),
+        "CAD target does not exist: {}",
+        target.display()
+    );
+    let cadpeek_bin = resolve_cadpeek_bin(args["cadpeek_bin"].as_str())?;
+    let postprocessor = resolve_postprocessor(args["postprocessor_path"].as_str())?;
+    let bridge = bridge_script_path()?;
+
+    let state_root = crate::context::database::resolve_state_root(workspace.root());
+    let work_dir = state_root
+        .join(".codex-workspace-mcp")
+        .join("cadpeek_work");
+    std::fs::create_dir_all(&work_dir)?;
+
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(120)
+        .clamp(5, 600);
+    let workers = args["workers"].as_u64().unwrap_or(4).clamp(1, 16);
+
+    let mut cmd = tokio::process::Command::new(python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.arg(&bridge)
+        .arg("--target")
+        .arg(&target)
+        .arg("--cadpeek-bin")
+        .arg(&cadpeek_bin)
+        .arg("--postprocessor")
+        .arg(&postprocessor)
+        .arg("--work-dir")
+        .arg(&work_dir)
+        .arg("--workers")
+        .arg(workers.to_string())
+        .arg("--timeout")
+        .arg(timeout_secs.to_string());
+
+    if let Some(out_raw) = args["out_json"].as_str().filter(|s| !s.trim().is_empty()) {
+        let out_path = resolve_input_path(&workspace, out_raw)?;
+        cmd.arg("--out-json").arg(out_path);
+    }
+    if args["enable_ole_vlm"].as_bool() == Some(true) {
+        cmd.arg("--ole-vlm");
+    }
+    if let Some(vlm_model) = args["vlm_model"].as_str().filter(|s| !s.trim().is_empty()) {
+        cmd.arg("--vlm-model").arg(vlm_model);
+    }
+    if let Some(pdf_dirs) = args["pdf_dirs"].as_array() {
+        for dir in pdf_dirs.iter().filter_map(Value::as_str) {
+            let resolved = resolve_input_path(&workspace, dir)?;
+            cmd.arg("--pdf-dir").arg(resolved);
+        }
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 10), cmd.output())
+        .await
+        .context("cadpeek_extract timed out")??;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !output.status.success() {
+        bail!(
+            "cadpeek_extract failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr,
+            stdout
+        );
+    }
+    let parsed: Value = serde_json::from_str(&stdout)
+        .with_context(|| format!("invalid JSON from cadpeek_bridge: {stdout}"))?;
+    Ok(parsed)
+}
+
+async fn execute_shield_v3_review(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+    let raw_docx = args["input_docx"]
+        .as_str()
+        .context("shield_v3_review requires `input_docx`")?;
+    let input_docx = resolve_input_path(&workspace, raw_docx)?;
+    ensure!(
+        input_docx.is_file(),
+        "input_docx not found: {}",
+        input_docx.display()
+    );
+    ensure!(
+        input_docx
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("docx")),
+        "input_docx must be a .docx file: {}",
+        input_docx.display()
+    );
+
+    let script = resolve_shield_script(args["script_path"].as_str())?;
+    let state_root = crate::context::database::resolve_state_root(workspace.root());
+    let out_dir = match args["out_dir"].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => resolve_input_path(&workspace, raw)?,
+        None => state_root
+            .join(".codex-workspace-mcp")
+            .join("shield_v3_out")
+            .join(format!("run_{}", crate::server::agent_service::uuid_like())),
+    };
+    std::fs::create_dir_all(&out_dir)?;
+
+    let token_cfg = if let Some(raw) = args["token_cfg"].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(resolve_input_path(&workspace, raw)?)
+    } else if let Ok(raw) = env::var("SHIELD_V3_TOKEN_CFG")
+        && !raw.trim().is_empty()
+    {
+        Some(PathBuf::from(raw.trim()))
+    } else {
+        home_dir().map(|h| h.join(DEFAULT_TOKEN_CFG_REL))
+    };
+    if let Some(ref cfg_path) = token_cfg {
+        ensure!(
+            cfg_path.is_file(),
+            "shield_v3_review token_cfg missing: {}",
+            cfg_path.display()
+        );
+    }
+
+    let timeout_secs = args["timeout_secs"]
+        .as_u64()
+        .unwrap_or(300)
+        .clamp(10, 900);
+
+    let mut cmd = tokio::process::Command::new(shield_python_executable());
+    configure_subprocess(&mut cmd);
+    cmd.arg(&script)
+        .arg(&input_docx)
+        .arg("--out-dir")
+        .arg(&out_dir);
+
+    if let Some(ref cfg_path) = token_cfg {
+        cmd.arg("--token-cfg").arg(cfg_path);
+    }
+    if args["no_xiaozhi"].as_bool() == Some(true) {
+        cmd.arg("--no-xiaozhi");
+    } else if let Some(db) = args["xiaozhi_db"].as_str().filter(|s| !s.trim().is_empty()) {
+        cmd.arg("--xiaozhi-db").arg(resolve_input_path(&workspace, db)?);
+    }
+    if let Some(v) = args["chunk_chars"].as_u64() {
+        cmd.arg("--chunk-chars").arg(v.to_string());
+    }
+    if let Some(v) = args["max_chunks"].as_u64() {
+        cmd.arg("--max-chunks").arg(v.to_string());
+    }
+    if let Some(v) = args["workers"].as_u64() {
+        cmd.arg("--workers").arg(v.to_string());
+    }
+    if let Some(v) = args["max_comments"].as_u64() {
+        cmd.arg("--max-comments").arg(v.to_string());
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 10), cmd.output())
+        .await
+        .context("shield_v3_review timed out")??;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        bail!(
+            "shield_v3_review failed (exit {:?}): {} {}",
+            output.status.code(),
+            stderr.trim(),
+            stdout.trim()
+        );
+    }
+
+    let ledger_path = out_dir.join("review_ledger.json");
+    let ledger_raw = std::fs::read_to_string(&ledger_path)
+        .with_context(|| format!("missing review_ledger.json at {}", ledger_path.display()))?;
+    let ledger: Value = serde_json::from_str(&ledger_raw)
+        .context("invalid JSON in shield_v3_review review_ledger.json")?;
+    let doc = ledger["documents"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .cloned()
+        .context("shield_v3_review ledger missing documents[0]")?;
+
+    Ok(json!({
+        "ok": true,
+        "engine": "universal_shield_v3",
+        "review_ledger_path": crate::tools::file_edit::display_path(&ledger_path),
+        "output_docx": doc["output_docx"],
+        "source_docx": doc["source_docx"],
+        "domain_classification": doc["domain_classification"],
+        "doc_stats": doc["doc_stats"],
+        "counts": doc["counts"],
+        "ooxml_verification": doc["ooxml_verification"],
+        "timings_sec": doc["timings_sec"],
+        "findings": doc["findings"],
+    }))
+}
+
+fn rag_base_url(args: &Value) -> Result<String> {
+    let raw = args["base_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            env::var("RAG_V2_BASE_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| env::var("RAG_BASE_URL").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| DEFAULT_RAG_V2_URL.to_owned());
+    let parsed = reqwest::Url::parse(&raw).context("invalid rag_v2_search base_url")?;
+    ensure!(
+        parsed.host_str() != Some("10.83.252.3"),
+        "FORBIDDEN_TARGET: direct access to 10.83.252.3 is blocked by policy"
+    );
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+fn rag_auth_header(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let key = env::var("RAG_V2_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var("RAG_API_KEY").ok().filter(|s| !s.trim().is_empty()));
+    match key {
+        Some(token) => req.bearer_auth(token.trim()),
+        None => req,
+    }
+}
+
+async fn fetch_rag_outline(
+    client: &reqwest::Client,
+    base_url: &str,
+    doc_id: &str,
+) -> Result<Value> {
+    let trimmed = doc_id.trim();
+    ensure!(!trimmed.is_empty(), "doc_id must not be empty");
+    let url = format!("{base_url}/api/v1/documents/{trimmed}/outline");
+    let resp = rag_auth_header(client.get(&url))
+        .send()
+        .await
+        .with_context(|| format!("requesting document outline {url}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    ensure!(
+        status.is_success(),
+        "rag-go outline returned HTTP {}: {}",
+        status.as_u16(),
+        body
+    );
+    serde_json::from_str(&body).context("invalid JSON from rag-go outline endpoint")
+}
+
+async fn execute_rag_v2_search(
+    _workspace: Arc<Workspace>,
+    client: reqwest::Client,
+    args: Value,
+) -> Result<Value> {
+    let base_url = rag_base_url(&args)?;
+    let action = args["action"].as_str().unwrap_or("search");
+    let kg_plugin_endpoint = format!("{base_url}/kg-plugin");
+
+    match action {
+        "libraries" => {
+            let url = format!("{base_url}/api/v1/libraries");
+            let resp = rag_auth_header(client.get(&url))
+                .send()
+                .await
+                .context("requesting rag-go libraries")?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            ensure!(
+                status.is_success(),
+                "rag-go libraries returned HTTP {}: {}",
+                status.as_u16(),
+                body
+            );
+            let data: Value = serde_json::from_str(&body)?;
+            Ok(json!({
+                "ok": true,
+                "action": "libraries",
+                "base_url": base_url,
+                "kg_plugin_endpoint": kg_plugin_endpoint,
+                "data": data,
+            }))
+        }
+        "outline" => {
+            let doc_id = args["doc_id"]
+                .as_str()
+                .context("rag_v2_search action=outline requires `doc_id`")?;
+            let outline = fetch_rag_outline(&client, &base_url, doc_id).await?;
+            Ok(json!({
+                "ok": true,
+                "action": "outline",
+                "base_url": base_url,
+                "kg_plugin_endpoint": kg_plugin_endpoint,
+                "doc_id": doc_id,
+                "outline": outline,
+            }))
+        }
+        "search" => {
+            let message = args["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("rag_v2_search action=search requires non-empty `message`")?;
+            let selected_libraries = args["selected_libraries"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let doc_ids = args["doc_ids"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            ensure!(
+                !selected_libraries.is_empty() || !doc_ids.is_empty(),
+                "rag_v2_search requires explicit `selected_libraries` (or `doc_ids`); global ActiveLibrary fallback is forbidden"
+            );
+
+            let mut payload = serde_json::Map::new();
+            payload.insert("message".into(), json!(message));
+            if !selected_libraries.is_empty() {
+                payload.insert("selected_libraries".into(), json!(selected_libraries));
+            }
+            if !doc_ids.is_empty() {
+                payload.insert("doc_ids".into(), json!(doc_ids));
+            }
+            payload.insert(
+                "text_top_k".into(),
+                json!(args["text_top_k"].as_u64().unwrap_or(8).clamp(1, 20)),
+            );
+            payload.insert(
+                "image_top_k".into(),
+                json!(args["image_top_k"].as_u64().unwrap_or(2).clamp(1, 5)),
+            );
+            payload.insert(
+                "search_mode".into(),
+                json!(args["search_mode"].as_str().unwrap_or("hybrid")),
+            );
+            if let Some(rerank) = args["enable_rerank"].as_bool() {
+                payload.insert("enable_rerank".into(), json!(rerank));
+            }
+            if let Some(domain) = args["domain"].as_str().filter(|s| !s.trim().is_empty()) {
+                payload.insert("domain".into(), json!(domain.trim()));
+            }
+            for key in ["chapter_tags", "domain_tags", "norm_status", "tag_value_ids"] {
+                if let Some(arr) = args.get(key).filter(|v| v.is_array()) {
+                    payload.insert(key.into(), arr.clone());
+                }
+            }
+            if let Some(project_id) = args["project_id"].as_str().filter(|s| !s.trim().is_empty()) {
+                payload.insert("project_id".into(), json!(project_id.trim()));
+            }
+            if let Some(tag_match) = args["tag_match"].as_str().filter(|s| !s.trim().is_empty()) {
+                payload.insert("tag_match".into(), json!(tag_match.trim()));
+            }
+
+            let url = format!("{base_url}/api/v1/retriever");
+            let resp = rag_auth_header(client.post(&url).json(&Value::Object(payload)))
+                .send()
+                .await
+                .with_context(|| format!("requesting rag-go retriever {url}"))?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            ensure!(
+                status.is_success(),
+                "rag-go retriever returned HTTP {}: {}",
+                status.as_u16(),
+                body
+            );
+            let mut result: Value =
+                serde_json::from_str(&body).context("invalid JSON from rag-go retriever")?;
+
+            let mut outlines = serde_json::Map::new();
+            if args["include_outline"].as_bool() == Some(true) {
+                let mut matched_doc_ids = BTreeSet::new();
+                for bucket in ["text_matches", "image_matches"] {
+                    for item in result[bucket].as_array().into_iter().flatten() {
+                        if let Some(id) = item["doc_id"]
+                            .as_str()
+                            .or_else(|| item["docId"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            matched_doc_ids.insert(id.to_owned());
+                        }
+                    }
+                }
+                for id in matched_doc_ids.into_iter().take(5) {
+                    match fetch_rag_outline(&client, &base_url, &id).await {
+                        Ok(outline) => {
+                            outlines.insert(id, outline);
+                        }
+                        Err(err) => {
+                            outlines.insert(id, json!({"error": format!("{err:#}")}));
+                        }
+                    }
+                }
+            }
+
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("action".into(), json!("search"));
+                obj.insert("base_url".into(), json!(base_url));
+                obj.insert("kg_plugin_endpoint".into(), json!(kg_plugin_endpoint));
+                if !outlines.is_empty() {
+                    obj.insert("outlines".into(), Value::Object(outlines));
+                }
+            }
+            Ok(result)
+        }
+        other => bail!("unsupported rag_v2_search action `{other}`"),
+    }
+}
+
+pub fn package() -> Result<Package> {
+    let definitions: Vec<Value> = serde_json::from_str(include_str!("tools.json"))?;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let mut tools = BTreeMap::new();
+    for definition in definitions {
+        let name = definition["name"]
+            .as_str()
+            .context("eng_14ju tool name missing")?
+            .to_owned();
+        let (handler, permission): (crate::server::builtin_plugins::ToolHandler, ToolPermission) =
+            match name.as_str() {
+                "cadpeek_extract" => (
+                    Arc::new(|workspace, _, args| {
+                        Box::pin(async move { execute_cadpeek_extract(workspace, args).await })
+                    }),
+                    ToolPermission::ReadOnly,
+                ),
+                "shield_v3_review" => (
+                    Arc::new(|workspace, _, args| {
+                        Box::pin(async move { execute_shield_v3_review(workspace, args).await })
+                    }),
+                    ToolPermission::WorkspaceWrite,
+                ),
+                "rag_v2_search" => {
+                    let client = http.clone();
+                    (
+                        Arc::new(move |workspace, _, args| {
+                            let client = client.clone();
+                            Box::pin(async move {
+                                execute_rag_v2_search(workspace, client, args).await
+                            })
+                        }),
+                        ToolPermission::ReadOnly,
+                    )
+                }
+                other => bail!("unknown eng_14ju tool `{other}`"),
+            };
+        tools.insert(
+            name,
+            NativeTool {
+                definition,
+                handler,
+                permission,
+            },
+        );
+    }
+    let root = crate::resources::root();
+    crate::server::skill_packages::load_builtin(
+        &root.join("src/server/builtin_plugins/eng_14ju"),
+        Arc::new(NativeContributions {
+            tools,
+            frontend_entries: vec![],
+            on_unmount: None,
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        extract::{Path as AxumPath, State},
+        routing::{get, post},
+    };
+    use std::sync::Mutex;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn builtin_package_registers_three_14ju_tools_under_eng14ju_library() {
+        let pkg = package().expect("eng-14ju builtin plugin must load");
+        assert_eq!(pkg.manifest.id, "eng-14ju");
+        assert_eq!(pkg.manifest.library.as_deref(), Some("eng14ju"));
+        assert_eq!(
+            pkg.manifest.tools,
+            vec!["cadpeek_extract", "shield_v3_review", "rag_v2_search"]
+        );
+
+        let catalog = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
+        let runtime = crate::server::plugin_runtime::PluginRuntime::new();
+        let scope = runtime
+            .mount(
+                crate::server::plugin_runtime::ROOT,
+                crate::server::builtin_plugins::DiagnosticsPlugin,
+            )
+            .unwrap();
+        let _ = scope;
+        struct ToolsProvider(Arc<crate::server::builtin_plugins::ToolCatalog>);
+        impl crate::server::plugin_runtime::Plugin for ToolsProvider {
+            fn id(&self) -> &str {
+                "test-tools"
+            }
+            fn start(
+                &self,
+                ctx: &crate::server::plugin_runtime::PluginContext<'_>,
+            ) -> anyhow::Result<()> {
+                ctx.provide("tools", self.0.clone())?;
+                ctx.provide("skill-packages", self.0.packages.clone())
+            }
+        }
+        let s = runtime
+            .mount(
+                crate::server::plugin_runtime::ROOT,
+                ToolsProvider(catalog.clone()),
+            )
+            .unwrap();
+        runtime
+            .mount(s, crate::server::skill_packages::PackagePlugin(pkg))
+            .unwrap();
+        let defs = catalog.packages.tools(&catalog.packages.enabled());
+        let libs =
+            crate::runtime::agent_program::libraries::catalog(&defs, &catalog.packages.catalog());
+        assert_eq!(libs["eng14ju"]["cadpeek_extract"], "cadpeek_extract");
+        assert_eq!(libs["eng14ju"]["shield_v3_review"], "shield_v3_review");
+        assert_eq!(libs["eng14ju"]["rag_v2_search"], "rag_v2_search");
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn word_server_guardrail_blocks_construction_plan_and_allows_plain_readonly() {
+        // Read-only inspection remains permitted.
+        assert!(check_word_server_guardrail(
+            "word__get_outline",
+            &json!({"path": "434m竖井专项施工方案.docx"})
+        )
+        .is_ok());
+
+        // Plain non-engineering note docx edit is not flagged.
+        assert!(check_word_server_guardrail(
+            "word__replace_block",
+            &json!({"path": "meeting_notes.docx", "block_id": "p1", "text": "hello"})
+        )
+        .is_ok());
+
+        // Mutating/exporting/annotating engineering construction plan .docx MUST be blocked.
+        for (tool, args) in [
+            (
+                "word__create_docx",
+                json!({"path": "导流洞专项施工方案.docx", "blocks": []}),
+            ),
+            (
+                "word__replace_block",
+                json!({"path": "out.docx", "text": "补充批注：深竖井禁止爬钢梯"}),
+            ),
+            (
+                "mcp_word__word__update_table_cell",
+                json!({"path": "施工组织设计.docx", "table_id": "t1", "row": 0, "col": 0, "text": "x"}),
+            ),
+            (
+                "word__add_comment",
+                json!({"path": "any.docx", "comment": "review"}),
+            ),
+        ] {
+            let err = check_word_server_guardrail(tool, &args)
+                .expect_err("engineering .docx mutation/annotation must be blocked");
+            assert!(
+                err.to_string().contains("ENGINEERING_WORD_GUARDRAIL"),
+                "unexpected error for {tool}: {err}"
+            );
+            assert!(err.to_string().contains("shield_v3_review"));
+        }
+    }
+
+    #[tokio::test]
+    async fn rag_v2_search_forwards_3d_tags_and_fetches_outline() {
+        #[derive(Clone, Default)]
+        struct MockState {
+            retriever_payloads: Arc<Mutex<Vec<Value>>>,
+            outline_calls: Arc<Mutex<Vec<String>>>,
+        }
+
+        let state = MockState::default();
+        let app = Router::new()
+            .route(
+                "/api/v1/retriever",
+                post(
+                    |State(st): State<MockState>, Json(body): Json<Value>| async move {
+                        st.retriever_payloads.lock().unwrap().push(body);
+                        Json(json!({
+                            "used_libraries": ["hydropower-std"],
+                            "text_matches": [
+                                {"doc_id": "doc-5099-2026", "chunk_id": "c1", "content": "DL/T 5099-2026 条文"}
+                            ],
+                            "image_matches": []
+                        }))
+                    },
+                ),
+            )
+            .route(
+                "/api/v1/documents/{doc_id}/outline",
+                get(
+                    |State(st): State<MockState>, AxumPath(doc_id): AxumPath<String>| async move {
+                        st.outline_calls.lock().unwrap().push(doc_id.clone());
+                        Json(json!({
+                            "doc_id": doc_id,
+                            "standard_code": "DL/T 5099-2026",
+                            "norm_status": "active",
+                            "sections": [{"section_id": "s-0001", "title": "第一章 总则", "level": 1}]
+                        }))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let ws = Arc::new(Workspace::new(env::current_dir().unwrap()).unwrap());
+        let client = reqwest::Client::new();
+
+        // Missing selected_libraries and doc_ids must fail loudly.
+        let missing = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({"base_url": base_url, "message": "竖井提升"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(missing.to_string().contains("selected_libraries"));
+
+        let res = execute_rag_v2_search(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "base_url": base_url,
+                "message": "深竖井人员提升与钢爬梯限制",
+                "selected_libraries": ["hydropower-std"],
+                "domain": "hydropower",
+                "chapter_tags": ["ch5_construction_method"],
+                "domain_tags": ["shaft", "vertical_transport"],
+                "norm_status": ["active"],
+                "project_id": "proj-14ju-test",
+                "enable_rerank": true,
+                "include_outline": true
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["kg_plugin_endpoint"], format!("{base_url}/kg-plugin"));
+        assert_eq!(
+            res["outlines"]["doc-5099-2026"]["standard_code"],
+            "DL/T 5099-2026"
+        );
+        let payloads = state.retriever_payloads.lock().unwrap();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0]["chapter_tags"], json!(["ch5_construction_method"]));
+        assert_eq!(payloads[0]["domain_tags"], json!(["shaft", "vertical_transport"]));
+        assert_eq!(payloads[0]["norm_status"], json!(["active"]));
+        assert_eq!(payloads[0]["project_id"], "proj-14ju-test");
+        assert_eq!(payloads[0]["enable_rerank"], true);
+
+        let outline_res = execute_rag_v2_search(
+            ws,
+            client,
+            json!({
+                "base_url": base_url,
+                "action": "outline",
+                "doc_id": "doc-5407-2019"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outline_res["outline"]["doc_id"], "doc-5407-2019");
+        assert_eq!(state.outline_calls.lock().unwrap().len(), 2);
+
+        server.abort();
+    }
+}

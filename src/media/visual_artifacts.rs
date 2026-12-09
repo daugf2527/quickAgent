@@ -140,8 +140,9 @@ pub fn save(
     let img = decode(bytes)?;
     let (width, height) = img.dimensions();
     let id = new_id();
+    let state_root = crate::context::database::resolve_state_root(root);
     let relative = format!(".codex-workspace-mcp/visual/{id}.png");
-    let path = root.join(&relative);
+    let path = state_root.join(&relative);
     std::fs::create_dir_all(path.parent().unwrap())?;
     // Browser captures are PNG; do not label arbitrary encoded data as PNG.
     ensure!(
@@ -213,7 +214,8 @@ pub fn read(root: &Path, task: &str, id: &str) -> Result<(Value, Vec<u8>)> {
         item["workspace_relative_path"] == expected,
         "visual path does not match its immutable identity"
     );
-    let path = crate::tools::file_edit::workspace_path(root, &expected)?;
+    let state_root = crate::context::database::resolve_state_root(root);
+    let path = crate::tools::file_edit::workspace_path(&state_root, &expected)?;
     ensure!(
         std::fs::metadata(&path)?.len() <= MAX_ORIGINAL_BYTES as u64,
         "visual file exceeds original budget"

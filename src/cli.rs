@@ -210,6 +210,19 @@ pub fn run_cli() -> anyhow::Result<()> {
     crate::tools::sys_info::mark_process_started();
     let args: Vec<String> = env::args().collect();
     let cwd = env::current_dir()?;
+    let headless = crate::runtime::headless_worker::parse_options(&args, &cwd)?;
+    if let Some(ref opts) = headless {
+        crate::context::database::set_isolated_state_dir(&opts.state_dir)?;
+        if let Some(ref cfg_dir) = opts.config_dir {
+            unsafe {
+                env::set_var("GROW_CONFIG_DIR", cfg_dir);
+            }
+        }
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(async_main_headless(opts.clone()));
+    }
     let isolated = parse_isolated_options(&args, &cwd)?;
     let _isolated_guard = if let Some(ref opts) = isolated {
         let source_config = ai_proxy::config_dir();
@@ -238,6 +251,29 @@ pub fn run_cli() -> anyhow::Result<()> {
         .enable_all()
         .build()?
         .block_on(async_main(isolated))
+}
+
+async fn async_main_headless(
+    opts: crate::runtime::headless_worker::HeadlessWorkerOptions,
+) -> anyhow::Result<()> {
+    let log_path = crate::runtime::headless_worker::log_file_path(&opts);
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)?;
+    tracing_subscriber::fmt()
+        .with_timer(ChinaTime)
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(log_file))
+        .init();
+    let exit_code = crate::runtime::headless_worker::run(opts).await?;
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+    Ok(())
 }
 
 async fn async_main(isolated: Option<IsolatedOptions>) -> anyhow::Result<()> {

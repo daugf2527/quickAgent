@@ -301,7 +301,7 @@ fn workspace_path(workspace: &Path, path: &str) -> String {
     let normalized = normalize_path(path);
     let workspace = normalize_path(&crate::tools::file_edit::display_path(workspace));
     let trimmed = normalized.trim_start_matches("./");
-    let is_absolute = Path::new(path).is_absolute() || has_windows_drive(path);
+    let is_absolute = Path::new(path).is_absolute() || has_windows_drive(&normalized);
     if is_absolute {
         let lower_path = normalized.to_ascii_lowercase();
         let lower_root = workspace.trim_end_matches('/').to_ascii_lowercase();

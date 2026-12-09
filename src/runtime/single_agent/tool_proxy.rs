@@ -636,6 +636,7 @@ mod tests {
             "read_graph",
             "read_playbook",
             "inspect_session",
+            "recall_turn",
             "list_inbox",
             "resolve_inbox",
             "impact",

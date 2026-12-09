@@ -79,12 +79,25 @@ fn built_in_capabilities(model: &str) -> ModelCapabilities {
             fast_mode: preset.fast_mode,
             context_window: Some(preset.context_window),
             max_output_tokens: Some(preset.max_output_tokens),
-            image_input: Default::default(),
+            image_input: preset.image_input.unwrap_or_default(),
             image_probe: None,
         }
     } else {
         ModelCapabilities::default()
     }
+}
+
+fn preset_native_image_input(provider: &ProviderConfig, id: &str) -> bool {
+    let upstream = provider.model_map.get(id).map(String::as_str).unwrap_or(id);
+    crate::model::model_presets::supports_native_image_input(upstream)
+        || crate::model::model_presets::supports_native_image_input(id)
+}
+
+fn provider_forced_api_type(model_map: &HashMap<String, String>) -> Option<&'static str> {
+    model_map.iter().find_map(|(id, upstream)| {
+        crate::model::model_presets::forced_api_type(upstream)
+            .or_else(|| crate::model::model_presets::forced_api_type(id))
+    })
 }
 
 fn effective_context_window(
@@ -127,16 +140,22 @@ fn effective_max_output_tokens(
     let from_cap = capability
         .and_then(|cap| cap.max_output_tokens)
         .filter(|n| *n > 0);
-    declared.or(from_cap).or_else(|| {
-        let upstream = provider
-            .model_map
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or(id);
-        crate::model::model_presets::lookup_preset(upstream)
-            .or_else(|| crate::model::model_presets::lookup_preset(id))
-            .map(|preset| preset.max_output_tokens)
-    })
+    let upstream = provider
+        .model_map
+        .get(id)
+        .map(String::as_str)
+        .unwrap_or(id);
+    let preset = crate::model::model_presets::lookup_preset(upstream)
+        .or_else(|| crate::model::model_presets::lookup_preset(id));
+    let raw = declared
+        .or(from_cap)
+        .or_else(|| preset.map(|p| p.max_output_tokens));
+    let min_floor = preset.and_then(|p| p.min_output_tokens);
+    match (raw, min_floor) {
+        (Some(n), Some(floor)) => Some(n.max(floor)),
+        (None, Some(floor)) => Some(floor),
+        (other, _) => other,
+    }
 }
 
 pub(super) fn default_api_type() -> String {
@@ -224,11 +243,13 @@ pub(crate) fn apply_agent_config(
         .iter()
         .filter(|(_, provider)| agent_api(&provider.api_type))
         .map(|(name, provider)| {
+            let forced_api = provider_forced_api_type(&provider.model_map);
+            let effective_api = forced_api.unwrap_or(provider.api_type.as_str());
             (
                 name.clone(),
                 crate::server::agent_service::AgentProviderRoute {
-                    responses: provider.api_type == "openai-responses",
-                    messages: provider.api_type == "anthropic-messages",
+                    responses: effective_api == "openai-responses",
+                    messages: effective_api == "anthropic-messages",
                     messages_capabilities: provider
                         .model_metadata
                         .iter()
@@ -376,6 +397,89 @@ pub(crate) fn apply_agent_config(
             )
         })
         .collect();
+}
+
+#[derive(Deserialize)]
+struct TokenPlanConfigFile {
+    base_url: String,
+    api_key: String,
+}
+
+/// Inject an Aliyun Bailian Token Plan config JSON (e.g. `~/.config/14ju-qianwen-token-plan.json`)
+/// purely in memory without writing or logging the credential.
+pub(crate) fn apply_token_plan_config(
+    state: &mut crate::server::agent_service::AgentServiceState,
+    token_plan_path: &Path,
+    requested_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> anyhow::Result<()> {
+    let raw = std::fs::read_to_string(token_plan_path)
+        .with_context(|| format!("reading token plan config {}", token_plan_path.display()))?;
+    let parsed: TokenPlanConfigFile =
+        serde_json::from_str(&raw).context("parsing token plan config JSON")?;
+    let base_url = parsed.base_url.trim().to_owned();
+    let api_key = parsed.api_key.trim().to_owned();
+    anyhow::ensure!(!base_url.is_empty(), "token plan base_url must not be empty");
+    anyhow::ensure!(!api_key.is_empty(), "token plan api_key must not be empty");
+
+    let provider_id = "aliyun-token-plan".to_owned();
+    let target_model = requested_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("deepseek-v4.1-flash")
+        .to_owned();
+
+    let mut models = HashMap::new();
+    let mut max_output_tokens = HashMap::new();
+    let mut context_windows = HashMap::new();
+    let mut model_costs = HashMap::new();
+    let mut visual_caps = HashMap::new();
+
+    for id in ["deepseek-v4.1-flash", "deepseek-v4-pro", target_model.as_str()] {
+        models.insert(id.to_owned(), id.to_owned());
+        if let Some(preset) = crate::model::model_presets::lookup_preset(id) {
+            let max_out = preset
+                .min_output_tokens
+                .map_or(preset.max_output_tokens, |floor| {
+                    preset.max_output_tokens.max(floor)
+                });
+            max_output_tokens.insert(id.to_owned(), max_out);
+            context_windows.insert(id.to_owned(), preset.context_window);
+            if let Some(cost) = preset.cost.clone() {
+                model_costs.insert(id.to_owned(), cost);
+            }
+            if let Some(img) = preset.image_input {
+                visual_caps.insert(id.to_owned(), img);
+            }
+        }
+    }
+
+    let route = crate::server::agent_service::AgentProviderRoute {
+        responses: false,
+        messages: false,
+        messages_capabilities: HashMap::new(),
+        url: base_url.clone(),
+        api_key: api_key.clone(),
+        models: models.clone(),
+        max_output_tokens,
+        context_windows,
+        long_context_thresholds: HashMap::new(),
+        model_costs,
+    };
+    state.provider_routes.insert(provider_id.clone(), route);
+    state.provider_name = provider_id.clone();
+    state.provider_url = base_url;
+    state.api_key = api_key;
+    state.model_map = models;
+    state.default_model = target_model;
+    state.config = None;
+    state.visual.capabilities.insert(provider_id, visual_caps);
+    if let Some(effort) = reasoning_effort {
+        let canonical = crate::model::model_settings::canonical_effort(effort)
+            .ok_or_else(|| anyhow::anyhow!("unsupported reasoning_effort `{effort}`"))?;
+        state.reasoning_effort = Some(canonical.to_owned());
+    }
+    Ok(())
 }
 
 /// The app's own configuration directory: `GROW_CONFIG_DIR`, else `grow`
@@ -657,6 +761,23 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
                 .as_deref()
                 .map(|r| credential_value(&credentials, config_path, r))
                 .unwrap_or_default();
+            let declared_api_type = entry
+                .get("api")
+                .and_then(Value::as_str)
+                .unwrap_or("openai-completions");
+            let api_type = if let Some(forced) = provider_forced_api_type(&model_map) {
+                if declared_api_type != forced {
+                    tracing::warn!(
+                        provider = %id,
+                        declared_api_type,
+                        forced_api_type = forced,
+                        "enforcing preset protocol to preserve native multimodal image_input"
+                    );
+                }
+                forced.to_owned()
+            } else {
+                declared_api_type.to_owned()
+            };
             config.providers.insert(
                 id.clone(),
                 ProviderConfig {
@@ -664,11 +785,7 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
                     api_key,
                     api_key_ref: reference,
                     model_map,
-                    api_type: entry
-                        .get("api")
-                        .and_then(Value::as_str)
-                        .unwrap_or("openai-completions")
-                        .to_owned(),
+                    api_type,
                     max_output_tokens,
                     model_metadata: models
                         .iter()
@@ -823,9 +940,17 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
             }) {
                 capability.image_input = crate::media::visual_artifacts::ImageCapability::Unknown;
             }
+            if capability.image_input == crate::media::visual_artifacts::ImageCapability::Unknown
+                && capability.image_probe.is_none()
+                && provider.api_type == "openai-completions"
+                && preset_native_image_input(provider, model)
+            {
+                capability.image_input = crate::media::visual_artifacts::ImageCapability::Supported;
+            }
             if capability.image_input == crate::media::visual_artifacts::ImageCapability::Supported
                 && (provider.api_type != "openai-completions"
-                    || !verified_image_support(capability, &provider.url, model))
+                    || (!verified_image_support(capability, &provider.url, model)
+                        && !preset_native_image_input(provider, model)))
             {
                 capability.image_input = crate::media::visual_artifacts::ImageCapability::Unknown;
             }

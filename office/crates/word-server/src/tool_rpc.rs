@@ -87,10 +87,52 @@ fn request(r: &Value) -> Option<Value> {
     if !p["arguments"].is_object() {
         return Some(error(id, -32602, "arguments must be an object"));
     }
+    if let Err(e) = check_engineering_docx_guardrail(name, &p["arguments"]) {
+        return Some(error(id, -32602, &format!("{e:#}")));
+    }
     Some(match invoke(name, Path::new(root), &p["arguments"]) {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(e) => error(id, -32602, &format!("{e:#}")),
     })
+}
+
+fn check_engineering_docx_guardrail(name: &str, args: &Value) -> Result<()> {
+    if matches!(name, "word__get_outline" | "word__read_blocks") {
+        return Ok(());
+    }
+    let serialized = serde_json::to_string(args).unwrap_or_default();
+    let lower = serialized.to_ascii_lowercase();
+    let markers = [
+        "施工方案",
+        "专项方案",
+        "施工组织",
+        "施组",
+        "危大",
+        "专家审稿",
+        "批注",
+        "竖井",
+        "斜井",
+        "隧洞",
+        "地下工程",
+        "开挖",
+        "支护",
+        "爆破",
+        "comment",
+        "annotation",
+        "review_opinion",
+        "shield_v3",
+    ];
+    if args["engineering_docx"].as_bool() == Some(true)
+        || std::env::var("QUICKAGENT_ENGINEERING_WORD_GUARD").as_deref() == Ok("1")
+        || markers
+            .iter()
+            .any(|m| serialized.contains(m) || lower.contains(m))
+    {
+        bail!(
+            "ENGINEERING_WORD_GUARDRAIL: 严禁使用 word-server (office/crates/word-server) 编辑、导出或批注施工方案 .docx。请改走 Python OOXML 外置引擎（如 document-renderer）或 shield_v3_review (universal_shield_v3.py)。"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
