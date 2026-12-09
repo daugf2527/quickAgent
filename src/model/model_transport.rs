@@ -91,10 +91,15 @@ pub const CLIENT_USER_AGENT: &str = concat!("QuickAgent/", env!("CARGO_PKG_VERSI
 
 /// Streaming requests have no wall-clock deadline. The progress watchdog owns
 /// waiting limits; unrelated HTTP calls retain their existing client policy.
+/// Enable TCP keepalive and bounded idle pooling so Windows/NAT/proxy gateways
+/// do not silently reap long-running SSE streams or hand back half-closed
+/// sockets (WSAECONNRESET / os error 10054).
 pub fn client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(CLIENT_USER_AGENT)
         .connect_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .pool_idle_timeout(Some(Duration::from_secs(30)))
         .build()?)
 }
 
@@ -169,6 +174,66 @@ pub fn backoff(attempt: u32) -> Duration {
     base * 2u32.pow(attempt)
 }
 
+/// Locale-independent classifier for transient mid-stream transport resets
+/// (e.g. Linux `ECONNRESET`, Windows `WSAECONNRESET` / `os error 10054` whose
+/// localized Chinese message contains no English `"connection reset"`).
+pub fn is_retryable_stream_transport_error(error: &anyhow::Error) -> bool {
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::media::visual_probe::HttpModelFailure>()
+            .is_some_and(|failure| (400..500).contains(&failure.status))
+    }) {
+        return false;
+    }
+    let text = format!("{error:#}").to_ascii_lowercase();
+    if text.contains("cancelled") {
+        return false;
+    }
+    for cause in error.chain() {
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::Interrupted
+            ) || matches!(io_err.raw_os_error(), Some(10054 | 10053 | 10060))
+            {
+                return true;
+            }
+        }
+        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
+            if req_err.is_body()
+                || req_err.is_timeout()
+                || req_err.is_connect()
+                || (req_err.is_decode() && text.contains("error reading a body from connection"))
+            {
+                return true;
+            }
+        }
+    }
+    [
+        "upstream_http2_stream_error",
+        "http/2 stream",
+        "stream reset",
+        "unexpected eof",
+        "connection reset",
+        "connection aborted",
+        "broken pipe",
+        "connection closed before message completed",
+        "error reading a body from connection",
+        "model stream ended without completion",
+        "os error 10054",
+        "os error 10053",
+        "远程主机强迫关闭",
+        "中止了一个已建立的连接",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
 /// Why a failed model request can be tried again: it failed before any of its
 /// answer arrived, so another try repeats nothing. A rejected request, bad
 /// credentials or a cancelled turn are final.
@@ -200,12 +265,12 @@ pub fn transient(error: &anyhow::Error, output_started: bool) -> Option<String> 
             }
         }
     }
+    if is_retryable_stream_transport_error(error) {
+        return Some("connection lost".into());
+    }
     let text = format!("{error:#}").to_ascii_lowercase();
-    (!text.contains("cancelled")
-        && (text.contains("connection closed before message completed")
-            || text.contains("connection reset")
-            || text.contains("without completion")))
-    .then(|| "connection lost".into())
+    (!text.contains("cancelled") && text.contains("without completion"))
+        .then(|| "connection lost".into())
 }
 
 /// Decode a model response without emitting execution-agent chat events.
@@ -676,6 +741,35 @@ mod tests {
         assert_eq!(transient(&anyhow::anyhow!("model stream ended without completion"), false).as_deref(), Some("connection lost"));
         let unavailable = ModelUnavailable { reason: "could not connect".into(), attempts: 4 };
         assert_eq!(unavailable.to_string(), "model service unavailable: could not connect (4 attempts)");
+    }
+
+    #[test]
+    fn retryable_stream_transport_error_handles_chinese_windows_10054_and_io_kinds() {
+        let win_zh = anyhow::anyhow!(
+            "error decoding response body: error reading a body from connection: 远程主机强迫关闭了一个现有的连接。 (os error 10054)"
+        );
+        assert!(is_retryable_stream_transport_error(&win_zh));
+        assert_eq!(transient(&win_zh, false).as_deref(), Some("connection lost"));
+
+        let io_reset = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "localized reset message",
+        ));
+        assert!(is_retryable_stream_transport_error(&io_reset));
+
+        let io_aborted = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "localized abort message",
+        ));
+        assert!(is_retryable_stream_transport_error(&io_aborted));
+
+        let client_404 = anyhow::Error::new(crate::media::visual_probe::HttpModelFailure {
+            status: 404,
+            body: "model not found".into(),
+        });
+        assert!(!is_retryable_stream_transport_error(&client_404));
+        assert!(!is_retryable_stream_transport_error(&anyhow::anyhow!("cancelled")));
+        assert!(client().is_ok());
     }
 
     #[test]

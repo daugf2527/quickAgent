@@ -20,6 +20,7 @@ pub enum MdBlock {
     Heading { level: u8, text: String },
     Paragraph(String),
     Code { lang: String, code: String },
+    Math(String),
     Quote(String),
     ListItem { marker: String, checked: Option<bool>, text: String },
     Table { headers: Vec<String>, rows: Vec<Vec<String>> },
@@ -56,6 +57,72 @@ pub fn parse_markdown_blocks(raw: &str) -> Vec<MdBlock> {
                 lang,
                 code: code_lines.join("\n"),
             });
+            continue;
+        }
+
+        // Display math block `$$ ... $$` or `\[ ... \]`
+        if let Some(rest) = trimmed.strip_prefix("$$") {
+            let rest_trim = rest.trim();
+            if let Some(single) = rest_trim.strip_suffix("$$")
+                && !single.trim().is_empty()
+            {
+                blocks.push(MdBlock::Math(single.trim().to_string()));
+                i += 1;
+                continue;
+            }
+            i += 1;
+            let mut math_lines = Vec::new();
+            if !rest_trim.is_empty() {
+                math_lines.push(rest_trim);
+            }
+            while i < lines.len() {
+                let cur = lines[i].trim();
+                if let Some(before_end) = cur.strip_suffix("$$") {
+                    if !before_end.trim().is_empty() {
+                        math_lines.push(before_end.trim());
+                    }
+                    i += 1;
+                    break;
+                }
+                math_lines.push(lines[i]);
+                i += 1;
+            }
+            let body = math_lines.join("\n").trim().to_string();
+            if !body.is_empty() {
+                blocks.push(MdBlock::Math(body));
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(r"\[") {
+            let rest_trim = rest.trim();
+            if let Some(single) = rest_trim.strip_suffix(r"\]")
+                && !single.trim().is_empty()
+            {
+                blocks.push(MdBlock::Math(single.trim().to_string()));
+                i += 1;
+                continue;
+            }
+            i += 1;
+            let mut math_lines = Vec::new();
+            if !rest_trim.is_empty() {
+                math_lines.push(rest_trim);
+            }
+            while i < lines.len() {
+                let cur = lines[i].trim();
+                if let Some(before_end) = cur.strip_suffix(r"\]") {
+                    if !before_end.trim().is_empty() {
+                        math_lines.push(before_end.trim());
+                    }
+                    i += 1;
+                    break;
+                }
+                math_lines.push(lines[i]);
+                i += 1;
+            }
+            let body = math_lines.join("\n").trim().to_string();
+            if !body.is_empty() {
+                blocks.push(MdBlock::Math(body));
+            }
             continue;
         }
 
@@ -176,6 +243,8 @@ pub fn parse_markdown_blocks(raw: &str) -> Vec<MdBlock> {
             let next = lines[i].trim();
             if next.is_empty()
                 || next.starts_with("```")
+                || next.starts_with("$$")
+                || next.starts_with(r"\[")
                 || next.starts_with('#')
                 || next.starts_with("> ")
                 || next.starts_with("- ")
@@ -237,6 +306,7 @@ struct InlineRun {
     bold: bool,
     italic: bool,
     mono: bool,
+    math: bool,
     is_link: bool,
 }
 
@@ -254,12 +324,19 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
                 bold: false,
                 italic: false,
                 mono: false,
+                math: false,
                 is_link: false,
             });
         }
     };
 
     while i < n {
+        // Escaped dollar `\$` -> literal `$` (never opens math)
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '$' {
+            buf.push('$');
+            i += 2;
+            continue;
+        }
         // Inline code `...`
         if chars[i] == '`' {
             if let Some(end) = chars[i + 1..].iter().position(|&c| c == '`') {
@@ -270,10 +347,85 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
                     bold: false,
                     italic: false,
                     mono: true,
+                    math: false,
                     is_link: false,
                 });
                 i += end + 2;
                 continue;
+            }
+        }
+        // Inline LaTeX math `\(...\)`
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '(' {
+            if let Some(end) = (i + 2..n.saturating_sub(1))
+                .find(|&k| chars[k] == '\\' && chars[k + 1] == ')')
+            {
+                let raw_math: String = chars[i + 2..end].iter().collect();
+                if !raw_math.trim().is_empty() {
+                    flush(&mut buf, &mut runs);
+                    runs.push(InlineRun {
+                        text: crate::math_format::prettify_latex_math(&raw_math),
+                        bold: false,
+                        italic: false,
+                        mono: false,
+                        math: true,
+                        is_link: false,
+                    });
+                    i = end + 2;
+                    continue;
+                }
+            }
+        }
+        // Inline math `$ ... $` (Pandoc/KaTeX rules: skip prices like `$100` / `$200` & shell `$HOME`)
+        if chars[i] == '$'
+            && i + 1 < n
+            && chars[i + 1] != '$'
+            && !chars[i + 1].is_whitespace()
+        {
+            let prev_is_escape = i > 0 && chars[i - 1] == '\\';
+            if !prev_is_escape {
+                let mut close_idx = None;
+                let mut k = i + 1;
+                while k < n {
+                    if chars[k] == '\n' {
+                        break;
+                    }
+                    if chars[k] == '$'
+                        && chars[k - 1] != '\\'
+                        && !chars[k - 1].is_whitespace()
+                        && chars.get(k + 1).is_none_or(|c| !c.is_ascii_digit())
+                    {
+                        // Avoid turning `$100 and $200` into math: if opening char is a digit and
+                        // the span contains spaces + words (like `100 和 `), require real math operators/commands.
+                        let inner: String = chars[i + 1..k].iter().collect();
+                        let starts_like_price = chars[i + 1].is_ascii_digit()
+                            && inner.contains(' ')
+                            && !inner.contains('\\')
+                            && !inner.contains('=')
+                            && !inner.contains('^')
+                            && !inner.contains('_')
+                            && !inner.contains('+')
+                            && !inner.contains('*');
+                        if !inner.trim().is_empty() && !starts_like_price {
+                            close_idx = Some(k);
+                        }
+                        break;
+                    }
+                    k += 1;
+                }
+                if let Some(end) = close_idx {
+                    let raw_math: String = chars[i + 1..end].iter().collect();
+                    flush(&mut buf, &mut runs);
+                    runs.push(InlineRun {
+                        text: crate::math_format::prettify_latex_math(&raw_math),
+                        bold: false,
+                        italic: false,
+                        mono: false,
+                        math: true,
+                        is_link: false,
+                    });
+                    i = end + 1;
+                    continue;
+                }
             }
         }
         // Bold **...**
@@ -288,6 +440,7 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
                     bold: true,
                     italic: false,
                     mono: false,
+                    math: false,
                     is_link: false,
                 });
                 i = end + 2;
@@ -307,6 +460,7 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
                             bold: false,
                             italic: false,
                             mono: false,
+                            math: false,
                             is_link: true,
                         });
                         i = after + 1 + close_p + 1;
@@ -325,6 +479,7 @@ fn parse_inline_runs(input: &str) -> Vec<InlineRun> {
                     bold: false,
                     italic: true,
                     mono: false,
+                    math: false,
                     is_link: false,
                 });
                 i += end + 2;
@@ -525,7 +680,7 @@ fn cached_visual_path(media: MarkdownMedia<'_>, destination: &str) -> Option<Pat
 fn has_user_markup(blocks: &[MdBlock]) -> bool {
     blocks.iter().any(|block| match block {
         MdBlock::Paragraph(body) => !markdown_images(body).is_empty() || parse_inline_runs(body)
-            .iter().any(|run| run.bold || run.italic || run.mono || run.is_link),
+            .iter().any(|run| run.bold || run.italic || run.mono || run.math || run.is_link),
         _ => true,
     })
 }
@@ -539,11 +694,12 @@ pub fn render_user_message<'a>(
     on_copy: impl Fn(String) -> Message + 'a,
     on_link: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let blocks = parse_markdown_blocks(raw);
+    let sanitized = crate::math_format::sanitize_pasted_katex_text(raw);
+    let blocks = parse_markdown_blocks(&sanitized);
     if has_user_markup(&blocks) {
-        render_blocks(raw, blocks, max_width, p, cache, false, media, on_copy, on_link)
+        render_blocks(&sanitized, blocks, max_width, p, cache, false, media, on_copy, on_link)
     } else {
-        cache.render_selectable_text(raw, 14.0, 23.0, max_width, p.ink_1, CosmicWeight::MEDIUM, false)
+        cache.render_selectable_text(&sanitized, 14.0, 23.0, max_width, p.ink_1, CosmicWeight::MEDIUM, false)
     }
 }
 
@@ -777,6 +933,51 @@ fn render_blocks<'a>(
                 .padding(Padding::from([12, 16]))
                 .width(Length::Fixed(max_width))
                 .style(move |_| flat_surface(p.bg_code, 18.0.into()));
+                col = col.push(card);
+            }
+            MdBlock::Math(latex) => {
+                let pretty = crate::math_format::prettify_latex_math(&latex);
+                let copy_msg = on_copy(latex.clone());
+                let math_el = cache.render_selectable_text(
+                    &pretty,
+                    if compact { 13.5 } else { 15.0 },
+                    if compact { 21.0 } else { 24.0 },
+                    (max_width - 42.0).max(160.0),
+                    p.brand_deep,
+                    CosmicWeight::MEDIUM,
+                    false,
+                );
+                let card = container(
+                    column![
+                        row![
+                            leaf_dot(5.5, brand),
+                            text("公式")
+                                .size(10.5)
+                                .font(crate::views::semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(rgba(p.brand_deep)),
+                            space::horizontal(),
+                            button(
+                                text("复制公式")
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(brand),
+                            )
+                            .padding([2, 4])
+                            .style(ghost_button(brand, ink1))
+                            .on_press(copy_msg),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        container(math_el)
+                            .width(Length::Fill)
+                            .padding(Padding::from([2, 4])),
+                    ]
+                    .spacing(6),
+                )
+                .padding(Padding::from([10, 16]))
+                .width(Length::Fixed(max_width))
+                .style(move |_| flat_surface(p.brand_mist, 16.0.into()));
                 col = col.push(card);
             }
             MdBlock::Table { headers, rows } => {
@@ -1317,7 +1518,7 @@ fn render_rich_inline<'a, M: Clone + 'a>(
         .iter()
         .map(|r| TextSpan {
             text: &r.text,
-            color: if r.mono || r.is_link {
+            color: if r.mono || r.math || r.is_link {
                 p.brand_deep
             } else {
                 base_color
@@ -1457,5 +1658,40 @@ mod tests {
         // Regular web URL or non-file text must NOT become a local file icon item
         assert!(extract_leading_file_link("[AntD](https://ant.design)").is_none());
         assert!(extract_leading_file_link("`cargo test --bin foo` — 通过").is_none());
+    }
+
+    #[test]
+    fn markdown_math_parses_display_and_inline_without_breaking_prices() {
+        let md = "设公式为 $s(A,V,B) = (e_A \\times e_B) \\cdot v$，价格 \\$100 与 $200 不应误判。\n\n$$\n\\frac{a + b}{2} \\le \\sqrt{x^2 + y_1^2}\n$$\n";
+        let blocks = parse_markdown_blocks(md);
+        assert_eq!(blocks.len(), 2);
+        match &blocks[0] {
+            MdBlock::Paragraph(p) => {
+                let runs = parse_inline_runs(p);
+                assert!(
+                    runs.iter()
+                        .any(|r| r.math && r.text == "s(A,V,B) = (e_A × e_B) · v"),
+                    "expected prettified inline math run, got {runs:?}"
+                );
+                assert!(
+                    runs.iter().any(|r| !r.math && r.text.contains("$100")),
+                    "escaped dollar price must stay plain text: {runs:?}"
+                );
+                assert!(
+                    runs.iter().any(|r| !r.math && r.text.contains("$200")),
+                    "bare price must stay plain text: {runs:?}"
+                );
+            }
+            other => panic!("expected paragraph, got {other:?}"),
+        }
+        match &blocks[1] {
+            MdBlock::Math(latex) => {
+                assert_eq!(
+                    crate::math_format::prettify_latex_math(latex),
+                    "(a + b) / 2 ≤ √(x² + y₁²)"
+                );
+            }
+            other => panic!("expected display math block, got {other:?}"),
+        }
     }
 }

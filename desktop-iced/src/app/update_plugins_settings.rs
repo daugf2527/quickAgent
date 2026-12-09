@@ -738,6 +738,16 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::CodeChatEditorAction(action) => {
+                use iced::widget::text_editor;
+                let action = match action {
+                    text_editor::Action::Edit(text_editor::Edit::Paste(text)) => {
+                        let cleaned = crate::math_format::sanitize_pasted_katex_text(&text);
+                        text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+                            cleaned,
+                        )))
+                    }
+                    other => other,
+                };
                 self.state.code_chat.draft_editor.perform(action);
                 let next = self.state.code_chat.draft_editor.text();
                 if next == self.state.code_chat.draft { return Task::none(); }

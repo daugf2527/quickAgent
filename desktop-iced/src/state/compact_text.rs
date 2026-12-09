@@ -72,7 +72,7 @@ impl CompactText {
         }
     }
 
-    pub(super) fn value(&self) -> serde_json::Value {
+    pub(crate) fn value(&self) -> serde_json::Value {
         Self::parse(&self.to_string_lossy())
     }
 

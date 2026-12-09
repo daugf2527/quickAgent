@@ -1345,7 +1345,7 @@
         dib24[40..46].copy_from_slice(&[255, 0, 0, 0, 255, 0]);
         // Top row (y=0): pixel (0,0)=Red(0,0,255 BGR), pixel (1,0)=White(255,255,255 BGR)
         dib24[48..54].copy_from_slice(&[0, 0, 255, 255, 255, 255]);
-        let (w, h, rgba) = decode_dib_to_rgba(&dib24).expect("decode 24-bit DIB");
+        let (w, h, rgba) = decode_win32_dib_to_rgba(&dib24).expect("decode 24-bit DIB");
         assert_eq!((w, h), (2, 2));
         assert_eq!(&rgba[0..8], &[255, 0, 0, 255, 255, 255, 255, 255]);
         assert_eq!(&rgba[8..16], &[0, 0, 255, 255, 0, 255, 0, 255]);
@@ -1358,7 +1358,7 @@
         dib32[12..14].copy_from_slice(&1u16.to_le_bytes());
         dib32[14..16].copy_from_slice(&32u16.to_le_bytes());
         dib32[40..44].copy_from_slice(&[10, 20, 30, 0]);
-        let (_, _, rgba32) = decode_dib_to_rgba(&dib32).expect("decode 32-bit DIB");
+        let (_, _, rgba32) = decode_win32_dib_to_rgba(&dib32).expect("decode 32-bit DIB");
         assert_eq!(rgba32, vec![30, 20, 10, 255]);
 
         // 3. Guardrail: desktop-iced kernel must NEVER spawn powershell.exe (triggers AV/Huorong).
@@ -1371,4 +1371,10 @@
             );
         }
         assert_eq!(workspace_basename(r"D:\中文目录\behance项目"), "behance项目");
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let resolved = resolve_linux_clipboard_bin("sh");
+            assert!(resolved.is_file(), "expected sh to resolve: {}", resolved.display());
+        }
     }

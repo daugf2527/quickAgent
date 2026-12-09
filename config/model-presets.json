@@ -482,8 +482,8 @@
     {
       "id": "deepseek",
       "name": "DeepSeek",
-      "default_base_url": "https://api.deepseek.com/v1",
-      "default_api_type": "openai-completions",
+      "default_base_url": "https://api.deepseek.com/anthropic",
+      "default_api_type": "anthropic-messages",
       "models": {
         "deepseek-flash": {
           "context_window": 1048576,

@@ -5,7 +5,9 @@
 //! - `observer`: Live Observer panel
 
 mod code_chat;
+mod flow_edges;
 mod flow_graph;
+mod flow_model;
 mod inspector;
 mod observer;
 

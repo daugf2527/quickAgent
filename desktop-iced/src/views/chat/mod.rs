@@ -31,7 +31,7 @@ mod transcript;
 mod tests;
 
 pub use composer::view_context_usage_pill;
-pub(super) use composer::view_target_composer;
+pub(super) use composer::{view_target_composer, view_user_text};
 pub(super) use transcript::view_chat_transcript;
 pub use overlays::{view_model_picker_overlay, view_risk_confirm_overlay};
 pub(super) use message_blocks::{view_copied_file_link, view_user_attachments};

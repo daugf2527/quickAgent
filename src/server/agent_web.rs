@@ -294,7 +294,25 @@ async fn run_clipboard_cmd(program: &str, args: &[&str], max_bytes: usize) -> Op
     use std::process::Stdio;
     use tokio::{io::AsyncReadExt, process::Command};
 
-    let mut cmd = Command::new(program);
+    #[cfg(target_os = "linux")]
+    let resolved_program: PathBuf = {
+        let on_path = std::env::var_os("PATH").and_then(|pv| {
+            std::env::split_paths(&pv)
+                .map(|d| d.join(program))
+                .find(|p| p.is_file())
+        });
+        on_path
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".local/bin").join(program))
+                    .filter(|p| p.is_file())
+            })
+            .unwrap_or_else(|| PathBuf::from(program))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let resolved_program = program;
+
+    let mut cmd = Command::new(&resolved_program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -10,6 +10,7 @@ mod headless;
 mod icons;
 mod kernel;
 mod markdown_view;
+mod math_format;
 mod preview_syntax;
 mod state;
 mod text_cache;

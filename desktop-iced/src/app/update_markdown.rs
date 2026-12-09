@@ -140,6 +140,15 @@ impl QuickAgentApp {
             }
             EditorAction(action) => {
                 let is_edit = action.is_edit();
+                let action = match action {
+                    text_editor::Action::Edit(text_editor::Edit::Paste(text)) => {
+                        let cleaned = crate::math_format::sanitize_pasted_katex_text(&text);
+                        text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(
+                            cleaned,
+                        )))
+                    }
+                    other => other,
+                };
                 self.state.markdown_studio.editor.perform(action);
                 if is_edit {
                     self.state.markdown_studio.sync_from_editor();

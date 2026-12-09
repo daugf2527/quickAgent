@@ -152,6 +152,11 @@ pub struct TraceSegment {
     /// to preserve KV-cache, but omitted from clean archived `.js` files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_rejection: bool,
+    /// True when this segment was executed directly by the host before any
+    /// model step (`execute_fixed_program`), so the model never emitted an
+    /// `assistant` tool call for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_host_program: bool,
     /// Mid-turn user interjection delivered at this exact point in the turn.
     /// Replayed append-only as a `user` message without mutating earlier prefix bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,6 +342,7 @@ impl ContextDocument {
                 assistant_message,
                 tool_call_id,
                 is_rejection: true,
+                is_host_program: false,
                 interjection: None,
             });
             turn.pending_rejection = None;
@@ -360,9 +366,20 @@ impl ContextDocument {
                     .map(|content| json!({"role": "assistant", "content": content})),
                 tool_call_id: None,
                 is_rejection: false,
+                is_host_program: false,
                 interjection: Some(text.into()),
             });
             turn.pending_rejection = None;
+        }
+    }
+
+    /// Mark the latest recorded segment of the active turn as executed directly by
+    /// the host fixed-program runner rather than by a model `run_js` tool call.
+    pub fn mark_last_segment_host_program(&mut self) {
+        if let Some(turn) = self.active_turn_mut()
+            && let Some(seg) = turn.segments.last_mut()
+        {
+            seg.is_host_program = true;
         }
     }
 
@@ -413,6 +430,7 @@ impl ContextDocument {
                 assistant_message,
                 tool_call_id,
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
             turn.live_handles = live_handles;
@@ -482,6 +500,7 @@ impl ContextDocument {
                 assistant_message,
                 tool_call_id,
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
             turn.live_handles = live_handles;
@@ -532,6 +551,7 @@ impl ContextDocument {
                 assistant_message,
                 tool_call_id,
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
             turn.live_handles = live_handles;
@@ -766,6 +786,11 @@ impl ContextDocument {
                     continue;
                 }
                 let tool_output = format_tool_output(seg);
+                if seg.is_host_program {
+                    let host_report = format!("{}\n{}", seg.source, tool_output);
+                    append_host_program_report(&mut out, &host_report);
+                    continue;
+                }
                 let has_native_tool_calls = seg
                     .assistant_message
                     .as_ref()
@@ -846,6 +871,22 @@ impl ContextDocument {
         }
         out
     }
+}
+
+fn append_host_program_report(out: &mut Vec<Value>, report: &str) {
+    if let Some(last) = out.last_mut()
+        && last["role"] == "user"
+    {
+        if let Some(existing) = last["content"].as_str().map(str::to_owned) {
+            last["content"] = json!(format!("{existing}\n\n{report}"));
+            return;
+        }
+        if let Some(parts) = last["content"].as_array_mut() {
+            parts.push(json!({"type": "text", "text": report}));
+            return;
+        }
+    }
+    out.push(json!({"role": "user", "content": report}));
 }
 
 fn fold_message(turn: &TurnDoc, turn_number: usize) -> (Option<Value>, Option<String>) {
@@ -1073,6 +1114,7 @@ mod tests {
                 assistant_message: Some(assistant("call-1", true)),
                 tool_call_id: Some("call-1".into()),
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
             turn.segments.push(TraceSegment {
@@ -1082,6 +1124,7 @@ mod tests {
                 assistant_message: Some(assistant("call-2", false)),
                 tool_call_id: Some("call-2".into()),
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
         }
@@ -1124,6 +1167,7 @@ mod tests {
                 assistant_message: Some(assistant(&format!("c{i}"), i == 0)),
                 tool_call_id: Some(format!("c{i}")),
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
         }
@@ -1183,6 +1227,7 @@ mod tests {
                     assistant_message: Some(assistant(&id, true)),
                     tool_call_id: Some(id),
                     is_rejection: false,
+                    is_host_program: false,
                     interjection: None,
                 });
             }
@@ -1246,6 +1291,7 @@ mod tests {
             assistant_message: Some(assistant("old", false)),
             tool_call_id: Some("old".into()),
             is_rejection: false,
+            is_host_program: false,
             interjection: None,
         });
         doc.finish_turn("old reply");
@@ -1431,6 +1477,7 @@ mod tests {
                 assistant_message: Some(assistant(&format!("c{idx}"), false)),
                 tool_call_id: Some(format!("c{idx}")),
                 is_rejection: false,
+                is_host_program: false,
                 interjection: None,
             });
         }
@@ -1444,5 +1491,32 @@ mod tests {
         assert!(folded.code.contains(head_marker), "opening head missing: {}", folded.code);
         assert!(folded.code.contains(tail_marker), "most recent tail missing: {}", folded.code);
         assert!(folded.code.contains("asset-oversized-code"), "asset ref missing: {}", folded.code);
+    }
+
+    #[test]
+    fn host_program_segment_renders_into_user_turn_without_unthought_assistant_call() {
+        let mut doc = ContextDocument::default();
+        doc.begin_turn(1, "plan slides");
+        doc.finish_turn("Outline confirmed.");
+        doc.begin_turn(2, "Proceed with fixed SVG generation");
+        doc.active_turn_mut().unwrap().segments.push(TraceSegment {
+            source: "// [Host fixed plugin program executed: svg-generate.bundle.json]".into(),
+            inline_receipts: vec![],
+            error_note: Some("// Returned JSON:\n{\"status\":\"succeeded\"}".into()),
+            assistant_message: None,
+            tool_call_id: None,
+            is_rejection: false,
+            is_host_program: true,
+            interjection: None,
+        });
+        let rendered = doc.render_conversation_messages();
+        assert_eq!(
+            rendered.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["user", "assistant", "user"]
+        );
+        let tail = rendered.last().unwrap()["content"].as_str().unwrap();
+        assert!(tail.contains("Proceed with fixed SVG generation"));
+        assert!(tail.contains("svg-generate.bundle.json"));
+        assert!(tail.contains("\"status\":\"succeeded\""));
     }
 }
