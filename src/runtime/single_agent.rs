@@ -125,6 +125,7 @@ pub(crate) async fn run_task_with_resource(
     ban_execution: bool,
     program_resource: Option<String>,
 ) -> Result<()> {
+    let _memory = crate::memory_trim::TurnMemory::begin();
     let session = Session {
         agent_id: None,
         task_node_id: None,

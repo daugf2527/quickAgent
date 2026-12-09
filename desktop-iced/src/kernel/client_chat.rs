@@ -37,7 +37,7 @@ impl KernelClient {
 
     pub fn remove_project(&self, path: &str) -> Result<()> {
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/agent/workspaces", self.base_url))
             .json(&json!({ "path": path }))
             .send()?;
@@ -118,7 +118,7 @@ impl KernelClient {
             urlencoding::encode(task_id),
             urlencoding::encode(artifact_id),
         );
-        let resp = self.http.get(&url).send()?;
+        let resp = self.http()?.get(&url).send()?;
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
         }
@@ -145,7 +145,7 @@ impl KernelClient {
     pub fn delete_session(&self, task_id: &str) -> Result<()> {
         let id = urlencoding::encode(task_id);
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/agent/sessions/{id}", self.base_url))
             .send()?;
         if !resp.status().is_success() {
@@ -181,7 +181,7 @@ impl KernelClient {
     pub fn get_task_event(&self, task_id: &str, seq: i64) -> Result<AgentEventItem> {
         let id = urlencoding::encode(task_id);
         let url = format!("{}/agent/tasks/{id}/events/{seq}", self.base_url);
-        let response = self.http.get(url).send()?.error_for_status()?;
+        let response = self.http()?.get(url).send()?.error_for_status()?;
         Ok(serde_json::from_reader(BufReader::new(response))?)
     }
 
@@ -323,7 +323,7 @@ impl KernelClient {
             urlencoding::encode(name),
         );
         let resp = self
-            .http
+            .http()?
             .post(&url)
             .header("Content-Type", "application/octet-stream")
             .body(bytes)
@@ -467,7 +467,7 @@ impl KernelClient {
     pub fn forget_memory(&self, workspace: &str, kind: &str, id: i64) -> Result<Vec<MemoryEntry>> {
         let ws = urlencoding::encode(workspace);
         let resp = self
-            .http
+            .http()?
             .delete(format!(
                 "{}/agent/memories/{kind}/{id}?workspace={ws}",
                 self.base_url
@@ -542,7 +542,7 @@ impl KernelClient {
         if out_path.is_file() {
             return Ok(out_path);
         }
-        let resp = self.http.get(&full_url).send()?;
+        let resp = self.http()?.get(&full_url).send()?;
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
         }
@@ -727,7 +727,7 @@ impl KernelClient {
         let normalized_rel = rel_path.replace('\\', "/");
         let path = urlencoding::encode(&normalized_rel);
         let url = format!("{}/agent/tasks/{id}/workspace-file?path={path}", self.base_url);
-        let resp = self.http.get(&url).send()?;
+        let resp = self.http()?.get(&url).send()?;
         let status = resp.status();
         if !status.is_success() {
             let err_text = resp.text().unwrap_or_default();
@@ -788,7 +788,7 @@ impl KernelClient {
             "{}/agent/tasks/{tid}/visual-artifacts/{aid}/image",
             self.base_url
         );
-        let resp = self.http.get(&url).send()?;
+        let resp = self.http()?.get(&url).send()?;
         if !resp.status().is_success() {
             bail!("HTTP {} fetching visual artifact", resp.status());
         }
@@ -806,7 +806,7 @@ impl KernelClient {
         let normalized_rel = rel_path.replace('\\', "/");
         let path = urlencoding::encode(&normalized_rel);
         let url = format!("{}/agent/tasks/{id}/workspace-file?path={path}", self.base_url);
-        let resp = self.http.get(&url).send()?;
+        let resp = self.http()?.get(&url).send()?;
         let status = resp.status();
         if !status.is_success() {
             let err_text = resp.text().unwrap_or_default();
@@ -825,7 +825,7 @@ impl KernelClient {
             let suffix = trimmed.trim_start_matches('/');
             format!("{base}/{suffix}")
         };
-        let resp = self.http.get(&url).send()?;
+        let resp = self.http()?.get(&url).send()?;
         let status = resp.status();
         if !status.is_success() {
             let err_text = resp.text().unwrap_or_default();
@@ -1253,7 +1253,7 @@ impl KernelClient {
             })
             .unwrap_or_default();
 
-        let packages = pkg_raw["packages"]
+        let packages: Vec<SkillPackageSummary> = pkg_raw["packages"]
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -1321,10 +1321,16 @@ impl KernelClient {
             })
             .unwrap_or_default();
 
+        let daily_report_available = packages.iter().any(|pkg| {
+            pkg.id == "daily-report" && pkg.enabled && !pkg.remote
+        }) && self.get_json::<Value>("/api/daily-report/status", false)
+            .is_ok_and(|status| status["session"]["logged_in"].is_boolean());
+
         Ok(PluginsInventory {
             plugins,
             mcp_servers,
             packages,
+            daily_report_available,
         })
     }
 
@@ -1404,7 +1410,7 @@ impl KernelClient {
     pub fn remove_skill_package(&self, id: &str) -> Result<()> {
         let enc = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/agent/skill-packages/{enc}", self.base_url))
             .send()?;
         if !resp.status().is_success() {

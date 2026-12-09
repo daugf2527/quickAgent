@@ -192,6 +192,7 @@ impl QuickAgentApp {
 
 
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
+        crate::gpu_guard::note_update_pumped(desktop_data_dir);
         match msg {
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
@@ -554,6 +555,7 @@ impl QuickAgentApp {
                 | Message::OpenMemoryDiagnostics
                 | Message::MemoryTick
                 | Message::RefreshMemoryDiagnostics
+                | Message::ReclaimIdleMemory
                 | Message::FrontendMemorySampled(..)
                 | Message::MemoryDiagnosticsLoaded(..)
                 | Message::FullSettingsLoaded(..)

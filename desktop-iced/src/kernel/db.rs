@@ -89,7 +89,7 @@ impl KernelClient {
         if table.is_some() {
             url.query_pairs_mut().append_pair("include_ddl", "true");
         }
-        let response = self.http.get(url).send()?;
+        let response = self.http()?.get(url).send()?;
         let status = response.status();
         let text = response.text()?;
         if !status.is_success() {
@@ -172,7 +172,7 @@ impl KernelClient {
             "{}{}studio-actions?after_seq={after_seq}",
             self.base_url, "/agent/skill-packages/db/"
         );
-        let response = self.http.get(url).send()?;
+        let response = self.http()?.get(url).send()?;
         let status = response.status();
         let text = response.text()?;
         if !status.is_success() {

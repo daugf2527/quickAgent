@@ -29,8 +29,21 @@ fn http_client() -> Result<Client> {
         .context("building the daily-report HTTP client")
 }
 
-fn endpoint(base_url: &str) -> String {
-    base_url.trim().trim_end_matches('/').to_owned()
+fn endpoint(base_url: &str) -> Result<String> {
+    let mut url = url::Url::parse(base_url.trim()).context("请输入完整的日报服务地址")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host() && url.username().is_empty() && url.password().is_none(),
+        "日报服务地址必须是 HTTP 或 HTTPS URL，且不能包含账号密码"
+    );
+    // The RuoYi login page is an SPA route, not the API (served at /prod-api).
+    if url.path().trim_end_matches('/') == "/login" {
+        url.set_path("/prod-api");
+        url.set_query(None);
+        url.set_fragment(None);
+    }
+    ensure!(url.query().is_none() && url.fragment().is_none(), "请填写日报 API 根地址或登录页链接");
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// The `{base_url}/auth/login` payload, before encryption.
@@ -107,8 +120,7 @@ async fn read_body(response: reqwest::Response, request_key: &str) -> Result<(St
 /// Log in with a username and password, then read the account's identity.
 /// `token` login skips the envelope and reuses an existing bearer token.
 pub(super) async fn login(request: &LoginRequest) -> Result<Session> {
-    let base_url = endpoint(&request.base_url);
-    ensure!(!base_url.is_empty(), "the service address is required");
+    let base_url = endpoint(&request.base_url)?;
     let http = http_client()?;
     let key = crypto::random_key()?;
     let payload = json!({
@@ -162,8 +174,7 @@ pub(super) async fn login_with_token(
     client_id: &str,
     tenant_id: &str,
 ) -> Result<Session> {
-    let base_url = endpoint(base_url);
-    ensure!(!base_url.is_empty(), "the service address is required");
+    let base_url = endpoint(base_url)?;
     ensure!(!token.trim().is_empty(), "the token is required");
     let session = Session {
         base_url,

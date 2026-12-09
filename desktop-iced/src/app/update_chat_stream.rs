@@ -34,7 +34,7 @@ impl QuickAgentApp {
                 self.state.plan_expanded = None;
                 self.state.chat_scrolled_away = false;
                 self.state.observer.state = None;
-                self.state.observer.blocks.clear();
+                self.state.observer.blocks = Vec::new();
                 self.state.observer.cached_context = None;
                 self.state.observer.loading = false;
                 self.state.observer.sending = false;
@@ -48,6 +48,7 @@ impl QuickAgentApp {
                 }
                 self.state.active_diff = None;
                 self.state.selected_diff_path.clear();
+                quickagent_bridge::memory_trim::reclaim_memory();
 
                 let load_files = self.ensure_preview_catalog();
                 let Some(client) = self.state.client.clone() else {

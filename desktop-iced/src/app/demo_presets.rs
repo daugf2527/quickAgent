@@ -146,6 +146,35 @@ impl QuickAgentApp {
                             summary: "合并并验证身份校验与会话持久化边界".into(),
                         }];
                     }
+                    Some("flow_many_turns") => {
+                        const TASK: &str = "demo-flow-many-turns";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "检查多轮任务的执行流程".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        self.state.apply_chat_events((1..=24).flat_map(|turn| {
+                            [
+                                AgentEventItem {
+                                    seq: turn * 2 - 1,
+                                    time: 0,
+                                    event_type: "user/message".into(),
+                                    data: json!({"turn": turn, "text": format!("执行第 {turn} 轮检查")}),
+                                },
+                                AgentEventItem {
+                                    seq: turn * 2,
+                                    time: 0,
+                                    event_type: "assistant/message".into(),
+                                    data: json!({"turn": turn, "text": format!("第 {turn} 轮检查已通过。")}),
+                                },
+                            ]
+                        }).collect());
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                    }
                     Some("flow_branches") => {
                         const TASK: &str = "demo-flow-branches";
                         self.state.hero_mode = false;
@@ -275,7 +304,7 @@ impl QuickAgentApp {
                             AgentEventItem { seq:1, time:0, event_type:"user/message".into(), data:json!({"text":"先核对当前运行状态。"}) },
                             AgentEventItem { seq:2, time:0, event_type:"user/interjection".into(), data:json!({"text":"补充：保留当前日志。"}) },
                         ];
-                        self.state.transcript_blocks = build_transcript_blocks(&events);
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
                         self.state.set_draft("**下一轮**请核对这个结果。\n\n- 第一项：核对生成的文件和日志，保留完整上下文。\n- 第二项：确认这一段正文没有被缩写或省略。");
                         let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/icons/icon.png");
                         self.state.composer_attachments = vec![icon.to_string_lossy().into_owned()];
@@ -298,7 +327,7 @@ impl QuickAgentApp {
                         let text = format!("请核对这份文件。\n\n{}", reference("AGENTS.md"));
                         self.state.transcript_blocks = build_transcript_blocks(&[AgentEventItem {
                             seq: 1, time: 0, event_type: "user/message".into(), data: json!({"text": text}),
-                        }]);
+                        }]).into();
                     }
                     Some("user_attachment_message") => {
                         let task = "demo-user-attachments";
@@ -316,7 +345,7 @@ impl QuickAgentApp {
                         })}];
                         let attachments = extract_user_attachments(&events[0]);
                         self.state.user_attachment_paths.insert(attachments[0].download_url(task).unwrap(), Some(image));
-                        self.state.transcript_blocks = build_transcript_blocks(&events);
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
                     }
                     Some("chat_disclosure_anchor") => {
                         self.state.hero_mode = false;
@@ -338,7 +367,7 @@ impl QuickAgentApp {
                             event["seq"] = json!(seq + 1);
                             serde_json::from_value(event).expect("headless disclosure event fixture")
                         }).collect::<Vec<AgentEventItem>>();
-                        self.state.transcript_blocks = build_transcript_blocks(&events);
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
                         // Simulate reading near the oldest loaded message without paging back.
                         tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::END));
                     }
@@ -365,7 +394,7 @@ impl QuickAgentApp {
                             event["seq"] = json!(seq + 1);
                             serde_json::from_value(event).expect("headless history event fixture")
                         }).collect::<Vec<AgentEventItem>>();
-                        self.state.transcript_blocks = build_transcript_blocks(&events);
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
                         tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
                     }
                     Some("chat_markdown_image" | "right_markdown_image") => {
@@ -482,7 +511,7 @@ impl QuickAgentApp {
                         let events = events.into_iter().map(|event| {
                             serde_json::from_value(event).expect("headless event fixture")
                         }).collect::<Vec<AgentEventItem>>();
-                        self.state.transcript_blocks = build_transcript_blocks(&events);
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
                     }
                     Some("chat_visual_reasoning") => {
                         const TASK: &str = "demo-visual-reasoning";
@@ -575,7 +604,7 @@ impl QuickAgentApp {
                                 tool_progress: None,
                                 question: None,
                             },
-                        ];
+                        ].into();
                         self.state.expanded_process.insert(2);
                         self.state.expanded_tools.insert(2);
                         // Collapse `checks` array by default in demo so both collapsed badge `[… 3 items]`
@@ -1822,7 +1851,7 @@ impl QuickAgentApp {
                     }
                     Some("daily_report") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));
-                        tasks_out.push(self.update(Message::OpenPluginPage(Some("daily-report".into()))));
+                        self.state.active_plugin_page = Some("daily-report".into());
                     }
                     Some("daily_report_picker") | Some("daily_report_guide") => {
                         let is_guide = shot_state.as_deref() == Some("daily_report_guide");

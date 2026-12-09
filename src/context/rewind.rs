@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-fn schema(conn: &Connection) -> Result<()> {
+pub(crate) fn schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_window_snapshots(task_id TEXT NOT NULL,turn INTEGER NOT NULL,state TEXT,PRIMARY KEY(task_id,turn));",
     )?;
@@ -116,7 +116,7 @@ pub fn rewind(root: &std::path::Path, task: &str, turn: usize) -> Result<Value> 
         )
         .optional()?;
     let Some(snapshot) = snapshot else {
-        bail!("conflict: 这一轮是在支持回退之前进行的，无法恢复当时的对话状态");
+        bail!("conflict: 这一轮没有可用的回退快照（可能已过期），无法恢复当时的对话状态");
     };
     let frames: Option<String> = conn
         .query_row(

@@ -279,29 +279,30 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         }
     }
 
-    // Workbench-hosted plugin page shortcut (`工作日报`) matching React `WORKBENCH_PAGES`
-    rail_list = rail_list.push(space().height(Length::Fixed(10.0)));
-    rail_list = rail_list.push(typo::eyebrow("插件页", p));
-    rail_list = rail_list.push(
-        button(
-            row![
-                dock_icon(DockIcon::Plugins, 14.0, brand_deep),
-                text("工作日报")
-                    .size(12.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-                space::horizontal(),
-                text("↗").size(11.0).color(ink3),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 10])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 10.0.into()))
-        .on_press(Message::OpenPluginPage(Some("daily-report".into()))),
-    );
+    if app.daily_report_available() {
+        rail_list = rail_list.push(space().height(Length::Fixed(10.0)));
+        rail_list = rail_list.push(typo::eyebrow("插件页", p));
+        rail_list = rail_list.push(
+            button(
+                row![
+                    dock_icon(DockIcon::Plugins, 14.0, brand_deep),
+                    text("工作日报")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                    space::horizontal(),
+                    text("↗").size(11.0).color(ink3),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 10.0.into()))
+            .on_press(Message::OpenPluginPage(Some("daily-report".into()))),
+        );
+    }
 
     let left_rail = container(
         column![

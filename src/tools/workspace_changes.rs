@@ -15,7 +15,8 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    time::{Duration, Instant},
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
@@ -152,6 +153,9 @@ pub(crate) async fn mutation_guard(workspace: &Path, name: &str, args: &Value, c
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 128 * 1024 * 1024;
+const CACHE_LIMIT: usize = 32 * 1024 * 1024;
+const CACHE_IDLE: Duration = Duration::from_secs(60);
+const LARGE_BINARY_MIN: usize = 256 * 1024;
 
 // Keep at most one workspace's bounded byte cache. A cache hit still requires
 // walking, safe_path validation and fresh metadata; it is never a before-image.
@@ -164,7 +168,8 @@ std::thread_local! {
 
 struct CachedSnapshot {
     root: PathBuf,
-    files: BTreeMap<String, (FileStamp, Vec<u8>)>,
+    files: BTreeMap<String, (FileStamp, Arc<[u8]>)>,
+    last_used: Instant,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -196,19 +201,39 @@ impl FileStamp {
     }
 }
 
+fn remove_snapshot_cache_if(
+    cache: &std::sync::Mutex<Option<CachedSnapshot>>,
+    should_remove: impl FnOnce(&CachedSnapshot) -> bool,
+) -> bool {
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let removed = if cache.as_ref().is_some_and(should_remove) { cache.take() } else { None };
+    drop(cache);
+    removed.is_some()
+}
+
 pub(crate) fn invalidate_snapshot_cache(root: &Path) {
-    CACHE_GENERATION.fetch_add(1, Ordering::SeqCst);
     let canonical = fs::canonicalize(root).ok();
-    let mut cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if canonical.is_none() || cache.as_ref().is_some_and(|cache| Some(&cache.root) == canonical.as_ref()) {
-        *cache = None;
+    CACHE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    if remove_snapshot_cache_if(&SNAPSHOT_CACHE, |cache| {
+        canonical.as_ref().is_none_or(|root| cache.root == *root)
+    }) {
+        crate::memory_trim::collect(false);
     }
+}
+
+pub(crate) fn clear_snapshot_cache() {
+    CACHE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    remove_snapshot_cache_if(&SNAPSHOT_CACHE, |_| true);
+}
+
+pub(crate) fn evict_idle_snapshot_cache() -> bool {
+    remove_snapshot_cache_if(&SNAPSHOT_CACHE, |cache| cache.last_used.elapsed() >= CACHE_IDLE)
 }
 
 #[derive(Clone, PartialEq)]
 struct Image {
     exists: bool,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Arc<[u8]>>,
     hash: Option<String>,
     stamp: String,
 }
@@ -345,13 +370,24 @@ fn safe_path_canonical(root: &Path, raw: &str) -> Result<PathBuf> {
 }
 
 fn image(path: &Path, budget: &mut usize) -> Result<Image> {
-    Ok(cached_image(path, budget, None)?.0)
+    Ok(cached_image(path, budget, None, None)?.0)
+}
+
+fn is_large_binary_asset(path: &Path, bytes: &[u8]) -> bool {
+    bytes.len() >= LARGE_BINARY_MIN
+        && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            matches!(ext.to_ascii_lowercase().as_str(),
+                "pt" | "pth" | "ckpt" | "pkl" | "onnx" | "safetensors" | "gguf" | "bin"
+                | "zip" | "gz" | "xz" | "zst" | "7z" | "tar" | "rar")
+        })
+        && bytes.contains(&0)
 }
 
 fn cached_image(
     path: &Path,
     budget: &mut usize,
-    cached: Option<&(FileStamp, Vec<u8>)>,
+    cached: Option<&(FileStamp, Arc<[u8]>)>,
+    before_bytes: Option<&Arc<[u8]>>,
 ) -> Result<(Image, Option<FileStamp>)> {
     let metadata = match fs::metadata(path) {
         Ok(value) => value,
@@ -363,11 +399,12 @@ fn cached_image(
     ensure!(metadata.is_file(), "not a regular file: {}", path.display());
     let stat = FileStamp::new(&metadata);
     let stamp = format!("{}:{:?}", metadata.len(), metadata.modified()?);
-    let bytes = if metadata.len() <= FILE_LIMIT && metadata.len() as usize <= *budget {
-        let bytes = if let Some((_, bytes)) = cached.filter(|(cached_stat, _)| {
+    let (bytes, hash) = if metadata.len() <= FILE_LIMIT && metadata.len() as usize <= *budget {
+        if let Some((_, bytes)) = cached.filter(|(cached_stat, _)| {
             stat.as_ref() == Some(cached_stat) && cached_stat.reusable()
         }) {
-            bytes.clone()
+            *budget -= bytes.len();
+            (Some(Arc::clone(bytes)), None)
         } else {
             let mut bytes = Vec::with_capacity(metadata.len() as usize);
             fs::File::open(path)?.take(metadata.len() + 1).read_to_end(&mut bytes)?;
@@ -377,20 +414,21 @@ fn cached_image(
                 reads.set((files + 1, total + bytes.len() as u64));
             });
             ensure!(bytes.len() as u64 == metadata.len(), "file changed during snapshot: {}", path.display());
-            bytes
-        };
-        *budget = budget.saturating_sub(bytes.len());
-        Some(bytes)
+            if is_large_binary_asset(path, &bytes) {
+                (None, Some(format!("{:x}", Sha256::digest(&bytes))))
+            } else {
+                *budget -= bytes.len();
+                let shared = before_bytes.filter(|old| old.as_ref() == bytes.as_slice());
+                (Some(shared.map_or_else(|| Arc::from(bytes), Arc::clone)), None)
+            }
+        }
     } else {
-        None
-    };
-    // Large files still get a content identity, even when Undo cannot retain them.
-    let hash = if bytes.is_none() {
+        // Huge files still get a content identity, even when Undo cannot retain them.
         let mut digest = Sha256::new();
         let size = std::io::copy(&mut fs::File::open(path)?.take(metadata.len() + 1), &mut digest)?;
         ensure!(size == metadata.len(), "file changed during snapshot: {}", path.display());
-        Some(format!("{:x}", digest.finalize()))
-    } else { None };
+        (None, Some(format!("{:x}", digest.finalize())))
+    };
     let after = fs::metadata(path)?;
     ensure!(after.is_file() && FileStamp::new(&after) == stat, "file changed during snapshot: {}", path.display());
     Ok((Image {
@@ -467,6 +505,10 @@ fn capture_directory(root: &Path, path: &Path, snapshot: &mut Snapshot) -> Resul
 }
 
 fn capture(root: &Path, name: &str, args: &Value) -> Result<Snapshot> {
+    capture_with_before(root, name, args, None)
+}
+
+fn capture_with_before(root: &Path, name: &str, args: &Value, before: Option<&Snapshot>) -> Result<Snapshot> {
     let mut snapshot = Snapshot::new();
     let mut budget = SNAPSHOT_LIMIT;
     if name == crate::tools::batch_edits::NAME || name == "git_restore" {
@@ -519,8 +561,9 @@ fn capture(root: &Path, name: &str, args: &Value) -> Result<Snapshot> {
         let root = fs::canonicalize(root)?;
         let generation = CACHE_GENERATION.load(Ordering::SeqCst);
         let cached = SNAPSHOT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let cached = cached.filter(|cached| cached.root == root);
-        let mut next = CachedSnapshot { root: root.clone(), files: BTreeMap::new() };
+        let cached = cached.filter(|cached| cached.root == root && cached.last_used.elapsed() < CACHE_IDLE);
+        let mut next = CachedSnapshot { root: root.clone(), files: BTreeMap::new(), last_used: Instant::now() };
+        let mut cache_budget = CACHE_LIMIT;
         let mut walker = ignore::WalkBuilder::new(&root);
         // Hidden files are tracked; what git ignores is not. Ignored folders
         // hold experiment output and dependencies by the thousand, and one
@@ -550,16 +593,21 @@ fn capture(root: &Path, name: &str, args: &Value) -> Result<Snapshot> {
                 .to_string_lossy()
                 .replace('\\', "/");
             let prior = cached.as_ref().and_then(|cached| cached.files.get(&relative));
-            let (image, stat) = cached_image(&path, &mut budget, prior)?;
+            let before_bytes = before.and_then(|snapshot| snapshot.get(&relative)).and_then(|image| image.bytes.as_ref());
+            let (image, stat) = cached_image(&path, &mut budget, prior, before_bytes)?;
             ensure!(safe_path_canonical(&root, &relative)? == path, "file location changed during snapshot");
             if let (Some(stat), Some(bytes)) = (stat, image.bytes.as_ref()) {
-                next.files.insert(relative.clone(), (stat, bytes.clone()));
+                if bytes.len().max(1) <= cache_budget {
+                    cache_budget -= bytes.len().max(1);
+                    next.files.insert(relative.clone(), (stat, Arc::clone(bytes)));
+                }
             }
             snapshot.insert(relative, image);
         }
         let mut cache = SNAPSHOT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if CACHE_GENERATION.load(Ordering::SeqCst) == generation {
-            *cache = Some(next);
+            next.last_used = Instant::now();
+            *cache = (!next.files.is_empty()).then_some(next);
         }
     }
     Ok(snapshot)
@@ -577,13 +625,20 @@ impl Image {
 
 fn same(a: &Image, b: &Image) -> bool {
     a.exists == b.exists && match (&a.bytes, &b.bytes) {
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
         _ => a.hash() == b.hash(),
     }
 }
 
-fn text(bytes: &Option<Vec<u8>>) -> Option<&str> {
-    let bytes = bytes.as_deref().unwrap_or(&[]);
+fn matches_saved(image: &Image, saved: Option<&[u8]>) -> bool {
+    match (image.bytes.as_deref(), saved) {
+        (None, Some(bytes)) => image.hash.as_ref().is_some_and(|hash| *hash == format!("{:x}", Sha256::digest(bytes))),
+        (actual, expected) => actual == expected,
+    }
+}
+
+fn text(bytes: Option<&[u8]>) -> Option<&str> {
+    let bytes = bytes.unwrap_or(&[]);
     if bytes.contains(&0) {
         return None;
     }
@@ -720,17 +775,17 @@ fn record_file(
 ) -> Result<()> {
     let prior = tx.query_row("SELECT before_exists,before_bytes,after_exists,after_bytes,conflicted FROM agent_file_changes WHERE task_id=?1 AND turn=?2 AND path=?3",
         params![task,turn,path], |row| Ok((row.get::<_,bool>(0)?, row.get::<_,Option<Vec<u8>>>(1)?, row.get::<_,bool>(2)?,row.get::<_,Option<Vec<u8>>>(3)?,row.get::<_,bool>(4)?))).optional()?;
-    let (original_exists, original_bytes, conflict) = match prior {
+    let (original_exists, original_bytes, conflict) = match &prior {
         Some((exists, bytes, last_exists, last_bytes, conflict)) => (
-            exists,
-            bytes,
-            conflict || last_exists != old.exists || last_bytes != old.bytes,
+            *exists,
+            bytes.as_deref(),
+            *conflict || *last_exists != old.exists || last_bytes.as_deref() != old.bytes.as_deref(),
         ),
-        None => (old.exists, old.bytes.clone(), false),
+        None => (old.exists, old.bytes.as_deref(), false),
     };
     let conflict = conflict || conflicted;
     if !conflict && original_exists == new.exists
-        && original_bytes == new.bytes
+        && original_bytes == new.bytes.as_deref()
         && (!new.exists || new.bytes.is_some())
     {
         tx.execute(
@@ -741,7 +796,7 @@ fn record_file(
     }
     let unavailable =
         (original_exists && original_bytes.is_none()) || (new.exists && new.bytes.is_none());
-    let (added, deleted, binary, coarse) = match (text(&original_bytes), text(&new.bytes)) {
+    let (added, deleted, binary, coarse) = match (text(original_bytes), text(new.bytes.as_deref())) {
         (Some(a), Some(b)) if !unavailable => {
             let (added, deleted, coarse) = counts(a, b);
             (added, deleted, false, coarse)
@@ -753,7 +808,7 @@ fn record_file(
         ON CONFLICT(task_id,turn,path) DO UPDATE SET after_exists=excluded.after_exists,after_bytes=excluded.after_bytes,
         added=excluded.added,deleted=excluded.deleted,binary=excluded.binary,coarse=excluded.coarse,
         unavailable=excluded.unavailable,conflicted=excluded.conflicted,reverted=0",
-        params![task,turn,path,original_exists,original_bytes,new.exists,new.bytes,added,deleted,binary,coarse,unavailable,conflict])?;
+        params![task,turn,path,original_exists,original_bytes,new.exists,new.bytes.as_deref(),added,deleted,binary,coarse,unavailable,conflict])?;
     Ok(())
 }
 
@@ -771,7 +826,7 @@ impl LedgerScope<'_> {
             before_exists,before_hash,before_bytes,after_exists,after_hash,after_bytes,created_at)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![self.workspace.to_string_lossy(),self.task,self.turn,path,source,self.interval_id,
-                old.exists,old.hash(),old.bytes,new.exists,new.hash(),new.bytes,chrono::Utc::now().timestamp_millis()])?;
+                old.exists,old.hash(),old.bytes.as_deref(),new.exists,new.hash(),new.bytes.as_deref(),chrono::Utc::now().timestamp_millis()])?;
         Ok(())
     }
 }
@@ -937,13 +992,13 @@ pub(crate) async fn shell_finish(
     let root = before.store.clone();
     let task = before.task.clone();
     let files = before.workspace.clone();
-    let (after, mut errors) = tokio::task::spawn_blocking(move || {
-        match capture(&files, "run_program", &json!({})) {
+    let (mut before, after, mut errors) = tokio::task::spawn_blocking(move || {
+        let (after, errors) = match capture_with_before(&files, "run_program", &json!({}), before.before.as_ref()) {
             Ok(after) => (Some(after), Vec::new()),
             Err(error) => (None, vec![format!("after snapshot: {error:#}")]),
-        }
+        };
+        (before, after, errors)
     }).await?;
-    let mut before = before;
     errors.append(&mut before.errors);
     let capture_failed = !errors.is_empty() || before.before.is_none() || after.is_none();
     let cleanup = (before.workspace.clone(), before.task.clone(), before.token.clone());
@@ -1036,8 +1091,8 @@ fn reconcile_shell(
             if new.exists == *exists && new.hash() == *hash { continue; }
         } else if same(old, new) { continue; }
         let residual_before = tracked.map(|(seq, exists, hash)| -> Result<Image> {
-            let bytes = tx.query_row("SELECT after_bytes FROM agent_change_ledger WHERE seq=?1", [seq], |row| row.get(0))?;
-            Ok(Image { exists: *exists, hash: hash.clone(), bytes, stamp: String::new() })
+            let bytes: Option<Vec<u8>> = tx.query_row("SELECT after_bytes FROM agent_change_ledger WHERE seq=?1", [seq], |row| row.get(0))?;
+            Ok(Image { exists: *exists, hash: hash.clone(), bytes: bytes.map(Arc::from), stamp: String::new() })
         }).transpose()?;
         let old = residual_before.as_ref().unwrap_or(old);
         if (old.exists && old.bytes.is_none()) || (new.exists && new.bytes.is_none()) {
@@ -1295,8 +1350,8 @@ pub async fn get_diff(
         let data=conn.query_row("SELECT path,before_bytes,after_bytes,binary,unavailable FROM agent_file_changes WHERE task_id=?1 AND turn=?2 AND (?3 IS NULL OR path=?3) ORDER BY path LIMIT 1 OFFSET ?4",
             params![task,turn,query.path,offset], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Option<Vec<u8>>>(1)?,row.get::<_,Option<Vec<u8>>>(2)?,row.get::<_,bool>(3)?,row.get::<_,bool>(4)?))).optional()?.context("change not found")?;
         let (path,before,after,binary,unavailable)=data;
-        Ok(json!({"path":path,"oldText":if binary || unavailable || before.is_none() {None} else {text(&before)},
-            "newText":if binary || unavailable {None} else {text(&after)},"binary":binary,"unavailable":unavailable}))
+        Ok(json!({"path":path,"oldText":if binary || unavailable || before.is_none() {None} else {text(before.as_deref())},
+            "newText":if binary || unavailable {None} else {text(after.as_deref())},"binary":binary,"unavailable":unavailable}))
     }).await)
 }
 
@@ -1408,7 +1463,7 @@ pub(crate) fn undo_locked(root: &Path, task: &str, turn: usize, files: &Path) ->
         let path = safe_path(&files, &relative)?;
         let mut budget = usize::MAX;
         let actual = image(&path, &mut budget)?;
-        if actual.exists != exists || actual.bytes != after {
+        if actual.exists != exists || !matches_saved(&actual, after.as_deref()) {
             conflicts.push(relative.clone());
         }
         prepared.push((relative, path, before, after));
@@ -1431,7 +1486,7 @@ pub(crate) fn undo_locked(root: &Path, task: &str, turn: usize, files: &Path) ->
             let mut budget = usize::MAX;
             let actual = image(path, &mut budget)?;
             ensure!(
-                actual.bytes == *after && actual.exists == after.is_some(),
+                matches_saved(&actual, after.as_deref()) && actual.exists == after.is_some(),
                 "conflict: {relative} changed during undo"
             );
             restore(path, before)?;
@@ -1462,7 +1517,7 @@ pub(crate) fn undo_locked(root: &Path, task: &str, turn: usize, files: &Path) ->
                     let mut budget = usize::MAX;
                     let actual = image(path, &mut budget)?;
                     ensure!(
-                        actual.exists == before.is_some() && actual.bytes == *before,
+                        actual.exists == before.is_some() && matches_saved(&actual, before.as_deref()),
                         "file changed externally during rollback"
                     );
                     restore(path, after)

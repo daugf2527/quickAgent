@@ -17,7 +17,7 @@ impl KernelClient {
     pub fn delete_ssh_server(&self, id: &str) -> Result<()> {
         let enc = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/agent/ssh/servers/{enc}", self.base_url))
             .header("Sec-Fetch-Site", "same-origin")
             .send()?;
@@ -226,7 +226,7 @@ impl KernelClient {
         let p = urlencoding::encode(remote_path);
         let bytes = std::fs::read(local_path)?;
         let resp = self
-            .http
+            .http()?
             .put(format!(
                 "{}/agent/ssh/servers/{enc}/sftp/upload?path={p}&approved=true",
                 self.base_url
@@ -247,7 +247,7 @@ impl KernelClient {
         let enc = urlencoding::encode(id);
         let p = urlencoding::encode(remote_path);
         let resp = self
-            .http
+            .http()?
             .get(format!(
                 "{}/agent/ssh/servers/{enc}/sftp/download?path={p}&approved=true",
                 self.base_url
@@ -279,7 +279,7 @@ impl KernelClient {
     pub fn test_ssh_server_checked(&self, id: &str) -> Result<Result<SshServerItem, (Option<String>, String)>> {
         let enc = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .post(format!("{}/agent/ssh/servers/{enc}/test", self.base_url))
             .header("Sec-Fetch-Site", "same-origin")
             .json(&json!({}))
@@ -510,7 +510,7 @@ impl KernelClient {
         let ws = urlencoding::encode(workspace_root);
         let gid = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!(
                 "{}/api/blueprint/graph/{gid}?workspace_root={ws}",
                 self.base_url
@@ -762,7 +762,7 @@ impl KernelClient {
         let ws = urlencoding::encode(workspace_root);
         let pid = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!(
                 "{}/api/blueprint/playbook/{pid}?workspace_root={ws}",
                 self.base_url
@@ -859,7 +859,7 @@ impl KernelClient {
         let ws = urlencoding::encode(workspace_root);
         let eid = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!(
                 "{}/api/blueprint/inbox/{eid}?workspace_root={ws}",
                 self.base_url
@@ -1077,7 +1077,7 @@ impl KernelClient {
 
     pub fn cancel_shell_install(&self) -> Result<()> {
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/agent/settings/shell/install", self.base_url))
             .send()?;
         if !resp.status().is_success() {
@@ -1116,7 +1116,7 @@ impl KernelClient {
     pub fn get_daily_report_snapshot(&self, workspace_root: &str) -> Result<DailyReportSnapshot> {
         let status: Value = self
             .get_json("/api/daily-report/status", false)
-            .unwrap_or_default();
+            .context("无法读取当前内核的日报状态")?;
         let ws = urlencoding::encode(workspace_root);
         let today_act: Value = self
             .get_json(
@@ -1349,7 +1349,7 @@ impl KernelClient {
     pub fn daily_report_delete(&self, id: &str) -> Result<()> {
         let eid = urlencoding::encode(id);
         let resp = self
-            .http
+            .http()?
             .delete(format!("{}/api/daily-report/reports/{eid}", self.base_url))
             .send()?;
         if !resp.status().is_success() {
@@ -1377,7 +1377,7 @@ impl KernelClient {
         let tid = urlencoding::encode(task_id);
         let aid = urlencoding::encode(attachment_id);
         let resp = self
-            .http
+            .http()?
             .get(format!(
                 "{}/agent/tasks/{tid}/attachments/{aid}",
                 self.base_url

@@ -1050,6 +1050,7 @@ dependencies = [
 name = "codex-workspace-mcp"
 version = "0.2.1"
 dependencies = [
+ "aes 0.9.4",
  "anyhow",
  "axum",
  "base64 0.22.1",
@@ -1071,8 +1072,10 @@ dependencies = [
  "mime_guess",
  "proc-macro2",
  "quote",
+ "rand 0.10.4",
  "regex",
  "reqwest",
+ "rsa",
  "rusqlite",
  "russh",
  "russh-sftp",

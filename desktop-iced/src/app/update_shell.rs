@@ -1287,7 +1287,7 @@ impl QuickAgentApp {
         self.state.chat_history_start = None;
         self.state.chat_scrolled_away = false;
         self.state.observer.state = None;
-        self.state.observer.blocks.clear();
+        self.state.observer.blocks = Vec::new();
         self.state.observer.cached_context = None;
         self.state.observer.loading = false;
         self.state.observer.sending = false;
@@ -1298,6 +1298,7 @@ impl QuickAgentApp {
         }
         self.state.open_row_menu = None;
         self.state.workspace_menu_open = false;
+        quickagent_bridge::memory_trim::reclaim_memory();
         self.ensure_preview_catalog()
     }
 }

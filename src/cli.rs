@@ -247,8 +247,7 @@ pub fn run_cli() -> anyhow::Result<()> {
         None
     };
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
+    crate::memory_trim::runtime_builder()
         .build()?
         .block_on(async_main(isolated))
 }

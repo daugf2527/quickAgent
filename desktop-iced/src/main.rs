@@ -5,7 +5,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod ansi;
 mod app;
+mod executor;
 mod font_engine;
+mod gpu_guard;
 mod headless;
 mod icons;
 mod kernel;
@@ -71,6 +73,7 @@ fn install_crash_log_hook() {
 }
 
 fn main() -> iced::Result {
+    quickagent_bridge::memory_trim::configure_allocator();
     install_crash_log_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if headless::should_intercept(&args) {
@@ -80,6 +83,8 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+
+    gpu_guard::prepare_gui_backend(&desktop_data_dir());
 
     #[cfg(target_os = "linux")]
     icons::ensure_linux_desktop_icon();
@@ -96,14 +101,19 @@ fn main() -> iced::Result {
         win_settings.platform_specific.application_id = "com.grow.agent".to_string();
     }
 
-    iced::application(QuickAgentApp::boot, QuickAgentApp::update, QuickAgentApp::view)
+    let result = iced::application(QuickAgentApp::boot, QuickAgentApp::update, QuickAgentApp::view)
+        .executor::<executor::Executor>()
         .title("QuickAgent")
         .theme(QuickAgentApp::theme)
         .subscription(QuickAgentApp::subscription)
         .antialiasing(true)
         .window(win_settings)
         .default_font(ui_font())
-        .run()
+        .run();
+    if let Err(ref err) = result {
+        gpu_guard::record_run_error(&desktop_data_dir(), err);
+    }
+    result
 }
 
 pub(crate) struct QuickAgentApp {
@@ -249,7 +259,7 @@ impl QuickAgentApp {
             events: EventIndex::default(),
             main_stream_cursor: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             transcript_cursor: TranscriptCursor::default(),
-            transcript_blocks: Vec::new(),
+            transcript_blocks: Default::default(),
             cached_changes: Vec::new(),
             cached_approvals: Vec::new(),
             cached_plan: Vec::new(),
@@ -475,6 +485,7 @@ impl QuickAgentApp {
 
 
     pub(crate) fn view(&self) -> Element<'_, Message> {
+        gpu_guard::note_view_rendered();
         let p = self.state.tone.palette();
         self.text_cache
             .sync_display(self.state.tone, self.state.scale_factor);

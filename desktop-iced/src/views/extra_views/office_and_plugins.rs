@@ -279,37 +279,37 @@ pub fn view_skills<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> 
     .padding(Padding::from([0, 22]))
     .align_y(Alignment::Center);
 
-    // Built-in & External HTML Plugin Pages Strip (G12 Scheme A: native Daily Report + browser launch for HTML plugins)
-    let mut pages_section = column![
-        typo::title("扩展页面", TitleLevel::H4, p),
-        container(
-            row![
-                container(ui_icon(UiIcon::Doc, 15.0, brand_deep))
-                    .width(Length::Fixed(32.0))
-                    .height(Length::Fixed(32.0))
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
-                column![
-                    typo::title("工作日报 (Daily Report)", TitleLevel::H4, p),
-                    typo::secondary("原生纯纸实现 · 日历回顾、昨日内容继承、三段式表单编辑与远端提交", p),
+    let mut pages_section = column![typo::title("扩展页面", TitleLevel::H4, p)].spacing(8);
+    if app.daily_report_available() {
+        pages_section = pages_section.push(
+            container(
+                row![
+                    container(ui_icon(UiIcon::Doc, 15.0, brand_deep))
+                        .width(Length::Fixed(32.0))
+                        .height(Length::Fixed(32.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
+                    column![
+                        typo::title("工作日报 (Daily Report)", TitleLevel::H4, p),
+                        typo::secondary("原生纯纸实现 · 日历回顾、昨日内容继承、三段式表单编辑与远端提交", p),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    leaf_primary_btn(
+                        "打开页面 →",
+                        p,
+                        Message::OpenPluginPage(Some("daily-report".into())),
+                    ),
                 ]
-                .spacing(2)
-                .width(Length::Fill),
-                leaf_primary_btn(
-                    "打开页面 →",
-                    p,
-                    Message::OpenPluginPage(Some("daily-report".into())),
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
-        .padding(Padding::from([12, 16]))
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
-    ]
-    .spacing(8);
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([12, 16]))
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_solid, 16.0.into())),
+        );
+    }
 
     if let Some(inv) = &app.plugins_inventory {
         for pkg in &inv.packages {

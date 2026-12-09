@@ -402,6 +402,9 @@ impl QuickAgentApp {
                 )
             }
             Message::OpenPluginPage(page) => {
+                if page.as_deref() == Some("daily-report") && !self.state.daily_report_available() {
+                    return self.notify_toast("当前 QuickAgent 内核未提供工作日报接口。", true);
+                }
                 if page.is_some() {
                     self.state.active_dock = ActiveDock::Plugins;
                 }
@@ -432,6 +435,10 @@ impl QuickAgentApp {
             Message::OpenMemoryDiagnostics => {
                 self.state.active_modal = Some(ModalKind::Settings);
                 self.state.settings_tab = SettingsTab::Diagnostics;
+                self.update(Message::RefreshMemoryDiagnostics)
+            }
+            Message::ReclaimIdleMemory => {
+                quickagent_bridge::memory_trim::reclaim_memory();
                 self.update(Message::RefreshMemoryDiagnostics)
             }
             Message::MemoryTick | Message::RefreshMemoryDiagnostics => {

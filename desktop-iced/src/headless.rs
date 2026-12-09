@@ -41,6 +41,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "plan_chat",
     "flow",
     "flow_blueprint",
+    "flow_many_turns",
     "perm_menu",
     "model_menu",
     "risk_confirm",
@@ -346,8 +347,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
+    let rt = quickagent_bridge::memory_trim::runtime_builder()
         .build()
         .context("create tokio runtime for headless iced")?;
 
