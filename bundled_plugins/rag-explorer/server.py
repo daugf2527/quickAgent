@@ -195,6 +195,18 @@ class RagExplorerHandler(BaseHTTPRequestHandler):
 
         if path == "/api/libraries":
             st, body, ctype = _http_call("GET", "/api/v1/libraries")
+            if 200 <= st < 300:
+                try:
+                    payload = json.loads(body.decode("utf-8"))
+                    if isinstance(payload, dict) and isinstance(payload.get("libraries"), dict):
+                        inner = payload["libraries"]
+                        if isinstance(inner.get("libraries"), list):
+                            normalized = dict(inner)
+                            normalized["libraries"] = inner["libraries"]
+                            self._send_json(st, normalized)
+                            return
+                except Exception:
+                    pass
             self._send_bytes(st, body, ctype)
             return
 
