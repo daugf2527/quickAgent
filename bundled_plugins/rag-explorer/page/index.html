@@ -315,7 +315,7 @@
   <script>
     const isProxied = window.location.pathname.includes('/agent/skill-packages/rag-explorer/');
     const API_BASE = isProxied ? '/agent/skill-packages/rag-explorer/local-api' : '';
-    const DEFAULT_LIBS = ['现行规范库', '红线安全库', '企业工法库', '计算模板库'];
+    const DEFAULT_LIBS = ['现行规范库', '红线安全库', '企业工法库', '计算模板库', '施工图纸库'];
     let uploadedImageBase64 = null;
 
     function apiUrl(rel) {
