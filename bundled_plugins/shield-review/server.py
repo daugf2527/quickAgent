@@ -700,9 +700,9 @@ def _execute_shield_review(
             "--max-comments",
             str(max_comments),
         ]
-        if options.get("no_xiaozhi") or xiaozhi_db is None:
+        if options.get("no_xiaozhi") or os.environ.get("SHIELD_V3_NO_XIAOZHI", "").strip().lower() in ("1", "true", "yes"):
             cmd.append("--no-xiaozhi")
-        else:
+        elif xiaozhi_db is not None:
             cmd.extend(["--xiaozhi-db", str(xiaozhi_db)])
         if options.get("workers"):
             cmd.extend(["--workers", str(max(1, min(16, int(options["workers"]))))])

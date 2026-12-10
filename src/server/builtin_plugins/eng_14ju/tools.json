@@ -1,7 +1,7 @@
 [
   {
     "name": "检索知识库",
-    "description": "面向中水十四局工程知识库（rag-go v2）执行三维标签与规范生命周期检索（POST /api/v1/retriever）及文档大纲查询（GET /api/v1/documents/{id}/outline），可与知识图谱接口配合使用。推荐显式指定目标库，例如 [\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。",
+    "description": "面向中水十四局工程知识库（rag-go v2）执行三维标签、规范生命周期检索、文搜图及图搜图/以图搜文（POST /api/v1/retriever）及文档大纲查询（GET /api/v1/documents/{id}/outline）。返回的每条文本命中均自动附带前后相邻段落（prev_snippet/next_snippet）、章节路径（section_path）及原页高亮裁图链接（evidence_image_url），图像命中返回于 image_matches。推荐显式指定目标库，例如 [\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -16,7 +16,19 @@
         },
         "message": {
           "type": "string",
-          "description": "检索查询语句（action=search 时必填）。"
+          "description": "检索查询语句（action=search 时与 image_path/image_base64 至少提供一个；留空并传图即执行以图搜文/图搜图）。"
+        },
+        "image_path": {
+          "type": "string",
+          "description": "本地或工作区图片路径（用于图搜图 / 以图搜文，自动读取并编码为 image_base64）。"
+        },
+        "image_base64": {
+          "type": "string",
+          "description": "Base64 或 data URL 编码的查询图片（用于图搜图 / 以图搜文）。"
+        },
+        "image_mime_type": {
+          "type": "string",
+          "description": "查询图片 MIME 类型（如 image/png、image/jpeg，省略时按扩展名自动识别）。"
         },
         "selected_libraries": {
           "type": "array",

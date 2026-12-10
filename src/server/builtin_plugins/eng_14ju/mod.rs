@@ -916,7 +916,7 @@ async fn fetch_rag_outline(
 }
 
 async fn execute_rag_v2_search(
-    _workspace: Arc<Workspace>,
+    workspace: Arc<Workspace>,
     client: reqwest::Client,
     args: Value,
 ) -> Result<Value> {
@@ -966,8 +966,61 @@ async fn execute_rag_v2_search(
             let message = args["message"]
                 .as_str()
                 .map(str::trim)
+                .unwrap_or("");
+            let mut image_b64 = args["image_base64"]
+                .as_str()
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .context("rag_v2_search action=search requires non-empty `message`")?;
+                .map(str::to_owned);
+            let mut image_filename = args["image_filename"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let mut image_mime = args["image_mime_type"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if image_b64.is_none()
+                && let Some(raw_img_path) = args["image_path"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let resolved = resolve_input_path(&workspace, raw_img_path)?;
+                let bytes = tokio::fs::read(&resolved).await.with_context(|| {
+                    format!("reading query image_path {}", resolved.display())
+                })?;
+                use base64::Engine as _;
+                image_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+                if image_filename.is_none() {
+                    image_filename = resolved
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_owned);
+                }
+                if image_mime.is_none() {
+                    let ext = resolved
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    image_mime = Some(
+                        match ext.as_str() {
+                            "png" => "image/png",
+                            "webp" => "image/webp",
+                            "bmp" => "image/bmp",
+                            _ => "image/jpeg",
+                        }
+                        .to_owned(),
+                    );
+                }
+            }
+            ensure!(
+                !message.is_empty() || image_b64.is_some(),
+                "rag_v2_search action=search requires non-empty `message` or `image_path`/`image_base64`"
+            );
             let selected_libraries = args["selected_libraries"]
                 .as_array()
                 .map(|arr| {
@@ -997,6 +1050,15 @@ async fn execute_rag_v2_search(
 
             let mut payload = serde_json::Map::new();
             payload.insert("message".into(), json!(message));
+            if let Some(b64) = image_b64 {
+                payload.insert("image_base64".into(), json!(b64));
+                if let Some(fname) = image_filename {
+                    payload.insert("image_filename".into(), json!(fname));
+                }
+                if let Some(mime) = image_mime {
+                    payload.insert("image_mime_type".into(), json!(mime));
+                }
+            }
             if !selected_libraries.is_empty() {
                 payload.insert("selected_libraries".into(), json!(selected_libraries));
             }
@@ -1009,7 +1071,7 @@ async fn execute_rag_v2_search(
             );
             payload.insert(
                 "image_top_k".into(),
-                json!(args["image_top_k"].as_u64().unwrap_or(2).clamp(1, 5)),
+                json!(args["image_top_k"].as_u64().unwrap_or(3).clamp(0, 10)),
             );
             payload.insert(
                 "search_mode".into(),
@@ -1111,10 +1173,55 @@ async fn execute_rag_v2_search(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             if let Some(obj) = result.as_object_mut() {
+                let mut evidence_image_count = 0usize;
+                let mut neighbor_enriched_count = 0usize;
+                if let Some(arr) = obj.get_mut("text_matches").and_then(Value::as_array_mut) {
+                    for item in arr.iter_mut() {
+                        if let Some(m) = item.as_object_mut() {
+                            if let Some(ev) = m.get("evidence_image_url").and_then(Value::as_str) {
+                                let ev = ev.trim().to_owned();
+                                if !ev.is_empty() {
+                                    evidence_image_count += 1;
+                                    if ev.starts_with('/') {
+                                        m.insert(
+                                            "evidence_image_url".into(),
+                                            json!(format!("{base_url}{ev}")),
+                                        );
+                                    }
+                                }
+                            }
+                            if m.get("prev_snippet").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                                || m.get("next_snippet").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                            {
+                                neighbor_enriched_count += 1;
+                            }
+                        }
+                    }
+                }
+                let mut image_match_count = 0usize;
+                if let Some(arr) = obj.get_mut("image_matches").and_then(Value::as_array_mut) {
+                    image_match_count = arr.len();
+                    for item in arr.iter_mut() {
+                        if let Some(m) = item.as_object_mut()
+                            && let Some(iu) = m.get("image_url").and_then(Value::as_str)
+                        {
+                            let iu = iu.trim().to_owned();
+                            if iu.starts_with('/') {
+                                m.insert("image_url".into(), json!(format!("{base_url}{iu}")));
+                            }
+                        }
+                    }
+                }
                 obj.insert("ok".into(), json!(true));
                 obj.insert("action".into(), json!("search"));
                 obj.insert("base_url".into(), json!(base_url));
                 obj.insert("kg_plugin_endpoint".into(), json!(kg_plugin_endpoint));
+                obj.insert("evidence_image_count".into(), json!(evidence_image_count));
+                obj.insert(
+                    "neighbor_enriched_count".into(),
+                    json!(neighbor_enriched_count),
+                );
+                obj.insert("image_match_count".into(), json!(image_match_count));
                 if let Some(mode) = tag_filter_mode {
                     obj.insert("tag_filter_mode".into(), json!(mode));
                 }
