@@ -490,6 +490,7 @@ def _normalize_inspect(raw_payload: Any) -> dict[str, Any]:
         "checker": _pick_field(tb_fields, "校核", "校对", "checker"),
         "reviewer": _pick_field(tb_fields, "审查", "审核", "审定", "reviewer"),
         "fields": {str(k): str(v) for k, v in tb_fields.items() if v is not None and str(v).strip()},
+        "grid": tb_raw.get("grid") if isinstance(tb_raw.get("grid"), list) else [],
         "raw_rows": [str(r) for r in (tb_raw.get("raw_rows") or []) if str(r).strip()],
     }
 
@@ -541,14 +542,14 @@ def _normalize_inspect(raw_payload: Any) -> dict[str, Any]:
                     "title": title,
                     "row_count": len(rows),
                     "col_count": max((len(r) for r in rows), default=0),
-                    "rows": rows[:200],
+                    "rows": rows,
                     "bbox": tbl.get("bbox"),
                 }
             )
 
     # 4. Dimensions
     dims: list[dict[str, Any]] = []
-    for d in (ins.get("dims") or [])[:300]:
+    for d in ins.get("dims") or []:
         if isinstance(d, dict):
             shown = str(d.get("shown") or d.get("text") or d.get("override") or "").strip()
             measured = d.get("measured_cad")
@@ -566,15 +567,30 @@ def _normalize_inspect(raw_payload: Any) -> dict[str, Any]:
                 }
             )
 
-    # 5. Texts sample
+    # 5. Texts (full set when --full is enabled)
     texts_out: list[str] = []
-    for t in (ins.get("texts") or [])[:150]:
+    for t in ins.get("texts") or []:
         if isinstance(t, str) and t.strip():
             texts_out.append(t.strip())
         elif isinstance(t, dict):
             tv = str(t.get("text") or t.get("value") or "").strip()
             if tv:
                 texts_out.append(tv)
+
+    # 5b. Callout clusters & unit mismatch warning
+    callout_clusters: list[dict[str, Any]] = []
+    for c in ins.get("callout_clusters") or []:
+        if isinstance(c, dict) and str(c.get("text") or "").strip():
+            callout_clusters.append(
+                {
+                    "text": str(c.get("text") or "").strip(),
+                    "parts": c.get("parts") or [],
+                    "bbox": c.get("bbox"),
+                    "layers": c.get("layers") or [],
+                    "has_leader_bar": bool(c.get("has_leader_bar")),
+                }
+            )
+    unit_mismatch_warning = ins.get("unit_mismatch_warning")
 
     # 6. Stats
     probe = ins.get("probe") if isinstance(ins.get("probe"), dict) else {}
@@ -598,6 +614,8 @@ def _normalize_inspect(raw_payload: Any) -> dict[str, Any]:
         "needs_oda_fallback": bool(ins.get("needs_oda_fallback")),
         "oda_fallback_reason": ins.get("oda_fallback_reason"),
         "missing_shx_fonts": ins.get("missing_shx_fonts") or [],
+        "unit_mismatch_warning": unit_mismatch_warning,
+        "callout_cluster_count": len(callout_clusters),
         "text_count": int(ins.get("texts_total") or len(texts_out)),
         "dim_count": int(ins.get("dims_total") or len(dims)),
         "table_count": len(tables),
@@ -610,6 +628,8 @@ def _normalize_inspect(raw_payload: Any) -> dict[str, Any]:
         "tables": tables,
         "dims": dims,
         "texts": texts_out,
+        "callout_clusters": callout_clusters,
+        "unit_mismatch_warning": unit_mismatch_warning,
         "stats": stats,
     }
 
@@ -796,13 +816,16 @@ def _ensure_inspect(src_path: Path, cache_dir: Path) -> tuple[bool, dict[str, An
     raw_path = cache_dir / "inspect_raw.json"
     lock = _get_lock(f"inspect:{norm_path}")
     with lock:
-        if norm_path.is_file():
+        if norm_path.is_file() and raw_path.is_file():
             try:
-                return True, json.loads(norm_path.read_text(encoding="utf-8")), ""
+                raw_cached = json.loads(raw_path.read_text(encoding="utf-8"))
+                raw_ins = raw_cached.get("inspect") if isinstance(raw_cached.get("inspect"), dict) else raw_cached
+                if isinstance(raw_ins, dict) and raw_ins.get("summary_mode") is False:
+                    return True, json.loads(norm_path.read_text(encoding="utf-8")), ""
             except Exception:
                 pass
         cache_dir.mkdir(parents=True, exist_ok=True)
-        ok, data, err, _rc = _run_cadpeek(["inspect", str(src_path), "--json"], cwd=cache_dir)
+        ok, data, err, _rc = _run_cadpeek(["inspect", str(src_path), "--full", "--json"], cwd=cache_dir)
         if not ok or not isinstance(data, dict):
             return False, _normalize_inspect({}), err or "cadpeek-rs inspect 解析失败"
         _write_json_atomic(raw_path, data)
@@ -869,6 +892,9 @@ def _build_drawing_ledger_markdown(meta: dict[str, Any]) -> str:
 
     if stats.get("needs_oda_fallback"):
         lines.append(f"- **兼容提示**：检测到 3D/专有实体（{stats.get('oda_fallback_reason') or '建议人工复核'}）")
+    umw = stats.get("unit_mismatch_warning") or inspect.get("unit_mismatch_warning")
+    if isinstance(umw, dict) and umw.get("message"):
+        lines.append(f"- **单位制告警**：{umw['message']}")
 
     if meta.get("pdf_info"):
         pi = meta["pdf_info"]
