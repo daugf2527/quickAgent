@@ -207,6 +207,12 @@ pub fn is_material_tool(name: &str) -> bool {
             | "run_project_script"
             | "get_project_process"
             | "http_probe"
+            | "检索知识库"
+            | "查询知识图谱"
+            | "解析CAD图纸"
+            | "识别扫描蓝图"
+            | "方案合规审稿"
+            | "生成十章方案"
     ) || (name.starts_with("read_") && name.ends_with("_symbol"))
         || name.contains("__") // Plugin results obey the same asset protocol.
         || name == "read_session_history"

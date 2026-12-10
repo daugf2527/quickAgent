@@ -413,6 +413,7 @@ impl PersistentCadMcp {
                     "name": "cad_inspect",
                     "arguments": {
                         "file": file_path.to_string_lossy(),
+                        "full": true,
                         "max_texts": 2000
                     }
                 }
@@ -528,7 +529,7 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
     let mut title_block = data.get("title_block").cloned().unwrap_or_else(|| json!({}));
     if let Some(tb) = title_block.as_object_mut()
         && !tb.contains_key("drawing_name")
-        && let Some(dt) = tb.get("drawing_title").cloned()
+        && let Some(dt) = tb.get("drawing_title").filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())).cloned()
     {
         tb.insert("drawing_name".to_owned(), dt);
     }
@@ -580,6 +581,59 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         .unwrap_or_default();
 
     let mut preview_buf = String::new();
+    let push_preview_line = |buf: &mut String, line: &str| {
+        if buf.len() >= 64_000 {
+            return;
+        }
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        buf.push_str(line);
+    };
+    if let Some(tb_grid) = title_block.get("grid").and_then(Value::as_array) {
+        for row in tb_grid {
+            if let Some(cells) = row.as_array() {
+                let joined: Vec<&str> = cells.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !joined.is_empty() {
+                    push_preview_line(&mut preview_buf, &format!("[图签] {}", joined.join(" | ")));
+                }
+            }
+        }
+    } else if let Some(raw_rows) = title_block.get("raw_rows").and_then(Value::as_array) {
+        for r in raw_rows {
+            if let Some(rs) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                push_preview_line(&mut preview_buf, &format!("[图签] {rs}"));
+            }
+        }
+    }
+    for c in &callout_clusters {
+        if let Some(t) = c.get("text").and_then(Value::as_str) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                push_preview_line(&mut preview_buf, &format!("[标注] {trimmed}"));
+            }
+        }
+    }
+    for n in &design_notes {
+        if let Some(t) = n.get("text").and_then(Value::as_str) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                push_preview_line(&mut preview_buf, &format!("[说明] {trimmed}"));
+            }
+        }
+    }
+    for tbl in &tables {
+        if let Some(rows) = tbl.get("rows").and_then(Value::as_array) {
+            for r in rows {
+                if let Some(rs) = r.as_str() {
+                    let trimmed = rs.trim();
+                    if !trimmed.is_empty() {
+                        push_preview_line(&mut preview_buf, &format!("[表格] {trimmed}"));
+                    }
+                }
+            }
+        }
+    }
     for item in &texts {
         if let Some(t) = item
             .get("text")
@@ -590,13 +644,7 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
             if trimmed.is_empty() {
                 continue;
             }
-            if !preview_buf.is_empty() {
-                preview_buf.push('\n');
-            }
-            preview_buf.push_str(trimmed);
-            if preview_buf.len() >= 4000 {
-                break;
-            }
+            push_preview_line(&mut preview_buf, trimmed);
         }
     }
 
@@ -643,23 +691,20 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
         let t0 = Instant::now();
         let raw = call_native_cad_mcp_inspect(&cad_bin, &target, per_call_timeout).await?;
         let single = normalize_mcp_drawing(&target, raw, t0.elapsed().as_secs_f64());
+        // Single-file mode keeps unified `drawings: [single]` (1x payload, no 3x duplication)
+        // plus lightweight top-level metadata for convenience.
         json!({
             "ok": true,
             "mode": "file",
             "transport": "maiyulao-cad-mcp",
             "count": 1,
-            "drawings": [single.clone()],
-            "drawing": single.clone(),
             "file": single["file"],
             "filename": single["filename"],
+            "elapsed_sec": single["elapsed_sec"],
+            "entity_count": single["entity_count"],
+            "needs_oda_fallback": single["needs_oda_fallback"],
             "title_block": single["title_block"],
-            "design_notes": single["design_notes"],
-            "callout_clusters": single["callout_clusters"],
-            "diagram_callouts": single["diagram_callouts"],
-            "tables": single["tables"],
-            "ole_tables": single["ole_tables"],
-            "dims": single["dims"],
-            "full_text_preview": single["full_text_preview"],
+            "drawings": [single],
         })
     } else {
         let mut files = Vec::new();
@@ -2055,9 +2100,9 @@ for line in sys.stdin:
         assert_eq!(file_res["drawings"].as_array().unwrap().len(), 1);
         assert_eq!(file_res["drawings"][0]["filename"], "section_a.dxf");
         assert_eq!(file_res["drawings"][0]["title_block"]["drawing_name"], "图名-section_a");
-        assert_eq!(file_res["callout_clusters"][0]["text"], "7#变配电站 （630KVA）");
-        // Single-file compatibility fields also preserved
-        assert_eq!(file_res["drawing"]["filename"], "section_a.dxf");
+        assert_eq!(file_res["drawings"][0]["callout_clusters"][0]["text"], "7#变配电站 （630KVA）");
+        // Compact top-level metadata without 3x duplicating heavy arrays
+        assert!(file_res.get("drawing").is_none());
         assert_eq!(file_res["filename"], "section_a.dxf");
         assert_eq!(file_res["title_block"]["drawing_name"], "图名-section_a");
 

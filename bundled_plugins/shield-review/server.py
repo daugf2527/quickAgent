@@ -618,7 +618,7 @@ def _l1_only_runner_code() -> str:
         "  'xiaozhi_kb': {'enabled': False, 'reason': reason},\n"
         "  'doc_stats': {'paragraphs': len(parsed.paragraphs), 'toc_paragraphs': sum(1 for p in parsed.paragraphs if p.is_toc), 'tables': len(parsed.tables), 'headers': {k: v for k, v in parsed.headers.items() if v}, 'non_toc_chars': parsed.non_toc_char_count},\n"
         "  'timings_sec': {'parse': t_parse, 'layer1_rules': t_l1, 'layer2_llm': 0.0, 'layer3_ooxml': t_l3, 'total': round(time.perf_counter() - t0, 3)},\n"
-        "  'llm_stats': {'mode': reason, 'calls_count': 0, 'wall_elapsed_sec': 0.0, 'total_tokens': 0, 'coverage': {'strategy': reason, 'chunks_audited': 0, 'chunks_total': 0, 'char_coverage_pct': 100.0, 'table_coverage_pct': 100.0}},\n"
+        "  'llm_stats': {'mode': reason, 'degraded': (reason != 'l1_only_requested'), 'calls_count': 0, 'wall_elapsed_sec': 0.0, 'total_tokens': 0, 'coverage': {'strategy': reason, 'chunks_audited': 0, 'chunks_total': 0, 'char_coverage_pct': 0.0, 'table_coverage_pct': 0.0}},\n"
         "  'counts': {'layer1_raw': len(l1), 'layer2_raw': 0, 'merged_final': len(merged), 'purged_preexisting': inj['purged_preexisting_comments']},\n"
         "  'ooxml_verification': ver,\n"
         "  'findings': inj['injected_records'],\n"
