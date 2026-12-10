@@ -172,7 +172,7 @@
     <div class="brand">
       <h1>📚 水电十四局多模态知识库工作台</h1>
       <span id="healthBadge" class="badge">正在连接 8082...</span>
-      <span class="badge">Qwen3-VL 2048 维 · 图搜图 · 原页高亮</span>
+      <span class="badge">Qwen3-VL-8B 4096 维 · 图搜图 · 原页高亮</span>
     </div>
     <div class="tabs">
       <button class="tab-btn active" data-tab="search">🔍 文搜文 / 图搜图</button>
@@ -511,7 +511,7 @@
     function renderSearchResults(data, dtMs) {
       const texts = data.text_matches || data.items || [];
       const imgs = data.image_matches || [];
-      const modeDesc = uploadedImageBase64 ? (document.getElementById('queryInput').value.trim() ? '图文联合检索' : '原生 2048 维以图搜图/搜文') : '文本 + 跨模态文搜图';
+      const modeDesc = uploadedImageBase64 ? (document.getElementById('queryInput').value.trim() ? '图文联合检索' : '原生 4096 维以图搜图/搜文') : '文本 + 跨模态文搜图';
       document.getElementById('searchSummary').textContent = `${modeDesc}完成：命中 ${texts.length} 条条文、${imgs.length} 张配图`;
       document.getElementById('searchLatency').textContent = `耗时 ${dtMs} ms`;
       document.getElementById('textCount').textContent = `(${texts.length})`;
