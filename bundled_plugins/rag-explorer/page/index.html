@@ -29,18 +29,19 @@
     }
     header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 14px 22px;
+      gap: 10px 14px;
+      padding: 12px 18px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
       position: sticky;
       top: 0;
       z-index: 20;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand h1 { font-size: 17px; margin: 0; font-weight: 600; }
+    .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .brand h1 { font-size: 16px; margin: 0; font-weight: 600; }
     .badge {
       display: inline-flex; align-items: center; gap: 5px;
       font-size: 12px; padding: 3px 9px; border-radius: 999px;
@@ -174,8 +175,8 @@
       <span class="badge">Qwen3-VL 2048 维 · 图搜图 · 原页高亮</span>
     </div>
     <div class="tabs">
-      <button class="tab-btn active" data-tab="search">🔍 文搜文 / 文搜图 / 以图搜图</button>
-      <button class="tab-btn" data-tab="kg">🕸️ 知识图谱与跨规范桥接</button>
+      <button class="tab-btn active" data-tab="search">🔍 文搜文 / 图搜图</button>
+      <button class="tab-btn" data-tab="kg">🕸️ 知识图谱桥接</button>
     </div>
   </header>
 
@@ -421,8 +422,21 @@
       try {
         const r = await fetch(apiUrl('api/libraries'), { credentials: 'same-origin' });
         const d = await r.json();
-        const libs = Array.isArray(d) ? d : (d.libraries || d.items || []);
-        const names = libs.map(x => typeof x === 'string' ? x : (x.library_name || x.name)).filter(Boolean);
+        let libs = [];
+        if (Array.isArray(d)) {
+          libs = d;
+        } else if (Array.isArray(d?.libraries)) {
+          libs = d.libraries;
+        } else if (Array.isArray(d?.libraries?.libraries)) {
+          libs = d.libraries.libraries;
+        } else if (Array.isArray(d?.items)) {
+          libs = d.items;
+        } else if (d?.libraries && typeof d.libraries === 'object') {
+          libs = Object.keys(d.libraries);
+        }
+        const names = libs
+          .map(x => typeof x === 'string' ? x : (x?.library_name || x?.name))
+          .filter(x => Boolean(x) && x !== 'default');
         const finalNames = names.length ? names : DEFAULT_LIBS;
         bar.innerHTML = '<span style="font-size:13px;color:var(--muted);">检索逻辑库：</span>';
         kgSel.innerHTML = '';
