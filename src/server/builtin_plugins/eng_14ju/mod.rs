@@ -405,17 +405,20 @@ impl PersistentCadMcp {
                 continue;
             }
             self.next_id += 1;
+            let mut call_args = json!({
+                "file": file_path.to_string_lossy(),
+                "full": full,
+            });
+            if full {
+                call_args["max_texts"] = json!(8000);
+            }
             let req = json!({
                 "jsonrpc": "2.0",
                 "id": self.next_id,
                 "method": "tools/call",
                 "params": {
                     "name": "cad_inspect",
-                    "arguments": {
-                        "file": file_path.to_string_lossy(),
-                        "full": full,
-                        "max_texts": 8000
-                    }
+                    "arguments": call_args
                 }
             });
             if let Err(e) = self.write_line(&req).await {
@@ -557,6 +560,29 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
     tables.extend(native_tables);
     tables.extend(grid_tables);
     tables.extend(ole_tables);
+    for tbl in &mut tables {
+        if let Some(obj) = tbl.as_object_mut() {
+            let row_len = obj
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            if row_len > 80 {
+                if let Some(rows_arr) = obj.get_mut("rows").and_then(Value::as_array_mut) {
+                    rows_arr.truncate(40);
+                }
+                if let Some(grid_arr) = obj.get_mut("grid").and_then(Value::as_array_mut)
+                    && grid_arr.len() > 40
+                {
+                    grid_arr.truncate(40);
+                }
+                let tbl_bbox = obj.get("bbox").cloned().unwrap_or(Value::Null);
+                obj.insert("rows_total".to_owned(), json!(row_len));
+                obj.insert("rows_truncated".to_owned(), json!(true));
+                obj.insert("table_bbox".to_owned(), tbl_bbox);
+            }
+        }
+    }
 
     let callout_clusters = data
         .get("callout_clusters")
@@ -573,7 +599,7 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut dims = data
+    let dims = data
         .get("dims")
         .and_then(Value::as_array)
         .cloned()
@@ -587,87 +613,6 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-
-    const PREVIEW_BUDGET_BYTES: usize = 16_000;
-    let mut preview_buf = String::new();
-    let mut preview_truncated = false;
-    let mut push_preview_line = |buf: &mut String, line: &str| {
-        if buf.len() >= PREVIEW_BUDGET_BYTES {
-            preview_truncated = true;
-            return;
-        }
-        if !buf.is_empty() {
-            buf.push('\n');
-        }
-        if buf.len() + line.len() > PREVIEW_BUDGET_BYTES {
-            let remain = PREVIEW_BUDGET_BYTES.saturating_sub(buf.len());
-            let mut end = remain.min(line.len());
-            while end > 0 && !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            buf.push_str(&line[..end]);
-            preview_truncated = true;
-        } else {
-            buf.push_str(line);
-        }
-    };
-    if let Some(tb_grid) = title_block.get("grid").and_then(Value::as_array) {
-        for row in tb_grid {
-            if let Some(cells) = row.as_array() {
-                let joined: Vec<&str> = cells.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
-                if !joined.is_empty() {
-                    push_preview_line(&mut preview_buf, &format!("[图签] {}", joined.join(" | ")));
-                }
-            }
-        }
-    } else if let Some(raw_rows) = title_block.get("raw_rows").and_then(Value::as_array) {
-        for r in raw_rows {
-            if let Some(rs) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                push_preview_line(&mut preview_buf, &format!("[图签] {rs}"));
-            }
-        }
-    }
-    for c in &callout_clusters {
-        if let Some(t) = c.get("text").and_then(Value::as_str) {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                push_preview_line(&mut preview_buf, &format!("[标注] {trimmed}"));
-            }
-        }
-    }
-    for n in &design_notes {
-        if let Some(t) = n.get("text").and_then(Value::as_str) {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                push_preview_line(&mut preview_buf, &format!("[说明] {trimmed}"));
-            }
-        }
-    }
-    for tbl in &tables {
-        if let Some(rows) = tbl.get("rows").and_then(Value::as_array) {
-            for r in rows {
-                if let Some(rs) = r.as_str() {
-                    let trimmed = rs.trim();
-                    if !trimmed.is_empty() {
-                        push_preview_line(&mut preview_buf, &format!("[表格] {trimmed}"));
-                    }
-                }
-            }
-        }
-    }
-    for item in &texts {
-        if let Some(t) = item
-            .get("text")
-            .and_then(Value::as_str)
-            .or_else(|| item.as_str())
-        {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            push_preview_line(&mut preview_buf, trimmed);
-        }
-    }
 
     let elapsed_rounded = (elapsed_s * 1000.0).round() / 1000.0;
     let entity_count = data
@@ -691,57 +636,43 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         Value::Null
     };
 
-    let mut dims_truncated = data
+    let dims_truncated = data
         .get("dims_truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut context_compacted = false;
 
-    let build_doc = |dims_val: &[Value], preview_val: &str, d_trunc: bool, p_trunc: bool, compacted: bool| {
-        json!({
-            "file": file_path.to_string_lossy(),
-            "filename": filename,
-            "elapsed_sec": elapsed_rounded,
-            "active_layout": data.get("active_layout").cloned().unwrap_or(Value::Null),
-            "entity_count": entity_count,
-            "visible_entities": entity_count,
-            "bbox": data.get("bbox").cloned().unwrap_or(Value::Null),
-            "title_block": title_block,
-            "design_notes": design_notes,
-            "callout_clusters": callout_clusters,
-            "diagram_callouts_count": diagram_callouts_count,
-            "tables": tables,
-            "native_tables_count": native_tables_count,
-            "grid_tables_count": grid_tables_count,
-            "ole_tables_count": ole_tables_count,
-            "dims": dims_val,
-            "dims_total": dims_total,
-            "dims_truncated": d_trunc,
-            "texts_total": data.get("texts_total").cloned().unwrap_or_else(|| json!(texts.len())),
-            "needs_oda_fallback": needs_oda_fallback,
-            "oda_fallback_warning": oda_fallback_warning,
-            "full_text_preview": preview_val,
-            "full_text_truncated": p_trunc,
-            "context_compacted": compacted,
-        })
-    };
-
-    let mut out = build_doc(&dims, &preview_buf, dims_truncated, preview_truncated, context_compacted);
-    if serde_json::to_string(&out).map(|s| s.len()).unwrap_or(0) > 48_000 {
-        context_compacted = true;
-        if dims.len() > 60 {
-            dims.truncate(60);
-            dims_truncated = true;
-        }
-        if preview_buf.len() > 8_000 {
-            let mut end = 8_000;
-            while end > 0 && !preview_buf.is_char_boundary(end) {
-                end -= 1;
-            }
-            preview_buf.truncate(end);
-            preview_truncated = true;
-        }
-        out = build_doc(&dims, &preview_buf, dims_truncated, preview_truncated, context_compacted);
+    let mut out = json!({
+        "file": file_path.to_string_lossy(),
+        "filename": filename,
+        "elapsed_sec": elapsed_rounded,
+        "active_layout": data.get("active_layout").cloned().unwrap_or(Value::Null),
+        "entity_count": entity_count,
+        "visible_entities": entity_count,
+        "bbox": data.get("bbox").cloned().unwrap_or(Value::Null),
+        "frames": data.get("frames").cloned().unwrap_or(Value::Null),
+        "title_block": title_block,
+        "design_notes": design_notes,
+        "callout_clusters": callout_clusters,
+        "diagram_callouts_count": diagram_callouts_count,
+        "tables": tables,
+        "native_tables_count": native_tables_count,
+        "grid_tables_count": grid_tables_count,
+        "ole_tables_count": ole_tables_count,
+        "dims": dims,
+        "dims_total": dims_total,
+        "dims_truncated": dims_truncated,
+        "texts": texts,
+        "texts_total": data.get("texts_total").cloned().unwrap_or_else(|| json!(texts.len())),
+        "texts_truncated": data.get("texts_truncated").cloned().unwrap_or(json!(false)),
+        "summary_mode": data.get("summary_mode").cloned().unwrap_or(json!(true)),
+        "needs_oda_fallback": needs_oda_fallback,
+        "oda_fallback_warning": oda_fallback_warning,
+    });
+    if let Some(sub_views) = data.get("sub_views").filter(|v| !v.is_null()).cloned() {
+        out["sub_views"] = sub_views;
+    }
+    if let Some(hint) = data.get("hint").filter(|v| !v.is_null()).cloned() {
+        out["hint"] = hint;
     }
     out
 }
@@ -2248,11 +2179,14 @@ for line in sys.stdin:
             "title_block": {"drawing_title": f"图名-{f.stem}", "drawing_no": "202E63-01"},
             "design_notes": [{"text": "1. 锚杆间距1.5m"}],
             "callout_clusters": [{"text": "7#变配电站 （630KVA）", "has_leader_bar": True}],
-            "native_tables": [],
+            "native_tables": [{"bbox": [0.0, 0.0, 100.0, 500.0], "rows": [f"row-{i}" for i in range(90)]}],
             "grid_tables": [],
             "ole_tables": [],
-            "dims": [{"shown": "11.6m"}],
+            "dims": [{"shown": f"11.{i}m"} for i in range(75)],
+            "dims_total": 75,
+            "dims_truncated": False,
             "texts": [{"text": f"全文内容 {f.name}", "x": 0.0, "y": 0.0}],
+            "frames": {"frame_count": 1, "frames": [{"index": 0, "bbox": [0.0, 0.0, 420.0, 297.0]}]},
         }
         resp = {"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": False}}
         print(json.dumps(resp), flush=True)
@@ -2286,10 +2220,17 @@ for line in sys.stdin:
         assert_eq!(file_res["drawings"][0]["filename"], "section_a.dxf");
         assert_eq!(file_res["drawings"][0]["title_block"]["drawing_name"], "图名-section_a");
         assert_eq!(file_res["drawings"][0]["callout_clusters"][0]["text"], "7#变配电站 （630KVA）");
-        // Compact top-level metadata without 3x duplicating heavy arrays or 2x duplicating tables
+        // Compact top-level metadata without full_text_preview duplication or silent 60-dim truncation
         assert!(file_res.get("drawing").is_none());
+        assert!(file_res["drawings"][0].get("full_text_preview").is_none());
+        assert!(file_res["drawings"][0].get("context_compacted").is_none());
         assert!(file_res["drawings"][0].get("native_tables").is_none());
-        assert_eq!(file_res["drawings"][0]["native_tables_count"], 0);
+        assert_eq!(file_res["drawings"][0]["native_tables_count"], 1);
+        assert_eq!(file_res["drawings"][0]["tables"][0]["rows"].as_array().unwrap().len(), 40);
+        assert_eq!(file_res["drawings"][0]["tables"][0]["rows_total"], 90);
+        assert_eq!(file_res["drawings"][0]["tables"][0]["rows_truncated"], true);
+        assert_eq!(file_res["drawings"][0]["tables"][0]["table_bbox"], json!([0.0, 0.0, 100.0, 500.0]));
+        assert_eq!(file_res["drawings"][0]["dims"].as_array().unwrap().len(), 75);
         assert_eq!(file_res["entity_count"], 42);
         assert!(file_res["elapsed_sec"].is_number());
         assert_eq!(file_res["filename"], "section_a.dxf");
