@@ -396,7 +396,7 @@ impl PersistentCadMcp {
         Ok(())
     }
 
-    async fn call_inspect(&mut self, file_path: &Path, timeout: Duration) -> Result<Value> {
+    async fn call_inspect(&mut self, file_path: &Path, full: bool, timeout: Duration) -> Result<Value> {
         let mut last_err = None;
         for attempt in 0..2 {
             if let Err(e) = self.ensure_started(timeout).await {
@@ -413,8 +413,8 @@ impl PersistentCadMcp {
                     "name": "cad_inspect",
                     "arguments": {
                         "file": file_path.to_string_lossy(),
-                        "full": true,
-                        "max_texts": 2000
+                        "full": full,
+                        "max_texts": 8000
                     }
                 }
             });
@@ -477,6 +477,7 @@ fn cad_mcp_pool() -> &'static AsyncMutex<BTreeMap<PathBuf, Arc<AsyncMutex<Persis
 async fn call_native_cad_mcp_inspect(
     bin: &Path,
     file_path: &Path,
+    full: bool,
     timeout: Duration,
 ) -> Result<Value> {
     let session = {
@@ -486,7 +487,7 @@ async fn call_native_cad_mcp_inspect(
             .clone()
     };
     let mut guard = session.lock().await;
-    guard.call_inspect(file_path, timeout).await
+    guard.call_inspect(file_path, full, timeout).await
 }
 
 fn collect_cad_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -549,46 +550,66 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut tables = Vec::with_capacity(native_tables.len() + grid_tables.len() + ole_tables.len());
-    tables.extend(native_tables.iter().cloned());
-    tables.extend(grid_tables.iter().cloned());
-    tables.extend(ole_tables.iter().cloned());
+    let native_tables_count = native_tables.len();
+    let grid_tables_count = grid_tables.len();
+    let ole_tables_count = ole_tables.len();
+    let mut tables = Vec::with_capacity(native_tables_count + grid_tables_count + ole_tables_count);
+    tables.extend(native_tables);
+    tables.extend(grid_tables);
+    tables.extend(ole_tables);
 
     let callout_clusters = data
         .get("callout_clusters")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let diagram_callouts: Vec<Value> = callout_clusters
+    let diagram_callouts_count = callout_clusters
         .iter()
-        .filter_map(|c| c.get("text").and_then(Value::as_str).map(|s| json!(s)))
-        .collect();
+        .filter(|c| c.get("text").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
+        .count();
 
     let design_notes = data
         .get("design_notes")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let dims = data
+    let mut dims = data
         .get("dims")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let dims_total = data
+        .get("dims_total")
+        .and_then(Value::as_u64)
+        .unwrap_or(dims.len() as u64);
     let texts = data
         .get("texts")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
+    const PREVIEW_BUDGET_BYTES: usize = 16_000;
     let mut preview_buf = String::new();
-    let push_preview_line = |buf: &mut String, line: &str| {
-        if buf.len() >= 64_000 {
+    let mut preview_truncated = false;
+    let mut push_preview_line = |buf: &mut String, line: &str| {
+        if buf.len() >= PREVIEW_BUDGET_BYTES {
+            preview_truncated = true;
             return;
         }
         if !buf.is_empty() {
             buf.push('\n');
         }
-        buf.push_str(line);
+        if buf.len() + line.len() > PREVIEW_BUDGET_BYTES {
+            let remain = PREVIEW_BUDGET_BYTES.saturating_sub(buf.len());
+            let mut end = remain.min(line.len());
+            while end > 0 && !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            buf.push_str(&line[..end]);
+            preview_truncated = true;
+        } else {
+            buf.push_str(line);
+        }
     };
     if let Some(tb_grid) = title_block.get("grid").and_then(Value::as_array) {
         for row in tb_grid {
@@ -648,26 +669,81 @@ fn normalize_mcp_drawing(file_path: &Path, raw: Value, elapsed_s: f64) -> Value 
         }
     }
 
-    json!({
-        "file": file_path.to_string_lossy(),
-        "filename": filename,
-        "elapsed_s": (elapsed_s * 1000.0).round() / 1000.0,
-        "active_layout": data.get("active_layout").cloned().unwrap_or(Value::Null),
-        "visible_entities": data.get("visible_entities").cloned().unwrap_or(json!(0)),
-        "bbox": data.get("bbox").cloned().unwrap_or(Value::Null),
-        "title_block": title_block,
-        "design_notes": design_notes,
-        "callout_clusters": callout_clusters,
-        "diagram_callouts": diagram_callouts,
-        "tables": tables,
-        "native_tables": native_tables,
-        "grid_tables": grid_tables,
-        "ole_tables": ole_tables,
-        "dims": dims,
-        "texts_total": data.get("texts_total").cloned().unwrap_or_else(|| json!(texts.len())),
-        "needs_oda_fallback": data.get("needs_oda_fallback").cloned().unwrap_or(json!(false)),
-        "full_text_preview": preview_buf,
-    })
+    let elapsed_rounded = (elapsed_s * 1000.0).round() / 1000.0;
+    let entity_count = data
+        .get("visible_entities")
+        .or_else(|| data.get("entity_count"))
+        .cloned()
+        .unwrap_or(json!(0));
+    let needs_oda_fallback = data
+        .get("needs_oda_fallback")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let oda_fallback_warning = if needs_oda_fallback {
+        let reason = data
+            .get("oda_fallback_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("含暂未完全解码的高级/自定义实体或超深块嵌套");
+        Value::String(format!(
+            "警告：图纸触发 ODA 回退提示（{reason}），切勿误判为空图，请结合 CAD 渲染图或 ODA 转换核对。"
+        ))
+    } else {
+        Value::Null
+    };
+
+    let mut dims_truncated = data
+        .get("dims_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut context_compacted = false;
+
+    let build_doc = |dims_val: &[Value], preview_val: &str, d_trunc: bool, p_trunc: bool, compacted: bool| {
+        json!({
+            "file": file_path.to_string_lossy(),
+            "filename": filename,
+            "elapsed_sec": elapsed_rounded,
+            "active_layout": data.get("active_layout").cloned().unwrap_or(Value::Null),
+            "entity_count": entity_count,
+            "visible_entities": entity_count,
+            "bbox": data.get("bbox").cloned().unwrap_or(Value::Null),
+            "title_block": title_block,
+            "design_notes": design_notes,
+            "callout_clusters": callout_clusters,
+            "diagram_callouts_count": diagram_callouts_count,
+            "tables": tables,
+            "native_tables_count": native_tables_count,
+            "grid_tables_count": grid_tables_count,
+            "ole_tables_count": ole_tables_count,
+            "dims": dims_val,
+            "dims_total": dims_total,
+            "dims_truncated": d_trunc,
+            "texts_total": data.get("texts_total").cloned().unwrap_or_else(|| json!(texts.len())),
+            "needs_oda_fallback": needs_oda_fallback,
+            "oda_fallback_warning": oda_fallback_warning,
+            "full_text_preview": preview_val,
+            "full_text_truncated": p_trunc,
+            "context_compacted": compacted,
+        })
+    };
+
+    let mut out = build_doc(&dims, &preview_buf, dims_truncated, preview_truncated, context_compacted);
+    if serde_json::to_string(&out).map(|s| s.len()).unwrap_or(0) > 48_000 {
+        context_compacted = true;
+        if dims.len() > 60 {
+            dims.truncate(60);
+            dims_truncated = true;
+        }
+        if preview_buf.len() > 8_000 {
+            let mut end = 8_000;
+            while end > 0 && !preview_buf.is_char_boundary(end) {
+                end -= 1;
+            }
+            preview_buf.truncate(end);
+            preview_truncated = true;
+        }
+        out = build_doc(&dims, &preview_buf, dims_truncated, preview_truncated, context_compacted);
+    }
+    out
 }
 
 async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
@@ -681,6 +757,7 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
         target.display()
     );
     let cad_bin = resolve_cadpeek_bin(args["cadpeek_bin"].as_str())?;
+    let full_mode = args["full"].as_bool().unwrap_or(false);
     let timeout_secs = args["timeout_secs"]
         .as_u64()
         .unwrap_or(120)
@@ -689,7 +766,7 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
 
     let result = if target.is_file() {
         let t0 = Instant::now();
-        let raw = call_native_cad_mcp_inspect(&cad_bin, &target, per_call_timeout).await?;
+        let raw = call_native_cad_mcp_inspect(&cad_bin, &target, full_mode, per_call_timeout).await?;
         let single = normalize_mcp_drawing(&target, raw, t0.elapsed().as_secs_f64());
         // Single-file mode keeps unified `drawings: [single]` (1x payload, no 3x duplication)
         // plus lightweight top-level metadata for convenience.
@@ -703,6 +780,7 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
             "elapsed_sec": single["elapsed_sec"],
             "entity_count": single["entity_count"],
             "needs_oda_fallback": single["needs_oda_fallback"],
+            "oda_fallback_warning": single["oda_fallback_warning"],
             "title_block": single["title_block"],
             "drawings": [single],
         })
@@ -712,7 +790,7 @@ async fn execute_cadpeek_extract(workspace: Arc<Workspace>, args: Value) -> Resu
         let mut drawings = Vec::with_capacity(files.len());
         for f in &files {
             let t0 = Instant::now();
-            match call_native_cad_mcp_inspect(&cad_bin, f, per_call_timeout).await {
+            match call_native_cad_mcp_inspect(&cad_bin, f, full_mode, per_call_timeout).await {
                 Ok(raw) => drawings.push(normalize_mcp_drawing(f, raw, t0.elapsed().as_secs_f64())),
                 Err(e) => drawings.push(json!({
                     "file": f.to_string_lossy(),
@@ -2208,8 +2286,12 @@ for line in sys.stdin:
         assert_eq!(file_res["drawings"][0]["filename"], "section_a.dxf");
         assert_eq!(file_res["drawings"][0]["title_block"]["drawing_name"], "图名-section_a");
         assert_eq!(file_res["drawings"][0]["callout_clusters"][0]["text"], "7#变配电站 （630KVA）");
-        // Compact top-level metadata without 3x duplicating heavy arrays
+        // Compact top-level metadata without 3x duplicating heavy arrays or 2x duplicating tables
         assert!(file_res.get("drawing").is_none());
+        assert!(file_res["drawings"][0].get("native_tables").is_none());
+        assert_eq!(file_res["drawings"][0]["native_tables_count"], 0);
+        assert_eq!(file_res["entity_count"], 42);
+        assert!(file_res["elapsed_sec"].is_number());
         assert_eq!(file_res["filename"], "section_a.dxf");
         assert_eq!(file_res["title_block"]["drawing_name"], "图名-section_a");
 

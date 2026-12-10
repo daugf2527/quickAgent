@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>知识库多模态检索与图搜图 — 水电十四局 V2</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #171e26;
+      --panel-2: #1e2732;
+      --border: #2a3644;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 22px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 17px; margin: 0; font-weight: 600; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 12px; padding: 3px 9px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(56,189,248,.3);
+    }
+    .badge.ok { background: rgba(52,211,153,.14); color: var(--green); border-color: rgba(52,211,153,.35); }
+    .badge.err { background: rgba(248,113,113,.14); color: var(--red); border-color: rgba(248,113,113,.35); }
+    .tabs { display: flex; gap: 8px; }
+    .tab-btn {
+      background: transparent; color: var(--muted); border: 1px solid var(--border);
+      padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
+    }
+    .tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+    main { max-width: 1440px; margin: 0 auto; padding: 18px 22px 48px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px; margin-bottom: 16px;
+    }
+    .libs-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+    .lib-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: 999px; font-size: 12.5px;
+      background: var(--panel-2); border: 1px solid var(--border); cursor: pointer; user-select: none;
+    }
+    .lib-chip input { accent-color: var(--accent); margin: 0; }
+    .lib-chip.checked { border-color: var(--accent); background: var(--accent-soft); color: #e0f2fe; }
+    .search-grid { display: grid; grid-template-columns: 1fr 290px; gap: 14px; align-items: stretch; }
+    @media (max-width: 900px) { .search-grid { grid-template-columns: 1fr; } }
+    .query-box { display: flex; flex-direction: column; gap: 10px; }
+    .query-row { display: flex; gap: 10px; }
+    input[type="text"], select, textarea {
+      width: 100%; background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 14px;
+      outline: none;
+    }
+    input[type="text"]:focus, select:focus { border-color: var(--accent); }
+    .btn {
+      background: #0284c7; color: #fff; border: none; border-radius: 8px;
+      padding: 10px 18px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { background: #0369a1; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-ghost {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 11px; border-radius: 7px; font-size: 12.5px; cursor: pointer;
+    }
+    .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+    .presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+    .options-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 13px; color: var(--muted); }
+    .dropzone {
+      border: 1.5px dashed var(--border); border-radius: 10px; padding: 12px;
+      background: var(--panel-2); display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center;
+      cursor: pointer; min-height: 112px; position: relative; transition: border-color .15s;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); }
+    .dropzone img { max-height: 92px; max-width: 100%; border-radius: 6px; object-fit: contain; }
+    .dropzone .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .clear-img {
+      position: absolute; top: 6px; right: 6px; background: rgba(15,20,25,.85);
+      color: var(--red); border: 1px solid var(--border); border-radius: 6px;
+      padding: 2px 7px; font-size: 11px; cursor: pointer;
+    }
+    .status-line { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+    .results-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    @media (max-width: 1024px) { .results-grid { grid-template-columns: 1fr; } }
+    .section-title { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
+    .hit-card {
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 9px; padding: 13px 14px; margin-bottom: 11px;
+    }
+    .hit-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 6px; align-items: center; }
+    .hit-title { font-weight: 600; font-size: 14px; color: #f8fafc; word-break: break-all; }
+    .meta-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tag {
+      font-size: 11.5px; padding: 2px 8px; border-radius: 6px;
+      background: rgba(148,163,184,.12); color: #cbd5e1; border: 1px solid rgba(148,163,184,.2);
+    }
+    .tag.score { background: rgba(52,211,153,.14); color: var(--green); border-color: rgba(52,211,153,.3); }
+    .tag.lib { background: rgba(56,189,248,.13); color: var(--accent); border-color: rgba(56,189,248,.28); }
+    .sec-path { font-size: 12px; color: var(--amber); margin-bottom: 6px; }
+    .snippet { font-size: 13.5px; color: #dbe5f0; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
+    .ctx-box {
+      margin-top: 8px; padding: 9px 11px; border-radius: 7px;
+      background: rgba(15,20,25,.65); border-left: 3px solid var(--accent);
+      font-size: 12.5px; color: var(--muted); white-space: pre-wrap;
+    }
+    .ctx-label { color: var(--accent); font-weight: 600; font-size: 11.5px; margin-bottom: 3px; }
+    .hit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+    .img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 11px; }
+    .img-card {
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 9px; overflow: hidden; cursor: pointer; transition: transform .12s, border-color .12s;
+    }
+    .img-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .img-thumb-wrap { background: #0b0f14; height: 155px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .img-thumb-wrap img { width: 100%; height: 100%; object-fit: contain; }
+    .img-meta { padding: 8px 10px; font-size: 12px; }
+    .img-meta .name { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .img-meta .sub { color: var(--muted); font-size: 11.5px; margin-top: 3px; display: flex; justify-content: space-between; }
+    .empty { text-align: center; padding: 34px 16px; color: var(--muted); font-size: 13.5px; }
+    .hidden { display: none !important; }
+    /* Modal Lightbox */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(5,8,13,.84);
+      display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+    }
+    .modal-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      max-width: 92vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .modal-head {
+      padding: 11px 16px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    }
+    .modal-body { padding: 14px; overflow: auto; text-align: center; background: #0a0e13; }
+    .modal-body img { max-width: 100%; max-height: 76vh; border-radius: 6px; }
+    .kg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .kg-grid { grid-template-columns: 1fr; } }
+    pre.json-view {
+      background: #0b0f14; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; font-size: 12px; overflow: auto; max-height: 440px; color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>📚 水电十四局多模态知识库工作台</h1>
+      <span id="healthBadge" class="badge">正在连接 8082...</span>
+      <span class="badge">Qwen3-VL 2048 维 · 图搜图 · 原页高亮</span>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="search">🔍 文搜文 / 文搜图 / 以图搜图</button>
+      <button class="tab-btn" data-tab="kg">🕸️ 知识图谱与跨规范桥接</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: MULTIMODAL SEARCH -->
+    <section id="tab-search">
+      <div class="card">
+        <div class="libs-bar" id="libsBar">
+          <span style="font-size:13px;color:var(--muted);">检索逻辑库：</span>
+          <span style="font-size:12px;color:var(--muted);">加载中...</span>
+        </div>
+
+        <div class="search-grid">
+          <div class="query-box">
+            <div class="query-row">
+              <input id="queryInput" type="text" placeholder="输入规范条文、施工工艺、红线关键词（也可不输文字，直接右侧传图以图搜图）..." />
+              <button id="searchBtn" class="btn">开始检索</button>
+            </div>
+            <div class="options-row">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input id="rerankChk" type="checkbox" checked /> 启用多模态精排 (Qwen3-VL-Reranker)
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;">
+                返回条数
+                <select id="topKSelect" style="width:auto;padding:4px 8px;font-size:12.5px;">
+                  <option value="5">5</option>
+                  <option value="8" selected>8</option>
+                  <option value="12">12</option>
+                  <option value="20">20</option>
+                </select>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input id="supersededChk" type="checkbox" /> 含已废止/历史规范
+              </label>
+            </div>
+            <div class="presets">
+              <span>快速试搜：</span>
+              <button class="btn-ghost preset-btn" data-q="地下洞室九条禁令">洞室九条禁令</button>
+              <button class="btn-ghost preset-btn" data-q="剪刀撑布置图">文搜图：剪刀撑布置图</button>
+              <button class="btn-ghost preset-btn" data-q="科技〔2026〕18号 严重缺陷清单">科技〔2026〕18号</button>
+              <button class="btn-ghost preset-btn" data-q="地下洞室通风供水供电 风量计算">通风供水供电计算模板</button>
+              <button class="btn-ghost preset-btn" data-q="锚杆抗拔力 喷射混凝土厚度 DL/T 5181">锚喷支护规范</button>
+            </div>
+          </div>
+
+          <div id="dropzone" class="dropzone" title="点击选择、拖拽图片或直接 Ctrl+V 粘贴截图">
+            <input id="imgFileInput" type="file" accept="image/*" class="hidden" />
+            <div id="dropPlaceholder">
+              <div style="font-size:22px;">🖼️</div>
+              <div style="font-size:13px;font-weight:600;margin-top:2px;">以图搜图 / 以图搜文</div>
+              <div class="hint">点击选图 · 拖拽图纸 · 或 Ctrl+V 粘贴截图</div>
+            </div>
+            <img id="imgPreview" class="hidden" alt="查询图片预览" />
+            <button id="clearImgBtn" class="clear-img hidden" type="button">✕ 清除图片</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="status-line">
+        <span id="searchSummary">请选择知识库并输入关键词或上传图片开始检索。</span>
+        <span id="searchLatency"></span>
+      </div>
+
+      <div class="results-grid">
+        <div class="card">
+          <h2 class="section-title">
+            <span>📄 规范与条文命中 <small id="textCount" style="color:var(--muted);font-weight:400;"></small></span>
+          </h2>
+          <div id="textResults"><div class="empty">暂无检索结果</div></div>
+        </div>
+        <div class="card">
+          <h2 class="section-title">
+            <span>🖼️ 图纸与配图命中 <small id="imageCount" style="color:var(--muted);font-weight:400;"></small></span>
+          </h2>
+          <div id="imageResults"><div class="empty">输入图纸关键词（如“剪刀撑布置图”）或右侧传图即可召回配图</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: KNOWLEDGE GRAPH -->
+    <section id="tab-kg" class="hidden">
+      <div class="card">
+        <div class="options-row" style="margin-bottom:12px;">
+          <label style="display:inline-flex;align-items:center;gap:8px;color:var(--text);">
+            目标图谱库：
+            <select id="kgLibSelect" style="width:220px;">
+              <option value="红线安全库">红线安全库</option>
+              <option value="现行规范库">现行规范库</option>
+              <option value="企业工法库">企业工法库</option>
+              <option value="计算模板库">计算模板库</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="kg-grid">
+          <div style="background:var(--panel-2);padding:14px;border-radius:9px;border:1px solid var(--border);">
+            <h3 class="section-title">🔎 实体主题检索 (search-subjects)</h3>
+            <div class="query-row" style="margin-bottom:10px;">
+              <input id="kgSubjectInput" type="text" value="九条禁令" placeholder="输入规范/制度/施工要素，如 九条禁令、DL/T 5099..." />
+              <button id="kgSubjectBtn" class="btn">查实体</button>
+            </div>
+            <div id="kgSubjectOut"><div class="empty">点击「查实体」检索知识图谱节点</div></div>
+          </div>
+
+          <div style="background:var(--panel-2);padding:14px;border-radius:9px;border:1px solid var(--border);">
+            <h3 class="section-title">🌉 双锚点跨条款桥接 (query-graph)</h3>
+            <div class="query-row" style="margin-bottom:10px;">
+              <input id="kgAnchorA" type="text" value="锚杆" placeholder="锚点 1（如 锚杆）" />
+              <input id="kgAnchorB" type="text" value="喷射混凝土" placeholder="锚点 2（如 喷射混凝土）" />
+              <button id="kgBridgeBtn" class="btn">查桥接</button>
+            </div>
+            <div style="margin-bottom:8px;font-size:12px;color:var(--muted);">
+              提示：测「锚杆 + 喷射混凝土」请选上方「现行规范库」。
+            </div>
+            <div id="kgBridgeOut"><div class="empty">输入两个工程锚点，查找跨条款关联桥接</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div id="imgModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <strong id="modalTitle" style="font-size:14px;">原页高亮裁图</strong>
+        <button id="modalCloseBtn" class="btn-ghost">关闭 (Esc)</button>
+      </div>
+      <div class="modal-body">
+        <img id="modalImg" alt="证据原图" />
+        <div id="modalCaption" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const isProxied = window.location.pathname.includes('/agent/skill-packages/rag-explorer/');
+    const API_BASE = isProxied ? '/agent/skill-packages/rag-explorer/local-api' : '';
+    const DEFAULT_LIBS = ['现行规范库', '红线安全库', '企业工法库', '计算模板库'];
+    let uploadedImageBase64 = null;
+
+    function apiUrl(rel) {
+      const clean = rel.replace(/^\/+/, '');
+      return API_BASE ? `${API_BASE}/${clean}` : `/${clean}`;
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    // Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const tab = btn.dataset.tab;
+        document.getElementById('tab-search').classList.toggle('hidden', tab !== 'search');
+        document.getElementById('tab-kg').classList.toggle('hidden', tab !== 'kg');
+      });
+    });
+
+    // Modal
+    const modal = document.getElementById('imgModal');
+    function openModal(src, title, caption) {
+      document.getElementById('modalTitle').textContent = title || '原页高亮裁图';
+      document.getElementById('modalImg').src = src;
+      document.getElementById('modalCaption').textContent = caption || '';
+      modal.classList.remove('hidden');
+    }
+    function closeModal() { modal.classList.add('hidden'); }
+    document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
+    modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+    // Image upload / drag / paste
+    const dropzone = document.getElementById('dropzone');
+    const imgFileInput = document.getElementById('imgFileInput');
+    const imgPreview = document.getElementById('imgPreview');
+    const dropPlaceholder = document.getElementById('dropPlaceholder');
+    const clearImgBtn = document.getElementById('clearImgBtn');
+
+    function setQueryImage(file) {
+      if (!file || !file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        uploadedImageBase64 = dataUrl;
+        imgPreview.src = dataUrl;
+        imgPreview.classList.remove('hidden');
+        clearImgBtn.classList.remove('hidden');
+        dropPlaceholder.classList.add('hidden');
+      };
+      reader.readAsDataURL(file);
+    }
+    function clearQueryImage(e) {
+      if (e) e.stopPropagation();
+      uploadedImageBase64 = null;
+      imgFileInput.value = '';
+      imgPreview.src = '';
+      imgPreview.classList.add('hidden');
+      clearImgBtn.classList.add('hidden');
+      dropPlaceholder.classList.remove('hidden');
+    }
+    dropzone.addEventListener('click', () => imgFileInput.click());
+    imgFileInput.addEventListener('change', () => setQueryImage(imgFileInput.files[0]));
+    clearImgBtn.addEventListener('click', clearQueryImage);
+    dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', e => {
+      e.preventDefault(); dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) setQueryImage(e.dataTransfer.files[0]);
+    });
+    document.addEventListener('paste', e => {
+      const items = e.clipboardData?.items || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          setQueryImage(it.getAsFile());
+          break;
+        }
+      }
+    });
+
+    // Init health + libraries
+    async function init() {
+      const badge = document.getElementById('healthBadge');
+      try {
+        const r = await fetch(apiUrl('health'), { credentials: 'same-origin' });
+        const d = await r.json();
+        if (d.upstream_ok) {
+          badge.textContent = '● 8082 在线';
+          badge.classList.add('ok');
+        } else {
+          badge.textContent = '● 8082 未就绪';
+          badge.classList.add('err');
+        }
+      } catch (e) {
+        badge.textContent = '● 服务不可达';
+        badge.classList.add('err');
+      }
+
+      const bar = document.getElementById('libsBar');
+      const kgSel = document.getElementById('kgLibSelect');
+      try {
+        const r = await fetch(apiUrl('api/libraries'), { credentials: 'same-origin' });
+        const d = await r.json();
+        const libs = Array.isArray(d) ? d : (d.libraries || d.items || []);
+        const names = libs.map(x => typeof x === 'string' ? x : (x.library_name || x.name)).filter(Boolean);
+        const finalNames = names.length ? names : DEFAULT_LIBS;
+        bar.innerHTML = '<span style="font-size:13px;color:var(--muted);">检索逻辑库：</span>';
+        kgSel.innerHTML = '';
+        finalNames.forEach(name => {
+          const checked = DEFAULT_LIBS.includes(name) || (!DEFAULT_LIBS.some(x => finalNames.includes(x)));
+          const label = document.createElement('label');
+          label.className = 'lib-chip' + (checked ? ' checked' : '');
+          label.innerHTML = `<input type="checkbox" value="${esc(name)}" ${checked ? 'checked' : ''} /> <span>${esc(name)}</span>`;
+          const inp = label.querySelector('input');
+          inp.addEventListener('change', () => label.classList.toggle('checked', inp.checked));
+          bar.appendChild(label);
+
+          const opt = document.createElement('option');
+          opt.value = name; opt.textContent = name;
+          kgSel.appendChild(opt);
+        });
+      } catch (e) {
+        bar.innerHTML = '<span style="color:var(--red);font-size:12.5px;">逻辑库列表加载失败：' + esc(e) + '</span>';
+      }
+    }
+
+    function getSelectedLibraries() {
+      return Array.from(document.querySelectorAll('#libsBar input[type="checkbox"]:checked')).map(i => i.value);
+    }
+
+    async function doSearch() {
+      const q = document.getElementById('queryInput').value.trim();
+      const libs = getSelectedLibraries();
+      if (!libs.length) {
+        alert('请至少勾选一个检索逻辑库！');
+        return;
+      }
+      if (!q && !uploadedImageBase64) {
+        alert('请输入检索词，或在右侧上传/粘贴一张图片！');
+        return;
+      }
+      const btn = document.getElementById('searchBtn');
+      btn.disabled = true; btn.textContent = '检索中...';
+      const t0 = performance.now();
+      const body = {
+        message: q,
+        selected_libraries: libs,
+        top_k: Number(document.getElementById('topKSelect').value || 8),
+        enable_rerank: document.getElementById('rerankChk').checked,
+        include_superseded: document.getElementById('supersededChk').checked,
+      };
+      if (uploadedImageBase64) {
+        body.image_base64 = uploadedImageBase64;
+      }
+
+      try {
+        const r = await fetch(apiUrl('api/search'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(body),
+        });
+        const dt = Math.round(performance.now() - t0);
+        const data = await r.json();
+        if (!r.ok) {
+          throw new Error(data.detail || JSON.stringify(data));
+        }
+        renderSearchResults(data, dt);
+      } catch (e) {
+        document.getElementById('searchSummary').textContent = '检索失败：' + e.message;
+        document.getElementById('textResults').innerHTML = `<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
+      } finally {
+        btn.disabled = false; btn.textContent = '开始检索';
+      }
+    }
+
+    function renderSearchResults(data, dtMs) {
+      const texts = data.text_matches || data.items || [];
+      const imgs = data.image_matches || [];
+      const modeDesc = uploadedImageBase64 ? (document.getElementById('queryInput').value.trim() ? '图文联合检索' : '原生 2048 维以图搜图/搜文') : '文本 + 跨模态文搜图';
+      document.getElementById('searchSummary').textContent = `${modeDesc}完成：命中 ${texts.length} 条条文、${imgs.length} 张配图`;
+      document.getElementById('searchLatency').textContent = `耗时 ${dtMs} ms`;
+      document.getElementById('textCount').textContent = `(${texts.length})`;
+      document.getElementById('imageCount').textContent = `(${imgs.length})`;
+
+      const textEl = document.getElementById('textResults');
+      if (!texts.length) {
+        textEl.innerHTML = '<div class="empty">未命中条文，请尝试勾选更多库或调整关键词</div>';
+      } else {
+        textEl.innerHTML = texts.map((it, idx) => {
+          const fname = it.filename || it.document_name || it.doc_id || '未知文档';
+          const lib = it.library_name || '';
+          const score = it.score != null ? Number(it.score).toFixed(4) : '-';
+          const pageStart = it.page_start ?? it.page_number ?? null;
+          const page = it.page_ref ? `第 ${it.page_ref} 页` : (pageStart != null && Number(pageStart) > 0 ? `第 ${pageStart} 页` : '');
+          const secPath = it.section_path || '';
+          const snippet = it.snippet || it.content || it.text || '';
+          const prevS = it.prev_snippet || '';
+          const nextS = it.next_snippet || '';
+          const rawEv = it.evidence_image_url || ((fname.toLowerCase().endsWith('.pdf') && it.doc_id && pageStart && Number(pageStart) > 0) ? `api/proxy/api/v1/documents/${encodeURIComponent(it.doc_id)}/pages/${Number(pageStart)}/evidence` : '');
+          const evUrl = rawEv ? apiUrl(rawEv) : '';
+          const hasCtx = Boolean(prevS || nextS);
+          return `
+            <div class="hit-card">
+              <div class="hit-head">
+                <div class="hit-title">#${idx + 1} ${esc(fname)}</div>
+                <div class="meta-tags">
+                  ${lib ? `<span class="tag lib">${esc(lib)}</span>` : ''}
+                  ${page ? `<span class="tag">${esc(page)}</span>` : ''}
+                  <span class="tag score">分值 ${esc(score)}</span>
+                </div>
+              </div>
+              ${secPath ? `<div class="sec-path">📍 ${esc(secPath)}</div>` : ''}
+              <div class="snippet">${esc(snippet)}</div>
+              <div class="hit-actions">
+                ${evUrl ? `<button class="btn-ghost ev-btn" data-src="${esc(evUrl)}" data-title="${esc(fname + (page ? ' · ' + page : ''))}">🖼️ 查看原页高亮裁图</button>` : ''}
+                ${hasCtx ? `<button class="btn-ghost ctx-toggle" data-idx="${idx}">↕️ 展开紧邻上/下文</button>` : ''}
+              </div>
+              ${hasCtx ? `
+                <div id="ctx-${idx}" class="ctx-box hidden">
+                  ${prevS ? `<div class="ctx-label">▲ 上文相邻段</div><div>${esc(prevS)}</div>` : ''}
+                  ${nextS ? `<div class="ctx-label" style="margin-top:8px;">▼ 下文相邻段</div><div>${esc(nextS)}</div>` : ''}
+                </div>` : ''}
+            </div>`;
+        }).join('');
+
+        textEl.querySelectorAll('.ev-btn').forEach(b => {
+          b.addEventListener('click', () => openModal(b.dataset.src, b.dataset.title, '来自 8082 原页证据框高亮裁图接口'));
+        });
+        textEl.querySelectorAll('.ctx-toggle').forEach(b => {
+          b.addEventListener('click', () => {
+            const box = document.getElementById('ctx-' + b.dataset.idx);
+            const hidden = box.classList.toggle('hidden');
+            b.textContent = hidden ? '↕️ 展开紧邻上/下文' : '▲ 收起上/下文';
+          });
+        });
+      }
+
+      const imgEl = document.getElementById('imageResults');
+      if (!imgs.length) {
+        imgEl.innerHTML = '<div class="empty">当前检索未召回图纸/配图</div>';
+      } else {
+        imgEl.innerHTML = `<div class="img-grid">` + imgs.map(im => {
+          const url = im.image_url || im.evidence_image_url || '';
+          const fullSrc = url ? apiUrl(url) : '';
+          const cap = im.caption || im.summary || im.matched_text || im.content || '';
+          const fname = im.filename || im.document_name || (cap ? cap.slice(0, 28) : (im.doc_id || '配图'));
+          const score = im.score != null ? Number(im.score).toFixed(4) : '-';
+          const page = im.page_idx != null ? `P${Number(im.page_idx) + 1}` : (im.page_number != null ? `P${im.page_number}` : '');
+          const kind = im.matched_kind === 'image_vector' ? '2048维图向量' : (im.matched_kind === 'linked_text_chunk' ? '关联图文' : (im.library_name || ''));
+          return `
+            <div class="img-card" data-src="${esc(fullSrc)}" data-title="${esc(fname + ' ' + page)}" data-cap="${esc(cap)}">
+              <div class="img-thumb-wrap">
+                ${fullSrc ? `<img src="${esc(fullSrc)}" loading="lazy" alt="${esc(fname)}" />` : '<span style="color:var(--muted);font-size:12px;">无图 URL</span>'}
+              </div>
+              <div class="img-meta">
+                <div class="name" title="${esc(fname)}">${esc(fname)}</div>
+                <div class="sub"><span>${esc(kind)} ${esc(page)}</span><span style="color:var(--green)">${esc(score)}</span></div>
+              </div>
+            </div>`;
+        }).join('') + `</div>`;
+
+        imgEl.querySelectorAll('.img-card').forEach(c => {
+          c.addEventListener('click', () => {
+            if (c.dataset.src) openModal(c.dataset.src, c.dataset.title, c.dataset.cap);
+          });
+        });
+      }
+    }
+
+    document.getElementById('searchBtn').addEventListener('click', doSearch);
+    document.getElementById('queryInput').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+    document.querySelectorAll('.preset-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        document.getElementById('queryInput').value = b.dataset.q;
+        doSearch();
+      });
+    });
+
+    // KG Subject search
+    document.getElementById('kgSubjectBtn').addEventListener('click', async () => {
+      const lib = document.getElementById('kgLibSelect').value;
+      const query = document.getElementById('kgSubjectInput').value.trim();
+      const out = document.getElementById('kgSubjectOut');
+      out.innerHTML = '<div class="empty">查询知识图谱中...</div>';
+      try {
+        const r = await fetch(apiUrl('api/kg/subjects'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+          body: JSON.stringify({ library_name: lib, query, limit: 10 }),
+        });
+        const d = await r.json();
+        const list = d.subjects || [];
+        if (!list.length) {
+          out.innerHTML = `<div class="empty">「${esc(lib)}」暂未命中实体（别名命中 ${(d.aliases || []).length} 条）</div>`;
+          return;
+        }
+        out.innerHTML = list.map(s => `
+          <div class="hit-card">
+            <div class="hit-head">
+              <div class="hit-title">${esc(s.subject_name)}</div>
+              <div class="meta-tags">
+                <span class="tag lib">${esc(s.subject_type || '实体')}</span>
+                <span class="tag score">${esc(s.match_type || 'match')}</span>
+              </div>
+            </div>
+            ${(s.aliases && s.aliases.length) ? `<div class="sec-path">别名：${esc(s.aliases.join(' / '))}</div>` : ''}
+            <div class="snippet">${esc(s.description || '')}</div>
+            <div style="font-size:11.5px;color:var(--muted);">来源：${esc(s.subject?.file_path || '')}</div>
+          </div>`).join('');
+      } catch (e) {
+        out.innerHTML = `<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
+      }
+    });
+
+    // KG Bridge query
+    document.getElementById('kgBridgeBtn').addEventListener('click', async () => {
+      const lib = document.getElementById('kgLibSelect').value;
+      const a = document.getElementById('kgAnchorA').value.trim();
+      const b = document.getElementById('kgAnchorB').value.trim();
+      const anchors = [a, b].filter(Boolean);
+      const out = document.getElementById('kgBridgeOut');
+      if (anchors.length < 2) { alert('请填写两个工程锚点'); return; }
+      out.innerHTML = '<div class="empty">跨规范图谱桥接推理中...</div>';
+      try {
+        const r = await fetch(apiUrl('api/kg/graph'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+          body: JSON.stringify({ library_name: lib, mode: 'bridge', anchors, max_entries: 10, max_chunks: 6 }),
+        });
+        const d = await r.json();
+        const bridges = d.bridges || [];
+        const entries = d.bridge_entries || d.entries || [];
+        if (!bridges.length && !entries.length) {
+          out.innerHTML = `<div class="empty">未查到「${esc(a)}」与「${esc(b)}」在「${esc(lib)}」中的桥接路径</div>`;
+          return;
+        }
+        let html = '';
+        if (bridges.length) {
+          html += `<div class="hit-card"><div class="hit-title">🌉 桥接路径 (${bridges.length})</div><pre class="json-view">${esc(JSON.stringify(bridges, null, 2))}</pre></div>`;
+        }
+        if (entries.length) {
+          html += entries.slice(0, 6).map(e => `
+            <div class="hit-card">
+              <div class="hit-head"><div class="hit-title">${esc(e.entry_id || e.title || '关联条目')}</div></div>
+              <div class="snippet">${esc(e.summary || e.description || JSON.stringify(e))}</div>
+            </div>`).join('');
+        }
+        out.innerHTML = html;
+      } catch (e) {
+        out.innerHTML = `<div class="empty" style="color:var(--red)">${esc(e.message)}</div>`;
+      }
+    });
+
+    init();
+  </script>
+</body>
+</html>
