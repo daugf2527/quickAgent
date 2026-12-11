@@ -6,7 +6,7 @@ description: 十四局工程工具集（命名空间：`十四局工程`）：�
 # 十四局工程工具集使用规范（`十四局工程.*`）
 
 1. **检索知识库（`十四局工程.检索知识库`）**：
-   - 检索时必须显式传入 `selected_libraries` 或 `doc_ids`（禁止依赖全局 `ActiveLibrary`），常用库名：`["现行规范库", "红线安全库", "企业工法库", "计算模板库", "项目私有库"]`。
+   - 检索时必须显式传入 `selected_libraries` 或 `doc_ids`（禁止依赖全局 `ActiveLibrary`），常用五大库名：`["现行规范库", "红线安全库", "企业工法库", "计算模板库", "施工图纸库"]`（可按需附带 `"项目私有库"`）。
    - 支持 `domain`、`chapter_tags`、`domain_tags`、`norm_status`、`include_superseded`、`project_id`、`tag_value_ids`、`enable_rerank` 等三维生命周期过滤参数，并在响应中透出 `tag_filter_mode`。
    - 支持 `action: "outline"` 直接调用 `GET /api/v1/documents/{doc_id}/outline` 获取文档大纲与标准生命周期元数据，以及 `action: "libraries"` 列出全部知识库。
 2. **查询知识图谱（`十四局工程.查询知识图谱`）**：
