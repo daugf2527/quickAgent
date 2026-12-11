@@ -409,9 +409,11 @@ export function buildFlow(items: readonly ChatItem[], turn: number): FlowGraph {
 
   walk(group.items, request)
 
-  // The closing reply is the turn's answer, not one more step of the work: the
-  // last step holding it is relabelled rather than drawn a second time.
-  const reply = group.items.findLast(item => item.kind === 'assistant' && item.program === undefined && item.text.trim() !== '')
+  // A running turn only has progress narration; promote the closing reply once
+  // the turn settles (aligned with desktop-iced flow_model.rs).
+  const reply = answered === undefined
+    ? undefined
+    : group.items.findLast(item => item.kind === 'assistant' && item.program === undefined && item.text.trim() !== '')
   if (reply !== undefined) {
     const at = nodes.findLastIndex(node => node.kind === 'step' && node.items[0] === reply)
     const node = at < 0 ? undefined : nodes[at]

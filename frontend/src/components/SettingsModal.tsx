@@ -38,6 +38,7 @@ import rootCss from '../dsh/settings/SettingsRoot.module.css'
 import { getThemeMode, getUiStyle, setThemeMode, setUiStyle, type ThemeMode, type UiStyle } from '../theme.ts'
 import type { SettingsTab } from '../useAgentWorkspace.ts'
 import { shellSetupApi, type ShellStatus } from '../shellSetup.ts'
+import { UsageStatsTab } from './UsageStatsTab.tsx'
 
 interface DraftProvider {
   prefix_system_messages:boolean
@@ -546,6 +547,18 @@ export function SettingsModal({
     { id: 'general', label: '通用', icon: <IconSettingsOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'models', label: '模型与提供商', icon: <IconDatabaseOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'tools', label: '专用模型', icon: <IconCodeOutlineRegular className={rootCss.navIcon} size={18} /> },
+    {
+      id: 'usage',
+      label: '用量统计',
+      icon: (
+        <svg className={rootCss.navIcon} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 19h16" />
+          <rect x="6" y="11" width="3" height="8" rx="0.8" />
+          <rect x="11" y="6" width="3" height="13" rx="0.8" />
+          <rect x="16" y="9" width="3" height="10" rx="0.8" />
+        </svg>
+      ),
+    },
     { id: 'plugins', label: '插件状态', icon: <IconPluginOutlineRegular className={rootCss.navIcon} size={18} /> },
     { id: 'diagnostics', label: '运行诊断', icon: <IconRefreshOutlineRegular className={rootCss.navIcon} size={18} /> },
   ]
@@ -1338,6 +1351,8 @@ export function SettingsModal({
                 })}
               </section>
             )}
+
+            {activeTab === 'usage' && <UsageStatsTab open={open && activeTab === 'usage'} />}
 
             {activeTab === 'plugins' && (
               <div className={pluginsCss.section}>

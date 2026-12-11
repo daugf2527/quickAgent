@@ -149,6 +149,79 @@ export interface MemoryDiagnosticsSnapshot {
   readonly total_peak_at_ms: number
 }
 
+export type UsageRange = 'today' | '7d' | '30d' | 'all'
+
+export interface CurrencyCost {
+  readonly currency: string
+  readonly amount: number
+  readonly request_count: number
+}
+
+export interface ModelUsageRow {
+  readonly provider: string
+  readonly model: string
+  readonly request_count: number
+  readonly session_count: number
+  readonly input_tokens: number
+  readonly uncached_input_tokens: number
+  readonly cached_tokens: number
+  readonly cache_write_tokens: number
+  readonly output_tokens: number
+  readonly reasoning_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+  readonly unpriced_requests: number
+  readonly last_used_ms: number
+}
+
+export interface DailyUsageRow {
+  readonly date: string
+  readonly request_count: number
+  readonly input_tokens: number
+  readonly cached_tokens: number
+  readonly output_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+}
+
+export interface UsageBucketRow {
+  readonly key: string
+  readonly label: string
+  readonly short_label: string
+  readonly request_count: number
+  readonly input_tokens: number
+  readonly cached_tokens: number
+  readonly output_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+}
+
+export interface UsageStatsReport {
+  readonly range: string
+  readonly bucket_granularity: string
+  readonly generated_at_ms: number
+  readonly request_count: number
+  readonly session_count: number
+  readonly input_tokens: number
+  readonly uncached_input_tokens: number
+  readonly cached_tokens: number
+  readonly cache_write_tokens: number
+  readonly output_tokens: number
+  readonly reasoning_tokens: number
+  readonly total_tokens: number
+  readonly cache_hit_pct: number
+  readonly costs: readonly CurrencyCost[]
+  readonly unpriced_requests: number
+  readonly first_timestamp_ms: number | null
+  readonly last_timestamp_ms: number | null
+  readonly models: readonly ModelUsageRow[]
+  readonly series: readonly UsageBucketRow[]
+  readonly daily: readonly DailyUsageRow[]
+}
+
 export type ProviderApiType = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
 
 export const REASONING_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -705,6 +778,8 @@ export const api = {
     ),
   memoryDiagnostics: () => request<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory', { cache: 'no-store' }),
   reclaimMemory: () => post<MemoryDiagnosticsSnapshot>('/api/diagnostics/memory/reclaim', {}),
+  usageStats: (range: UsageRange = 'all') =>
+    request<UsageStatsReport>(`/agent/settings/usage?range=${encodeURIComponent(range)}`, { cache: 'no-store' }),
   event: (id: string, seq: number) => request<AgentEvent>(`${task(id)}/events/${seq}`, { cache: 'no-store' }),
   contextDebug: (id: string) => request<{ enabled: boolean }>(`${task(id)}/context-debug`, { cache: 'no-store' }),
   setContextDebug: (id: string, enabled: boolean) => put<{ enabled: boolean }>(`${task(id)}/context-debug`, { enabled }),
