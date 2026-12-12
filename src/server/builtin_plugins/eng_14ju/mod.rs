@@ -924,6 +924,52 @@ async fn fetch_rag_outline(
     serde_json::from_str(&body).context("invalid JSON from rag-go outline endpoint")
 }
 
+fn apply_lifecycle_request_fields(args: &Value, payload: &mut serde_json::Map<String, Value>) {
+    for str_key in ["as_of_date", "purpose", "project_id", "domain"] {
+        if let Some(val) = args[str_key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload.insert(str_key.into(), json!(val));
+        }
+    }
+    for bool_key in ["allow_future_preview", "historical_authorized"] {
+        if let Some(flag) = args[bool_key].as_bool() {
+            payload.insert(bool_key.into(), json!(flag));
+        }
+    }
+}
+
+fn apply_lifecycle_response_guard(obj: &mut serde_json::Map<String, Value>) {
+    let has_caps = obj
+        .get("lifecycle_capabilities")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    let evidence_status = obj
+        .get("evidence_status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let needs_review = obj
+        .get("needs_human_review")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let incomplete = !has_caps
+        || needs_review
+        || matches!(
+            evidence_status.as_str(),
+            "insufficient" | "blocked" | "unverified"
+        );
+    obj.insert("verification_incomplete".into(), json!(incomplete));
+    if incomplete {
+        obj.insert("block_auto_signoff".into(), json!(true));
+    } else if !obj.contains_key("block_auto_signoff") {
+        obj.insert("block_auto_signoff".into(), json!(false));
+    }
+}
+
 async fn execute_rag_v2_search(
     workspace: Arc<Workspace>,
     client: reqwest::Client,
@@ -1131,6 +1177,7 @@ async fn execute_rag_v2_search(
             if let Some(tag_match) = args["tag_match"].as_str().filter(|s| !s.trim().is_empty()) {
                 payload.insert("tag_match".into(), json!(tag_match.trim()));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
 
             let url = format!("{base_url}/api/v1/retriever");
             let resp = rag_auth_header(client.post(&url).json(&Value::Object(payload)))
@@ -1237,6 +1284,7 @@ async fn execute_rag_v2_search(
                 if !outlines.is_empty() {
                     obj.insert("outlines".into(), Value::Object(outlines));
                 }
+                apply_lifecycle_response_guard(obj);
             }
             Ok(result)
         }
@@ -1432,6 +1480,7 @@ async fn execute_rag_v2_kg_query(
             if let Some(v) = args["max_chunks"].as_u64() {
                 payload.insert("max_chunks".into(), json!(v.clamp(1, 16)));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/query-graph";
             let url = format!("{base_url}{route}");
             let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
@@ -1452,6 +1501,7 @@ async fn execute_rag_v2_kg_query(
             if let Some(limit) = args["limit"].as_u64() {
                 payload.insert("limit".into(), json!(limit.clamp(1, 100)));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/search-subjects";
             let url = format!("{base_url}{route}");
             let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
@@ -1489,6 +1539,7 @@ async fn execute_rag_v2_kg_query(
             if let Some(limit) = args["limit"].as_u64() {
                 payload.insert("limit".into(), json!(limit.clamp(1, 100)));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/subject-entries";
             let url = format!("{base_url}{route}");
             let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
@@ -1518,6 +1569,7 @@ async fn execute_rag_v2_kg_query(
             if let Some(top_k) = args["top_k"].as_u64() {
                 payload.insert("top_k".into(), json!(top_k.clamp(1, 100)));
             }
+            apply_lifecycle_request_fields(&args, &mut payload);
             let route = "/api/v1/kg/tools/search-chunks";
             let url = format!("{base_url}{route}");
             let r = kg_auth_header(client.post(&url).json(&Value::Object(payload)))
@@ -1610,16 +1662,34 @@ async fn execute_rag_v2_kg_query(
         status.as_u16(),
         body
     );
-    let data: Value = serde_json::from_str(&body)
+    let mut data: Value = serde_json::from_str(&body)
         .with_context(|| format!("invalid JSON from rag-go KG {route}"))?;
-    Ok(json!({
-        "ok": true,
-        "action": action,
-        "route": route,
-        "base_url": base_url,
-        "library_name": library_name,
-        "data": data,
-    }))
+    let mut envelope = serde_json::Map::new();
+    envelope.insert("ok".into(), json!(true));
+    envelope.insert("action".into(), json!(action));
+    envelope.insert("route".into(), json!(route));
+    envelope.insert("base_url".into(), json!(base_url));
+    envelope.insert("library_name".into(), json!(library_name));
+    if let Some(dobj) = data.as_object_mut() {
+        for trace_key in [
+            "as_of_date",
+            "purpose",
+            "evidence_status",
+            "request_id",
+            "audit_id",
+            "lifecycle_capabilities",
+            "aging_notices",
+            "clause_conflict_alerts",
+            "needs_human_review",
+        ] {
+            if let Some(v) = dobj.get(trace_key) {
+                envelope.insert(trace_key.into(), v.clone());
+            }
+        }
+    }
+    apply_lifecycle_response_guard(&mut envelope);
+    envelope.insert("data".into(), data);
+    Ok(Value::Object(envelope))
 }
 
 async fn execute_plan_build_and_deliver(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
@@ -2774,5 +2844,55 @@ print(json.dumps({
         assert_eq!(res["stage"], "check");
         assert_eq!(res["units_checked"], 13);
         assert!(tmp_ws.join("work/quickagent_overrides.json").is_file());
+    }
+
+    #[test]
+    fn rag_v2_lifecycle_passthrough_and_old_server_guard() {
+        // 1. Request forwarding (zero sockets)
+        let args = json!({
+            "as_of_date": "2026-12-12",
+            "purpose": "historical_audit",
+            "project_id": "proj-14ju-01",
+            "domain": "SHIELD_TBM",
+            "allow_future_preview": false,
+            "historical_authorized": true
+        });
+        let mut req_payload = serde_json::Map::new();
+        apply_lifecycle_request_fields(&args, &mut req_payload);
+        assert_eq!(req_payload["as_of_date"], "2026-12-12");
+        assert_eq!(req_payload["purpose"], "historical_audit");
+        assert_eq!(req_payload["project_id"], "proj-14ju-01");
+        assert_eq!(req_payload["domain"], "SHIELD_TBM");
+        assert_eq!(req_payload["allow_future_preview"], false);
+        assert_eq!(req_payload["historical_authorized"], true);
+
+        // 2. Old server missing lifecycle_capabilities -> fail-closed verification_incomplete + block_auto_signoff
+        let mut old_resp = serde_json::Map::new();
+        old_resp.insert("text_matches".into(), json!([]));
+        apply_lifecycle_response_guard(&mut old_resp);
+        assert_eq!(old_resp["verification_incomplete"], true);
+        assert_eq!(old_resp["block_auto_signoff"], true);
+
+        // 3. Modern v2 server with capabilities & sufficient evidence -> allows signoff
+        let mut v2_resp = serde_json::Map::new();
+        v2_resp.insert("evidence_status".into(), json!("sufficient"));
+        v2_resp.insert("request_id".into(), json!("req-r2-001"));
+        v2_resp.insert("audit_id".into(), json!("aud-r2-001"));
+        v2_resp.insert(
+            "lifecycle_capabilities".into(),
+            json!({"unified_admission": true, "bitemporal_filter": true}),
+        );
+        apply_lifecycle_response_guard(&mut v2_resp);
+        assert_eq!(v2_resp["verification_incomplete"], false);
+        assert_eq!(v2_resp["block_auto_signoff"], false);
+        assert_eq!(v2_resp["request_id"], "req-r2-001");
+        assert_eq!(v2_resp["audit_id"], "aud-r2-001");
+
+        // 4. Modern v2 server with needs_human_review -> blocks auto signoff
+        let mut conflict_resp = v2_resp.clone();
+        conflict_resp.insert("needs_human_review".into(), json!(true));
+        apply_lifecycle_response_guard(&mut conflict_resp);
+        assert_eq!(conflict_resp["verification_incomplete"], true);
+        assert_eq!(conflict_resp["block_auto_signoff"], true);
     }
 }
