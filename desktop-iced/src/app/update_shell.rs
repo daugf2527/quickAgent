@@ -109,6 +109,18 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("word", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Word(WordMessage::ActionPoll(result))));
                 }
+                if !self.state.excel_studio.action_polling
+                    && (self.state.active_dock == ActiveDock::Excel
+                        || self.state.is_active_running()
+                        || self.state.code_chat_is_running())
+                {
+                    self.state.excel_studio.action_polling = true;
+                    let action_client = client.clone();
+                    let after = self.state.excel_studio.action_seq;
+                    batch.push(Task::perform(async move {
+                        tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("excel", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
+                    }, |result| Message::Excel(ExcelMessage::ActionPoll(result))));
+                }
                 if let Some(tid) = self.state.active_task_id.clone() {
                     if self.state.is_active_running() || self.state.visible_pending(PermissionTarget::Main).any(|p| p.receipt.is_some()) {
                         batch.push(self.poll_main_chat(tid));

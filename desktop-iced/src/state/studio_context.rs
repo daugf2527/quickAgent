@@ -330,9 +330,24 @@ fn excel_context(excel: &ExcelStudioState) -> StudioContextTag {
         add(
             &mut prompt,
             "有效区域与选区：",
-            &format!("{rows} 行 × {cols} 列 · {}", excel.selected.a1()),
-            45,
+            &format!(
+                "{rows} 行 × {cols} 列 · 选区 {}{}",
+                excel.selection_a1(),
+                if sheet.frozen { "（已冻结首行）" } else { "" }
+            ),
+            65,
         );
+        let (cnt, sum, avg, _, _) = excel.selection_stats();
+        if excel.selection_range().size() > 1
+            && let (Some(s), Some(a)) = (sum, avg)
+        {
+            add(
+                &mut prompt,
+                "选区统计：",
+                &format!("计数 {cnt} · 求和 {s:.2} · 均值 {a:.2}"),
+                65,
+            );
+        }
         let value_label = if excel.formula_input.starts_with('=') {
             "当前公式："
         } else {

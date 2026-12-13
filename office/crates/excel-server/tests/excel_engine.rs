@@ -453,3 +453,58 @@ fn numeric_shaped_inline_text_survives_value_and_style_exports() {
     );
     assert!(formatted.sheets[0].cells["A1"].style.bold);
 }
+
+#[test]
+fn extended_excel_tools_fill_down_sort_search_replace_and_autofit() {
+    let ws = tempfile::tempdir().unwrap();
+    let path = "ops.xlsx";
+    let wb = json!({
+        "sheets": [{
+            "name": "Sales",
+            "cells": {
+                "A1": {"raw": "Region"},
+                "B1": {"raw": "Revenue"},
+                "C1": {"raw": "Cost"},
+                "D1": {"raw": "Profit"},
+                "E1": {"raw": "TaxRate"},
+                "E2": {"raw": "0.1"},
+                "A2": {"raw": "South"}, "B2": {"raw": "200"}, "C2": {"raw": "120"}, "D2": {"raw": "=(B2-C2)*(1-$E$2)"},
+                "A3": {"raw": "North"}, "B3": {"raw": "500"}, "C3": {"raw": "200"},
+                "A4": {"raw": "East"},  "B4": {"raw": "100"}, "C4": {"raw": "60"},
+                "A5": {"raw": "Total"}, "B5": {"raw": "=SUM(B2:B4)"}, "D5": {"raw": "=SUM(D2:D4)"}
+            }
+        }]
+    });
+    ok(rpc(ws.path(), "excel__create_xlsx", json!({"path": path, "workbook": wb})));
+
+    // Fill down formula from D2 to D4 (preserving $E$2 absolute ref while shifting B2/C2 -> B3/C3, B4/C4)
+    let fill = ok(rpc(ws.path(), "excel__fill_down", json!({"path": path, "sheet": "Sales", "range": "D2:D4"})));
+    assert_eq!(fill["filled"], 2);
+    let r = ok(rpc(ws.path(), "excel__read_range", json!({"path": path, "sheet": "Sales", "range": "D2:D5"})));
+    assert_eq!(r["items"][0]["value"], 72.0);
+    assert_eq!(r["items"][1]["value"], 270.0);
+    assert_eq!(r["items"][2]["value"], 36.0);
+    assert_eq!(r["items"][3]["value"], 378.0);
+    assert_eq!(r["items"][1]["formula"], "(B3-C3)*(1-$E$2)");
+
+    // Sort descending by header name "Revenue" (keeping row 1 header & row 5 SUM total fixed!)
+    let sort = ok(rpc(ws.path(), "excel__sort_range", json!({"path": path, "sheet": "Sales", "column": "Revenue", "header_row": 1, "ascending": false})));
+    assert_eq!(sort["rows_sorted"], 3);
+    let a_col = ok(rpc(ws.path(), "excel__read_range", json!({"path": path, "sheet": "Sales", "range": "A2:A5"})));
+    assert_eq!(a_col["items"][0]["display"], "North");
+    assert_eq!(a_col["items"][1]["display"], "South");
+    assert_eq!(a_col["items"][2]["display"], "East");
+    assert_eq!(a_col["items"][3]["display"], "Total");
+
+    // Dry-run + real search_replace
+    let dry = ok(rpc(ws.path(), "excel__search_replace", json!({"path": path, "query": "north", "replacement": "华北", "dry_run": true})));
+    assert_eq!(dry["matches"], 1);
+    let rep = ok(rpc(ws.path(), "excel__search_replace", json!({"path": path, "query": "north", "replacement": "华北"})));
+    assert_eq!(rep["matches"], 1);
+    let a2 = ok(rpc(ws.path(), "excel__read_range", json!({"path": path, "sheet": "Sales", "range": "A2"})));
+    assert_eq!(a2["items"][0]["display"], "华北");
+
+    // Auto-fit columns
+    let fit = ok(rpc(ws.path(), "excel__auto_fit_columns", json!({"path": path, "sheet": "Sales"})));
+    assert!(fit["columns_updated"].as_u64().unwrap() >= 4);
+}

@@ -1,7 +1,7 @@
 //! Embedded in-window Excel Studio (`.xlsx`) state, powered in-process by `excel_editor_engine`.
 
 use excel_editor_engine::formula::recalculate;
-use excel_editor_engine::model::{Cell, Coord, Sheet, Value, Workbook};
+use excel_editor_engine::model::{Cell, Coord, Range, Sheet, Value, Workbook};
 use excel_editor_engine::sample;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,15 +94,25 @@ pub enum ExcelMessage {
     RenameSheetDraftChanged(String),
     ConfirmRenameSheet,
     SelectCell(u32, u32),
+    SelectColumn(u32),
+    SelectRow(u32),
+    NameBoxChanged(String),
+    CommitNameBox,
     FormulaInputChanged(String),
     CommitFormula,
     InsertQuickFormula(&'static str),
     ClearCell,
+    ClearFormatting,
+    FillDown,
     ToggleBold,
     ToggleItalic,
     SetAlign(Option<String>),
     SetNumberFormat(ExcelNumberFormat),
+    SetTextColor(Option<String>),
     SetFillColor(Option<String>),
+    ToggleMerge,
+    AdjustColWidth(f64),
+    AutoFitColumns,
     InsertRow,
     DeleteRow,
     InsertCol,
@@ -110,12 +120,34 @@ pub enum ExcelMessage {
     ToggleFreezeFirstRow,
     SortColumn(bool),
     RowFilterChanged(String),
+    ToggleFindBar,
+    FindQueryChanged(String),
+    ReplaceTextChanged(String),
+    ToggleCaseSensitive,
+    FindStep(isize),
+    ReplaceCurrent,
+    RunReplaceAll,
+    CopySelectionTsv,
+    PickImportCsv,
+    CsvPicked(Vec<String>),
     Undo,
     Redo,
     Save,
     Saved(Result<String, String>),
     RevealFile,
     ExportCsv,
+    ActionPoll(Result<serde_json::Value, String>),
+    AiSyncedReload {
+        path: String,
+        wb: Workbook,
+        sheet: Option<String>,
+        range: Option<String>,
+        column: Option<String>,
+        row: Option<u32>,
+        find_value: Option<String>,
+        tool: String,
+        message: Option<String>,
+    },
 }
 
 const MAX_UNDO: usize = 40;
@@ -128,6 +160,8 @@ pub struct ExcelStudioState {
     pub workbook: Workbook,
     pub active_sheet: usize,
     pub selected: Coord,
+    pub selection_anchor: Coord,
+    pub name_box_input: String,
     pub formula_input: String,
     pub dirty: bool,
     pub saving: bool,
@@ -136,6 +170,11 @@ pub struct ExcelStudioState {
     pub files: Vec<ExcelFileEntry>,
     pub search: String,
     pub row_filter: String,
+    pub find_open: bool,
+    pub find_query: String,
+    pub replace_text: String,
+    pub find_case_sensitive: bool,
+    pub find_active_index: usize,
     pub creating_new: bool,
     pub new_book_name: String,
     pub new_book_template: ExcelTemplate,
@@ -145,6 +184,8 @@ pub struct ExcelStudioState {
     pub redo_stack: Vec<Workbook>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub action_seq: u64,
+    pub action_polling: bool,
 }
 
 impl Default for ExcelStudioState {
@@ -156,6 +197,8 @@ impl Default for ExcelStudioState {
             workbook: wb,
             active_sheet: 0,
             selected: Coord { row: 4, col: 6 },
+            selection_anchor: Coord { row: 4, col: 6 },
+            name_box_input: "F4".into(),
             formula_input: String::new(),
             dirty: false,
             saving: false,
@@ -164,6 +207,11 @@ impl Default for ExcelStudioState {
             files: Vec::new(),
             search: String::new(),
             row_filter: String::new(),
+            find_open: false,
+            find_query: String::new(),
+            replace_text: String::new(),
+            find_case_sensitive: false,
+            find_active_index: 0,
             creating_new: false,
             new_book_name: String::new(),
             new_book_template: ExcelTemplate::RevenueReport,
@@ -173,6 +221,8 @@ impl Default for ExcelStudioState {
             redo_stack: Vec::new(),
             notice: None,
             error: None,
+            action_seq: 0,
+            action_polling: false,
         };
         s.sync_formula_input();
         s
@@ -194,6 +244,7 @@ impl ExcelStudioState {
         self.workbook = wb;
         self.active_sheet = 0;
         self.selected = Coord { row: 1, col: 1 };
+        self.selection_anchor = Coord { row: 1, col: 1 };
         self.dirty = false;
         self.loading = false;
         self.saving = false;
@@ -202,6 +253,225 @@ impl ExcelStudioState {
         self.redo_stack.clear();
         self.error = None;
         self.sync_formula_input();
+    }
+
+    pub fn selection_range(&self) -> Range {
+        Range {
+            start: Coord {
+                row: self.selected.row.min(self.selection_anchor.row),
+                col: self.selected.col.min(self.selection_anchor.col),
+            },
+            end: Coord {
+                row: self.selected.row.max(self.selection_anchor.row),
+                col: self.selected.col.max(self.selection_anchor.col),
+            },
+        }
+    }
+
+    pub fn selection_a1(&self) -> String {
+        let r = self.selection_range();
+        if r.start == r.end {
+            r.start.a1()
+        } else {
+            r.a1()
+        }
+    }
+
+    pub fn set_single_selection(&mut self, coord: Coord) {
+        self.selected = coord;
+        self.selection_anchor = coord;
+        self.sync_formula_input();
+    }
+
+    pub fn set_range_selection(&mut self, range: Range) {
+        self.selection_anchor = range.start;
+        self.selected = range.end;
+        self.sync_formula_input();
+    }
+
+    pub fn is_selection_merged(&self) -> bool {
+        let sel = self.selection_range();
+        self.current_sheet().is_some_and(|s| {
+            s.merges
+                .iter()
+                .filter_map(|m| Range::parse(m).ok())
+                .any(|m| m.overlaps(sel))
+        })
+    }
+
+    pub fn find_matches(&self) -> Vec<Coord> {
+        if self.find_query.is_empty() {
+            return Vec::new();
+        }
+        let Some(sheet) = self.current_sheet() else {
+            return Vec::new();
+        };
+        let needle_lower = self.find_query.to_lowercase();
+        let mut hits: Vec<Coord> = sheet
+            .cells
+            .iter()
+            .filter_map(|(a1, cell)| {
+                if cell.raw.is_empty() && cell.display.is_empty() {
+                    return None;
+                }
+                let matched = if self.find_case_sensitive {
+                    cell.display.contains(&self.find_query) || cell.raw.contains(&self.find_query)
+                } else {
+                    cell.display.to_lowercase().contains(&needle_lower)
+                        || cell.raw.to_lowercase().contains(&needle_lower)
+                };
+                matched.then(|| Coord::parse(a1).ok()).flatten()
+            })
+            .collect();
+        hits.sort();
+        hits
+    }
+
+    pub fn jump_to_find_match(&mut self, index: usize) -> bool {
+        let hits = self.find_matches();
+        if hits.is_empty() {
+            self.find_active_index = 0;
+            return false;
+        }
+        let clamped = index % hits.len();
+        self.find_active_index = clamped;
+        self.set_single_selection(hits[clamped]);
+        true
+    }
+
+    pub fn selection_to_tsv(&self) -> String {
+        let Some(sheet) = self.current_sheet() else {
+            return String::new();
+        };
+        let r = self.selection_range();
+        let mut lines = Vec::new();
+        for row in r.start.row..=r.end.row {
+            let mut cols = Vec::new();
+            for col in r.start.col..=r.end.col {
+                let a1 = Coord { row, col }.a1();
+                let val = sheet
+                    .cells
+                    .get(&a1)
+                    .map(|c| c.display.as_str())
+                    .unwrap_or("");
+                cols.push(val);
+            }
+            lines.push(cols.join("\t"));
+        }
+        lines.join("\n")
+    }
+
+    pub fn selection_stats(&self) -> (usize, Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+        let Some(sheet) = self.current_sheet() else {
+            return (0, None, None, None, None);
+        };
+        let r = self.selection_range();
+        let mut non_empty = 0usize;
+        let mut nums = Vec::new();
+        if r.size() > 1 {
+            for coord in r.iter() {
+                if let Some(cell) = sheet.cells.get(&coord.a1())
+                    && !cell.raw.is_empty()
+                {
+                    non_empty += 1;
+                    if let Value::Number(n) = cell.value
+                        && n.is_finite()
+                    {
+                        nums.push(n);
+                    }
+                }
+            }
+        } else {
+            let col = self.selected.col;
+            for (a1, cell) in &sheet.cells {
+                if let Ok(c) = Coord::parse(a1)
+                    && c.col == col
+                    && !cell.raw.is_empty()
+                {
+                    non_empty += 1;
+                    if let Value::Number(n) = cell.value
+                        && n.is_finite()
+                    {
+                        nums.push(n);
+                    }
+                }
+            }
+        }
+        if nums.is_empty() {
+            (non_empty, None, None, None, None)
+        } else {
+            let sum: f64 = nums.iter().sum();
+            let avg = sum / nums.len() as f64;
+            let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (non_empty, Some(sum), Some(avg), Some(min), Some(max))
+        }
+    }
+
+    pub fn apply_ai_synced_workbook(
+        &mut self,
+        path: String,
+        mut wb: Workbook,
+        sheet_name: Option<&str>,
+        range_str: Option<&str>,
+        tool: &str,
+    ) {
+        if wb.sheets.is_empty() {
+            wb = Workbook::blank();
+        }
+        recalculate(&mut wb);
+        let same_file = self.file_path.as_deref().is_some_and(|cur| {
+            let a = cur.replace('\\', "/");
+            let b = path.replace('\\', "/");
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(&b)
+            } else {
+                a == b
+            }
+        });
+        if same_file {
+            self.push_undo();
+            self.workbook = wb;
+            self.dirty = false;
+            self.loading = false;
+            self.error = None;
+            if let Some(sn) = sheet_name
+                && let Ok(idx) = self.workbook.sheet_index(sn)
+            {
+                self.active_sheet = idx;
+            } else {
+                self.active_sheet = self
+                    .active_sheet
+                    .min(self.workbook.sheets.len().saturating_sub(1));
+            }
+            if let Some(rs) = range_str
+                && let Ok(r) = Range::parse(rs)
+            {
+                self.set_range_selection(r);
+            } else {
+                self.sync_formula_input();
+            }
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已实时更新工作簿（{tool}）· 可 Ctrl+Z 撤销"));
+            }
+        } else {
+            self.load_workbook(Some(path), wb);
+            if let Some(sn) = sheet_name
+                && let Ok(idx) = self.workbook.sheet_index(sn)
+            {
+                self.active_sheet = idx;
+            }
+            if let Some(rs) = range_str
+                && let Ok(r) = Range::parse(rs)
+            {
+                self.set_range_selection(r);
+            } else {
+                self.sync_formula_input();
+            }
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已打开并更新工作簿（{tool}）"));
+            }
+        }
     }
 
     pub fn current_sheet(&self) -> Option<&Sheet> {
@@ -218,6 +488,7 @@ impl ExcelStudioState {
     }
 
     pub fn sync_formula_input(&mut self) {
+        self.name_box_input = self.selection_a1();
         self.formula_input = self
             .selected_cell()
             .map(|c| c.raw.clone())
@@ -286,6 +557,7 @@ impl ExcelStudioState {
     }
 
     /// Live Excel-style status summary for the currently selected column.
+    #[allow(dead_code)]
     pub fn active_column_stats(&self) -> (usize, Option<f64>, Option<f64>) {
         let Some(sheet) = self.current_sheet() else {
             return (0, None, None);
@@ -496,5 +768,51 @@ mod tests {
         assert!(normalize_new_excel_relpath("../secret.xlsx").is_err());
         assert!(normalize_new_excel_relpath("C:\\tmp\\sheet.xlsx").is_err());
         assert!(normalize_new_excel_relpath("/tmp/sheet.xlsx").is_err());
+    }
+
+    #[test]
+    fn excel_range_selection_stats_tsv_find_and_ai_sync_undo() {
+        let mut st = ExcelStudioState::default();
+        st.file_path = Some("finance/q1.xlsx".into());
+        st.set_range_selection(Range {
+            start: Coord { row: 4, col: 4 },
+            end: Coord { row: 6, col: 6 },
+        });
+        assert_eq!(st.selection_a1(), "D4:F6");
+        assert_eq!(st.name_box_input, "D4:F6");
+        let (cnt, sum, avg, min, max) = st.selection_stats();
+        assert_eq!(cnt, 9);
+        assert!(sum.unwrap() > 0.0);
+        assert!(avg.unwrap() > 0.0);
+        assert!(min.unwrap() <= max.unwrap());
+        let tsv = st.selection_to_tsv();
+        assert_eq!(tsv.lines().count(), 3);
+
+        st.find_query = "销售部".into();
+        assert_eq!(st.find_matches().len(), 3);
+        assert!(st.jump_to_find_match(0));
+
+        // Simulate AI editing workbook live + Ctrl+Z undo reverting AI's change
+        let mut ai_wb = st.workbook.clone();
+        let mut edits = BTreeMap::new();
+        edits.insert("D4".into(), ops::Input::Number(999999.0));
+        ops::write_cells(&mut ai_wb, "季度营收明细", edits).unwrap();
+        st.apply_ai_synced_workbook(
+            "finance/q1.xlsx".into(),
+            ai_wb,
+            Some("季度营收明细"),
+            Some("D4:F4"),
+            "excel__write_cells",
+        );
+        assert_eq!(st.selection_a1(), "D4:F4");
+        assert_eq!(
+            st.workbook.sheets[0].cells.get("D4").unwrap().value,
+            Value::Number(999999.0)
+        );
+        assert!(st.undo());
+        assert_ne!(
+            st.workbook.sheets[0].cells.get("D4").unwrap().value,
+            Value::Number(999999.0)
+        );
     }
 }

@@ -311,7 +311,8 @@ impl QuickAgentApp {
                             );
                         }
                     }
-                    Some("excel_studio") => {
+                    Some("excel_studio" | "excel_studio_rich") => {
+                        let rich = shot_state.as_deref() == Some("excel_studio_rich");
                         self.state.active_dock = ActiveDock::Excel;
                         self.state.code_chat.open = false;
                         self.state.excel_studio.files = vec![
@@ -336,9 +337,20 @@ impl QuickAgentApp {
                             Some("finance/Q1-Revenue-Report.xlsx".into()),
                             wb,
                         );
-                        self.state.excel_studio.selected =
-                            excel_editor_engine::model::Coord { row: 4, col: 6 };
-                        self.state.excel_studio.sync_formula_input();
+                        if rich {
+                            self.state.excel_studio.set_range_selection(
+                                excel_editor_engine::model::Range {
+                                    start: excel_editor_engine::model::Coord { row: 4, col: 4 },
+                                    end: excel_editor_engine::model::Coord { row: 8, col: 6 },
+                                },
+                            );
+                            self.state.excel_studio.find_open = true;
+                            self.state.excel_studio.find_query = "销售部".into();
+                        } else {
+                            self.state.excel_studio.set_single_selection(
+                                excel_editor_engine::model::Coord { row: 4, col: 6 },
+                            );
+                        }
                     }
                     Some("word_studio" | "word_studio_rich") => {
                         let rich = shot_state.as_deref() == Some("word_studio_rich");

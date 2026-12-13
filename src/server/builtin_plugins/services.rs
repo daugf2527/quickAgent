@@ -178,8 +178,11 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
                 "column",
                 "range",
                 "path",
+                "sheet",
                 "block_id",
                 "find_query",
+                "find_column",
+                "find_value",
                 "zoom_pct",
                 "open_inspector",
                 "message",
@@ -240,6 +243,54 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
                 "path": args.get("path").cloned().unwrap_or(Value::Null),
                 "focus_block_id": focus_block_id,
                 "created": word_op == "create_docx",
+            }),
+        );
+        return;
+    }
+
+    if let Some(excel_op) = name.strip_prefix("excel__")
+        && matches!(
+            excel_op,
+            "write_cells"
+                | "format_range"
+                | "manage_rows_cols"
+                | "manage_sheets"
+                | "create_xlsx"
+                | "sort_range"
+                | "search_replace"
+                | "fill_down"
+                | "auto_fit_columns"
+        )
+    {
+        if excel_op == "search_replace" && args["dry_run"].as_bool() == Some(true) {
+            return;
+        }
+        let first_cell_range = args
+            .get("range")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                args.get("cells")
+                    .and_then(Value::as_object)
+                    .and_then(|map| {
+                        let first = map.keys().next()?;
+                        let last = map.keys().next_back()?;
+                        if first == last {
+                            Some(first.clone())
+                        } else {
+                            Some(format!("{first}:{last}"))
+                        }
+                    })
+            });
+        crate::server::ai_proxy::push_studio_action(
+            "excel",
+            "workbook_updated",
+            json!({
+                "tool": name,
+                "path": args.get("path").cloned().unwrap_or(Value::Null),
+                "sheet": args.get("sheet").cloned().unwrap_or(Value::Null),
+                "range": first_cell_range,
+                "created": excel_op == "create_xlsx",
             }),
         );
         return;
@@ -376,6 +427,24 @@ mod studio_action_bridge_tests {
         assert_eq!(wacts2.len(), 1);
         assert_eq!(wacts2[0]["action"], "focus_view");
         assert_eq!(wacts2[0]["params"]["block_id"], "h-1");
+
+        let (base_xl2, _) = crate::server::ai_proxy::poll_studio_actions("excel", 0);
+        forward_tool_ui_action(
+            "excel__fill_down",
+            &json!({ "path": "reports/q1.xlsx", "sheet": "Sales", "range": "D2:D8" }),
+            &json!({ "filled": 6 }),
+        );
+        let (xseq1, xacts1) = crate::server::ai_proxy::poll_studio_actions("excel", base_xl2);
+        assert_eq!(xacts1.len(), 1);
+        assert_eq!(xacts1[0]["action"], "workbook_updated");
+        assert_eq!(xacts1[0]["params"]["range"], "D2:D8");
+        forward_tool_ui_action(
+            "excel__search_replace",
+            &json!({ "path": "reports/q1.xlsx", "query": "a", "replacement": "b", "dry_run": true }),
+            &json!({ "matches": 2, "dry_run": true }),
+        );
+        let (_, xacts_dry) = crate::server::ai_proxy::poll_studio_actions("excel", xseq1);
+        assert!(xacts_dry.is_empty());
     }
 }
 

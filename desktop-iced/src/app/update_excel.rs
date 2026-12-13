@@ -1,12 +1,12 @@
 //! Embedded in-window Excel Studio (`.xlsx`) update handlers, powered by `excel_editor_engine`.
 
 use crate::QuickAgentApp;
-use crate::kernel::{open_path_in_os, strip_verbatim_prefix};
+use crate::kernel::{open_path_in_os, pick_local_files_dialog, strip_verbatim_prefix};
 use crate::state::*;
-use excel_editor_engine::formula::recalculate;
-use excel_editor_engine::model::{Cell, Coord, Value, Workbook};
-use excel_editor_engine::ops::{self, DimensionOp, Input, SheetOp, StylePatch};
 use excel_editor_engine::codec;
+use excel_editor_engine::formula::recalculate;
+use excel_editor_engine::model::{Cell, Coord, Range, Sheet, Value, Workbook};
+use excel_editor_engine::ops::{self, DimensionOp, Input, SheetOp, StylePatch};
 use iced::Task;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -126,101 +126,153 @@ fn smart_vertical_range(st: &ExcelStudioState) -> String {
     }
 }
 
-fn sort_active_sheet_by_column(st: &mut ExcelStudioState, ascending: bool) -> Result<usize, String> {
-    let col = st.selected.col;
-    let Some(sheet) = st.workbook.sheets.get_mut(st.active_sheet) else {
-        return Err("没有活动工作表".into());
-    };
-    let mut min_r = u32::MAX;
-    let mut max_r = 0u32;
-    let mut max_c = 0u32;
-    for (a1, c) in &sheet.cells {
-        if !c.raw.is_empty()
-            && let Ok(p) = Coord::parse(a1)
-        {
-            min_r = min_r.min(p.row);
-            max_r = max_r.max(p.row);
-            max_c = max_c.max(p.col);
+fn parse_csv_rows(content: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                _ => field.push(c),
+            }
         }
     }
-    if min_r == u32::MAX || max_r <= 1 {
-        return Ok(0);
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
     }
-    // Keep the currently selected row (or row 1) as the header boundary: sort rows strictly below
-    // header row when selected row looks like a header, otherwise start below row 1.
+    rows
+}
+
+fn resolve_sheet_column(sheet: &Sheet, spec: &str) -> Option<u32> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_alphabetic()) && trimmed.len() <= 3 {
+        return Coord::parse(&format!("{trimmed}1")).ok().map(|c| c.col);
+    }
+    if let Ok(n) = trimmed.parse::<u32>()
+        && n >= 1
+    {
+        return Some(n);
+    }
+    for r in 1..=3 {
+        for (a1, cell) in &sheet.cells {
+            if let Ok(c) = Coord::parse(a1)
+                && c.row == r
+                && cell.display.trim().eq_ignore_ascii_case(trimmed)
+            {
+                return Some(c.col);
+            }
+        }
+    }
+    None
+}
+
+fn apply_focus_params(
+    st: &mut ExcelStudioState,
+    sheet: Option<&str>,
+    range: Option<&str>,
+    column: Option<&str>,
+    row: Option<u32>,
+    find_value: Option<&str>,
+    message: Option<String>,
+) {
+    if let Some(sn) = sheet
+        && let Ok(idx) = st.workbook.sheet_index(sn)
+    {
+        st.active_sheet = idx;
+    }
+    if let Some(rs) = range
+        && let Ok(r) = Range::parse(rs)
+    {
+        st.set_range_selection(r);
+    } else if let Some(col_spec) = column {
+        let resolved_col = st
+            .current_sheet()
+            .and_then(|s| resolve_sheet_column(s, col_spec));
+        if let Some(c) = resolved_col {
+            let (rows, _) = st.grid_bounds();
+            let target_r = row.unwrap_or(rows.min(30));
+            if let Some(r_exact) = row {
+                st.set_single_selection(Coord { row: r_exact.max(1), col: c });
+            } else {
+                st.set_range_selection(Range {
+                    start: Coord { row: 1, col: c },
+                    end: Coord { row: target_r.max(1), col: c },
+                });
+            }
+        }
+    } else if let Some(r_exact) = row {
+        let (_, cols) = st.grid_bounds();
+        st.set_range_selection(Range {
+            start: Coord { row: r_exact.max(1), col: 1 },
+            end: Coord { row: r_exact.max(1), col: cols.max(1) },
+        });
+    }
+    if let Some(fv) = find_value.filter(|s| !s.trim().is_empty()) {
+        st.find_open = true;
+        st.find_query = fv.to_owned();
+        st.find_active_index = 0;
+        st.jump_to_find_match(0);
+    }
+    if let Some(m) = message {
+        st.notice = Some(m);
+    }
+}
+
+fn sort_active_sheet_by_column(st: &mut ExcelStudioState, ascending: bool) -> Result<usize, String> {
+    let col = st.selected.col;
+    let Some(sheet_name) = st.current_sheet_name() else {
+        return Err("没有活动工作表".into());
+    };
+    let max_r = st
+        .current_sheet()
+        .map(|s| {
+            s.cells
+                .keys()
+                .filter_map(|a1| Coord::parse(a1).ok())
+                .map(|c| c.row)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
     let header_row = if st.selected.row < max_r {
         st.selected.row
     } else {
         1
     };
-    let start_row = header_row + 1;
-    // Do not drag a bottom total row containing `=SUM(` when sorting body rows.
-    let mut end_row = max_r;
-    if end_row > start_row {
-        let has_sum = (1..=max_c).any(|c| {
-            let a1 = Coord { row: end_row, col: c }.a1();
-            sheet
-                .cells
-                .get(&a1)
-                .and_then(|cell| cell.formula.as_deref())
-                .is_some_and(|f| f.to_ascii_uppercase().contains("SUM("))
-        });
-        if has_sum {
-            end_row -= 1;
-        }
-    }
-    if end_row <= start_row {
-        return Ok(0);
-    }
-
-    let mut rows_buf: Vec<Vec<(u32, Cell)>> = Vec::new();
-    for r in start_row..=end_row {
-        let mut row_cells = Vec::new();
-        for c in 1..=max_c {
-            let a1 = Coord { row: r, col: c }.a1();
-            if let Some(cell) = sheet.cells.remove(&a1) {
-                row_cells.push((c, cell));
-            }
-        }
-        rows_buf.push(row_cells);
-    }
-
-    let sort_key = |row: &[(u32, Cell)]| -> (u8, f64, String) {
-        let Some((_, cell)) = row.iter().find(|(c, _)| *c == col) else {
-            return (2, 0.0, String::new());
-        };
-        if cell.raw.is_empty() {
-            return (2, 0.0, String::new());
-        }
-        match &cell.value {
-            Value::Number(n) if n.is_finite() => (0, *n, String::new()),
-            _ => (1, 0.0, cell.display.to_lowercase()),
-        }
-    };
-
-    rows_buf.sort_by(|a, b| {
-        let ka = sort_key(a);
-        let kb = sort_key(b);
-        let ord = match (ka.0, kb.0) {
-            (2, 2) => std::cmp::Ordering::Equal,
-            (2, _) => std::cmp::Ordering::Greater, // blanks always last
-            (_, 2) => std::cmp::Ordering::Less,
-            (0, 0) => ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal),
-            _ => ka.2.cmp(&kb.2),
-        };
-        if ascending { ord } else { ord.reverse() }
-    });
-
-    let count = rows_buf.len();
-    for (idx, row_cells) in rows_buf.into_iter().enumerate() {
-        let r = start_row + idx as u32;
-        for (c, cell) in row_cells {
-            let a1 = Coord { row: r, col: c }.a1();
-            sheet.cells.insert(a1, cell);
-        }
-    }
-    recalculate(&mut st.workbook);
-    Ok(count)
+    ops::sort_sheet_by_column(&mut st.workbook, &sheet_name, col, header_row, ascending)
+        .map_err(|e| format!("排序失败：{e}"))
 }
 
 impl QuickAgentApp {
@@ -348,9 +400,8 @@ impl QuickAgentApp {
             SelectSheet(idx) => {
                 if idx < self.state.excel_studio.workbook.sheets.len() {
                     self.state.excel_studio.active_sheet = idx;
-                    self.state.excel_studio.selected = Coord { row: 1, col: 1 };
                     self.state.excel_studio.renaming_sheet = false;
-                    self.state.excel_studio.sync_formula_input();
+                    self.state.excel_studio.set_single_selection(Coord { row: 1, col: 1 });
                 }
                 Task::none()
             }
@@ -473,8 +524,63 @@ impl QuickAgentApp {
                 Task::none()
             }
             SelectCell(row, col) => {
-                self.state.excel_studio.selected = Coord { row, col };
-                self.state.excel_studio.sync_formula_input();
+                self.state.excel_studio.set_single_selection(Coord { row, col });
+                Task::none()
+            }
+            SelectColumn(col) => {
+                let max_r = self
+                    .state
+                    .excel_studio
+                    .current_sheet()
+                    .map(|s| {
+                        s.cells
+                            .keys()
+                            .filter_map(|k| Coord::parse(k).ok())
+                            .map(|c| c.row)
+                            .max()
+                            .unwrap_or(1)
+                    })
+                    .unwrap_or(1)
+                    .max(1);
+                self.state.excel_studio.set_range_selection(Range {
+                    start: Coord { row: 1, col },
+                    end: Coord { row: max_r, col },
+                });
+                Task::none()
+            }
+            SelectRow(row) => {
+                let max_c = self
+                    .state
+                    .excel_studio
+                    .current_sheet()
+                    .map(|s| {
+                        s.cells
+                            .keys()
+                            .filter_map(|k| Coord::parse(k).ok())
+                            .map(|c| c.col)
+                            .max()
+                            .unwrap_or(1)
+                    })
+                    .unwrap_or(1)
+                    .max(1);
+                self.state.excel_studio.set_range_selection(Range {
+                    start: Coord { row, col: 1 },
+                    end: Coord { row, col: max_c },
+                });
+                Task::none()
+            }
+            NameBoxChanged(v) => {
+                self.state.excel_studio.name_box_input = v;
+                Task::none()
+            }
+            CommitNameBox => {
+                let raw = self.state.excel_studio.name_box_input.trim().to_owned();
+                if let Ok(r) = Range::parse(&raw) {
+                    self.state.excel_studio.set_range_selection(r);
+                    self.state.excel_studio.error = None;
+                } else {
+                    self.state.excel_studio.error = Some(format!("无效的单元格或区域地址：{raw}（示例：F4 或 B4:F8）"));
+                }
                 Task::none()
             }
             FormulaInputChanged(val) => {
@@ -511,6 +617,7 @@ impl QuickAgentApp {
                     "AVERAGE" => format!("=AVERAGE({range})"),
                     "COUNT" => format!("=COUNT({range})"),
                     "MAX" => format!("=MAX({range})"),
+                    "MIN" => format!("=MIN({range})"),
                     "IF" => {
                         let r = self.state.excel_studio.selected.row;
                         format!("=IF(D{r}>=100000,\"达标\",\"关注\")")
@@ -521,14 +628,68 @@ impl QuickAgentApp {
                 self.update(Message::Excel(CommitFormula))
             }
             ClearCell => {
-                self.state.excel_studio.formula_input.clear();
-                self.update(Message::Excel(CommitFormula))
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let sel = st.selection_range();
+                st.push_undo();
+                let mut edits = BTreeMap::new();
+                for coord in sel.iter() {
+                    edits.insert(coord.a1(), Input::Blank);
+                }
+                if let Err(e) = ops::write_cells(&mut st.workbook, &sheet, edits) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("清空失败：{e}"));
+                } else {
+                    st.dirty = true;
+                    st.sync_formula_input();
+                }
+                Task::none()
+            }
+            ClearFormatting => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let range_a1 = st.selection_a1();
+                st.push_undo();
+                let patch = StylePatch {
+                    bold: Some(false),
+                    italic: Some(false),
+                    color: Some(None),
+                    fill: Some(None),
+                    align: Some(None),
+                    number_format: Some(None),
+                };
+                if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &range_a1, &patch, None) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("清除格式失败：{e}"));
+                } else {
+                    st.dirty = true;
+                    st.notice = Some(format!("已清除 {range_a1} 格式"));
+                }
+                Task::none()
+            }
+            FillDown => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let range_a1 = st.selection_a1();
+                st.push_undo();
+                match ops::fill_down(&mut st.workbook, &sheet, &range_a1) {
+                    Ok(n) => {
+                        st.dirty = true;
+                        st.sync_formula_input();
+                        st.notice = Some(format!("已向下填充 {n} 个单元格并自动更新公式引用"));
+                    }
+                    Err(e) => {
+                        st.undo_stack.pop();
+                        st.error = Some(format!("向下填充失败（请先选中至少 2 行区域）：{e}"));
+                    }
+                }
+                Task::none()
             }
             ToggleBold => {
                 let st = &mut self.state.excel_studio;
                 let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
                 let next = !st.selected_cell().is_some_and(|c| c.style.bold);
-                let a1 = st.selected.a1();
+                let a1 = st.selection_a1();
                 st.push_undo();
                 let patch = StylePatch { bold: Some(next), ..StylePatch::default() };
                 if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &a1, &patch, None) {
@@ -543,7 +704,7 @@ impl QuickAgentApp {
                 let st = &mut self.state.excel_studio;
                 let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
                 let next = !st.selected_cell().is_some_and(|c| c.style.italic);
-                let a1 = st.selected.a1();
+                let a1 = st.selection_a1();
                 st.push_undo();
                 let patch = StylePatch { italic: Some(next), ..StylePatch::default() };
                 if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &a1, &patch, None) {
@@ -557,7 +718,7 @@ impl QuickAgentApp {
             SetAlign(align) => {
                 let st = &mut self.state.excel_studio;
                 let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
-                let a1 = st.selected.a1();
+                let a1 = st.selection_a1();
                 st.push_undo();
                 let patch = StylePatch { align: Some(align), ..StylePatch::default() };
                 if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &a1, &patch, None) {
@@ -571,7 +732,7 @@ impl QuickAgentApp {
             SetNumberFormat(fmt) => {
                 let st = &mut self.state.excel_studio;
                 let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
-                let a1 = st.selected.a1();
+                let a1 = st.selection_a1();
                 st.push_undo();
                 let patch = StylePatch {
                     number_format: Some(fmt.code().map(str::to_owned)),
@@ -585,10 +746,24 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            SetTextColor(color) => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let a1 = st.selection_a1();
+                st.push_undo();
+                let patch = StylePatch { color: Some(color), ..StylePatch::default() };
+                if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &a1, &patch, None) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("设置字色失败：{e}"));
+                } else {
+                    st.dirty = true;
+                }
+                Task::none()
+            }
             SetFillColor(fill) => {
                 let st = &mut self.state.excel_studio;
                 let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
-                let a1 = st.selected.a1();
+                let a1 = st.selection_a1();
                 st.push_undo();
                 let patch = StylePatch { fill: Some(fill), ..StylePatch::default() };
                 if let Err(e) = ops::format_range(&mut st.workbook, &sheet, &a1, &patch, None) {
@@ -596,6 +771,69 @@ impl QuickAgentApp {
                     st.error = Some(format!("设置填充色失败：{e}"));
                 } else {
                     st.dirty = true;
+                }
+                Task::none()
+            }
+            ToggleMerge => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let unmerge = st.is_selection_merged();
+                let a1 = st.selection_a1();
+                st.push_undo();
+                if let Err(e) = ops::format_range(
+                    &mut st.workbook,
+                    &sheet,
+                    &a1,
+                    &StylePatch::default(),
+                    Some(!unmerge),
+                ) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("合并操作失败：{e}"));
+                } else {
+                    st.dirty = true;
+                    st.notice = Some(if unmerge {
+                        format!("已取消合并 {a1}")
+                    } else {
+                        format!("已合并单元格 {a1}")
+                    });
+                }
+                Task::none()
+            }
+            AdjustColWidth(delta) => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let col = st.selected.col;
+                let cur = st
+                    .current_sheet()
+                    .and_then(|s| s.widths.get(&col).copied())
+                    .unwrap_or(16.0);
+                let next = (cur + delta).clamp(8.0, 50.0);
+                st.push_undo();
+                if let Err(e) = ops::manage_dimensions(
+                    &mut st.workbook,
+                    &sheet,
+                    DimensionOp::SetWidth { column: col, width: next },
+                ) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("调整列宽失败：{e}"));
+                } else {
+                    st.dirty = true;
+                }
+                Task::none()
+            }
+            AutoFitColumns => {
+                let st = &mut self.state.excel_studio;
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                st.push_undo();
+                match ops::auto_fit_columns(&mut st.workbook, &sheet, None) {
+                    Ok(cols) => {
+                        st.dirty = true;
+                        st.notice = Some(format!("已自适应调整 {} 列列宽", cols.len()));
+                    }
+                    Err(e) => {
+                        st.undo_stack.pop();
+                        st.error = Some(format!("自适应列宽失败：{e}"));
+                    }
                 }
                 Task::none()
             }
@@ -721,6 +959,191 @@ impl QuickAgentApp {
                 self.state.excel_studio.row_filter = q;
                 Task::none()
             }
+            ToggleFindBar => {
+                self.state.excel_studio.find_open = !self.state.excel_studio.find_open;
+                Task::none()
+            }
+            FindQueryChanged(q) => {
+                self.state.excel_studio.find_query = q;
+                self.state.excel_studio.find_active_index = 0;
+                Task::none()
+            }
+            ReplaceTextChanged(v) => {
+                self.state.excel_studio.replace_text = v;
+                Task::none()
+            }
+            ToggleCaseSensitive => {
+                self.state.excel_studio.find_case_sensitive = !self.state.excel_studio.find_case_sensitive;
+                self.state.excel_studio.find_active_index = 0;
+                Task::none()
+            }
+            FindStep(delta) => {
+                let st = &mut self.state.excel_studio;
+                let hits = st.find_matches();
+                if hits.is_empty() {
+                    st.notice = Some("未找到匹配单元格".into());
+                } else {
+                    let len = hits.len() as isize;
+                    let cur = (st.find_active_index as isize).rem_euclid(len);
+                    let next = (cur + delta).rem_euclid(len) as usize;
+                    st.jump_to_find_match(next);
+                }
+                Task::none()
+            }
+            ReplaceCurrent => {
+                let st = &mut self.state.excel_studio;
+                let hits = st.find_matches();
+                if hits.is_empty() || st.find_query.is_empty() {
+                    st.notice = Some("没有可替换的匹配单元格".into());
+                    return Task::none();
+                }
+                let Some(sheet) = st.current_sheet_name() else { return Task::none(); };
+                let idx = st.find_active_index.min(hits.len() - 1);
+                let coord = hits[idx];
+                let a1 = coord.a1();
+                let old_raw = st
+                    .current_sheet()
+                    .and_then(|s| s.cells.get(&a1))
+                    .map(|c| c.raw.clone())
+                    .unwrap_or_default();
+                let next_raw = if st.find_case_sensitive {
+                    old_raw.replace(&st.find_query, &st.replace_text)
+                } else {
+                    // Replace case-insensitively on raw cell text
+                    let q_lower = st.find_query.to_lowercase();
+                    let raw_lower = old_raw.to_lowercase();
+                    if let Some(pos) = raw_lower.find(&q_lower) {
+                        format!(
+                            "{}{}{}",
+                            &old_raw[..pos],
+                            st.replace_text,
+                            &old_raw[(pos + st.find_query.len()).min(old_raw.len())..]
+                        )
+                    } else {
+                        st.replace_text.clone()
+                    }
+                };
+                st.push_undo();
+                let mut edits = BTreeMap::new();
+                edits.insert(a1, Input::Text(next_raw));
+                if let Err(e) = ops::write_cells(&mut st.workbook, &sheet, edits) {
+                    st.undo_stack.pop();
+                    st.error = Some(format!("替换失败：{e}"));
+                } else {
+                    st.dirty = true;
+                    let rem = st.find_matches();
+                    if !rem.is_empty() {
+                        st.jump_to_find_match(idx % rem.len());
+                    } else {
+                        st.sync_formula_input();
+                    }
+                    st.notice = Some("已替换当前匹配单元格".into());
+                }
+                Task::none()
+            }
+            RunReplaceAll => {
+                let st = &mut self.state.excel_studio;
+                if st.find_query.is_empty() {
+                    return Task::none();
+                }
+                let sheet = st.current_sheet_name();
+                let q = st.find_query.clone();
+                let rep = st.replace_text.clone();
+                let cs = st.find_case_sensitive;
+                st.push_undo();
+                match ops::search_replace(&mut st.workbook, sheet.as_deref(), &q, &rep, cs, false) {
+                    Ok(0) => {
+                        st.undo_stack.pop();
+                        st.notice = Some("当前工作表未找到匹配项".into());
+                    }
+                    Ok(n) => {
+                        st.dirty = true;
+                        st.sync_formula_input();
+                        st.notice = Some(format!("已替换 {n} 处匹配并重算公式"));
+                    }
+                    Err(e) => {
+                        st.undo_stack.pop();
+                        st.error = Some(format!("全部替换失败：{e}"));
+                    }
+                }
+                Task::none()
+            }
+            CopySelectionTsv => {
+                let tsv = self.state.excel_studio.selection_to_tsv();
+                let sel = self.state.excel_studio.selection_a1();
+                self.state.excel_studio.notice = Some(format!("已复制 {sel}（TSV 格式，可直接粘贴到 Excel）"));
+                iced::clipboard::write(tsv)
+            }
+            PickImportCsv => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                |paths| Message::Excel(CsvPicked(paths)),
+            ),
+            CsvPicked(paths) => {
+                let st = &mut self.state.excel_studio;
+                let mut imported = 0usize;
+                for raw in paths {
+                    let clean = strip_verbatim_prefix(&raw);
+                    let Ok(content) = std::fs::read_to_string(&clean) else {
+                        continue;
+                    };
+                    let rows = parse_csv_rows(content.trim_start_matches('\u{feff}'));
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    if imported == 0 {
+                        st.push_undo();
+                    }
+                    let base = Path::new(&clean)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("CSV")
+                        .chars()
+                        .filter(|c| !"[]:*?/\\".contains(*c) && !c.is_control())
+                        .take(24)
+                        .collect::<String>();
+                    let name = next_unique_sheet_name(
+                        &st.workbook,
+                        if base.is_empty() { "CSV" } else { &base },
+                    );
+                    let mut sheet = Sheet {
+                        name: name.clone(),
+                        frozen: true,
+                        ..Sheet::default()
+                    };
+                    for (ri, r) in rows.into_iter().take(2000).enumerate() {
+                        for (ci, val) in r.into_iter().take(100).enumerate() {
+                            if val.is_empty() {
+                                continue;
+                            }
+                            let a1 = Coord {
+                                row: ri as u32 + 1,
+                                col: ci as u32 + 1,
+                            }
+                            .a1();
+                            let mut cell = Cell::from_raw(val);
+                            if ri == 0 {
+                                cell.style.bold = true;
+                                cell.style.fill = Some("#DAEFE5".into());
+                            }
+                            sheet.cells.insert(a1, cell);
+                        }
+                    }
+                    st.workbook.sheets.push(sheet);
+                    st.active_sheet = st.workbook.sheets.len() - 1;
+                    imported += 1;
+                }
+                if imported > 0 {
+                    recalculate(&mut st.workbook);
+                    st.dirty = true;
+                    st.set_single_selection(Coord { row: 1, col: 1 });
+                    st.notice = Some(format!("已导入 {imported} 个 CSV 工作表"));
+                }
+                Task::none()
+            }
             Undo => {
                 if self.state.excel_studio.undo() {
                     self.state.excel_studio.notice = Some("已撤销".into());
@@ -814,6 +1237,159 @@ impl QuickAgentApp {
                     Err(e) => {
                         self.state.excel_studio.error = Some(format!("导出 CSV 失败：{e}"));
                     }
+                }
+                Task::none()
+            }
+            ActionPoll(Err(_)) => {
+                self.state.excel_studio.action_polling = false;
+                Task::none()
+            }
+            ActionPoll(Ok(payload)) => {
+                self.state.excel_studio.action_polling = false;
+                if let Some(seq) = payload["seq"].as_u64() {
+                    self.state.excel_studio.action_seq = self.state.excel_studio.action_seq.max(seq);
+                }
+                let Some(actions) = payload["actions"].as_array() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let mut tasks = Vec::new();
+                for item in actions {
+                    let kind = item["action"].as_str().unwrap_or("");
+                    let params = &item["params"];
+                    match kind {
+                        "workbook_updated" => {
+                            let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty()) else {
+                                continue;
+                            };
+                            let resolved = resolve_excel_path(&ws, raw_path);
+                            let display = strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                            let created = params["created"].as_bool().unwrap_or(false);
+                            if created {
+                                tasks.push(self.update(Message::Excel(RefreshFiles)));
+                            }
+                            let same_open = self.state.excel_studio.file_path.as_deref().is_some_and(|cur| {
+                                let a = cur.replace('\\', "/");
+                                if cfg!(windows) { a.eq_ignore_ascii_case(&display) } else { a == display }
+                            });
+                            let auto_open_created = created
+                                && self.state.active_dock == ActiveDock::Excel
+                                && self.state.excel_studio.file_path.is_none();
+                            if same_open || auto_open_created {
+                                let sheet = params["sheet"].as_str().map(str::to_owned);
+                                let range = params["range"].as_str().map(str::to_owned);
+                                let tool = params["tool"].as_str().unwrap_or("excel").to_owned();
+                                tasks.push(
+                                    Task::future(async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            let bytes = std::fs::read(&resolved).ok()?;
+                                            let wb = codec::decode(&bytes).ok()?;
+                                            Some((display, wb))
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                    })
+                                    .then(move |loaded| match loaded {
+                                        Some((path, wb)) => Task::done(Message::Excel(AiSyncedReload {
+                                            path,
+                                            wb,
+                                            sheet: sheet.clone(),
+                                            range: range.clone(),
+                                            column: None,
+                                            row: None,
+                                            find_value: None,
+                                            tool: tool.clone(),
+                                            message: None,
+                                        })),
+                                        None => Task::none(),
+                                    }),
+                                );
+                            }
+                        }
+                        "focus_view" => {
+                            self.state.active_dock = ActiveDock::Excel;
+                            let sheet = params["sheet"].as_str().map(str::to_owned);
+                            let range = params["range"].as_str().map(str::to_owned);
+                            let column = params["column"].as_str().map(str::to_owned);
+                            let row = params["row"].as_u64().map(|r| r as u32);
+                            let find_value = params["find_value"].as_str().map(str::to_owned);
+                            let message = params["message"].as_str().map(str::to_owned);
+                            if let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty()) {
+                                let resolved = resolve_excel_path(&ws, raw_path);
+                                let display = strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                                let same_open = self.state.excel_studio.file_path.as_deref().is_some_and(|cur| {
+                                    let a = cur.replace('\\', "/");
+                                    if cfg!(windows) { a.eq_ignore_ascii_case(&display) } else { a == display }
+                                });
+                                if !same_open && resolved.is_file() {
+                                    tasks.push(
+                                        Task::future(async move {
+                                            tokio::task::spawn_blocking(move || {
+                                                let bytes = std::fs::read(&resolved).ok()?;
+                                                let wb = codec::decode(&bytes).ok()?;
+                                                Some((display, wb))
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                        })
+                                        .then(move |loaded| match loaded {
+                                            Some((path, wb)) => Task::done(Message::Excel(AiSyncedReload {
+                                                path,
+                                                wb,
+                                                sheet: sheet.clone(),
+                                                range: range.clone(),
+                                                column: column.clone(),
+                                                row,
+                                                find_value: find_value.clone(),
+                                                tool: String::new(),
+                                                message: message.clone(),
+                                            })),
+                                            None => Task::none(),
+                                        }),
+                                    );
+                                    continue;
+                                }
+                            }
+                            apply_focus_params(
+                                &mut self.state.excel_studio,
+                                sheet.as_deref(),
+                                range.as_deref(),
+                                column.as_deref(),
+                                row,
+                                find_value.as_deref(),
+                                message,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Task::batch(tasks)
+            }
+            AiSyncedReload {
+                path,
+                wb,
+                sheet,
+                range,
+                column,
+                row,
+                find_value,
+                tool,
+                message,
+            } => {
+                let st = &mut self.state.excel_studio;
+                st.apply_ai_synced_workbook(path, wb, sheet.as_deref(), range.as_deref(), &tool);
+                if column.is_some() || row.is_some() || find_value.is_some() || message.is_some() {
+                    apply_focus_params(
+                        st,
+                        sheet.as_deref(),
+                        range.as_deref(),
+                        column.as_deref(),
+                        row,
+                        find_value.as_deref(),
+                        message,
+                    );
                 }
                 Task::none()
             }
