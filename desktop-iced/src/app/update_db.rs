@@ -1561,6 +1561,16 @@ impl QuickAgentApp {
         let Ok(raw) = result else {
             return Task::none();
         };
+        let latest_seq = raw["latest_seq"].as_u64().unwrap_or(0);
+        // On first poll after desktop startup, jump cursor to latest_seq so stale historical
+        // diagnosis/focus actions left in a still-running kernel do not hijack the UI.
+        if !self.state.db.action_cursor_initialized {
+            self.state.db.action_cursor_initialized = true;
+            if self.state.db.action_seq == 0 && latest_seq > 0 {
+                self.state.db.action_seq = latest_seq;
+                return Task::none();
+            }
+        }
         let mut tasks = vec![];
         if let Some(actions) = raw["actions"].as_array() {
             for a in actions {

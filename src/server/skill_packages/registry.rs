@@ -83,6 +83,13 @@ impl Registry {
             package.scope.is_some() && package.manifest.tools.iter().any(|tool| tool == name)
         })
     }
+    /// Return the exact enabled plugin ID that declares `name` (handles IDs containing `_` cleanly).
+    pub fn tool_owner(&self, name: &str) -> Option<String> {
+        self.entries.read().unwrap().values().find_map(|package| {
+            (package.scope.is_some() && package.manifest.tools.iter().any(|tool| tool == name))
+                .then(|| package.manifest.id.clone())
+        })
+    }
     pub fn builtin_tool(&self, name: &str) -> bool {
         self.entries.read().unwrap().values().any(|package| package.scope.is_some()
             && package.origin == Origin::Builtin && package.manifest.tools.iter().any(|tool| tool == name))

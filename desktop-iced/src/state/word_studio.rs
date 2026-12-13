@@ -949,14 +949,15 @@ impl WordStudioState {
             paths_equal_cross_platform(cur, &path)
         });
         if same_file {
+            let had_local_dirty = self.dirty;
             let diffs = compute_ai_revisions(&self.document, &doc, &mut self.next_revision_id);
             self.push_undo();
             self.document = doc;
-            self.dirty = false;
+            self.dirty = had_local_dirty;
             self.loading = false;
             self.error = None;
             self.watermark_draft = self.document.page.watermark_text.clone().unwrap_or_default();
-            if !diffs.is_empty() {
+            if !diffs.is_empty() || had_local_dirty {
                 self.pending_ai_revisions.extend(diffs);
                 self.review_panel_open = true;
             }
@@ -970,7 +971,11 @@ impl WordStudioState {
                 self.resync_selection();
             }
             self.sync_active_tab_snapshot();
-            if !tool.is_empty() {
+            if had_local_dirty {
+                self.notice = Some(format!(
+                    "⚠ 检测到本地有未保存修改：AI 已更新磁盘文档（{tool}），原草稿已备份至撤销栈（Ctrl+Z 恢复或在审阅面板逐条对比）"
+                ));
+            } else if !tool.is_empty() {
                 self.notice = Some(format!("AI 已实时更新文档（{tool}）· 可在审阅面板逐条接受/拒绝"));
             }
         } else {

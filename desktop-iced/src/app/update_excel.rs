@@ -1461,6 +1461,12 @@ impl QuickAgentApp {
                         _ => {}
                     }
                 }
+                if payload["truncated"].as_bool() == Some(true)
+                    && tasks.is_empty()
+                    && let Some(path) = self.state.excel_studio.file_path.clone()
+                {
+                    tasks.push(self.update(Message::Excel(OpenFile(path))));
+                }
                 Task::batch(tasks)
             }
             AiSyncedReload {

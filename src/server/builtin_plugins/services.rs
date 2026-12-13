@@ -128,7 +128,8 @@ impl ToolCatalog {
         args: Value,
     ) -> Result<Value> {
         let output = self.handler(name)?(workspace, name.to_owned(), args.clone()).await?;
-        forward_tool_ui_action(name, &args, &output);
+        let owner = self.packages.tool_owner(name);
+        forward_tool_ui_action_with_owner(owner.as_deref(), name, &args, &output);
         Ok(output)
     }
 
@@ -163,10 +164,22 @@ fn program_handler() -> ToolHandler {
 /// onto the host's per-plugin `studio-actions` bus so external native Iced studios
 /// react immediately just like a user clicking the interface.
 pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
+    forward_tool_ui_action_with_owner(None, name, args, output);
+}
+
+pub(crate) fn forward_tool_ui_action_with_owner(
+    owner_plugin_id: Option<&str>,
+    name: &str,
+    args: &Value,
+    output: &Value,
+) {
     if let Some(prefix) = name.strip_suffix("__focus_view")
         && !prefix.is_empty()
     {
-        let plugin_id = prefix.replace('_', "-");
+        let plugin_id = owner_plugin_id
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| prefix.replace('_', "-"));
         let mut params = args.clone();
         if let (Some(dst), Some(out_obj)) = (params.as_object_mut(), output.as_object()) {
             for key in [

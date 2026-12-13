@@ -216,9 +216,16 @@ impl QuickAgentApp {
                 self.state.db.error = None;
                 Some(Task::perform(
                     tokio::task::spawn_blocking(move || {
-                        let count = payload["statements"].as_array().map_or(0, Vec::len);
+                        let requested = payload["statements"].as_array().map_or(0, Vec::len);
                         match client.db_execute(&payload) {
-                            Ok(_) => Ok(count),
+                            Ok(resp) => {
+                                let executed = resp["statements_executed"]
+                                    .as_u64()
+                                    .map(|n| n as usize)
+                                    .unwrap_or(requested);
+                                let rows = resp["rows_affected"].as_u64().unwrap_or(0);
+                                Ok((executed, rows))
+                            }
                             Err(err) => Err(DbCommitFailure::Rejected(err.to_string())),
                         }
                     }),
@@ -231,7 +238,7 @@ impl QuickAgentApp {
             }
             DiagnosisCommitDone(result) => {
                 match result {
-                    Ok(count) => {
+                    Ok((stmts, rows)) => {
                         if let (Some(diag), Some(preview)) =
                             (&mut self.state.db.diagnosis, &self.state.db.diagnosis_commit)
                         {
@@ -242,8 +249,11 @@ impl QuickAgentApp {
                             }
                         }
                         self.state.db.diagnosis_commit = None;
-                        self.state.db.notice =
-                            Some(format!("已安全提交 {count} 条诊治修正语句（反向回滚 SQL 已就绪）"));
+                        self.state.db.notice = Some(if *rows == 0 {
+                            format!("已执行 {stmts} 条诊治语句，但实际影响 0 行（请核对 WHERE 条件是否已变更）")
+                        } else {
+                            format!("已安全提交 {stmts} 条诊治修正语句，实际影响 {rows} 行（反向回滚 SQL 已就绪）")
+                        });
                     }
                     Err(DbCommitFailure::Rejected(msg))
                     | Err(DbCommitFailure::Unconfirmed(msg)) => {

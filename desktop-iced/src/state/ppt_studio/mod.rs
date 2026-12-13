@@ -479,6 +479,7 @@ impl PptStudioState {
             })
         });
         if same_file {
+            let had_local_dirty = self.dirty;
             self.push_undo();
             let prev_slide = self.current_slide;
             self.current_path = payload.path;
@@ -492,11 +493,15 @@ impl PptStudioState {
                     .is_some_and(|s| i < s.shapes.len())
             });
             self.editing_shape = None;
-            self.dirty = false;
+            self.dirty = had_local_dirty;
             self.loading = false;
             self.error = None;
             self.sync_editors_from_selection();
-            if !tool.is_empty() {
+            if had_local_dirty {
+                self.notice = Some(format!(
+                    "⚠ 检测到本地有未保存修改：AI 已更新演示文稿（{tool}），原草稿已备份至撤销栈（按 Ctrl+Z 可立即恢复）"
+                ));
+            } else if !tool.is_empty() {
                 self.notice = Some(format!("AI 已实时更新演示文稿（{tool}）· 可 Ctrl+Z 撤销"));
             }
         } else {

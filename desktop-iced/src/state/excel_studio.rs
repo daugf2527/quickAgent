@@ -491,9 +491,10 @@ impl ExcelStudioState {
             }
         });
         if same_file {
+            let had_local_dirty = self.dirty;
             self.push_undo();
             self.workbook = wb;
-            self.dirty = false;
+            self.dirty = had_local_dirty;
             self.loading = false;
             self.error = None;
             if let Some(sn) = sheet_name
@@ -512,7 +513,11 @@ impl ExcelStudioState {
             } else {
                 self.sync_formula_input();
             }
-            if !tool.is_empty() {
+            if had_local_dirty {
+                self.notice = Some(format!(
+                    "⚠ 检测到本地有未保存修改：AI 已更新工作簿（{tool}），原草稿已备份至撤销栈（按 Ctrl+Z 可立即恢复）"
+                ));
+            } else if !tool.is_empty() {
                 self.notice = Some(format!("AI 已实时更新工作簿（{tool}）· 可 Ctrl+Z 撤销"));
             }
         } else {
