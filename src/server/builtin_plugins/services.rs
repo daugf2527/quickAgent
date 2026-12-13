@@ -169,7 +169,21 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
         let plugin_id = prefix.replace('_', "-");
         let mut params = args.clone();
         if let (Some(dst), Some(out_obj)) = (params.as_object_mut(), output.as_object()) {
-            for key in ["focus", "target", "resolved", "page", "row", "column", "range"] {
+            for key in [
+                "focus",
+                "target",
+                "resolved",
+                "page",
+                "row",
+                "column",
+                "range",
+                "path",
+                "block_id",
+                "find_query",
+                "zoom_pct",
+                "open_inspector",
+                "message",
+            ] {
                 if !dst.contains_key(key)
                     && let Some(v) = out_obj.get(key)
                 {
@@ -178,6 +192,56 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
             }
         }
         crate::server::ai_proxy::push_studio_action(&plugin_id, "focus_view", params);
+        return;
+    }
+
+    if let Some(word_op) = name.strip_prefix("word__")
+        && matches!(
+            word_op,
+            "replace_block"
+                | "insert_blocks"
+                | "delete_blocks"
+                | "update_table_cell"
+                | "search_replace"
+                | "create_docx"
+                | "format_blocks"
+                | "set_page_setup"
+                | "modify_table"
+                | "insert_image"
+        )
+    {
+        if word_op == "search_replace" && args["dry_run"].as_bool() == Some(true) {
+            return;
+        }
+        let focus_block_id = output
+            .get("block_id")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                output
+                    .get("block_ids")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| output.get("table_id").and_then(Value::as_str))
+            .or_else(|| args.get("block_id").and_then(Value::as_str))
+            .or_else(|| args.get("table_id").and_then(Value::as_str))
+            .or_else(|| {
+                args.get("block_ids")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+            });
+        crate::server::ai_proxy::push_studio_action(
+            "word",
+            "document_updated",
+            json!({
+                "tool": name,
+                "path": args.get("path").cloned().unwrap_or(Value::Null),
+                "focus_block_id": focus_block_id,
+                "created": word_op == "create_docx",
+            }),
+        );
         return;
     }
 
@@ -281,6 +345,37 @@ mod studio_action_bridge_tests {
         let (_, xl_actions) = crate::server::ai_proxy::poll_studio_actions("excel", base_xl);
         assert_eq!(xl_actions.len(), 1);
         assert_eq!(xl_actions[0]["params"]["range"], "D4:H8");
+
+        let (base_word, _) = crate::server::ai_proxy::poll_studio_actions("word", 0);
+        forward_tool_ui_action(
+            "word__format_blocks",
+            &json!({ "path": "docs/spec.docx", "block_ids": ["p-2"], "line_spacing": 1.5 }),
+            &json!({ "formatted": 1, "block_ids": ["p-2"] }),
+        );
+        let (wseq1, wacts1) = crate::server::ai_proxy::poll_studio_actions("word", base_word);
+        assert!(wseq1 > base_word);
+        assert_eq!(wacts1.len(), 1);
+        assert_eq!(wacts1[0]["action"], "document_updated");
+        assert_eq!(wacts1[0]["params"]["focus_block_id"], "p-2");
+
+        // Dry-run search_replace must not trigger live reload
+        forward_tool_ui_action(
+            "word__search_replace",
+            &json!({ "path": "docs/spec.docx", "query": "a", "replacement": "b", "dry_run": true }),
+            &json!({ "matches": 2, "dry_run": true }),
+        );
+        let (_, wacts_dry) = crate::server::ai_proxy::poll_studio_actions("word", wseq1);
+        assert!(wacts_dry.is_empty());
+
+        forward_tool_ui_action(
+            "word__focus_view",
+            &json!({ "path": "docs/spec.docx", "block_id": "h-1", "find_query": "A4" }),
+            &json!({ "ok": true }),
+        );
+        let (_, wacts2) = crate::server::ai_proxy::poll_studio_actions("word", wseq1);
+        assert_eq!(wacts2.len(), 1);
+        assert_eq!(wacts2[0]["action"], "focus_view");
+        assert_eq!(wacts2[0]["params"]["block_id"], "h-1");
     }
 }
 

@@ -1,10 +1,11 @@
 //! Embedded in-window Word Studio (`.docx`) update handlers, powered by `rust_docx`.
 
 use crate::QuickAgentApp;
-use crate::kernel::{open_path_in_os, strip_verbatim_prefix};
+use crate::kernel::{open_path_in_os, pick_local_files_dialog, strip_verbatim_prefix};
 use crate::state::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use iced::Task;
-use rust_docx::ast::{Align, Block, Cell, Document, Row, Run};
+use rust_docx::ast::{Align, Block, Cell, Document, Media, Row, Run};
 use rust_docx::{ooxml, ops};
 use std::path::{Path, PathBuf};
 
@@ -126,6 +127,58 @@ fn update_runs_text(runs: &mut Vec<Run>, new_text: String) {
         text: new_text,
         ..template
     }];
+}
+
+fn probe_image_mime_and_size(bytes: &[u8]) -> Option<(&'static str, f64, f64)> {
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]).max(1) as f64;
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]).max(1) as f64;
+        return Some(("image/png", w, h));
+    }
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]).max(1) as f64;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]).max(1) as f64;
+        return Some(("image/gif", w, h));
+    }
+    if bytes.len() >= 26 && bytes.starts_with(b"BM") {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs().max(1) as f64;
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs().max(1) as f64;
+        return Some(("image/bmp", w, h));
+    }
+    if bytes.len() >= 4 && bytes.starts_with(b"\xff\xd8\xff") {
+        let mut i = 2usize;
+        while i + 9 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            i += 2;
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF)
+                && i + 7 < bytes.len()
+            {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]).max(1) as f64;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]).max(1) as f64;
+                return Some(("image/jpeg", w, h));
+            }
+            if seg_len < 2 {
+                break;
+            }
+            i += seg_len;
+        }
+        return Some(("image/jpeg", 420.0, 280.0));
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return Some(("image/tiff", 420.0, 280.0));
+    }
+    None
 }
 
 impl QuickAgentApp {
@@ -548,7 +601,14 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            ToggleBold | ToggleItalic | ToggleUnderline | ToggleStrike | SetFontSize(_) | SetTextColor(_) => {
+            ToggleBold
+            | ToggleItalic
+            | ToggleUnderline
+            | ToggleStrike
+            | SetFontFamily(_)
+            | SetFontSize(_)
+            | SetTextColor(_)
+            | SetHighlight(_) => {
                 let st = &mut self.state.word_studio;
                 let run = st.selected_primary_run();
                 let bold = !run.and_then(|r| r.bold).unwrap_or(false);
@@ -560,8 +620,10 @@ impl QuickAgentApp {
                     ToggleItalic => r.italic = Some(italic),
                     ToggleUnderline => r.underline = Some(underline),
                     ToggleStrike => r.strike = Some(strike),
+                    SetFontFamily(opt) => r.font_family = opt.ooxml_name().map(str::to_owned),
                     SetFontSize(opt) => r.font_size_pt = Some(opt.pt()),
                     SetTextColor(color) => r.color = color.clone(),
+                    SetHighlight(hl) => r.highlight = hl.clone(),
                     _ => unreachable!(),
                 };
                 if st.selected_cell.is_some() {
@@ -573,6 +635,106 @@ impl QuickAgentApp {
                     st.format_paper(apply);
                     return iced::widget::operation::focus(iced::widget::Id::new("word-paper-editor"));
                 }
+                Task::none()
+            }
+            SetLineSpacing(opt) => {
+                let val = opt.value();
+                self.state.word_studio.mutate_selected_block_styles(|s| {
+                    s.line_spacing = if (val - 1.15).abs() < 0.01 { None } else { Some(val) };
+                });
+                Task::none()
+            }
+            ToggleFirstLineIndent => {
+                let enable = self.state.word_studio.selected_block_style().first_line_indent_chars.unwrap_or(0.0) <= 0.0;
+                self.state.word_studio.mutate_selected_block_styles(|s| {
+                    s.first_line_indent_chars = enable.then_some(2.0);
+                });
+                Task::none()
+            }
+            AdjustIndent(delta) => {
+                let st = &mut self.state.word_studio;
+                if let Some(idx) = st.selected_block
+                    && let Some(Block::ListItem { level, .. }) = st.document.blocks.get(idx)
+                {
+                    let next = ((*level as i16) + delta as i16).clamp(0, 8) as u8;
+                    if next != *level {
+                        st.push_undo();
+                        if let Some(Block::ListItem { level, .. }) = st.document.blocks.get_mut(idx) {
+                            *level = next;
+                            st.dirty = true;
+                        }
+                    }
+                    return Task::none();
+                }
+                st.mutate_selected_block_styles(|s| {
+                    let cur = s.indent_level.unwrap_or(0) as i16;
+                    let next = (cur + delta as i16).clamp(0, 6) as u8;
+                    s.indent_level = (next > 0).then_some(next);
+                });
+                Task::none()
+            }
+            ToggleFormatPainter => {
+                let st = &mut self.state.word_studio;
+                if st.format_painter.is_some() {
+                    st.format_painter = None;
+                    st.notice = Some("已退出格式刷".into());
+                } else {
+                    let mut tpl = st.selected_primary_run().cloned().unwrap_or_default();
+                    tpl.text.clear();
+                    st.format_painter = Some(tpl);
+                    st.notice = Some("格式刷已启用：拖选或点击目标文字即可应用格式".into());
+                }
+                Task::none()
+            }
+            ApplyFormatPainter => {
+                if self.state.word_studio.apply_format_painter() {
+                    self.state.word_studio.notice = Some("已应用格式刷".into());
+                }
+                Task::none()
+            }
+            ClearFormatting => {
+                let st = &mut self.state.word_studio;
+                if st.selected_cell.is_some() {
+                    st.push_undo();
+                    if mutate_selected_runs(st, |runs| {
+                        for r in runs.iter_mut() {
+                            r.bold = None;
+                            r.italic = None;
+                            r.underline = None;
+                            r.strike = None;
+                            r.color = None;
+                            r.highlight = None;
+                            r.font_size_pt = None;
+                            r.font_family = None;
+                        }
+                    }) {
+                        st.dirty = true;
+                    }
+                } else {
+                    st.clear_paper_formatting();
+                }
+                st.notice = Some("已清除格式".into());
+                Task::none()
+            }
+            SetHeaderText(val) => {
+                let st = &mut self.state.word_studio;
+                let trimmed = val.trim().to_owned();
+                st.document.page.header_text = (!trimmed.is_empty()).then_some(val);
+                st.dirty = true;
+                Task::none()
+            }
+            SetFooterText(val) => {
+                let st = &mut self.state.word_studio;
+                let trimmed = val.trim().to_owned();
+                st.document.page.footer_text = (!trimmed.is_empty()).then_some(val);
+                st.dirty = true;
+                Task::none()
+            }
+            TogglePageNumbers => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                st.document.page.show_page_numbers = !st.document.page.show_page_numbers;
+                st.dirty = true;
                 Task::none()
             }
             SetPagePreset(preset) => {
@@ -601,6 +763,7 @@ impl QuickAgentApp {
             }
             FindQueryChanged(q) => {
                 self.state.word_studio.find_query = q;
+                self.state.word_studio.find_active_index = 0;
                 Task::none()
             }
             ReplaceTextChanged(v) => {
@@ -609,6 +772,120 @@ impl QuickAgentApp {
             }
             ToggleCaseSensitive => {
                 self.state.word_studio.find_case_sensitive = !self.state.word_studio.find_case_sensitive;
+                self.state.word_studio.find_active_index = 0;
+                Task::none()
+            }
+            FindStep(delta) => {
+                let st = &mut self.state.word_studio;
+                let matches = st.find_matches();
+                if matches.is_empty() {
+                    st.notice = Some("未找到匹配项".into());
+                } else {
+                    let len = matches.len() as isize;
+                    let cur = (st.find_active_index as isize).rem_euclid(len);
+                    let next = (cur + delta).rem_euclid(len) as usize;
+                    st.jump_to_find_match(next);
+                }
+                Task::none()
+            }
+            ReplaceCurrent => {
+                if self.state.word_studio.replace_current_find_match() {
+                    self.state.word_studio.notice = Some("已替换当前匹配".into());
+                } else {
+                    self.state.word_studio.notice = Some("没有可替换的匹配项".into());
+                }
+                Task::none()
+            }
+            PickInsertImage => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                |paths| Message::Word(ImagesPicked(paths)),
+            ),
+            ImagesPicked(paths) => {
+                let st = &mut self.state.word_studio;
+                let mut inserted = 0usize;
+                for raw in paths {
+                    let clean = strip_verbatim_prefix(&raw);
+                    let Ok(bytes) = std::fs::read(&clean) else {
+                        continue;
+                    };
+                    let Some((mime, nat_w, nat_h)) = probe_image_mime_and_size(&bytes) else {
+                        st.error = Some(format!("暂不支持该图片格式（支持 PNG/JPEG/GIF/BMP/TIFF）：{clean}"));
+                        continue;
+                    };
+                    if inserted == 0 {
+                        st.push_undo();
+                    }
+                    let max_w = 420.0_f64;
+                    let scale = if nat_w > max_w { max_w / nat_w } else { 1.0 };
+                    let width_px = (nat_w * scale).clamp(48.0, 580.0);
+                    let height_px = (nat_h * scale).clamp(32.0, 720.0);
+                    let media_id = st.next_id("img");
+                    let alt = Path::new(&clean)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("image")
+                        .to_owned();
+                    st.document.media.insert(
+                        media_id.clone(),
+                        Media {
+                            mime: mime.to_owned(),
+                            data_base64: B64.encode(&bytes),
+                        },
+                    );
+                    let block_id = st.next_id("pic");
+                    let insert_at = st
+                        .selected_block
+                        .map(|i| i + 1)
+                        .unwrap_or(st.document.blocks.len())
+                        .min(st.document.blocks.len());
+                    st.document.blocks.insert(
+                        insert_at,
+                        Block::Image {
+                            id: block_id,
+                            media_id,
+                            width_px,
+                            height_px,
+                            alt,
+                        },
+                    );
+                    st.selected_block = Some(insert_at);
+                    inserted += 1;
+                }
+                if inserted > 0 {
+                    st.dirty = true;
+                    st.rebuild_media_handles();
+                    st.rebuild_derived();
+                    st.notice = Some(format!("已插入 {inserted} 张图片"));
+                }
+                Task::none()
+            }
+            SetImageWidth(idx, target_w) => {
+                let st = &mut self.state.word_studio;
+                if let Some(Block::Image { width_px, height_px, .. }) = st.document.blocks.get(idx) {
+                    let ratio = if *width_px > 1.0 { *height_px / *width_px } else { 0.66 };
+                    st.push_undo();
+                    if let Some(Block::Image { width_px, height_px, .. }) = st.document.blocks.get_mut(idx) {
+                        *width_px = target_w.clamp(80.0, 600.0);
+                        *height_px = (*width_px * ratio).clamp(48.0, 760.0);
+                        st.dirty = true;
+                    }
+                }
+                Task::none()
+            }
+            DeleteImage(idx) => {
+                let st = &mut self.state.word_studio;
+                if matches!(st.document.blocks.get(idx), Some(Block::Image { .. })) {
+                    st.push_undo();
+                    st.document.blocks.remove(idx);
+                    st.dirty = true;
+                    st.rebuild_derived();
+                    st.resync_selection();
+                    st.notice = Some("已删除图片".into());
+                }
                 Task::none()
             }
             RunReplaceAll => {
@@ -739,6 +1016,214 @@ impl QuickAgentApp {
                 self.state.markdown_studio.dirty = true;
                 self.state.markdown_studio.notice = Some("已从 Word 导出至 Markdown 工作台".into());
                 self.state.active_dock = ActiveDock::Markdown;
+                Task::none()
+            }
+            ExportHtml => {
+                let html = self.state.word_studio.to_html();
+                let ws = self.state.active_workspace();
+                let target = if let Some(p) = self.state.word_studio.file_path.as_deref() {
+                    PathBuf::from(strip_verbatim_prefix(p)).with_extension("html")
+                } else {
+                    let base = if self.state.word_studio.document.title.trim().is_empty() {
+                        "untitled".to_owned()
+                    } else {
+                        self.state.word_studio.document.title.trim().replace(['/', '\\', ':'], "_")
+                    };
+                    let rel = format!("{base}.html");
+                    if ws.trim().is_empty() {
+                        PathBuf::from(rel)
+                    } else {
+                        Path::new(&ws).join(rel)
+                    }
+                };
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let display = strip_verbatim_prefix(&target.to_string_lossy()).replace('\\', "/");
+                match std::fs::write(&target, html) {
+                    Ok(()) => {
+                        self.state.word_studio.notice = Some(format!("已导出可打印 HTML：{display}"));
+                    }
+                    Err(e) => {
+                        self.state.word_studio.error = Some(format!("导出 HTML 失败：{e}"));
+                    }
+                }
+                Task::none()
+            }
+            ActionPoll(Err(_)) => {
+                self.state.word_studio.action_polling = false;
+                Task::none()
+            }
+            ActionPoll(Ok(payload)) => {
+                self.state.word_studio.action_polling = false;
+                if let Some(seq) = payload["seq"].as_u64() {
+                    self.state.word_studio.action_seq = self.state.word_studio.action_seq.max(seq);
+                }
+                let Some(actions) = payload["actions"].as_array() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let mut tasks = Vec::new();
+                for item in actions {
+                    let kind = item["action"].as_str().unwrap_or("");
+                    let params = &item["params"];
+                    match kind {
+                        "document_updated" => {
+                            let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty()) else {
+                                continue;
+                            };
+                            let resolved = resolve_word_path(&ws, raw_path);
+                            let display = strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                            let created = params["created"].as_bool().unwrap_or(false);
+                            if created {
+                                tasks.push(self.update(Message::Word(RefreshFiles)));
+                            }
+                            let same_open = self.state.word_studio.file_path.as_deref().is_some_and(|cur| {
+                                let a = cur.replace('\\', "/");
+                                if cfg!(windows) { a.eq_ignore_ascii_case(&display) } else { a == display }
+                            });
+                            let auto_open_created = created
+                                && self.state.active_dock == ActiveDock::Word
+                                && self.state.word_studio.file_path.is_none();
+                            if same_open || auto_open_created {
+                                let focus_block_id = params["focus_block_id"].as_str().map(str::to_owned);
+                                let tool = params["tool"].as_str().unwrap_or("word").to_owned();
+                                tasks.push(
+                                    Task::future(async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            let bytes = std::fs::read(&resolved).ok()?;
+                                            let mut doc = ooxml::parse(&bytes).ok()?;
+                                            if doc.title.trim().is_empty() || doc.title == "未命名文档" {
+                                                if let Some(stem) = resolved.file_stem().and_then(|s| s.to_str()) {
+                                                    doc.title = stem.to_owned();
+                                                }
+                                            }
+                                            Some((display, doc))
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                    })
+                                    .then(move |loaded| match loaded {
+                                        Some((path, doc)) => Task::done(Message::Word(AiSyncedReload {
+                                            path,
+                                            doc,
+                                            focus_block_id: focus_block_id.clone(),
+                                            tool: tool.clone(),
+                                            find_query: None,
+                                            zoom_pct: None,
+                                            open_inspector: None,
+                                            message: None,
+                                        })),
+                                        None => Task::none(),
+                                    }),
+                                );
+                            }
+                        }
+                        "focus_view" => {
+                            self.state.active_dock = ActiveDock::Word;
+                            let focus_block_id = params["block_id"].as_str().map(str::to_owned);
+                            let find_query = params["find_query"].as_str().map(str::to_owned);
+                            let zoom_pct = params["zoom_pct"].as_u64().map(|z| z.clamp(75, 135) as u16);
+                            let open_inspector = params["open_inspector"].as_bool();
+                            let message = params["message"].as_str().map(str::to_owned);
+                            if let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty()) {
+                                let resolved = resolve_word_path(&ws, raw_path);
+                                let display = strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                                let same_open = self.state.word_studio.file_path.as_deref().is_some_and(|cur| {
+                                    let a = cur.replace('\\', "/");
+                                    if cfg!(windows) { a.eq_ignore_ascii_case(&display) } else { a == display }
+                                });
+                                if !same_open && resolved.is_file() {
+                                    tasks.push(
+                                        Task::future(async move {
+                                            tokio::task::spawn_blocking(move || {
+                                                let bytes = std::fs::read(&resolved).ok()?;
+                                                let mut doc = ooxml::parse(&bytes).ok()?;
+                                                if doc.title.trim().is_empty() || doc.title == "未命名文档" {
+                                                    if let Some(stem) = resolved.file_stem().and_then(|s| s.to_str()) {
+                                                        doc.title = stem.to_owned();
+                                                    }
+                                                }
+                                                Some((display, doc))
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                        })
+                                        .then(move |loaded| match loaded {
+                                            Some((path, doc)) => Task::done(Message::Word(AiSyncedReload {
+                                                path,
+                                                doc,
+                                                focus_block_id: focus_block_id.clone(),
+                                                tool: String::new(),
+                                                find_query: find_query.clone(),
+                                                zoom_pct,
+                                                open_inspector,
+                                                message: message.clone(),
+                                            })),
+                                            None => Task::none(),
+                                        }),
+                                    );
+                                    continue;
+                                }
+                            }
+                            let st = &mut self.state.word_studio;
+                            if let Some(bid) = focus_block_id.as_deref() {
+                                st.select_block_by_id(bid);
+                            }
+                            if let Some(q) = find_query {
+                                st.find_open = !q.is_empty();
+                                st.find_query = q;
+                                st.find_active_index = 0;
+                                if !st.find_query.is_empty() {
+                                    st.jump_to_find_match(0);
+                                }
+                            }
+                            if let Some(z) = zoom_pct {
+                                st.zoom_pct = z;
+                            }
+                            if let Some(open) = open_inspector {
+                                st.inspector_open = open;
+                            }
+                            if let Some(msg) = message {
+                                st.notice = Some(msg);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Task::batch(tasks)
+            }
+            AiSyncedReload {
+                path,
+                doc,
+                focus_block_id,
+                tool,
+                find_query,
+                zoom_pct,
+                open_inspector,
+                message,
+            } => {
+                let st = &mut self.state.word_studio;
+                st.apply_ai_synced_document(path, doc, focus_block_id.as_deref(), &tool);
+                if let Some(q) = find_query {
+                    st.find_open = !q.is_empty();
+                    st.find_query = q;
+                    st.find_active_index = 0;
+                    if !st.find_query.is_empty() {
+                        st.jump_to_find_match(0);
+                    }
+                }
+                if let Some(z) = zoom_pct {
+                    st.zoom_pct = z;
+                }
+                if let Some(open) = open_inspector {
+                    st.inspector_open = open;
+                }
+                if let Some(msg) = message {
+                    st.notice = Some(msg);
+                }
                 Task::none()
             }
         }

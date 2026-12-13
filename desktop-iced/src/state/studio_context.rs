@@ -413,6 +413,40 @@ fn word_context(word: &WordStudioState) -> StudioContextTag {
     {
         add(&mut prompt, "光标所在章节：", &heading.title, 55);
     }
+    let active_idx = word.selected_block.unwrap_or(word.paper.caret.block);
+    if let Some(blk) = word.document.blocks.get(active_idx) {
+        let kind_label = match blk {
+            Block::Heading { level, .. } => format!("标题 H{level}"),
+            Block::Paragraph { .. } => "段落".to_owned(),
+            Block::ListItem { ordered: true, .. } => "编号列表".to_owned(),
+            Block::ListItem { ordered: false, .. } => "无序列表".to_owned(),
+            Block::Table { .. } => {
+                if let Some((r, c)) = word.selected_cell {
+                    format!("表格（选中单元格 row={r}, col={c}）")
+                } else {
+                    "表格".to_owned()
+                }
+            }
+            Block::Image { width_px, .. } => format!("图片（宽 {:.0}px）", width_px),
+            Block::PageBreak { .. } => "分页符".to_owned(),
+        };
+        add(
+            &mut prompt,
+            "当前光标块 ID：",
+            &format!("{}（{}）", blk.id(), kind_label),
+            90,
+        );
+    }
+    let sel_range = word.paper.range();
+    if sel_range.start.block < sel_range.end.block {
+        let ids: Vec<&str> = (sel_range.start.block..=sel_range.end.block)
+            .filter_map(|i| word.document.blocks.get(i).map(|b| b.id()))
+            .take(12)
+            .collect();
+        if !ids.is_empty() {
+            add(&mut prompt, "选区覆盖块 ID：", &ids.join(", "), 120);
+        }
+    }
     add(
         &mut prompt,
         "选中文本（摘录）：",

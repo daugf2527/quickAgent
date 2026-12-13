@@ -187,18 +187,22 @@ impl KernelClient {
             false,
         )
     }
-    pub fn db_studio_actions(&self, after_seq: u64) -> Result<Value> {
+    pub fn plugin_studio_actions(&self, plugin_id: &str, after_seq: u64) -> Result<Value> {
         let url = format!(
-            "{}{}studio-actions?after_seq={after_seq}",
-            self.base_url, "/agent/skill-packages/db/"
+            "{}/agent/skill-packages/{plugin_id}/studio-actions?after_seq={after_seq}",
+            self.base_url
         );
         let response = self.http()?.get(url).send()?;
         let status = response.status();
         let text = response.text()?;
         if !status.is_success() {
-            bail!("DB studio actions HTTP {status}: {text}");
+            bail!("{plugin_id} studio actions HTTP {status}: {text}");
         }
-        serde_json::from_str(&text).context("invalid DB studio action response")
+        serde_json::from_str(&text)
+            .with_context(|| format!("invalid {plugin_id} studio action response"))
+    }
+    pub fn db_studio_actions(&self, after_seq: u64) -> Result<Value> {
+        self.plugin_studio_actions("db", after_seq)
     }
 }
 

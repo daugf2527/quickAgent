@@ -1,11 +1,12 @@
 //! Pure Paper embedded in-window Word Studio (`.docx`).
 
 mod paper_view;
+mod ribbon;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, Message, WordBlockKind, WordFontSizeOption, WordMarginPreset,
-    WordMessage, WordPagePreset, WordSidebarTab, WordTemplate,
+    ActiveDock, AppRuntime, Message, WordBlockKind, WordMarginPreset, WordMessage, WordPagePreset,
+    WordSidebarTab, WordTemplate,
 };
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
@@ -14,7 +15,7 @@ use iced::widget::{
     button, column, container, image, row, space, stack, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length};
-use rust_docx::ast::{Align, Block};
+use rust_docx::ast::Block;
 use rust_docx::ops;
 
 fn parse_hex_color(hex: &str) -> Option<Color> {
@@ -28,7 +29,7 @@ fn parse_hex_color(hex: &str) -> Option<Color> {
     Some(Color::from_rgb8(r, g, b))
 }
 
-fn chip_btn<'a>(
+pub(super) fn chip_btn<'a>(
     label: impl Into<String>,
     active: bool,
     p: Palette,
@@ -366,202 +367,6 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    use WordMessage::*;
-    let wd = &app.word_studio;
-    let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
-
-    let sel_block = wd.selected_block.and_then(|i| wd.document.blocks.get(i));
-    let is_para = matches!(sel_block, Some(Block::Paragraph { .. }));
-    let is_h1 = matches!(sel_block, Some(Block::Heading { level: 1, .. }));
-    let is_h2 = matches!(sel_block, Some(Block::Heading { level: 2, .. }));
-    let is_h3 = matches!(sel_block, Some(Block::Heading { level: 3, .. }));
-    let is_ul = matches!(sel_block, Some(Block::ListItem { ordered: false, .. }));
-    let is_ol = matches!(sel_block, Some(Block::ListItem { ordered: true, .. }));
-
-    let run = wd.selected_primary_run();
-    let is_bold = run.and_then(|r| r.bold).unwrap_or(false);
-    let is_italic = run.and_then(|r| r.italic).unwrap_or(false);
-    let is_under = run.and_then(|r| r.underline).unwrap_or(false);
-    let is_strike = run.and_then(|r| r.strike).unwrap_or(false);
-    let cur_pt = run.and_then(|r| r.font_size_pt).unwrap_or(11.0);
-    let cur_size_opt = WordFontSizeOption::nearest(cur_pt);
-    let cur_align = wd.selected_align();
-
-    let sep = || {
-        container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
-            .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into()))
-    };
-
-    let color_swatch = |hex: Option<&'static str>, swatch_color: Color| {
-        let active = run.and_then(|r| r.color.as_deref()) == hex;
-        button(
-            container(space().width(Length::Fixed(12.0)).height(Length::Fixed(12.0)))
-                .style(move |_| {
-                    flat_surface(swatch_color, 999.0.into()).border(Border {
-                        color: if active { rgba(p.brand) } else { rgba(p.ink_4).scale_alpha(0.45) },
-                        width: if active { 2.0 } else { 1.0 },
-                        radius: 999.0.into(),
-                    })
-                }),
-        )
-        .padding(3)
-        .style(flat_button(
-            if active { p.brand_soft } else { Color::TRANSPARENT },
-            p.bg_tint_hover,
-            ink2,
-            999.0.into(),
-        ))
-        .on_press(Message::Word(SetTextColor(hex.map(str::to_owned))))
-    };
-
-    let mut row1 = row![
-        button(
-            text("撤销")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if wd.undo_stack.is_empty() { ink3 } else { ink2 }),
-        )
-        .padding([4, 8])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
-        .on_press_maybe((!wd.undo_stack.is_empty()).then_some(Message::Word(Undo))),
-        button(
-            text("重做")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if wd.redo_stack.is_empty() { ink3 } else { ink2 }),
-        )
-        .padding([4, 8])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
-        .on_press_maybe((!wd.redo_stack.is_empty()).then_some(Message::Word(Redo))),
-        sep(),
-        chip_btn("正文", is_para, p, Message::Word(ConvertBlock(WordBlockKind::Paragraph))),
-        chip_btn("H1", is_h1, p, Message::Word(ConvertBlock(WordBlockKind::Heading1))),
-        chip_btn("H2", is_h2, p, Message::Word(ConvertBlock(WordBlockKind::Heading2))),
-        chip_btn("H3", is_h3, p, Message::Word(ConvertBlock(WordBlockKind::Heading3))),
-        chip_btn("• 列表", is_ul, p, Message::Word(ConvertBlock(WordBlockKind::BulletList))),
-        chip_btn("1. 编号", is_ol, p, Message::Word(ConvertBlock(WordBlockKind::OrderedList))),
-        sep(),
-        chip_btn("B", is_bold, p, Message::Word(ToggleBold)),
-        chip_btn("I", is_italic, p, Message::Word(ToggleItalic)),
-        chip_btn("U", is_under, p, Message::Word(ToggleUnderline)),
-        chip_btn("S", is_strike, p, Message::Word(ToggleStrike)),
-        paper_pick_list(
-            &WordFontSizeOption::ALL[..],
-            Some(cur_size_opt),
-            |opt| Message::Word(SetFontSize(opt)),
-            p,
-        )
-        .width(Length::Fixed(72.0)),
-        color_swatch(None, rgba(p.ink_1)),
-        color_swatch(Some("#0F766E"), Color::from_rgb8(15, 118, 110)),
-        color_swatch(Some("#1D4ED8"), Color::from_rgb8(29, 78, 216)),
-        color_swatch(Some("#DC2626"), Color::from_rgb8(220, 38, 38)),
-        color_swatch(Some("#B45309"), Color::from_rgb8(180, 83, 9)),
-        sep(),
-        chip_btn("左", cur_align == Align::Left, p, Message::Word(SetAlign(Align::Left))),
-        chip_btn("中", cur_align == Align::Center, p, Message::Word(SetAlign(Align::Center))),
-        chip_btn("右", cur_align == Align::Right, p, Message::Word(SetAlign(Align::Right))),
-        chip_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-    if matches!(sel_block, Some(Block::Table { .. })) {
-        for (label, action) in [("＋行", TableAddRow), ("−行", TableRemoveRow), ("＋列", TableAddCol),
-            ("−列", TableRemoveCol), ("删除表格", DeleteTable)] {
-            row1 = row1.push(chip_btn(label, false, p, Message::Word(action)));
-        }
-    }
-
-    container(row1.wrap())
-        .padding([6, 10])
-        .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
-        .into()
-}
-
-fn view_find_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    use WordMessage::*;
-    let wd = &app.word_studio;
-    let matches = wd.find_match_count();
-    let ink2 = rgba(p.ink_2);
-    let brand_deep = rgba(p.brand_deep);
-
-    container(
-        row![
-            text("查找")
-                .size(11.5)
-                .font(semibold_font())
-                .color(ink2)
-                .shaping(text::Shaping::Advanced),
-            text_input("输入查找词…", &wd.find_query)
-                .size(12.0)
-                .padding([5, 9])
-                .width(Length::Fixed(190.0))
-                .style(paper_input_style(p))
-                .on_input(|s| Message::Word(FindQueryChanged(s))),
-            container(
-                text(format!("{matches} 处匹配"))
-                    .size(10.5)
-                    .font(mono_font())
-                    .color(if matches > 0 { brand_deep } else { rgba(p.ink_3) }),
-            )
-            .padding([3, 8])
-            .style(move |_| {
-                flat_surface(
-                    if matches > 0 { p.brand_soft } else { p.bg_paper },
-                    999.0.into(),
-                )
-            }),
-            text("替换为")
-                .size(11.5)
-                .font(semibold_font())
-                .color(ink2)
-                .shaping(text::Shaping::Advanced),
-            text_input("替换内容…", &wd.replace_text)
-                .size(12.0)
-                .padding([5, 9])
-                .width(Length::Fixed(190.0))
-                .style(paper_input_style(p))
-                .on_input(|s| Message::Word(ReplaceTextChanged(s)))
-                .on_submit(Message::Word(RunReplaceAll)),
-            chip_btn("区分大小写", wd.find_case_sensitive, p, Message::Word(ToggleCaseSensitive)),
-            button(
-                text("全部替换")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(p.brand_ink),
-            )
-            .padding([5, 11])
-            .style(flat_button(rgba(p.brand), brand_deep, p.brand_ink, 7.0.into()))
-            .on_press_maybe((!wd.find_query.is_empty()).then_some(Message::Word(RunReplaceAll))),
-            space::horizontal(),
-            button(ui_icon(UiIcon::Close, 13.0, rgba(p.ink_3)))
-                .padding(5)
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
-                .on_press(Message::Word(ToggleFindBar)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .padding([7, 12])
-    .width(Length::Fill)
-    .style(move |_| {
-        flat_surface(p.bg_paper, 10.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.28),
-            width: 1.0,
-            radius: 10.0.into(),
-        })
-    })
-    .into()
-}
-
 fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palette) -> Option<Element<'a, Message>> {
     use WordMessage::*;
     let wd = &app.word_studio;
@@ -614,13 +419,56 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
             Some(table.into())
         }
         Block::Image { media_id, width_px, alt, .. } => {
+            let selected = wd.selected_block == Some(idx);
             let body: Element<'a, Message> = if let Some(handle) = wd.media_handles.get(media_id) {
                 image(handle.clone()).width(Length::Fixed((*width_px as f32).clamp(10., 610.))).into()
             } else {
                 text(if alt.is_empty() { "图片不可用".into() } else { alt.clone() })
                     .color(rgba(p.ink_3)).shaping(text::Shaping::Advanced).into()
             };
-            Some(container(body).center_x(Length::Fill).into())
+            let img_btn = button(body)
+                .padding(4)
+                .style(flat_button(
+                    if selected { p.brand_soft } else { Color::TRANSPARENT },
+                    p.bg_tint_hover,
+                    ink,
+                    6.0.into(),
+                ))
+                .on_press(Message::Word(SelectBlock(idx)));
+            let mut col = column![img_btn].spacing(6).align_x(Alignment::Center);
+            if selected {
+                let w = *width_px;
+                col = col.push(
+                    container(
+                        row![
+                            chip_btn("小 240px", (w - 240.0).abs() < 25.0, p, Message::Word(SetImageWidth(idx, 240.0))),
+                            chip_btn("中 420px", (w - 420.0).abs() < 25.0, p, Message::Word(SetImageWidth(idx, 420.0))),
+                            chip_btn("全宽 580px", w >= 540.0, p, Message::Word(SetImageWidth(idx, 580.0))),
+                            button(
+                                text("删除图片")
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(rgba(p.coral)),
+                            )
+                            .padding([4, 8])
+                            .style(flat_button(p.coral_soft, p.bg_tint_hover, rgba(p.coral), 7.0.into()))
+                            .on_press(Message::Word(DeleteImage(idx))),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(move |_| {
+                        flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                            color: rgba(p.ink_4).scale_alpha(0.30),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        })
+                    }),
+                );
+            }
+            Some(container(col).center_x(Length::Fill).into())
         }
         _ => None,
     }
@@ -736,6 +584,40 @@ fn view_inspector<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 p,
             )
             .width(Length::Fill),
+            text("页眉文字")
+                .size(10.5)
+                .color(ink3)
+                .shaping(text::Shaping::Advanced),
+            text_input(
+                "例如：公司机密 · 技术白皮书",
+                wd.document.page.header_text.as_deref().unwrap_or(""),
+            )
+            .size(11.5)
+            .padding([5, 8])
+            .style(paper_input_style(p))
+            .on_input(|s| Message::Word(SetHeaderText(s))),
+            text("页脚文字")
+                .size(10.5)
+                .color(ink3)
+                .shaping(text::Shaping::Advanced),
+            text_input(
+                "例如：QuickAgent 文档中心",
+                wd.document.page.footer_text.as_deref().unwrap_or(""),
+            )
+            .size(11.5)
+            .padding([5, 8])
+            .style(paper_input_style(p))
+            .on_input(|s| Message::Word(SetFooterText(s))),
+            chip_btn(
+                if wd.document.page.show_page_numbers {
+                    "✓ 页脚显示页码"
+                } else {
+                    "页脚显示页码"
+                },
+                wd.document.page.show_page_numbers,
+                p,
+                Message::Word(TogglePageNumbers),
+            ),
             text("画布缩放")
                 .size(10.5)
                 .color(ink3)
@@ -773,6 +655,7 @@ fn view_inspector<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .spacing(6),
             row![
                 chip_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
+                chip_btn("+ 图片", false, p, Message::Word(PickInsertImage)),
                 chip_btn("+ 分页符", false, p, Message::Word(InsertBlock(WordBlockKind::PageBreak))),
             ]
             .spacing(6),
@@ -876,6 +759,16 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
         .on_press(Message::Word(ExportMarkdown)),
         button(
+            text("转 HTML")
+                .size(11.0)
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+        )
+        .padding([5, 9])
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
+        .on_press(Message::Word(ExportHtml)),
+        button(
             text("定位")
                 .size(11.0)
                 .wrapping(text::Wrapping::None)
@@ -915,14 +808,14 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         .width(Length::Fill).height(Length::Fill)
         .style(move |_| flat_surface(p.bg_tint_panel, 2.0.into()));
 
-    let mut center = column![header, view_ribbon(app, p)]
-        .spacing(10)
-        .padding([12, 16])
+    let mut center = column![header, ribbon::view_ribbon(app, p)]
+        .spacing(8)
+        .padding([10, 14])
         .width(Length::Fill)
         .height(Length::Fill);
 
     if wd.find_open {
-        center = center.push(view_find_bar(app, p));
+        center = center.push(ribbon::view_find_bar(app, p));
     }
     if let Some(err) = &wd.error {
         center = center.push(
@@ -949,7 +842,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
         );
     }
-    center = center.push(canvas_area);
+    center = center.push(canvas_area).push(ribbon::view_status_bar(app, p));
 
     let mut shell = row![].width(Length::Fill).height(Length::Fill);
     if wd.sidebar_open {

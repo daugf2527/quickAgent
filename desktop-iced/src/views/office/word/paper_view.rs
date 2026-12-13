@@ -16,7 +16,7 @@ use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 use iced::{alignment, font, keyboard, mouse, window};
-use rust_docx::ast::{Align, Block};
+use rust_docx::ast::{Align, Block, BlockStyle, Run};
 use std::{
     ops::Range,
     time::{Duration, Instant},
@@ -52,6 +52,7 @@ type Paragraph = <Renderer as text::Renderer>::Paragraph;
 
 struct Shape {
     block: Block,
+    block_style: BlockStyle,
     width: f32,
     scale: f32,
     ink: Color,
@@ -60,8 +61,50 @@ struct Shape {
     starts: Vec<usize>,
 }
 
+fn resolve_run_font(run: &Run, level: u8) -> Font {
+    let base = match run.font_family.as_deref().map(str::trim) {
+        Some(f) if f.eq_ignore_ascii_case("Microsoft YaHei") || f.contains("雅黑") => {
+            Font::with_name("Microsoft YaHei")
+        }
+        Some(f) if f.eq_ignore_ascii_case("SimSun") || f.contains("宋体") => {
+            Font::with_name("SimSun")
+        }
+        Some(f) if f.eq_ignore_ascii_case("SimHei") || f.contains("黑体") => {
+            Font::with_name("SimHei")
+        }
+        Some(f) if f.eq_ignore_ascii_case("KaiTi") || f.contains("楷体") => {
+            Font::with_name("KaiTi")
+        }
+        Some(f) if f.eq_ignore_ascii_case("Times New Roman") => {
+            Font::with_name("Times New Roman")
+        }
+        Some(f) if f.eq_ignore_ascii_case("Arial") => Font::with_name("Arial"),
+        Some(f)
+            if f.to_ascii_lowercase().contains("consolas")
+                || f.to_ascii_lowercase().contains("mono")
+                || f.to_ascii_lowercase().contains("courier") =>
+        {
+            crate::views::mono_font()
+        }
+        _ => ui_font(),
+    };
+    Font {
+        weight: if run.bold.unwrap_or(level > 0) {
+            font::Weight::Bold
+        } else {
+            font::Weight::Normal
+        },
+        style: if run.italic == Some(true) {
+            font::Style::Italic
+        } else {
+            font::Style::Normal
+        },
+        ..base
+    }
+}
+
 impl Shape {
-    fn new(block: &Block, width: f32, scale: f32, ink: Color) -> Self {
+    fn new(block: &Block, block_style: &BlockStyle, width: f32, scale: f32, ink: Color) -> Self {
         let level = if let Block::Heading { level, .. } = block {
             *level
         } else {
@@ -77,19 +120,7 @@ impl Shape {
         let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
         let mut spans = Vec::<text::Span<'_>>::new();
         for run in runs.iter().filter(|run| !run.text.is_empty()) {
-            let font = Font {
-                weight: if run.bold.unwrap_or(level > 0) {
-                    font::Weight::Bold
-                } else {
-                    font::Weight::Normal
-                },
-                style: if run.italic == Some(true) {
-                    font::Style::Italic
-                } else {
-                    font::Style::Normal
-                },
-                ..ui_font()
-            };
+            let font = resolve_run_font(run, level);
             let size = run
                 .font_size_pt
                 .filter(|pt| pt.is_finite() && *pt > 0.)
@@ -109,11 +140,13 @@ impl Shape {
         if spans.is_empty() {
             spans.push(text::Span::new("\u{200b}"));
         }
+        let spacing = block_style.line_spacing.unwrap_or(1.15);
+        let rel_line_height = (((spacing / 1.15) * 1.48) as f32).clamp(1.15, 2.8);
         let paragraph = Paragraph::with_spans(text::Text {
             content: &spans,
             bounds: Size::new(width, f32::INFINITY),
             size: Pixels(base),
-            line_height: text::LineHeight::Relative(1.48),
+            line_height: text::LineHeight::Relative(rel_line_height),
             font: ui_font(),
             align_x: text::Alignment::Left,
             align_y: alignment::Vertical::Top,
@@ -133,6 +166,7 @@ impl Shape {
             .collect();
         Self {
             block: block.clone(),
+            block_style: block_style.clone(),
             width,
             scale,
             ink,
@@ -197,6 +231,11 @@ struct SurfaceState {
     shapes: Vec<Option<Shape>>,
     lines: Vec<Line>,
     sheets: Vec<Rectangle>,
+    margin_top: f32,
+    margin_bottom: f32,
+    margin_left: f32,
+    margin_right: f32,
+    last_scale: f32,
     focused: bool,
     window_blurred: bool,
     dragging: bool,
@@ -398,14 +437,15 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
         let margin = |mm: f64, dimension: f32| (mm as f32 * ratio).clamp(9., dimension * 0.29);
         let left = margin(margins.left, width);
         let right = margin(margins.right, width);
+        let margin_top = margin(margins.top, height);
+        let margin_bottom = margin(margins.bottom, height);
+        state.margin_top = margin_top;
+        state.margin_bottom = margin_bottom;
+        state.margin_left = left;
+        state.margin_right = right;
+        state.last_scale = scale;
         let x = ((available - width) / 2.).max(0.);
-        let mut flow = PageFlow::new(
-            width,
-            height,
-            x,
-            margin(margins.top, height),
-            margin(margins.bottom, height),
-        );
+        let mut flow = PageFlow::new(width, height, x, margin_top, margin_bottom);
         let inner = (width - left - right).max(60.);
         let mut placements = Vec::with_capacity(self.objects.len());
         let mut objects = self.objects.iter_mut().zip(&mut tree.children).peekable();
@@ -433,17 +473,40 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
             if matches!(block, Block::PageBreak { .. }) {
                 flow.new_sheet();
             } else if block.runs().is_some() {
-                let offset = if let Block::ListItem { level, .. } = block {
+                let block_style = self
+                    .wd
+                    .document
+                    .block_styles
+                    .get(block.id())
+                    .cloned()
+                    .unwrap_or_default();
+                let list_offset = if let Block::ListItem { level, .. } = block {
                     (22. + (*level as f32 * 18.).min(inner * 0.34)) * scale
                 } else {
                     0.
                 };
-                let wrap = (inner - offset).max(48.);
+                let indent_offset =
+                    (block_style.indent_level.unwrap_or(0).min(6) as f32 * 24. * scale)
+                        .min(inner * 0.40);
+                let offset = (list_offset + indent_offset).min(inner * 0.55);
+                let first_line_indent = if matches!(block, Block::Paragraph { .. }) {
+                    block_style
+                        .first_line_indent_chars
+                        .filter(|c| *c > 0.0)
+                        .map_or(0., |c| (c as f32 * 15. * scale).min(inner * 0.30))
+                } else {
+                    0.
+                };
+                let wrap = (inner - offset - first_line_indent).max(48.);
                 let slot = &mut state.shapes[index];
                 if !slot.as_ref().is_some_and(|s| {
-                    s.block == *block && s.width == wrap && s.scale == scale && s.ink == ink
+                    s.block == *block
+                        && s.block_style == block_style
+                        && s.width == wrap
+                        && s.scale == scale
+                        && s.ink == ink
                 }) {
-                    *slot = Some(Shape::new(block, wrap, scale, ink));
+                    *slot = Some(Shape::new(block, &block_style, wrap, scale, ink));
                 }
                 let shape = slot.as_ref().unwrap();
                 let align = match block {
@@ -474,6 +537,7 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
                         .min()
                         .unwrap_or(start.min(actual));
                     let hi = glyphs.iter().map(|g| g.bytes.end).max().unwrap_or(lo);
+                    let fl = if visual == 0 { first_line_indent } else { 0. };
                     let extra = (wrap - run.line_w).max(0.);
                     let align_x = match align {
                         Align::Center => extra / 2.,
@@ -484,7 +548,7 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
                     state.lines.push(Line {
                         block: index,
                         bytes: lo..hi,
-                        x: x + left + offset + align_x,
+                        x: x + left + offset + fl + align_x,
                         y,
                         top: run.line_top,
                         baseline: run.line_y - run.line_top,
@@ -629,7 +693,11 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragging = false
+                let was_dragging = state.dragging;
+                state.dragging = false;
+                if was_dragging && self.wd.format_painter.is_some() {
+                    action = Some(msg(WordMessage::ApplyFormatPainter));
+                }
             }
             Event::InputMethod(input_method::Event::Preedit(content, selection))
                 if state.focused =>
@@ -712,7 +780,11 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
         _: &Renderer,
     ) -> mouse::Interaction {
         if cursor.is_over(*viewport) && cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Text
+            if self.wd.format_painter.is_some() {
+                mouse::Interaction::Crosshair
+            } else {
+                mouse::Interaction::Text
+            }
         } else {
             mouse::Interaction::None
         }
@@ -732,9 +804,36 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
         let bounds = layout.bounds();
         let origin = Vector::new(bounds.x, bounds.y);
         let ink = rgba(self.palette.ink_1);
+        let ink3 = rgba(self.palette.ink_3);
+        let rule_color = rgba(self.palette.ink_4).scale_alpha(0.32);
         let selection = self.wd.paper.range();
         let tint = rgba(self.palette.brand).scale_alpha(if state.focused { 0.28 } else { 0.16 });
-        for sheet in &state.sheets {
+        let find_matches = if self.wd.find_open && !self.wd.find_query.is_empty() {
+            self.wd.find_matches()
+        } else {
+            Vec::new()
+        };
+        let total_sheets = state.sheets.len().max(1);
+        let header_text = self
+            .wd
+            .document
+            .page
+            .header_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let footer_text = self
+            .wd
+            .document
+            .page
+            .footer_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let show_page_numbers = self.wd.document.page.show_page_numbers;
+        let hf_scale = state.last_scale.max(0.6);
+
+        for (sheet_idx, sheet) in state.sheets.iter().enumerate() {
             let rect = *sheet + origin;
             if rect.intersects(viewport) {
                 renderer.fill_quad(
@@ -754,6 +853,91 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
                     },
                     self.palette.bg_paper,
                 );
+                let inner_w = (rect.width - state.margin_left - state.margin_right).max(40.);
+                let inner_x = rect.x + state.margin_left;
+                if let Some(hdr) = header_text {
+                    let hy = rect.y + (state.margin_top * 0.34).max(8.);
+                    renderer.fill_text(
+                        text::Text {
+                            content: hdr.to_owned(),
+                            bounds: Size::new(inner_w, 18. * hf_scale),
+                            size: Pixels(10.5 * hf_scale),
+                            line_height: text::LineHeight::Relative(1.2),
+                            font: ui_font(),
+                            align_x: text::Alignment::Right,
+                            align_y: alignment::Vertical::Top,
+                            shaping: text::Shaping::Advanced,
+                            wrapping: text::Wrapping::None,
+                        },
+                        Point::new(inner_x + inner_w, hy),
+                        ink3,
+                        *viewport,
+                    );
+                    quad(
+                        renderer,
+                        Point::new(inner_x, rect.y + (state.margin_top * 0.78).max(20.)),
+                        Size::new(inner_w, 0.75),
+                        rule_color,
+                    );
+                }
+                if footer_text.is_some() || show_page_numbers {
+                    let rule_y =
+                        rect.y + rect.height - (state.margin_bottom * 0.76).max(22.);
+                    let fy = rect.y + rect.height - (state.margin_bottom * 0.56).max(16.);
+                    quad(
+                        renderer,
+                        Point::new(inner_x, rule_y),
+                        Size::new(inner_w, 0.75),
+                        rule_color,
+                    );
+                    if let Some(ftr) = footer_text {
+                        renderer.fill_text(
+                            text::Text {
+                                content: ftr.to_owned(),
+                                bounds: Size::new(inner_w * 0.65, 18. * hf_scale),
+                                size: Pixels(10.5 * hf_scale),
+                                line_height: text::LineHeight::Relative(1.2),
+                                font: ui_font(),
+                                align_x: text::Alignment::Left,
+                                align_y: alignment::Vertical::Top,
+                                shaping: text::Shaping::Advanced,
+                                wrapping: text::Wrapping::None,
+                            },
+                            Point::new(inner_x, fy),
+                            ink3,
+                            *viewport,
+                        );
+                    }
+                    if show_page_numbers {
+                        let page_label = format!("第 {} 页 / 共 {} 页", sheet_idx + 1, total_sheets);
+                        let align_x = if footer_text.is_some() {
+                            text::Alignment::Right
+                        } else {
+                            text::Alignment::Center
+                        };
+                        let px = if footer_text.is_some() {
+                            inner_x + inner_w
+                        } else {
+                            inner_x + inner_w / 2.
+                        };
+                        renderer.fill_text(
+                            text::Text {
+                                content: page_label,
+                                bounds: Size::new(inner_w, 18. * hf_scale),
+                                size: Pixels(10.5 * hf_scale),
+                                line_height: text::LineHeight::Relative(1.2),
+                                font: ui_font(),
+                                align_x,
+                                align_y: alignment::Vertical::Top,
+                                shaping: text::Shaping::Advanced,
+                                wrapping: text::Wrapping::None,
+                            },
+                            Point::new(px, fy),
+                            ink3,
+                            *viewport,
+                        );
+                    }
+                }
             }
         }
         for line in &state.lines {
@@ -770,6 +954,49 @@ impl Widget<Message, Theme, Renderer> for Paper<'_> {
             let runs = shape.block.runs().unwrap_or_default();
             let styled: Vec<_> = runs.iter().filter(|r| !r.text.is_empty()).collect();
             renderer.with_layer(clip, |renderer| {
+                for glyph in &line.glyphs {
+                    if let Some(run) = styled.get(glyph.run)
+                        && let Some(hl) = run
+                            .highlight
+                            .as_deref()
+                            .and_then(super::parse_hex_color)
+                    {
+                        quad(
+                            renderer,
+                            point + Vector::new(glyph.x, 1.5),
+                            Size::new(glyph.width, (line.height - 3.).max(4.)),
+                            hl,
+                        );
+                    }
+                }
+                if !find_matches.is_empty() {
+                    let match_soft = Color::from_rgba8(251, 191, 36, 0.42);
+                    let match_active = Color::from_rgba8(249, 115, 22, 0.62);
+                    for (mi, (m_block, m_range)) in find_matches.iter().enumerate() {
+                        if *m_block != line.block {
+                            continue;
+                        }
+                        let color = if mi == self.wd.find_active_index {
+                            match_active
+                        } else {
+                            match_soft
+                        };
+                        for glyph in &line.glyphs {
+                            let lo = glyph.bytes.start.max(m_range.start);
+                            let hi = glyph.bytes.end.min(m_range.end);
+                            if lo < hi {
+                                let a = glyph.x_at(&shape.plain, lo);
+                                let b = glyph.x_at(&shape.plain, hi);
+                                quad(
+                                    renderer,
+                                    point + Vector::new(a.min(b), 1.),
+                                    Size::new((b - a).abs(), (line.height - 2.).max(4.)),
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                }
                 for glyph in &line.glyphs {
                     let lo = glyph.bytes.start.max(selected.start);
                     let hi = glyph.bytes.end.min(selected.end);
@@ -900,6 +1127,12 @@ impl Paper<'_> {
                 "b" => m(ToggleBold),
                 "i" => m(ToggleItalic),
                 "u" => m(ToggleUnderline),
+                "x" if mods.shift() => m(ToggleStrike),
+                "f" => m(ToggleFindBar),
+                "l" => m(SetAlign(Align::Left)),
+                "e" => m(SetAlign(Align::Center)),
+                "r" => m(SetAlign(Align::Right)),
+                "j" => m(SetAlign(Align::Justify)),
                 "s" => m(Save),
                 "z" if mods.shift() => m(Redo),
                 "z" => m(Undo),
@@ -928,6 +1161,7 @@ impl Paper<'_> {
         let current = self.wd.paper.caret;
         match key {
             Key::Named(Named::Enter) => e(PaperEdit::Insert("\n".into())),
+            Key::Named(Named::Tab) => m(AdjustIndent(if mods.shift() { -1 } else { 1 })),
             Key::Named(Named::Backspace | Named::Delete) => e(PaperEdit::Erase {
                 forward: key == Key::Named(Named::Delete),
                 word,

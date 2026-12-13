@@ -10,6 +10,8 @@ pub struct Document {
     pub page: Page,
     pub blocks: Vec<Block>,
     pub media: BTreeMap<String, Media>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub block_styles: BTreeMap<String, BlockStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserved_package_base64: Option<String>,
 }
@@ -21,8 +23,26 @@ impl Default for Document {
             page: Page::default(),
             blocks: vec![],
             media: BTreeMap::new(),
+            block_styles: BTreeMap::new(),
             preserved_package_base64: None,
         }
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line_indent_chars: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent_level: Option<u8>,
+}
+impl BlockStyle {
+    pub fn is_empty(&self) -> bool {
+        self.line_spacing.is_none()
+            && self.first_line_indent_chars.is_none()
+            && self.indent_level.is_none()
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +51,12 @@ pub struct Page {
     pub width_mm: f64,
     pub height_mm: f64,
     pub margins_mm: Margins,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer_text: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_page_numbers: bool,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -43,6 +69,9 @@ impl Default for Page {
                 bottom: 25.4,
                 left: 25.4,
             },
+            header_text: None,
+            footer_text: None,
+            show_page_numbers: false,
         }
     }
 }
@@ -100,6 +129,8 @@ pub struct Run {
     pub strike: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size_pt: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

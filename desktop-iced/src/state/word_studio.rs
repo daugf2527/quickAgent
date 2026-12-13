@@ -2,7 +2,7 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use iced::widget::{image, text_editor};
-use rust_docx::ast::{Align, Block, Cell, Document, Margins, Page, Row, Run};
+use rust_docx::ast::{Align, Block, BlockStyle, Cell, Document, Margins, Page, Row, Run};
 use rust_docx::ops;
 use std::collections::BTreeMap;
 
@@ -182,6 +182,132 @@ impl std::fmt::Display for WordFontSizeOption {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordFontFamilyOption {
+    Default,
+    MicrosoftYaHei,
+    SimSun,
+    SimHei,
+    KaiTi,
+    TimesNewRoman,
+    Arial,
+    Monospace,
+}
+
+impl WordFontFamilyOption {
+    pub const ALL: [Self; 8] = [
+        Self::Default,
+        Self::MicrosoftYaHei,
+        Self::SimSun,
+        Self::SimHei,
+        Self::KaiTi,
+        Self::TimesNewRoman,
+        Self::Arial,
+        Self::Monospace,
+    ];
+
+    pub fn ooxml_name(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::MicrosoftYaHei => Some("Microsoft YaHei"),
+            Self::SimSun => Some("SimSun"),
+            Self::SimHei => Some("SimHei"),
+            Self::KaiTi => Some("KaiTi"),
+            Self::TimesNewRoman => Some("Times New Roman"),
+            Self::Arial => Some("Arial"),
+            Self::Monospace => Some("Consolas"),
+        }
+    }
+
+    pub fn from_ooxml(name: Option<&str>) -> Self {
+        let Some(raw) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::Default;
+        };
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("yahei") || raw.contains("雅黑") {
+            Self::MicrosoftYaHei
+        } else if lower.contains("simsun") || lower.contains("song") || raw.contains("宋体") {
+            Self::SimSun
+        } else if lower.contains("simhei") || lower.contains("heiti") || raw.contains("黑体") {
+            Self::SimHei
+        } else if lower.contains("kaiti") || raw.contains("楷体") {
+            Self::KaiTi
+        } else if lower.contains("times") {
+            Self::TimesNewRoman
+        } else if lower.contains("arial") || lower.contains("helvetica") {
+            Self::Arial
+        } else if lower.contains("consolas")
+            || lower.contains("courier")
+            || lower.contains("mono")
+            || raw.contains("等宽")
+        {
+            Self::Monospace
+        } else {
+            Self::Default
+        }
+    }
+}
+
+impl std::fmt::Display for WordFontFamilyOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Default => write!(f, "默认字体"),
+            Self::MicrosoftYaHei => write!(f, "微软雅黑"),
+            Self::SimSun => write!(f, "宋体"),
+            Self::SimHei => write!(f, "黑体"),
+            Self::KaiTi => write!(f, "楷体"),
+            Self::TimesNewRoman => write!(f, "Times New Roman"),
+            Self::Arial => write!(f, "Arial"),
+            Self::Monospace => write!(f, "等宽代码"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordLineSpacingOption {
+    Single,
+    Normal,
+    OneHalf,
+    Double,
+}
+
+impl WordLineSpacingOption {
+    pub const ALL: [Self; 4] = [Self::Single, Self::Normal, Self::OneHalf, Self::Double];
+
+    pub fn value(self) -> f64 {
+        match self {
+            Self::Single => 1.0,
+            Self::Normal => 1.15,
+            Self::OneHalf => 1.5,
+            Self::Double => 2.0,
+        }
+    }
+
+    pub fn nearest(val: Option<f64>) -> Self {
+        let v = val.unwrap_or(1.15);
+        Self::ALL
+            .into_iter()
+            .min_by(|a, b| {
+                (a.value() - v)
+                    .abs()
+                    .partial_cmp(&(b.value() - v).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(Self::Normal)
+    }
+}
+
+impl std::fmt::Display for WordLineSpacingOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Single => write!(f, "1.0× 行距"),
+            Self::Normal => write!(f, "1.15× 行距"),
+            Self::OneHalf => write!(f, "1.5× 行距"),
+            Self::Double => write!(f, "2.0× 行距"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordBlockKind {
     Paragraph,
     Heading1,
@@ -240,22 +366,51 @@ pub enum WordMessage {
     ToggleUnderline,
     ToggleStrike,
     SetAlign(Align),
+    SetFontFamily(WordFontFamilyOption),
     SetFontSize(WordFontSizeOption),
     SetTextColor(Option<String>),
+    SetHighlight(Option<String>),
+    SetLineSpacing(WordLineSpacingOption),
+    ToggleFirstLineIndent,
+    AdjustIndent(i8),
+    ToggleFormatPainter,
+    ApplyFormatPainter,
+    ClearFormatting,
     SetPagePreset(WordPagePreset),
     SetMarginPreset(WordMarginPreset),
+    SetHeaderText(String),
+    SetFooterText(String),
+    TogglePageNumbers,
     SetZoom(u16),
     ToggleFindBar,
     FindQueryChanged(String),
     ReplaceTextChanged(String),
     ToggleCaseSensitive,
+    FindStep(isize),
+    ReplaceCurrent,
     RunReplaceAll,
+    PickInsertImage,
+    ImagesPicked(Vec<String>),
+    SetImageWidth(usize, f64),
+    DeleteImage(usize),
     Undo,
     Redo,
     Save,
     Saved(u64, Result<String, String>),
     RevealFile,
     ExportMarkdown,
+    ExportHtml,
+    ActionPoll(Result<serde_json::Value, String>),
+    AiSyncedReload {
+        path: String,
+        doc: Document,
+        focus_block_id: Option<String>,
+        tool: String,
+        find_query: Option<String>,
+        zoom_pct: Option<u16>,
+        open_inspector: Option<bool>,
+        message: Option<String>,
+    },
 }
 
 const MAX_UNDO: usize = 40;
@@ -286,6 +441,8 @@ pub struct WordStudioState {
     pub find_query: String,
     pub replace_text: String,
     pub find_case_sensitive: bool,
+    pub find_active_index: usize,
+    pub format_painter: Option<Run>,
     pub creating_new: bool,
     pub new_doc_name: String,
     pub new_doc_template: WordTemplate,
@@ -293,6 +450,8 @@ pub struct WordStudioState {
     pub redo_stack: Vec<(Document, WordSelection)>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub action_seq: u64,
+    pub action_polling: bool,
     next_id_seq: u64,
 }
 
@@ -324,6 +483,8 @@ impl Default for WordStudioState {
             find_query: String::new(),
             replace_text: String::new(),
             find_case_sensitive: false,
+            find_active_index: 0,
+            format_painter: None,
             creating_new: false,
             new_doc_name: String::new(),
             new_doc_template: WordTemplate::Blank,
@@ -331,6 +492,8 @@ impl Default for WordStudioState {
             redo_stack: Vec::new(),
             notice: None,
             error: None,
+            action_seq: 0,
+            action_polling: false,
             next_id_seq: 100,
         };
         s.normalize_paper();
@@ -377,6 +540,8 @@ impl WordStudioState {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.selected_cell = None;
+        self.format_painter = None;
+        self.find_active_index = 0;
         self.error = None;
         self.rebuild_media_handles();
         self.normalize_paper();
@@ -459,6 +624,59 @@ impl WordStudioState {
         self.repair_paper_selection();
     }
 
+    pub fn select_block_by_id(&mut self, block_id: &str) -> bool {
+        let Some(idx) = self.document.blocks.iter().position(|b| b.id() == block_id) else {
+            return false;
+        };
+        self.select_block(idx);
+        true
+    }
+
+    pub fn apply_ai_synced_document(
+        &mut self,
+        path: String,
+        doc: Document,
+        focus_block_id: Option<&str>,
+        tool: &str,
+    ) {
+        let same_file = self.file_path.as_deref().is_some_and(|cur| {
+            let a = cur.replace('\\', "/");
+            let b = path.replace('\\', "/");
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(&b)
+            } else {
+                a == b
+            }
+        });
+        if same_file {
+            self.push_undo();
+            self.document = doc;
+            self.dirty = false;
+            self.loading = false;
+            self.error = None;
+            self.rebuild_media_handles();
+            self.rebuild_derived();
+            if let Some(bid) = focus_block_id {
+                if !self.select_block_by_id(bid) {
+                    self.resync_selection();
+                }
+            } else {
+                self.resync_selection();
+            }
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已实时更新文档（{tool}）· 可 Ctrl+Z 撤销"));
+            }
+        } else {
+            self.load_document(Some(path), doc);
+            if let Some(bid) = focus_block_id {
+                self.select_block_by_id(bid);
+            }
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已打开并更新文档（{tool}）"));
+            }
+        }
+    }
+
     pub fn select_block(&mut self, index: usize) {
         let Some(block) = self.document.blocks.get(index) else { return; };
         match block {
@@ -525,6 +743,64 @@ impl WordStudioState {
         ops::word_count(&self.document)
     }
 
+    pub fn char_count(&self) -> usize {
+        let mut count = 0usize;
+        for b in &self.document.blocks {
+            if let Some(runs) = b.runs() {
+                count += runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
+            } else if let Block::Table { rows, .. } = b {
+                for row in rows {
+                    for cell in &row.cells {
+                        for cb in &cell.blocks {
+                            if let Some(runs) = cb.runs() {
+                                count += runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    pub fn estimated_page_count(&self) -> usize {
+        let explicit_breaks = self
+            .document
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::PageBreak { .. }))
+            .count();
+        let weight: usize = self
+            .document
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Heading { .. } => 3,
+                Block::Paragraph { runs, .. } | Block::ListItem { runs, .. } => {
+                    let chars = runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
+                    1 + (chars / 38)
+                }
+                Block::Table { rows, .. } => rows.len() * 2 + 1,
+                Block::Image { height_px, .. } => ((*height_px / 24.0).ceil() as usize).max(4),
+                Block::PageBreak { .. } => 0,
+            })
+            .sum();
+        let by_flow = (weight.saturating_sub(1) / 36) + 1;
+        by_flow.max(explicit_breaks + 1)
+    }
+
+    pub fn current_page_index(&self) -> usize {
+        let target = self.selected_block.unwrap_or(self.paper.caret.block);
+        let breaks_before = self
+            .document
+            .blocks
+            .iter()
+            .take(target.min(self.document.blocks.len()))
+            .filter(|b| matches!(b, Block::PageBreak { .. }))
+            .count();
+        (breaks_before + 1).min(self.estimated_page_count())
+    }
+
     pub fn table_count(&self) -> usize {
         self.document
             .blocks
@@ -541,6 +817,7 @@ impl WordStudioState {
             .count()
     }
 
+    #[allow(dead_code)]
     pub fn find_match_count(&self) -> usize {
         if self.find_query.is_empty() {
             return 0;
@@ -614,6 +891,167 @@ impl WordStudioState {
             }
         }
         out
+    }
+
+    pub fn to_html(&self) -> String {
+        fn esc(s: &str) -> String {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+        }
+        fn render_runs(runs: &[Run]) -> String {
+            let mut out = String::new();
+            for r in runs {
+                let mut css = String::new();
+                if r.bold == Some(true) {
+                    css.push_str("font-weight:700;");
+                }
+                if r.italic == Some(true) {
+                    css.push_str("font-style:italic;");
+                }
+                let mut deco = Vec::new();
+                if r.underline == Some(true) {
+                    deco.push("underline");
+                }
+                if r.strike == Some(true) {
+                    deco.push("line-through");
+                }
+                if !deco.is_empty() {
+                    css.push_str(&format!("text-decoration:{};", deco.join(" ")));
+                }
+                if let Some(c) = &r.color {
+                    css.push_str(&format!("color:{};", esc(c)));
+                }
+                if let Some(h) = &r.highlight {
+                    css.push_str(&format!("background-color:{};padding:0 2px;border-radius:2px;", esc(h)));
+                }
+                if let Some(pt) = r.font_size_pt {
+                    css.push_str(&format!("font-size:{pt}pt;"));
+                }
+                if let Some(fam) = &r.font_family {
+                    css.push_str(&format!("font-family:'{}',sans-serif;", esc(fam)));
+                }
+                let text = esc(&r.text).replace('\n', "<br/>");
+                if css.is_empty() {
+                    out.push_str(&text);
+                } else {
+                    out.push_str(&format!(r#"<span style="{css}">{text}</span>"#));
+                }
+            }
+            out
+        }
+        let block_css = |id: &str, align: Option<Align>| -> String {
+            let mut css = String::new();
+            if let Some(a) = align {
+                let v = match a {
+                    Align::Left => "left",
+                    Align::Center => "center",
+                    Align::Right => "right",
+                    Align::Justify => "justify",
+                };
+                css.push_str(&format!("text-align:{v};"));
+            }
+            if let Some(st) = self.document.block_styles.get(id) {
+                if let Some(ls) = st.line_spacing {
+                    css.push_str(&format!("line-height:{ls};"));
+                }
+                if let Some(fl) = st.first_line_indent_chars {
+                    css.push_str(&format!("text-indent:{fl}em;"));
+                }
+                if let Some(lvl) = st.indent_level.filter(|l| *l > 0) {
+                    css.push_str(&format!("margin-left:{}em;", lvl * 2));
+                }
+            }
+            css
+        };
+
+        let mut body = String::new();
+        if let Some(hdr) = self.document.page.header_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(r#"<header class="doc-header">{}</header>"#, esc(hdr)));
+        }
+        for b in &self.document.blocks {
+            match b {
+                Block::Heading { id, level, align, runs } => {
+                    let lv = (*level).clamp(1, 3);
+                    let css = block_css(id, Some(*align));
+                    body.push_str(&format!(r#"<h{lv} style="{css}">{}</h{lv}>"#, render_runs(runs)));
+                }
+                Block::Paragraph { id, align, runs } => {
+                    let css = block_css(id, Some(*align));
+                    body.push_str(&format!(r#"<p style="{css}">{}</p>"#, render_runs(runs)));
+                }
+                Block::ListItem { id, ordered, level, runs } => {
+                    let mut css = block_css(id, None);
+                    css.push_str(&format!("margin-left:{}em;", (*level as usize + 1) * 2));
+                    let marker = if *ordered { "1. " } else { "• " };
+                    body.push_str(&format!(r#"<p style="{css}">{marker}{}</p>"#, render_runs(runs)));
+                }
+                Block::Table { rows, .. } => {
+                    body.push_str("<table>");
+                    for (ri, r) in rows.iter().enumerate() {
+                        body.push_str("<tr>");
+                        let tag = if ri == 0 { "th" } else { "td" };
+                        for c in &r.cells {
+                            let content: String = c
+                                .blocks
+                                .iter()
+                                .filter_map(|cb| cb.runs().map(render_runs))
+                                .collect::<Vec<_>>()
+                                .join("<br/>");
+                            body.push_str(&format!("<{tag}>{content}</{tag}>"));
+                        }
+                        body.push_str("</tr>");
+                    }
+                    body.push_str("</table>");
+                }
+                Block::Image { media_id, width_px, alt, .. } => {
+                    if let Some(m) = self.document.media.get(media_id) {
+                        body.push_str(&format!(
+                            r#"<figure><img src="data:{};base64,{}" style="max-width:100%;width:{width_px}px;" alt="{}"/></figure>"#,
+                            esc(&m.mime),
+                            m.data_base64.trim(),
+                            esc(alt)
+                        ));
+                    }
+                }
+                Block::PageBreak { .. } => {
+                    body.push_str(r#"<div class="page-break"></div>"#);
+                }
+            }
+        }
+        if let Some(ftr) = self.document.page.footer_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(r#"<footer class="doc-footer">{}</footer>"#, esc(ftr)));
+        }
+        let p = &self.document.page;
+        format!(
+            r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>{}</title>
+<style>
+  @page {{ size: {}mm {}mm; margin: {}mm {}mm {}mm {}mm; }}
+  body {{ font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #1f2937; background: #f3f4f6; margin: 0; padding: 24px; }}
+  .sheet {{ max-width: {}mm; min-height: {}mm; margin: 0 auto; background: #fff; padding: {}mm {}mm {}mm {}mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); box-sizing: border-box; }}
+  table {{ width: 100%; border-collapse: collapse; margin: 12px 0; }}
+  th, td {{ border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; }}
+  th {{ background: #f9fafb; }}
+  figure {{ text-align: center; margin: 12px 0; }}
+  .doc-header {{ font-size: 10pt; color: #6b7280; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; margin-bottom: 16px; }}
+  .doc-footer {{ font-size: 10pt; color: #6b7280; border-top: 1px solid #e5e7eb; padding-top: 6px; margin-top: 24px; text-align: center; }}
+  .page-break {{ page-break-after: always; border-top: 1px dashed #d1d5db; margin: 20px 0; }}
+  @media print {{ body {{ background: #fff; padding: 0; }} .sheet {{ box-shadow: none; max-width: none; padding: 0; }} .page-break {{ border: none; margin: 0; }} }}
+</style>
+</head>
+<body><article class="sheet">{body}</article></body>
+</html>"#,
+            esc(&self.document.title),
+            p.width_mm, p.height_mm,
+            p.margins_mm.top, p.margins_mm.right, p.margins_mm.bottom, p.margins_mm.left,
+            p.width_mm, p.height_mm,
+            p.margins_mm.top, p.margins_mm.right, p.margins_mm.bottom, p.margins_mm.left,
+        )
     }
 }
 
@@ -789,6 +1227,7 @@ pub fn template_document(template: WordTemplate, title: &str) -> Document {
         page: Page::default(),
         blocks,
         media: BTreeMap::new(),
+        block_styles: BTreeMap::new(),
         preserved_package_base64: None,
     }
 }

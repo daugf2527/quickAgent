@@ -340,7 +340,8 @@ impl QuickAgentApp {
                             excel_editor_engine::model::Coord { row: 4, col: 6 };
                         self.state.excel_studio.sync_formula_input();
                     }
-                    Some("word_studio") => {
+                    Some("word_studio" | "word_studio_rich") => {
+                        let rich = shot_state.as_deref() == Some("word_studio_rich");
                         self.state.active_dock = ActiveDock::Word;
                         self.state.code_chat.open = false;
                         self.state.word_studio.files = vec![
@@ -360,15 +361,68 @@ impl QuickAgentApp {
                                 abs_path: "notes/Weekly-Sync-Notes.docx".into(),
                             },
                         ];
-                        let doc = template_document(
+                        let mut doc = template_document(
                             WordTemplate::TechSpec,
                             "Q4 桌面端架构评审文档",
                         );
+                        if rich {
+                            doc.page.header_text = Some("QuickAgent 技术规范 · 内部评审稿".into());
+                            doc.page.footer_text = Some("QuickAgent Office Studio".into());
+                            doc.page.show_page_numbers = true;
+                            if let Some(p1) = doc.blocks.get_mut(1) {
+                                let pid = p1.id().to_owned();
+                                *p1.runs_mut().unwrap() = vec![
+                                    rust_docx::ast::Run {
+                                        text: "本窗口内置 Word 工作台采用连续 A4 纸面渲染引擎，支持 ".into(),
+                                        font_size_pt: Some(11.0),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "跨段落选区、荧光笔高亮".into(),
+                                        bold: Some(true),
+                                        highlight: Some("#FEF08A".into()),
+                                        font_size_pt: Some(11.0),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "、首行缩进、1.5× 行距与 ".into(),
+                                        font_size_pt: Some(11.0),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "无损 OOXML .docx 往返".into(),
+                                        bold: Some(true),
+                                        color: Some("#0F766E".into()),
+                                        highlight: Some("#BBF7D0".into()),
+                                        font_size_pt: Some(11.0),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "，并自带查找高亮、格式刷、页眉页脚与可打印 HTML 导出。".into(),
+                                        font_size_pt: Some(11.0),
+                                        ..Default::default()
+                                    },
+                                ];
+                                doc.block_styles.insert(
+                                    pid,
+                                    rust_docx::ast::BlockStyle {
+                                        line_spacing: Some(1.5),
+                                        first_line_indent_chars: Some(2.0),
+                                        indent_level: None,
+                                    },
+                                );
+                            }
+                        }
                         self.state.word_studio.load_document(
                             Some("docs/Q4-Architecture-Review.docx".into()),
                             doc,
                         );
                         self.state.word_studio.select_block(1);
+                        if rich {
+                            self.state.word_studio.find_open = true;
+                            self.state.word_studio.find_query = "A4".into();
+                            self.state.word_studio.inspector_open = true;
+                        }
                     }
                     Some("markdown_studio") => {
                         self.state.active_dock = ActiveDock::Markdown;

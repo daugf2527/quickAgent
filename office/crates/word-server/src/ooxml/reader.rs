@@ -1,5 +1,5 @@
 use super::*;
-use crate::ast::{Align, Block, Cell, Document, Media, Page, Row, Run};
+use crate::ast::{Align, Block, BlockStyle, Cell, Document, Media, Page, Row, Run};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, HashSet};
@@ -41,6 +41,7 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
         rels: rels.as_ref(),
         types: types.as_ref(),
         media: BTreeMap::new(),
+        block_styles: BTreeMap::new(),
         ids: HashSet::new(),
     };
     let sect = child(body, "sectPr");
@@ -70,6 +71,7 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
             page: sect.map(read_page).unwrap_or_default(),
             blocks,
             media: ctx.media,
+            block_styles: ctx.block_styles,
             preserved_package_base64: None,
         },
         root_range: root.range(),
@@ -85,6 +87,7 @@ struct Reader<'a, 'input> {
     rels: Option<&'a roxmltree::Document<'input>>,
     types: Option<&'a roxmltree::Document<'input>>,
     media: BTreeMap<String, Media>,
+    block_styles: BTreeMap<String, BlockStyle>,
     ids: HashSet<String>,
 }
 impl Reader<'_, '_> {
@@ -113,6 +116,9 @@ impl Reader<'_, '_> {
                 }
             }
             let pr = child(n, "pPr");
+            if let Some(style) = read_block_style(pr) {
+                self.block_styles.insert(id.clone(), style);
+            }
             let pstyle = pr.and_then(|n| child(n, "pStyle")).and_then(val);
             let style = pstyle.and_then(|s| {
                 self.styles?
@@ -399,6 +405,7 @@ pub fn read_runs(p: Node<'_, '_>) -> Vec<Run> {
                     .and_then(val)
                     .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                     .map(|s| format!("#{s}")),
+                highlight: read_highlight(pr),
                 font_size_pt: prop("sz")
                     .and_then(val)
                     .and_then(|s| s.parse::<f64>().ok())
@@ -409,4 +416,63 @@ pub fn read_runs(p: Node<'_, '_>) -> Vec<Run> {
             }
         })
         .collect()
+}
+
+fn read_block_style(pr: Option<Node<'_, '_>>) -> Option<BlockStyle> {
+    let pr = pr?;
+    let line_spacing = child(pr, "spacing")
+        .filter(|s| matches!(attr(*s, "lineRule"), None | Some("auto")))
+        .and_then(|s| attr(s, "line"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|n| *n > 0.0)
+        .map(|n| ((n / 240.0) * 100.0).round() / 100.0);
+    let ind = child(pr, "ind");
+    let first_line_indent_chars = ind.and_then(|n| {
+        attr(n, "firstLineChars")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| *v > 0.0)
+            .map(|v| ((v / 100.0) * 10.0).round() / 10.0)
+            .or_else(|| {
+                attr(n, "firstLine")
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| *v > 0.0)
+                    .map(|v| ((v / 240.0) * 10.0).round() / 10.0)
+            })
+    });
+    let indent_level = ind
+        .and_then(|n| attr(n, "left"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .map(|v| ((v / 420.0).round() as u8).clamp(1, 6));
+    let style = BlockStyle {
+        line_spacing,
+        first_line_indent_chars,
+        indent_level,
+    };
+    (!style.is_empty()).then_some(style)
+}
+
+fn read_highlight(pr: Option<Node<'_, '_>>) -> Option<String> {
+    let pr = pr?;
+    if let Some(shd) = child(pr, "shd")
+        && attr(shd, "val") != Some("nil")
+        && let Some(fill) = attr(shd, "fill")
+        && fill.len() == 6
+        && fill.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Some(format!("#{fill}"));
+    }
+    child(pr, "highlight")
+        .and_then(val)
+        .and_then(|name| match name {
+            "yellow" => Some("#FEF08A"),
+            "green" => Some("#BBF7D0"),
+            "cyan" => Some("#BAE6FD"),
+            "magenta" => Some("#FBCFE8"),
+            "lightGray" | "darkGray" => Some("#E5E7EB"),
+            "red" => Some("#FECACA"),
+            "blue" => Some("#BFDBFE"),
+            _ => None,
+        })
+        .map(str::to_owned)
 }

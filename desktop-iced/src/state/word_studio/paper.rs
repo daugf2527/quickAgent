@@ -480,6 +480,174 @@ impl WordStudioState {
         }
         self.dirty = true;
     }
+
+    pub fn selected_block_style(&self) -> BlockStyle {
+        let idx = self.selected_block.unwrap_or(self.paper.caret.block);
+        self.document
+            .blocks
+            .get(idx)
+            .and_then(|b| self.document.block_styles.get(b.id()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn mutate_selected_block_styles(&mut self, set: impl Fn(&mut BlockStyle)) {
+        let range = self.paper.range();
+        let ids: Vec<String> = if range.is_empty() {
+            self.selected_block
+                .or(Some(self.paper.caret.block))
+                .and_then(|i| self.document.blocks.get(i))
+                .filter(|b| b.runs().is_some())
+                .map(|b| vec![b.id().to_owned()])
+                .unwrap_or_default()
+        } else {
+            (range.start.block..=range.end.block)
+                .filter_map(|i| self.document.blocks.get(i))
+                .filter(|b| b.runs().is_some())
+                .map(|b| b.id().to_owned())
+                .collect()
+        };
+        if ids.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for id in ids {
+            let mut style = self.document.block_styles.get(&id).cloned().unwrap_or_default();
+            set(&mut style);
+            if style.is_empty() {
+                self.document.block_styles.remove(&id);
+            } else {
+                self.document.block_styles.insert(id, style);
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn clear_paper_formatting(&mut self) {
+        self.format_paper(|r| {
+            r.bold = None;
+            r.italic = None;
+            r.underline = None;
+            r.strike = None;
+            r.color = None;
+            r.highlight = None;
+            r.font_size_pt = None;
+            r.font_family = None;
+        });
+        if self.paper.collapsed() {
+            self.mutate_selected_block_styles(|s| *s = BlockStyle::default());
+        }
+    }
+
+    pub fn apply_format_painter(&mut self) -> bool {
+        let Some(template) = self.format_painter.take() else {
+            return false;
+        };
+        if self.paper.collapsed() {
+            self.paper_action(PaperEdit::SelectWord(self.paper.caret));
+        }
+        self.format_paper(|r| {
+            r.bold = template.bold;
+            r.italic = template.italic;
+            r.underline = template.underline;
+            r.strike = template.strike;
+            r.color = template.color.clone();
+            r.highlight = template.highlight.clone();
+            r.font_size_pt = template.font_size_pt;
+            r.font_family = template.font_family.clone();
+        });
+        true
+    }
+
+    pub fn find_matches(&self) -> Vec<(usize, Range<usize>)> {
+        if self.find_query.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if self.find_case_sensitive {
+            let needle = self.find_query.as_str();
+            for (idx, block) in self.document.blocks.iter().enumerate() {
+                let Some(runs) = block.runs() else { continue };
+                let text = ops::text(runs);
+                let mut pos = 0;
+                while let Some(rel) = text[pos..].find(needle) {
+                    let start = pos + rel;
+                    let end = start + needle.len();
+                    out.push((idx, start..end));
+                    pos = end;
+                }
+            }
+        } else {
+            let needle_chars: Vec<char> = self
+                .find_query
+                .chars()
+                .flat_map(|c| c.to_lowercase())
+                .collect();
+            if needle_chars.is_empty() {
+                return out;
+            }
+            for (idx, block) in self.document.blocks.iter().enumerate() {
+                let Some(runs) = block.runs() else { continue };
+                let text = ops::text(runs);
+                let mut folded: Vec<(char, usize, usize)> = Vec::new();
+                for (byte_i, ch) in text.char_indices() {
+                    let byte_end = byte_i + ch.len_utf8();
+                    for lc in ch.to_lowercase() {
+                        folded.push((lc, byte_i, byte_end));
+                    }
+                }
+                let nlen = needle_chars.len();
+                let mut i = 0;
+                while i + nlen <= folded.len() {
+                    if (0..nlen).all(|k| folded[i + k].0 == needle_chars[k]) {
+                        let start = folded[i].1;
+                        let end = folded[i + nlen - 1].2;
+                        out.push((idx, start..end));
+                        i += nlen;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn jump_to_find_match(&mut self, index: usize) -> bool {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            self.find_active_index = 0;
+            return false;
+        }
+        let clamped = index % matches.len();
+        self.find_active_index = clamped;
+        let (block, range) = matches[clamped].clone();
+        self.place(WordCaret { block, byte: range.start }, false);
+        self.place(WordCaret { block, byte: range.end }, true);
+        true
+    }
+
+    pub fn replace_current_find_match(&mut self) -> bool {
+        let matches = self.find_matches();
+        if matches.is_empty() {
+            return false;
+        }
+        let idx = self.find_active_index.min(matches.len() - 1);
+        let (block, range) = matches[idx].clone();
+        let replacement = self.replace_text.clone();
+        self.replace_paper(
+            WordCaret { block, byte: range.start }..WordCaret { block, byte: range.end },
+            &replacement,
+            true,
+        );
+        let remaining = self.find_matches();
+        if !remaining.is_empty() {
+            self.jump_to_find_match(idx % remaining.len());
+        } else {
+            self.find_active_index = 0;
+        }
+        true
+    }
 }
 
 #[cfg(test)]
