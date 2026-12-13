@@ -135,3 +135,41 @@ pub fn merge(mut docs: Vec<Document>) -> Result<Document> {
     set_pages(&mut base, &ids)?;
     Ok(base)
 }
+
+/// Update PDF `/Info` metadata dictionary (Title, Author, Subject, Keywords).
+pub fn set_metadata(
+    doc: &mut Document,
+    title: Option<&str>,
+    author: Option<&str>,
+    subject: Option<&str>,
+    keywords: Option<&str>,
+) -> Result<()> {
+    let info_id = if let Ok(id) = doc.trailer.get(b"Info").and_then(Object::as_reference) {
+        id
+    } else {
+        let id = doc.add_object(dictionary! {});
+        doc.trailer.set("Info", id);
+        id
+    };
+    let dict = doc.get_dictionary_mut(info_id)?;
+    for (key, val) in [
+        ("Title", title),
+        ("Author", author),
+        ("Subject", subject),
+        ("Keywords", keywords),
+    ] {
+        if let Some(v) = val {
+            if v.trim().is_empty() {
+                dict.remove(key.as_bytes());
+            } else {
+                // Encode UTF-16BE with BOM for full Unicode/CJK metadata compatibility in PDF viewers
+                let mut utf16 = vec![0xFEu8, 0xFFu8];
+                for u in v.encode_utf16() {
+                    utf16.extend_from_slice(&u.to_be_bytes());
+                }
+                dict.set(key, Object::String(utf16, lopdf::StringFormat::Literal));
+            }
+        }
+    }
+    Ok(())
+}

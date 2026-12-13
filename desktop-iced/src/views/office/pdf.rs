@@ -1,17 +1,16 @@
 //! Pure Paper embedded in-window PDF Studio (`.pdf`).
 
+mod inspector;
+
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
-use crate::state::{
-    ActiveDock, AppRuntime, Message, PdfAnnotKind, PdfAnnotZone, PdfInspectorTab, PdfMessage,
-    PdfNavTab,
-};
+use crate::state::{ActiveDock, AppRuntime, Message, PdfMessage, PdfNavTab, PdfPageData};
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
-use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
+use crate::views::ui::{paper_input_style, truncate_display_units};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use iced::widget::{button, column, container, image, row, space, text, text_input};
 use iced::{Alignment, Border, Color, ContentFit, Element, Length, Padding};
 
-fn chip_btn<'a>(
+pub(super) fn chip_btn<'a>(
     label: impl Into<String>,
     active: bool,
     p: Palette,
@@ -338,401 +337,98 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn view_inspector<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    use PdfMessage::*;
-    let pdf = &app.pdf_studio;
+fn render_page_card<'a>(
+    pg: &'a PdfPageData,
+    sheet_w: f32,
+    is_current: bool,
+    continuous: bool,
+    p: Palette,
+) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
-    let coral = rgba(p.coral);
+    let pno = pg.page_num as usize;
 
-    let tab_btn = |tab: PdfInspectorTab, label: &'static str| {
-        let active = pdf.inspector_tab == tab;
-        button(
-            text(label)
-                .size(11.0)
-                .font(if active { semibold_font() } else { ui_font() })
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if active { ink1 } else { ink3 }),
-        )
-        .width(Length::Fill)
-        .padding([5, 6])
-        .style(flat_button(
-            if active { p.bg_paper } else { Color::TRANSPARENT },
-            p.bg_tint_hover,
-            ink1,
-            7.0.into(),
-        ))
-        .on_press(Message::Pdf(SetInspectorTab(tab)))
-    };
-
-    let tabs = container(
-        row![
-            tab_btn(PdfInspectorTab::Annotate, "批注"),
-            tab_btn(PdfInspectorTab::Search, "检索"),
-            tab_btn(PdfInspectorTab::Organize, "整理"),
-        ]
-        .spacing(3),
-    )
-    .padding(3)
-    .width(Length::Fill)
-    .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
-
-    let card = |title: &'static str, body: Element<'a, Message>| {
+    let card: Element<'a, Message> = if let Some(handle) = &pg.image_handle {
         container(
-            column![
-                text(title)
-                    .size(11.5)
-                    .font(semibold_font())
-                    .color(ink2)
-                    .shaping(text::Shaping::Advanced),
-                body,
-            ]
-            .spacing(8)
-            .width(Length::Fill),
+            image(handle.clone())
+                .width(Length::Fixed(sheet_w))
+                .content_fit(ContentFit::Contain),
         )
-        .padding(12)
-        .width(Length::Fill)
+        .padding(6)
         .style(move |_| {
-            flat_surface(p.bg_paper, 12.0.into()).border(Border {
-                color: rgba(p.ink_4).scale_alpha(0.22),
-                width: 1.0,
-                radius: 12.0.into(),
+            flat_surface(Color::WHITE, 8.0.into()).border(Border {
+                color: if continuous && is_current {
+                    brand
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.30)
+                },
+                width: if continuous && is_current { 1.8 } else { 1.0 },
+                radius: 8.0.into(),
             })
         })
-    };
-
-    let mut content = column![].spacing(10).width(Length::Fill);
-
-    match pdf.inspector_tab {
-        PdfInspectorTab::Annotate => {
-            let mut annot_body = column![
-                text("标注类型")
-                    .size(10.5)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                paper_pick_list(
-                    &PdfAnnotKind::ALL[..],
-                    Some(pdf.annot_kind),
-                    |k| Message::Pdf(SetAnnotKind(k)),
-                    p,
-                )
-                .width(Length::Fill),
-                text("落点区域")
-                    .size(10.5)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                paper_pick_list(
-                    &PdfAnnotZone::ALL[..],
-                    Some(pdf.annot_zone),
-                    |z| Message::Pdf(SetAnnotZone(z)),
-                    p,
-                )
-                .width(Length::Fill),
-            ]
-            .spacing(7);
-
-            if pdf.annot_kind == PdfAnnotKind::TextNote {
-                annot_body = annot_body.push(
-                    text_input("输入要写入 PDF 的文字批注…", &pdf.annot_text)
-                        .size(11.5)
-                        .padding([6, 9])
-                        .style(paper_input_style(p))
-                        .on_input(|s| Message::Pdf(AnnotTextChanged(s)))
-                        .on_submit(Message::Pdf(ApplyPdfAnnotation)),
-                );
-            }
-            annot_body = annot_body.push(
-                button(
-                    text(format!("写入第 {} 页 PDF", pdf.current_page))
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(p.brand_ink),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
-                .on_press(Message::Pdf(ApplyPdfAnnotation)),
-            );
-            content = content.push(card("PDF 矢量批注", annot_body.into()));
-
-            let mut notes_col = column![
+        .into()
+    } else {
+        let txt = if pg.text.trim().is_empty() {
+            "（当前页为扫描图像或无文本层；若系统安装了 poppler-utils 将自动显示高清页面图像）"
+                .to_owned()
+        } else {
+            pg.text.clone()
+        };
+        container(
+            column![
                 row![
-                    text_input("记录本页阅读笔记…", &pdf.note_draft)
-                        .size(11.5)
-                        .padding([6, 8])
-                        .style(paper_input_style(p))
-                        .on_input(|s| Message::Pdf(NoteDraftChanged(s)))
-                        .on_submit(Message::Pdf(AddReadingNote)),
                     button(
-                        text("+ 记")
-                            .size(11.0)
-                            .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(brand_deep),
-                    )
-                    .padding([6, 9])
-                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into()))
-                    .on_press(Message::Pdf(AddReadingNote)),
-                ]
-                .spacing(6),
-            ]
-            .spacing(8);
-
-            if pdf.notes.is_empty() {
-                notes_col = notes_col.push(
-                    text("暂无阅读笔记")
-                        .size(11.0)
-                        .color(ink3)
-                        .shaping(text::Shaping::Advanced),
-                );
-            } else {
-                for note in &pdf.notes {
-                    let note_id = note.id;
-                    let note_page = note.page as usize;
-                    notes_col = notes_col.push(
-                        container(
-                            column![
-                                row![
-                                    button(
-                                        text(format!("第 {} 页", note.page))
-                                            .size(10.0)
-                                            .font(semibold_font())
-                                            .color(brand_deep)
-                                            .shaping(text::Shaping::Advanced),
-                                    )
-                                    .padding([1, 6])
-                                    .style(flat_button(
-                                        p.brand_soft,
-                                        p.bg_tint_hover,
-                                        brand_deep,
-                                        6.0.into(),
-                                    ))
-                                    .on_press(Message::Pdf(GoToPage(note_page))),
-                                    space::horizontal(),
-                                    button(ui_icon(UiIcon::Close, 11.0, ink3))
-                                        .padding(3)
-                                        .style(flat_button(
-                                            Color::TRANSPARENT,
-                                            p.bg_tint_hover,
-                                            ink1,
-                                            5.0.into(),
-                                        ))
-                                        .on_press(Message::Pdf(RemoveReadingNote(note_id))),
-                                ]
-                                .align_y(Alignment::Center),
-                                text(note.text.clone())
-                                    .size(11.5)
-                                    .line_height(1.45)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                            ]
-                            .spacing(5),
-                        )
-                        .padding(8)
-                        .width(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
-                    );
-                }
-            }
-            content = content.push(card("阅读笔记", notes_col.into()));
-        }
-        PdfInspectorTab::Search => {
-            let search_box = column![
-                text_input("输入关键词全文检索…", &pdf.search_query)
-                    .size(11.5)
-                    .padding([6, 9])
-                    .style(paper_input_style(p))
-                    .on_input(|s| Message::Pdf(SearchQueryChanged(s)))
-                    .on_submit(Message::Pdf(RunSearch)),
-                row![
-                    chip_btn("区分大小写", pdf.search_case_sensitive, p, Message::Pdf(ToggleSearchCase)),
-                    space::horizontal(),
-                    button(
-                        text("检索")
+                        text(format!("第 {} 页", pg.page_num))
                             .size(11.5)
                             .font(semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(p.brand_ink),
+                            .color(brand_deep)
+                            .shaping(text::Shaping::Advanced),
                     )
-                    .padding([5, 12])
-                    .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
-                    .on_press(Message::Pdf(RunSearch)),
-                ]
-                .align_y(Alignment::Center),
-            ]
-            .spacing(8);
-            content = content.push(card("全文关键词检索", search_box.into()));
-
-            let mut hits_col = column![].spacing(6);
-            if pdf.search_hits.is_empty() {
-                hits_col = hits_col.push(
-                    text("输入关键词并回车检索所有页面")
-                        .size(11.0)
-                        .color(ink3)
-                        .shaping(text::Shaping::Advanced),
-                );
-            } else {
-                for hit in &pdf.search_hits {
-                    let target = hit.page as usize;
-                    hits_col = hits_col.push(
-                        button(
-                            column![
-                                text(format!("第 {} 页", hit.page))
-                                    .size(10.5)
-                                    .font(semibold_font())
-                                    .color(brand_deep)
-                                    .shaping(text::Shaping::Advanced),
-                                text(truncate_display_units(&hit.excerpt, 84))
-                                    .size(11.0)
-                                    .line_height(1.4)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink2),
-                            ]
-                            .spacing(3)
-                            .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding(8)
-                        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-                        .on_press(Message::Pdf(GoToPage(target))),
-                    );
-                }
-            }
-            content = content.push(card("匹配结果", hits_col.into()));
-        }
-        PdfInspectorTab::Organize => {
-            let page_ops = column![
-                row![
-                    chip_btn("↶ 逆时针 90°", false, p, Message::Pdf(RotateCurrentPage(-90))),
-                    chip_btn("↷ 顺时针 90°", false, p, Message::Pdf(RotateCurrentPage(90))),
-                ]
-                .spacing(6),
-                row![
-                    chip_btn("← 前移页", false, p, Message::Pdf(MoveCurrentPage(-1))),
-                    chip_btn("→ 后移页", false, p, Message::Pdf(MoveCurrentPage(1))),
-                ]
-                .spacing(6),
-                button(
-                    text(format!("删除当前第 {} 页", pdf.current_page))
-                        .size(11.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(coral),
-                )
-                .width(Length::Fill)
-                .padding([5, 10])
-                .style(flat_button(p.coral_soft, p.bg_tint_hover, coral, 8.0.into()))
-                .on_press(Message::Pdf(DeleteCurrentPage)),
-            ]
-            .spacing(7);
-            content = content.push(card("页面编辑", page_ops.into()));
-
-            let split_box = column![
-                text("页码范围（如 1-2, 4）")
+                    .padding([2, 8])
+                    .style(flat_button(
+                        if is_current { p.brand_soft } else { p.bg_tint_solid },
+                        p.bg_tint_hover,
+                        brand_deep,
+                        999.0.into(),
+                    ))
+                    .on_press(Message::Pdf(PdfMessage::GoToPage(pno))),
+                    space::horizontal(),
+                    text(format!(
+                        "{:.0} × {:.0} pt · {}°",
+                        pg.width_pt, pg.height_pt, pg.rotation
+                    ))
                     .size(10.5)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                text_input("1-2", &pdf.split_range)
-                    .size(11.5)
-                    .padding([5, 8])
-                    .style(paper_input_style(p))
-                    .on_input(|s| Message::Pdf(SplitRangeChanged(s))),
-                text("导出相对路径")
-                    .size(10.5)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                text_input("exports/split.pdf", &pdf.split_output)
-                    .size(11.5)
-                    .padding([5, 8])
-                    .style(paper_input_style(p))
-                    .on_input(|s| Message::Pdf(SplitOutputChanged(s))),
-                button(
-                    text("拆分导出 PDF")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into()))
-                .on_press(Message::Pdf(RunSplitExport)),
+                    .font(mono_font())
+                    .color(ink3),
+                ]
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+                text(txt)
+                    .size(13.5)
+                    .line_height(1.7)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
             ]
-            .spacing(6);
-            content = content.push(card("按页拆分", split_box.into()));
-
-            let mut merge_box = column![
-                text("追加合并的 PDF 路径（逗号分隔）")
-                    .size(10.5)
-                    .color(ink3)
-                    .shaping(text::Shaping::Advanced),
-                text_input("docs/b.pdf, docs/c.pdf", &pdf.merge_files)
-                    .size(11.5)
-                    .padding([5, 8])
-                    .style(paper_input_style(p))
-                    .on_input(|s| Message::Pdf(MergeFilesChanged(s))),
-            ]
-            .spacing(6);
-
-            if !pdf.files.is_empty() {
-                let mut quick = row![].spacing(4);
-                for f in pdf.files.iter().take(3) {
-                    quick = quick.push(chip_btn(
-                        format!("+ {}", truncate_display_units(&f.name, 10)),
-                        false,
-                        p,
-                        Message::Pdf(AppendMergeFile(f.rel_path.clone())),
-                    ));
-                }
-                merge_box = merge_box.push(quick);
-            }
-
-            merge_box = merge_box.push(
-                text_input("exports/merged.pdf", &pdf.merge_output)
-                    .size(11.5)
-                    .padding([5, 8])
-                    .style(paper_input_style(p))
-                    .on_input(|s| Message::Pdf(MergeOutputChanged(s))),
-            );
-            merge_box = merge_box.push(
-                button(
-                    text("合并导出 PDF")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into()))
-                .on_press(Message::Pdf(RunMergeExport)),
-            );
-            content = content.push(card("合并多份 PDF", merge_box.into()));
-        }
-    }
-
-    container(
-        column![tabs, paper_scroll(content, p).height(Length::Fill)]
-            .spacing(10)
-            .padding(12)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fixed(272.0))
-    .height(Length::Fill)
-    .style(move |_| {
-        flat_surface(p.bg_tint_panel, 0.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.20),
-            width: 1.0,
-            radius: 0.0.into(),
+            .spacing(14),
+        )
+        .width(Length::Fixed(sheet_w))
+        .padding([32, 42])
+        .style(move |_| {
+            flat_surface(p.bg_paper, 10.0.into()).border(Border {
+                color: if continuous && is_current {
+                    brand
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.28)
+                },
+                width: if continuous && is_current { 1.8 } else { 1.0 },
+                radius: 10.0.into(),
+            })
         })
-    })
-    .into()
+        .into()
+    };
+    card
 }
 
 pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -809,6 +505,16 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         .on_press_maybe((!pdf.redo_stack.is_empty()).then_some(Message::Pdf(Redo))),
         chip_btn("批注与整理", pdf.inspector_open, p, Message::Pdf(ToggleInspector)),
         button(
+            text("转 MD")
+                .size(11.0)
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+        )
+        .padding([5, 9])
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
+        .on_press(Message::Pdf(ExportMarkdown)),
+        button(
             text("定位")
                 .size(11.0)
                 .wrapping(text::Wrapping::None)
@@ -871,6 +577,12 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
             container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
                 .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into())),
             chip_btn("↷ 旋转", false, p, Message::Pdf(RotateCurrentPage(90))),
+            chip_btn(
+                if pdf.continuous_view { "连续滚动" } else { "单页模式" },
+                pdf.continuous_view,
+                p,
+                Message::Pdf(ToggleContinuousView),
+            ),
             chip_btn("文本层", pdf.show_text_drawer, p, Message::Pdf(ToggleTextDrawer)),
             chip_btn("复制本页", false, p, Message::Pdf(CopyPageText)),
             space::horizontal(),
@@ -887,81 +599,43 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
     .width(Length::Fill)
     .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()));
 
-    // Centered PDF page sheet
+    // Centered PDF page sheet(s): Single Page or Continuous Multi-Page Scroll
     let sheet_w = (620.0 * (pdf.zoom_pct as f32 / 100.0)).clamp(440.0, 960.0);
-    let page_body: Element<'a, Message> = if let Some(pg) = cur_pg {
-        if let Some(handle) = &pg.image_handle {
-            container(
-                image(handle.clone())
-                    .width(Length::Fixed(sheet_w))
-                    .content_fit(ContentFit::Contain),
-            )
-            .padding(6)
-            .style(move |_| {
-                flat_surface(Color::WHITE, 8.0.into()).border(Border {
-                    color: rgba(p.ink_4).scale_alpha(0.30),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                })
-            })
-            .into()
-        } else {
-            let txt = if pg.text.trim().is_empty() {
-                "（当前页为扫描图像或无文本层；若系统安装了 poppler-utils 将自动显示高清页面图像）"
-                    .to_owned()
-            } else {
-                pg.text.clone()
-            };
-            container(
-                column![
-                    row![
-                        text(format!("第 {} 页", pg.page_num))
-                            .size(11.5)
-                            .font(semibold_font())
-                            .color(brand_deep)
-                            .shaping(text::Shaping::Advanced),
-                        space::horizontal(),
-                        text(format!("{:.0} × {:.0} pt", pg.width_pt, pg.height_pt))
-                            .size(10.5)
-                            .font(mono_font())
-                            .color(ink3),
-                    ]
-                    .width(Length::Fill),
-                    text(txt)
-                        .size(13.5)
-                        .line_height(1.7)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink1),
-                ]
-                .spacing(14),
-            )
-            .width(Length::Fixed(sheet_w))
-            .padding([36, 44])
-            .style(move |_| {
-                flat_surface(p.bg_paper, 10.0.into()).border(Border {
-                    color: rgba(p.ink_4).scale_alpha(0.28),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                })
-            })
-            .into()
-        }
-    } else {
-        container(
-            text("暂无可显示的 PDF 页面")
-                .size(13.0)
-                .color(ink3)
-                .shaping(text::Shaping::Advanced),
-        )
-        .padding(48)
-        .into()
-    };
-
-    let mut stage_col = column![page_body]
-        .spacing(14)
+    let mut stage_col = column![]
+        .spacing(16)
         .align_x(Alignment::Center)
         .padding([18, 22])
         .width(Length::Fill);
+
+    if pdf.pages.is_empty() {
+        stage_col = stage_col.push(
+            container(
+                text("暂无可显示的 PDF 页面")
+                    .size(13.0)
+                    .color(ink3)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding(48),
+        );
+    } else if pdf.continuous_view {
+        for pg in pdf.pages.iter().take(30) {
+            let is_cur = pg.page_num as usize == pdf.current_page;
+            stage_col = stage_col.push(render_page_card(pg, sheet_w, is_cur, true, p));
+        }
+        if pdf.pages.len() > 30 {
+            stage_col = stage_col.push(
+                text(format!(
+                    "已展示前 30 页（共 {} 页，可通过上方页码跳转或切回单页模式浏览）",
+                    pdf.pages.len()
+                ))
+                .size(11.5)
+                .color(ink3)
+                .shaping(text::Shaping::Advanced),
+            );
+        }
+    } else if let Some(pg) = cur_pg {
+        stage_col = stage_col.push(render_page_card(pg, sheet_w, true, false, p));
+    }
 
     if pdf.show_text_drawer
         && let Some(pg) = cur_pg
@@ -1071,7 +745,7 @@ pub fn view_pdf_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
     }
     shell = shell.push(center);
     if pdf.inspector_open {
-        shell = shell.push(view_inspector(app, p));
+        shell = shell.push(inspector::view_inspector(app, p));
     }
     shell.into()
 }

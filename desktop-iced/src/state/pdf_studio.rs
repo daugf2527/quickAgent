@@ -29,10 +29,11 @@ pub enum PdfAnnotKind {
     TextNote,
     Highlight,
     BoxFrame,
+    Arrow,
 }
 
 impl PdfAnnotKind {
-    pub const ALL: [Self; 3] = [Self::TextNote, Self::Highlight, Self::BoxFrame];
+    pub const ALL: [Self; 4] = [Self::TextNote, Self::Highlight, Self::BoxFrame, Self::Arrow];
 }
 
 impl std::fmt::Display for PdfAnnotKind {
@@ -41,6 +42,7 @@ impl std::fmt::Display for PdfAnnotKind {
             Self::TextNote => write!(f, "文字批注"),
             Self::Highlight => write!(f, "重点高亮"),
             Self::BoxFrame => write!(f, "框选标注"),
+            Self::Arrow => write!(f, "箭头指示"),
         }
     }
 }
@@ -136,21 +138,33 @@ pub enum PdfMessage {
     PageInputChanged(String),
     JumpToPageInput,
     SetZoom(u16),
+    ToggleContinuousView,
     ToggleTextDrawer,
     CopyPageText,
+    ExportMarkdown,
     SearchQueryChanged(String),
     ToggleSearchCase,
     RunSearch,
+    SearchStep(isize),
     SetAnnotKind(PdfAnnotKind),
     SetAnnotZone(PdfAnnotZone),
+    SetAnnotColor(Option<String>),
     AnnotTextChanged(String),
     ApplyPdfAnnotation,
+    ApplyPresetStamp(&'static str),
     NoteDraftChanged(String),
     AddReadingNote,
     RemoveReadingNote(u64),
     RotateCurrentPage(i64),
     MoveCurrentPage(isize),
     DeleteCurrentPage,
+    WatermarkTextChanged(String),
+    ApplyWatermark,
+    PageNumPrefixChanged(String),
+    ApplyPageNumbers,
+    MetaTitleChanged(String),
+    MetaAuthorChanged(String),
+    ApplyMetadata,
     SplitRangeChanged(String),
     SplitOutputChanged(String),
     RunSplitExport,
@@ -163,6 +177,18 @@ pub enum PdfMessage {
     Save,
     Saved(Result<String, String>),
     RevealFile,
+    ActionPoll(Result<serde_json::Value, String>),
+    AiSyncedReload {
+        payload: LoadedPdfPayload,
+        page: Option<u32>,
+        search_query: Option<String>,
+        zoom_pct: Option<u16>,
+        continuous_view: Option<bool>,
+        show_text_drawer: Option<bool>,
+        inspector_tab: Option<PdfInspectorTab>,
+        tool: String,
+        message: Option<String>,
+    },
 }
 
 const MAX_UNDO: usize = 20;
@@ -178,6 +204,7 @@ pub struct PdfStudioState {
     pub current_page: usize, // 1-based
     pub page_input: String,
     pub zoom_pct: u16,
+    pub continuous_view: bool,
     pub show_text_drawer: bool,
     pub dirty: bool,
     pub loading: bool,
@@ -191,9 +218,15 @@ pub struct PdfStudioState {
     pub search_query: String,
     pub search_case_sensitive: bool,
     pub search_hits: Vec<PdfSearchHit>,
+    pub search_active_index: usize,
     pub annot_kind: PdfAnnotKind,
     pub annot_zone: PdfAnnotZone,
+    pub annot_color: Option<String>,
     pub annot_text: String,
+    pub watermark_text: String,
+    pub page_num_prefix: String,
+    pub meta_title_draft: String,
+    pub meta_author_draft: String,
     pub note_draft: String,
     pub notes: Vec<PdfReadingNote>,
     next_note_id: u64,
@@ -206,6 +239,8 @@ pub struct PdfStudioState {
     pub render_fallback_reason: Option<String>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub action_seq: u64,
+    pub action_polling: bool,
 }
 
 impl Default for PdfStudioState {
@@ -221,6 +256,7 @@ impl Default for PdfStudioState {
             current_page: 1,
             page_input: "1".into(),
             zoom_pct: 100,
+            continuous_view: false,
             show_text_drawer: false,
             dirty: false,
             loading: false,
@@ -234,9 +270,15 @@ impl Default for PdfStudioState {
             search_query: String::new(),
             search_case_sensitive: false,
             search_hits: Vec::new(),
+            search_active_index: 0,
             annot_kind: PdfAnnotKind::TextNote,
             annot_zone: PdfAnnotZone::Top,
+            annot_color: None,
             annot_text: String::new(),
+            watermark_text: "CONFIDENTIAL".into(),
+            page_num_prefix: "Page ".into(),
+            meta_title_draft: String::new(),
+            meta_author_draft: String::new(),
             note_draft: String::new(),
             notes: Vec::new(),
             next_note_id: 1,
@@ -249,6 +291,8 @@ impl Default for PdfStudioState {
             render_fallback_reason: None,
             notice: None,
             error: None,
+            action_seq: 0,
+            action_polling: false,
         };
         if let Ok(bytes) = rust_pdf::sample::generate()
             && let Ok(payload) = inspect_pdf_bytes(None, bytes, false)
@@ -266,6 +310,8 @@ impl PdfStudioState {
         self.pdf_bytes = payload.bytes;
         self.title = payload.title;
         self.author = payload.author;
+        self.meta_title_draft = self.title.clone();
+        self.meta_author_draft = self.author.clone();
         self.pages = payload.pages;
         self.outline = payload.outline;
         self.current_page = self.current_page.clamp(1, self.pages.len().max(1));
@@ -279,7 +325,63 @@ impl PdfStudioState {
             self.undo_stack.clear();
             self.redo_stack.clear();
             self.search_hits.clear();
+            self.search_active_index = 0;
         }
+    }
+
+    pub fn apply_ai_synced_pdf(&mut self, payload: LoadedPdfPayload, tool: &str) {
+        let same_file = self.file_path.as_deref().is_some_and(|cur| {
+            payload.path.as_deref().is_some_and(|next| {
+                let a = cur.replace('\\', "/");
+                let b = next.replace('\\', "/");
+                if cfg!(windows) {
+                    a.eq_ignore_ascii_case(&b)
+                } else {
+                    a == b
+                }
+            })
+        });
+        if same_file {
+            self.push_undo();
+            self.apply_loaded(payload, true);
+            self.dirty = false;
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已实时更新 PDF（{tool}）· 可 Ctrl+Z 撤销"));
+            }
+        } else {
+            self.current_page = 1;
+            self.apply_loaded(payload, false);
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已打开并更新 PDF（{tool}）"));
+            }
+        }
+    }
+
+    pub fn export_markdown(&self) -> String {
+        let mut out = format!("# {}\n\n", self.title);
+        if !self.author.trim().is_empty() {
+            out.push_str(&format!("> 作者：{}\n\n", self.author.trim()));
+        }
+        for pg in &self.pages {
+            out.push_str(&format!("## 第 {} 页\n\n", pg.page_num));
+            let trimmed = pg.text.trim();
+            if trimmed.is_empty() {
+                out.push_str("_（本页无提取文本）_\n\n");
+            } else {
+                out.push_str(trimmed);
+                out.push_str("\n\n");
+            }
+            let page_notes: Vec<&PdfReadingNote> =
+                self.notes.iter().filter(|n| n.page == pg.page_num).collect();
+            if !page_notes.is_empty() {
+                out.push_str("### 阅读笔记\n\n");
+                for n in page_notes {
+                    out.push_str(&format!("- {}\n", n.text));
+                }
+                out.push('\n');
+            }
+        }
+        out
     }
 
     pub fn current_page_data(&self) -> Option<&PdfPageData> {
@@ -428,6 +530,7 @@ pub fn bake_annotation_into_pdf(
     kind: PdfAnnotKind,
     zone: PdfAnnotZone,
     note_text: &str,
+    color: Option<String>,
 ) -> Result<Vec<u8>, String> {
     let mut doc = rust_pdf::load(bytes).map_err(|e| format!("加载 PDF 失败：{e}"))?;
     let y = match zone {
@@ -440,19 +543,27 @@ pub fn bake_annotation_into_pdf(
         PdfAnnotKind::TextNote => {
             let trimmed = note_text.trim();
             if trimmed.is_empty() {
-                return Err("请输入批注文字内容".into());
+                return Err("请输入批注文字内容（ASCII 印章）".into());
             }
             Mark::Text {
                 at: [56.0, y],
                 text: trimmed.to_owned(),
                 size: 14.0,
+                color,
             }
         }
         PdfAnnotKind::Highlight => Mark::Highlight {
             rect: [54.0, y - 6.0, rect_w, 26.0],
+            color,
         },
         PdfAnnotKind::BoxFrame => Mark::Box {
             rect: [52.0, y - 10.0, rect_w, 42.0],
+            color,
+        },
+        PdfAnnotKind::Arrow => Mark::Arrow {
+            from: [56.0, y + 18.0],
+            to: [186.0, y + 18.0],
+            color,
         },
     };
     annotate::add(&mut doc, &[Annotation { page, mark }])
@@ -511,9 +622,30 @@ mod tests {
             PdfAnnotKind::Highlight,
             PdfAnnotZone::Top,
             "",
+            Some("#FACC15".into()),
         )
         .expect("bake highlight");
         assert!(annotated.len() > p2.bytes.len());
+
+        // Test watermark, page numbers, metadata, Markdown export, and AI live sync + undo
+        let mut doc = rust_pdf::load(&annotated).unwrap();
+        rust_pdf::annotate::add_watermark(&mut doc, "DRAFT", None, 0.2, 40.0, 42.0, Some("#DC2626"))
+            .unwrap();
+        rust_pdf::annotate::add_page_numbers(&mut doc, "bottom_center", "Page ", 1, 10.0).unwrap();
+        rust_pdf::transform::set_metadata(&mut doc, Some("评审稿"), Some("QuickAgent"), None, None)
+            .unwrap();
+        let mutated = rust_pdf::save(doc).unwrap();
+        let p3 = inspect_pdf_bytes(Some("docs/spec.pdf".into()), mutated, false).unwrap();
+        assert_eq!(p3.title, "评审稿");
+
+        st.file_path = Some("docs/spec.pdf".into());
+        let before_bytes = st.pdf_bytes.clone();
+        st.apply_ai_synced_pdf(p3, "pdf__watermark");
+        assert_eq!(st.title, "评审稿");
+        assert_eq!(st.undo_stack.len(), 1);
+        assert_eq!(st.undo_stack[0], before_bytes);
+        let md = st.export_markdown();
+        assert!(md.contains("# 评审稿"));
     }
 
     #[test]

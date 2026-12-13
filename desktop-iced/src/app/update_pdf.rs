@@ -84,7 +84,69 @@ fn atomic_write_pdf(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_pdf_inspector_tab(raw: &str) -> Option<PdfInspectorTab> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "annotate" | "annotations" | "notes" => Some(PdfInspectorTab::Annotate),
+        "search" | "find" => Some(PdfInspectorTab::Search),
+        "organize" | "pages" | "watermark" | "metadata" => Some(PdfInspectorTab::Organize),
+        _ => None,
+    }
+}
+
 impl QuickAgentApp {
+    fn apply_pdf_focus_params(
+        &mut self,
+        page: Option<u32>,
+        search_query: Option<String>,
+        zoom_pct: Option<u16>,
+        continuous_view: Option<bool>,
+        show_text_drawer: Option<bool>,
+        inspector_tab: Option<PdfInspectorTab>,
+        message: Option<String>,
+    ) -> Task<Message> {
+        let mut tasks = Vec::new();
+        if let Some(z) = zoom_pct {
+            self.state.pdf_studio.zoom_pct = z.clamp(70, 160);
+        }
+        if let Some(cont) = continuous_view {
+            self.state.pdf_studio.continuous_view = cont;
+        }
+        if let Some(drawer) = show_text_drawer {
+            self.state.pdf_studio.show_text_drawer = drawer;
+        }
+        if let Some(tab) = inspector_tab {
+            self.state.pdf_studio.inspector_open = true;
+            self.state.pdf_studio.inspector_tab = tab;
+        }
+        if let Some(q) = search_query {
+            let trimmed = q.trim().to_owned();
+            if !trimmed.is_empty() {
+                self.state.pdf_studio.search_query = trimmed;
+                self.state.pdf_studio.inspector_open = true;
+                self.state.pdf_studio.inspector_tab = PdfInspectorTab::Search;
+                if let Ok(hits) = self.state.pdf_studio.run_search()
+                    && hits > 0
+                {
+                    self.state.pdf_studio.search_active_index = 0;
+                    if page.is_none()
+                        && let Some(first) = self.state.pdf_studio.search_hits.first()
+                    {
+                        tasks.push(self.update(Message::Pdf(PdfMessage::GoToPage(
+                            first.page as usize,
+                        ))));
+                    }
+                }
+            }
+        }
+        if let Some(p) = page {
+            tasks.push(self.update(Message::Pdf(PdfMessage::GoToPage(p as usize))));
+        }
+        if let Some(msg) = message.filter(|m| !m.trim().is_empty()) {
+            self.state.pdf_studio.notice = Some(msg);
+        }
+        Task::batch(tasks)
+    }
+
     fn schedule_pdf_page_render(&self, pages_to_render: Vec<u32>, dpi: u32, is_thumb: bool) -> Task<Message> {
         if pages_to_render.is_empty() || self.state.pdf_studio.pdf_bytes.is_empty() {
             return Task::none();
@@ -331,6 +393,24 @@ impl QuickAgentApp {
                 self.state.pdf_studio.zoom_pct = pct.clamp(70, 160);
                 Task::none()
             }
+            ToggleContinuousView => {
+                self.state.pdf_studio.continuous_view = !self.state.pdf_studio.continuous_view;
+                if self.state.pdf_studio.continuous_view {
+                    let missing: Vec<u32> = self
+                        .state
+                        .pdf_studio
+                        .pages
+                        .iter()
+                        .take(5)
+                        .filter(|p| p.image_handle.is_none())
+                        .map(|p| p.page_num)
+                        .collect();
+                    if !missing.is_empty() {
+                        return self.schedule_pdf_page_render(missing, 130, false);
+                    }
+                }
+                Task::none()
+            }
             ToggleTextDrawer => {
                 self.state.pdf_studio.show_text_drawer = !self.state.pdf_studio.show_text_drawer;
                 Task::none()
@@ -353,6 +433,35 @@ impl QuickAgentApp {
                 ));
                 clipboard::write(text)
             }
+            ExportMarkdown => {
+                let md = self.state.pdf_studio.export_markdown();
+                let title = self
+                    .state
+                    .pdf_studio
+                    .title
+                    .trim_end_matches(".pdf")
+                    .to_owned();
+                let md_path = self.state.pdf_studio.file_path.as_deref().map(|p| {
+                    let pb = PathBuf::from(strip_verbatim_prefix(p)).with_extension("md");
+                    strip_verbatim_prefix(&pb.to_string_lossy()).replace('\\', "/")
+                });
+                if let Some(path) = md_path.as_deref() {
+                    if let Err(e) = std::fs::write(path, &md) {
+                        self.state.pdf_studio.error = Some(format!("导出 Markdown 失败：{e}"));
+                        return Task::none();
+                    }
+                    self.state.pdf_studio.notice = Some(format!("已导出 Markdown：{path}"));
+                    return self.update(Message::Markdown(MarkdownMessage::Enter(Some(
+                        path.to_owned(),
+                    ))));
+                }
+                self.state.markdown_studio.load_document(None, md);
+                self.state.markdown_studio.doc_title = format!("{title}.md");
+                self.state.markdown_studio.dirty = true;
+                self.state.markdown_studio.notice = Some("已从 PDF 导出至 Markdown 工作台".into());
+                self.state.active_dock = ActiveDock::Markdown;
+                Task::none()
+            }
             SearchQueryChanged(q) => {
                 self.state.pdf_studio.search_query = q;
                 Task::none()
@@ -366,16 +475,35 @@ impl QuickAgentApp {
                 self.state.pdf_studio.error = None;
                 match self.state.pdf_studio.run_search() {
                     Ok(0) => {
+                        self.state.pdf_studio.search_active_index = 0;
                         self.state.pdf_studio.notice = Some("全文未找到匹配关键词".into());
+                        Task::none()
                     }
                     Ok(n) => {
+                        self.state.pdf_studio.search_active_index = 0;
                         self.state.pdf_studio.notice = Some(format!("找到 {n} 处匹配"));
+                        if let Some(first) = self.state.pdf_studio.search_hits.first() {
+                            self.update(Message::Pdf(GoToPage(first.page as usize)))
+                        } else {
+                            Task::none()
+                        }
                     }
                     Err(e) => {
                         self.state.pdf_studio.error = Some(e);
+                        Task::none()
                     }
                 }
-                Task::none()
+            }
+            SearchStep(delta) => {
+                let len = self.state.pdf_studio.search_hits.len();
+                if len == 0 {
+                    return Task::none();
+                }
+                let cur = self.state.pdf_studio.search_active_index.min(len - 1) as isize;
+                let next = (cur + delta).rem_euclid(len as isize) as usize;
+                self.state.pdf_studio.search_active_index = next;
+                let page = self.state.pdf_studio.search_hits[next].page as usize;
+                self.update(Message::Pdf(GoToPage(page)))
             }
             SetAnnotKind(k) => {
                 self.state.pdf_studio.annot_kind = k;
@@ -383,6 +511,10 @@ impl QuickAgentApp {
             }
             SetAnnotZone(z) => {
                 self.state.pdf_studio.annot_zone = z;
+                Task::none()
+            }
+            SetAnnotColor(c) => {
+                self.state.pdf_studio.annot_color = c;
                 Task::none()
             }
             AnnotTextChanged(s) => {
@@ -395,6 +527,7 @@ impl QuickAgentApp {
                 };
                 let kind = self.state.pdf_studio.annot_kind;
                 let zone = self.state.pdf_studio.annot_zone;
+                let color = self.state.pdf_studio.annot_color.clone();
                 let txt = self.state.pdf_studio.annot_text.clone();
                 match bake_annotation_into_pdf(
                     &self.state.pdf_studio.pdf_bytes,
@@ -404,6 +537,7 @@ impl QuickAgentApp {
                     kind,
                     zone,
                     &txt,
+                    color,
                 ) {
                     Ok(updated) => {
                         self.state.pdf_studio.push_undo();
@@ -411,6 +545,40 @@ impl QuickAgentApp {
                         self.reload_mutated_pdf(
                             updated,
                             format!("已将「{kind}」写入第 {} 页 PDF", pg.page_num),
+                        )
+                    }
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            ApplyPresetStamp(label) => {
+                let Some(pg) = self.state.pdf_studio.current_page_data().cloned() else {
+                    return Task::none();
+                };
+                let zone = self.state.pdf_studio.annot_zone;
+                let color = self
+                    .state
+                    .pdf_studio
+                    .annot_color
+                    .clone()
+                    .or_else(|| Some("#DC2626".into()));
+                match bake_annotation_into_pdf(
+                    &self.state.pdf_studio.pdf_bytes,
+                    pg.page_num,
+                    pg.width_pt,
+                    pg.height_pt,
+                    PdfAnnotKind::TextNote,
+                    zone,
+                    label,
+                    color,
+                ) {
+                    Ok(updated) => {
+                        self.state.pdf_studio.push_undo();
+                        self.reload_mutated_pdf(
+                            updated,
+                            format!("已将印章「{label}」写入第 {} 页 PDF", pg.page_num),
                         )
                     }
                     Err(e) => {
@@ -507,6 +675,129 @@ impl QuickAgentApp {
                         self.state.pdf_studio.current_page =
                             self.state.pdf_studio.current_page.min(ops.len()).max(1);
                         self.reload_mutated_pdf(updated, format!("已删除原第 {cur} 页"))
+                    }
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            WatermarkTextChanged(s) => {
+                self.state.pdf_studio.watermark_text = s;
+                Task::none()
+            }
+            ApplyWatermark => {
+                let text = self.state.pdf_studio.watermark_text.trim().to_owned();
+                if text.is_empty() {
+                    self.state.pdf_studio.error = Some("请输入水印内容（如 CONFIDENTIAL）".into());
+                    return Task::none();
+                }
+                let color = self.state.pdf_studio.annot_color.clone();
+                let mut doc = match rust_pdf::load(&self.state.pdf_studio.pdf_bytes) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(format!("加载 PDF 失败：{e}"));
+                        return Task::none();
+                    }
+                };
+                match rust_pdf::annotate::add_watermark(
+                    &mut doc,
+                    &text,
+                    None,
+                    0.22,
+                    40.0,
+                    44.0,
+                    color.as_deref(),
+                )
+                .map_err(|e| format!("添加水印失败：{e}"))
+                .and_then(|count| {
+                    rust_pdf::save(doc)
+                        .map_err(|e| format!("编码 PDF 失败：{e}"))
+                        .map(|b| (count, b))
+                }) {
+                    Ok((count, updated)) => {
+                        self.state.pdf_studio.push_undo();
+                        self.reload_mutated_pdf(
+                            updated,
+                            format!("已为 {count} 页添加斜向水印「{text}」"),
+                        )
+                    }
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            PageNumPrefixChanged(s) => {
+                self.state.pdf_studio.page_num_prefix = s;
+                Task::none()
+            }
+            ApplyPageNumbers => {
+                let prefix = self.state.pdf_studio.page_num_prefix.clone();
+                let mut doc = match rust_pdf::load(&self.state.pdf_studio.pdf_bytes) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(format!("加载 PDF 失败：{e}"));
+                        return Task::none();
+                    }
+                };
+                match rust_pdf::annotate::add_page_numbers(
+                    &mut doc,
+                    "bottom_center",
+                    &prefix,
+                    1,
+                    10.0,
+                )
+                .map_err(|e| format!("写入页码失败：{e}"))
+                .and_then(|count| {
+                    rust_pdf::save(doc)
+                        .map_err(|e| format!("编码 PDF 失败：{e}"))
+                        .map(|b| (count, b))
+                }) {
+                    Ok((count, updated)) => {
+                        self.state.pdf_studio.push_undo();
+                        self.reload_mutated_pdf(
+                            updated,
+                            format!("已为 {count} 页写入底部居中页码"),
+                        )
+                    }
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            MetaTitleChanged(s) => {
+                self.state.pdf_studio.meta_title_draft = s;
+                Task::none()
+            }
+            MetaAuthorChanged(s) => {
+                self.state.pdf_studio.meta_author_draft = s;
+                Task::none()
+            }
+            ApplyMetadata => {
+                let title = self.state.pdf_studio.meta_title_draft.trim().to_owned();
+                let author = self.state.pdf_studio.meta_author_draft.trim().to_owned();
+                let mut doc = match rust_pdf::load(&self.state.pdf_studio.pdf_bytes) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        self.state.pdf_studio.error = Some(format!("加载 PDF 失败：{e}"));
+                        return Task::none();
+                    }
+                };
+                match transform::set_metadata(
+                    &mut doc,
+                    Some(&title),
+                    Some(&author),
+                    None,
+                    None,
+                )
+                .map_err(|e| format!("写入元数据失败：{e}"))
+                .and_then(|()| rust_pdf::save(doc).map_err(|e| format!("编码 PDF 失败：{e}")))
+                {
+                    Ok(updated) => {
+                        self.state.pdf_studio.push_undo();
+                        self.reload_mutated_pdf(updated, "已更新 PDF 标题与作者元数据".into())
                     }
                     Err(e) => {
                         self.state.pdf_studio.error = Some(e);
@@ -696,6 +987,179 @@ impl QuickAgentApp {
                     let _ = open_path_in_os(dir);
                 }
                 Task::none()
+            }
+            ActionPoll(Err(_)) => {
+                self.state.pdf_studio.action_polling = false;
+                Task::none()
+            }
+            ActionPoll(Ok(payload)) => {
+                self.state.pdf_studio.action_polling = false;
+                if let Some(seq) = payload["seq"].as_u64() {
+                    self.state.pdf_studio.action_seq = self.state.pdf_studio.action_seq.max(seq);
+                }
+                let Some(actions) = payload["actions"].as_array() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let mut tasks = Vec::new();
+                for item in actions {
+                    let kind = item["action"].as_str().unwrap_or("");
+                    let params = &item["params"];
+                    match kind {
+                        "pdf_updated" => {
+                            let raw_path = params["output_path"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| {
+                                    params["path"].as_str().filter(|s| !s.trim().is_empty())
+                                });
+                            let Some(raw_path) = raw_path else {
+                                continue;
+                            };
+                            let resolved = resolve_pdf_path(&ws, raw_path);
+                            let display =
+                                strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                            let created = params["created"].as_bool().unwrap_or(false);
+                            if created {
+                                tasks.push(self.update(Message::Pdf(RefreshFiles)));
+                            }
+                            let same_open =
+                                self.state.pdf_studio.file_path.as_deref().is_some_and(|cur| {
+                                    let a = cur.replace('\\', "/");
+                                    if cfg!(windows) {
+                                        a.eq_ignore_ascii_case(&display)
+                                    } else {
+                                        a == display
+                                    }
+                                });
+                            let auto_open_created = created
+                                && self.state.active_dock == ActiveDock::Pdf
+                                && self.state.pdf_studio.file_path.is_none();
+                            if same_open || auto_open_created {
+                                let tool = params["tool"].as_str().unwrap_or("pdf").to_owned();
+                                tasks.push(
+                                    Task::future(async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            let bytes = std::fs::read(&resolved).ok()?;
+                                            inspect_pdf_bytes(Some(display), bytes, true).ok()
+                                        })
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                    })
+                                    .then(move |loaded| match loaded {
+                                        Some(payload) => Task::done(Message::Pdf(AiSyncedReload {
+                                            payload,
+                                            page: None,
+                                            search_query: None,
+                                            zoom_pct: None,
+                                            continuous_view: None,
+                                            show_text_drawer: None,
+                                            inspector_tab: None,
+                                            tool: tool.clone(),
+                                            message: None,
+                                        })),
+                                        None => Task::none(),
+                                    }),
+                                );
+                            }
+                        }
+                        "focus_view" => {
+                            self.state.active_dock = ActiveDock::Pdf;
+                            let page = params["page"].as_u64().map(|p| p as u32);
+                            let search_query = params["search_query"]
+                                .as_str()
+                                .or_else(|| params["find_query"].as_str())
+                                .map(str::to_owned);
+                            let zoom_pct = params["zoom_pct"].as_u64().map(|z| z as u16);
+                            let continuous_view = params["continuous_view"].as_bool();
+                            let show_text_drawer = params["show_text_drawer"].as_bool();
+                            let inspector_tab = params["inspector_tab"]
+                                .as_str()
+                                .and_then(parse_pdf_inspector_tab);
+                            let message = params["message"].as_str().map(str::to_owned);
+                            if let Some(raw_path) =
+                                params["path"].as_str().filter(|s| !s.trim().is_empty())
+                            {
+                                let resolved = resolve_pdf_path(&ws, raw_path);
+                                let display = strip_verbatim_prefix(&resolved.to_string_lossy())
+                                    .replace('\\', "/");
+                                let same_open =
+                                    self.state.pdf_studio.file_path.as_deref().is_some_and(|cur| {
+                                        let a = cur.replace('\\', "/");
+                                        if cfg!(windows) {
+                                            a.eq_ignore_ascii_case(&display)
+                                        } else {
+                                            a == display
+                                        }
+                                    });
+                                if !same_open && resolved.is_file() {
+                                    tasks.push(
+                                        Task::future(async move {
+                                            tokio::task::spawn_blocking(move || {
+                                                let bytes = std::fs::read(&resolved).ok()?;
+                                                inspect_pdf_bytes(Some(display), bytes, true).ok()
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                        })
+                                        .then(move |loaded| match loaded {
+                                            Some(payload) => {
+                                                Task::done(Message::Pdf(AiSyncedReload {
+                                                    payload,
+                                                    page,
+                                                    search_query: search_query.clone(),
+                                                    zoom_pct,
+                                                    continuous_view,
+                                                    show_text_drawer,
+                                                    inspector_tab,
+                                                    tool: String::new(),
+                                                    message: message.clone(),
+                                                }))
+                                            }
+                                            None => Task::none(),
+                                        }),
+                                    );
+                                    continue;
+                                }
+                            }
+                            tasks.push(self.apply_pdf_focus_params(
+                                page,
+                                search_query,
+                                zoom_pct,
+                                continuous_view,
+                                show_text_drawer,
+                                inspector_tab,
+                                message,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Task::batch(tasks)
+            }
+            AiSyncedReload {
+                payload,
+                page,
+                search_query,
+                zoom_pct,
+                continuous_view,
+                show_text_drawer,
+                inspector_tab,
+                tool,
+                message,
+            } => {
+                self.state.pdf_studio.apply_ai_synced_pdf(payload, &tool);
+                self.apply_pdf_focus_params(
+                    page,
+                    search_query,
+                    zoom_pct,
+                    continuous_view,
+                    show_text_drawer,
+                    inspector_tab,
+                    message,
+                )
             }
         }
     }

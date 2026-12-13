@@ -283,7 +283,8 @@ impl QuickAgentApp {
                             false,
                         );
                     }
-                    Some("pdf_studio") => {
+                    Some("pdf_studio" | "pdf_studio_rich") => {
+                        let rich = shot_state.as_deref() == Some("pdf_studio_rich");
                         self.state.active_dock = ActiveDock::Pdf;
                         self.state.code_chat.open = false;
                         self.state.pdf_studio.files = vec![
@@ -309,6 +310,16 @@ impl QuickAgentApp {
                             self.state.pdf_studio.add_reading_note(
                                 "第 1 页核心指标已核对，建议在季度评审会上同步。".into(),
                             );
+                            if rich {
+                                self.state.pdf_studio.continuous_view = true;
+                                self.state.pdf_studio.annot_kind = PdfAnnotKind::Arrow;
+                                self.state.pdf_studio.annot_color = Some("#DC2626".into());
+                                self.state.pdf_studio.add_reading_note(
+                                    "第 2 页需加斜向 CONFIDENTIAL 水印并统一页脚页码。".into(),
+                                );
+                                self.state.pdf_studio.notice =
+                                    Some("已开启连续滚动视图 · 支持水印/页码/箭头/AI 实时同步".into());
+                            }
                         }
                     }
                     Some("excel_studio" | "excel_studio_rich") => {

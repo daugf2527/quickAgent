@@ -181,9 +181,13 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
                 "sheet",
                 "block_id",
                 "find_query",
+                "search_query",
                 "find_column",
                 "find_value",
                 "zoom_pct",
+                "continuous_view",
+                "show_text_drawer",
+                "inspector_tab",
                 "open_inspector",
                 "message",
             ] {
@@ -291,6 +295,40 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
                 "sheet": args.get("sheet").cloned().unwrap_or(Value::Null),
                 "range": first_cell_range,
                 "created": excel_op == "create_xlsx",
+            }),
+        );
+        return;
+    }
+
+    if let Some(pdf_op) = name.strip_prefix("pdf__")
+        && matches!(
+            pdf_op,
+            "merge"
+                | "split"
+                | "modify_pages"
+                | "add_annotations"
+                | "watermark"
+                | "add_page_numbers"
+                | "edit_metadata"
+        )
+    {
+        let out_path = output
+            .get("output_path")
+            .cloned()
+            .or_else(|| args.get("output_path").cloned())
+            .or_else(|| args.get("path").cloned())
+            .unwrap_or(Value::Null);
+        let created = matches!(pdf_op, "merge" | "split")
+            || (args.get("output_path").and_then(Value::as_str).is_some()
+                && args.get("output_path") != args.get("path"));
+        crate::server::ai_proxy::push_studio_action(
+            "pdf",
+            "pdf_updated",
+            json!({
+                "tool": name,
+                "path": args.get("path").cloned().unwrap_or(Value::Null),
+                "output_path": out_path,
+                "created": created,
             }),
         );
         return;
@@ -445,6 +483,28 @@ mod studio_action_bridge_tests {
         );
         let (_, xacts_dry) = crate::server::ai_proxy::poll_studio_actions("excel", xseq1);
         assert!(xacts_dry.is_empty());
+
+        let (base_pdf, _) = crate::server::ai_proxy::poll_studio_actions("pdf", 0);
+        forward_tool_ui_action(
+            "pdf__watermark",
+            &json!({ "path": "reports/audit.pdf", "text": "CONFIDENTIAL" }),
+            &json!({ "output_path": "reports/audit.pdf", "pages_watermarked": 3 }),
+        );
+        let (pseq1, pacts1) = crate::server::ai_proxy::poll_studio_actions("pdf", base_pdf);
+        assert_eq!(pacts1.len(), 1);
+        assert_eq!(pacts1[0]["action"], "pdf_updated");
+        assert_eq!(pacts1[0]["params"]["output_path"], "reports/audit.pdf");
+
+        forward_tool_ui_action(
+            "pdf__focus_view",
+            &json!({ "path": "reports/audit.pdf", "page": 2, "search_query": "Security", "continuous_view": true }),
+            &json!({ "ok": true, "inspector_tab": "search" }),
+        );
+        let (_, pacts2) = crate::server::ai_proxy::poll_studio_actions("pdf", pseq1);
+        assert_eq!(pacts2.len(), 1);
+        assert_eq!(pacts2[0]["action"], "focus_view");
+        assert_eq!(pacts2[0]["params"]["page"], 2);
+        assert_eq!(pacts2[0]["params"]["inspector_tab"], "search");
     }
 }
 

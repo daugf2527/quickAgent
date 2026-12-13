@@ -535,22 +535,45 @@ fn pdf_context(pdf: &PdfStudioState) -> StudioContextTag {
     } else {
         "未载入页面".into()
     };
-    let mut prompt = "当前处于 PDF 工作台。".to_owned();
+    let view_mode = if pdf.continuous_view {
+        "连续滚动"
+    } else {
+        "单页"
+    };
+    let mut prompt = "当前处于 PDF 工作台（支持 pdf__* 工具实时操控：阅读、检索、批注/箭头/高亮、斜向水印、页码、元数据、旋转/重排/拆分/合并及视图定位）。".to_owned();
     add(
         &mut prompt,
         "文件：",
         if path.is_empty() { &name } else { &path },
         135,
     );
-    add(
-        &mut prompt,
-        "页面：",
-        &format!("{position} · 旋转 {}°", page.map_or(0, |p| p.rotation)),
-        45,
-    );
-    add(&mut prompt, "检索词：", &pdf.search_query, 45);
+    let page_meta = if let Some(pg) = page {
+        format!(
+            "{position} · {:.0}x{:.0}pt · 旋转 {}° · {}模式 · {}%缩放",
+            pg.width_pt, pg.height_pt, pg.rotation, view_mode, pdf.zoom_pct
+        )
+    } else {
+        format!("{position} · {view_mode}模式")
+    };
+    add(&mut prompt, "页面：", &page_meta, 85);
+    if !pdf.notes.is_empty() {
+        add(
+            &mut prompt,
+            "阅读笔记：",
+            &format!("{} 条", pdf.notes.len()),
+            24,
+        );
+    }
+    if !pdf.search_query.trim().is_empty() {
+        add(
+            &mut prompt,
+            "检索词：",
+            &format!("{}（{} 处命中）", pdf.search_query.trim(), pdf.search_hits.len()),
+            65,
+        );
+    }
     if let Some(page) = page {
-        add(&mut prompt, "当前页文本（摘录）：", &page.text, 400);
+        add(&mut prompt, "当前页文本（摘录）：", &page.text, 360);
     }
     tag(
         object_id("pdf", &[if path.is_empty() { &name } else { &path }]),

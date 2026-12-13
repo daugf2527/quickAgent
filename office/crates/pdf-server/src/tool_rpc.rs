@@ -284,6 +284,78 @@ struct RenderArgs {
     #[serde(default)]
     overwrite: bool,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatermarkArgs {
+    path: String,
+    output_path: String,
+    text: String,
+    ranges: Option<String>,
+    #[serde(default = "default_opacity")]
+    opacity: f32,
+    #[serde(default = "default_angle")]
+    angle: f32,
+    #[serde(default = "default_wm_size")]
+    size: f32,
+    color: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageNumbersArgs {
+    path: String,
+    output_path: String,
+    #[serde(default = "default_pos")]
+    position: String,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default = "one")]
+    start_number: u32,
+    #[serde(default = "default_pn_size")]
+    size: f32,
+    #[serde(default)]
+    overwrite: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MetadataArgs {
+    path: String,
+    output_path: String,
+    title: Option<String>,
+    author: Option<String>,
+    subject: Option<String>,
+    keywords: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusViewArgs {
+    path: String,
+    page: Option<u32>,
+    search_query: Option<String>,
+    zoom_pct: Option<u16>,
+    continuous_view: Option<bool>,
+    show_text_drawer: Option<bool>,
+    inspector_tab: Option<String>,
+    message: Option<String>,
+}
+fn default_opacity() -> f32 {
+    0.22
+}
+fn default_angle() -> f32 {
+    40.0
+}
+fn default_wm_size() -> f32 {
+    44.0
+}
+fn default_pos() -> String {
+    "bottom_center".into()
+}
+fn default_pn_size() -> f32 {
+    10.0
+}
 fn one() -> u32 {
     1
 }
@@ -406,6 +478,75 @@ fn dispatch(call: Call) -> Result<Value> {
                 files.push(json!({"page":page,"path":path}));
             }
             json!({"files":files,"dpi":a.dpi})
+        }
+        "pdf__watermark" => {
+            let a: WatermarkArgs = serde_json::from_value(input)?;
+            let mut pdf = doc(&a.path)?;
+            let filter = a
+                .ranges
+                .as_deref()
+                .map(|r| transform::parse_ranges(r, pdf.get_pages().len() as u32))
+                .transpose()?;
+            let stamped = annotate::add_watermark(
+                &mut pdf,
+                &a.text,
+                filter.as_deref(),
+                a.opacity,
+                a.angle,
+                a.size,
+                a.color.as_deref(),
+            )?;
+            let mut out = ws.save_pdf(&a.output_path, pdf, a.overwrite)?;
+            out["stamped_pages"] = json!(stamped);
+            out
+        }
+        "pdf__add_page_numbers" => {
+            let a: PageNumbersArgs = serde_json::from_value(input)?;
+            let mut pdf = doc(&a.path)?;
+            let stamped = annotate::add_page_numbers(
+                &mut pdf,
+                &a.position,
+                &a.prefix,
+                a.start_number.max(1),
+                a.size,
+            )?;
+            let mut out = ws.save_pdf(&a.output_path, pdf, a.overwrite)?;
+            out["stamped_pages"] = json!(stamped);
+            out
+        }
+        "pdf__edit_metadata" => {
+            let a: MetadataArgs = serde_json::from_value(input)?;
+            let mut pdf = doc(&a.path)?;
+            transform::set_metadata(
+                &mut pdf,
+                a.title.as_deref(),
+                a.author.as_deref(),
+                a.subject.as_deref(),
+                a.keywords.as_deref(),
+            )?;
+            let mut out = ws.save_pdf(&a.output_path, pdf, a.overwrite)?;
+            out["updated_metadata"] = json!(true);
+            out
+        }
+        "pdf__focus_view" => {
+            let a: FocusViewArgs = serde_json::from_value(input)?;
+            let pdf = doc(&a.path)?;
+            let count = pdf.get_pages().len() as u32;
+            if let Some(p) = a.page {
+                ensure!(p >= 1 && p <= count, "page {p} out of range (1..={count})");
+            }
+            json!({
+                "ok": true,
+                "path": a.path,
+                "page": a.page,
+                "page_count": count,
+                "search_query": a.search_query,
+                "zoom_pct": a.zoom_pct,
+                "continuous_view": a.continuous_view,
+                "show_text_drawer": a.show_text_drawer,
+                "inspector_tab": a.inspector_tab,
+                "message": a.message,
+            })
         }
         _ => bail!("unknown PDF tool"),
     })

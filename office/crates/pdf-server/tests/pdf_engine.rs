@@ -146,16 +146,20 @@ fn vector_and_rgba_appearances_are_non_destructive() {
     let marks = [
         Mark::Highlight {
             rect: [56.0, 423.0, 220.0, 16.0],
+            color: None,
         },
         Mark::Box {
             rect: [56.0, 350.0, 130.0, 90.0],
+            color: None,
         },
         Mark::Arrow {
             from: [100.0, 100.0],
             to: [140.0, 130.0],
+            color: None,
         },
         Mark::Pen {
             points: vec![[80.0, 100.0], [90.0, 130.0]],
+            color: None,
         },
         Mark::Png {
             png_base64: png(),
@@ -943,5 +947,90 @@ mod http {
         drop(held);
         drop(freed);
         assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn extended_pdf_tools_watermark_page_numbers_metadata_and_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("doc.pdf"), sample()).unwrap();
+
+        let call_tool = |name: &str, arguments: serde_json::Value| -> serde_json::Value {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_pdf-server"))
+                .arg("--tool")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": name,
+                    "workspace_root": root,
+                    "arguments": arguments
+                }
+            });
+            writeln!(child.stdin.take().unwrap(), "{req}").unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(val.get("error").is_none(), "{val}");
+            val["result"].clone()
+        };
+
+        let wm = call_tool(
+            "pdf__watermark",
+            json!({
+                "path": "doc.pdf",
+                "output_path": "wm.pdf",
+                "text": "CONFIDENTIAL",
+                "opacity": 0.25,
+                "color": "#DC2626"
+            }),
+        );
+        assert_eq!(wm["stamped_pages"], 3);
+
+        let pn = call_tool(
+            "pdf__add_page_numbers",
+            json!({
+                "path": "wm.pdf",
+                "output_path": "numbered.pdf",
+                "position": "bottom_center",
+                "prefix": "Page "
+            }),
+        );
+        assert_eq!(pn["stamped_pages"], 3);
+
+        let meta = call_tool(
+            "pdf__edit_metadata",
+            json!({
+                "path": "numbered.pdf",
+                "output_path": "final.pdf",
+                "title": "安全审计报告",
+                "author": "QuickAgent"
+            }),
+        );
+        assert_eq!(meta["updated_metadata"], true);
+
+        let info = call_tool("pdf__inspect", json!({ "path": "final.pdf" }));
+        assert_eq!(info["title"], "安全审计报告");
+        assert_eq!(info["author"], "QuickAgent");
+        assert_eq!(info["page_count"], 3);
+
+        let focus = call_tool(
+            "pdf__focus_view",
+            json!({
+                "path": "final.pdf",
+                "page": 2,
+                "search_query": "CONFIDENTIAL",
+                "continuous_view": true,
+                "message": "已跳转到第 2 页"
+            }),
+        );
+        assert_eq!(focus["ok"], true);
+        assert_eq!(focus["page"], 2);
     }
 }
