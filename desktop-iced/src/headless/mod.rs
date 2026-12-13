@@ -109,6 +109,7 @@ pub const BUILTIN_PRESETS: &[&str] = &[
     "office",
     "db_studio",
     "db_studio_context",
+    "db_diagnosis_ai_ppt",
     "interrupted",
     "office_g12",
     "warm_cotton",

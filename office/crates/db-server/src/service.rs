@@ -440,6 +440,45 @@ impl Service {
                 "find_value": obj.get("find_value").cloned().unwrap_or(Value::Null),
             })));
         }
+        if action == "present_diagnosis" {
+            ensure!(input.is_object(), "arguments must be an object");
+            let obj = input.as_object().unwrap();
+            let title = obj
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            ensure!(!title.is_empty(), "present_diagnosis requires a non-empty title");
+            let nodes = obj
+                .get("nodes")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("present_diagnosis requires a non-empty nodes array"))?;
+            let edges = obj
+                .get("edges")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let proposals = obj
+                .get("proposals")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            return Ok(Output::Json(json!({
+                "presented": true,
+                "connection_id": obj.get("connection_id").cloned().unwrap_or(Value::Null),
+                "sqlite_path": obj.get("sqlite_path").cloned().unwrap_or(Value::Null),
+                "title": title,
+                "summary": obj.get("summary").cloned().unwrap_or_else(|| json!("")),
+                "mode": obj.get("mode").cloned().unwrap_or_else(|| json!("hybrid")),
+                "node_count": nodes.len(),
+                "edge_count": edges.len(),
+                "proposal_count": proposals.len(),
+                "nodes": nodes,
+                "edges": edges,
+                "proposals": proposals,
+            })));
+        }
         // Preview is independent of any DB connection and cannot write.
         if action == "import_xlsx" && args.mode.as_deref().unwrap_or("preview") == "preview" {
             let book = read_import(&w, &args, rpc)?;

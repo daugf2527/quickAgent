@@ -7,6 +7,7 @@ mod update_chat_actions;
 mod update_chat_send;
 mod update_chat_stream;
 mod update_db;
+mod update_db_diagnosis;
 mod update_excel;
 mod update_git_daily;
 mod update_markdown;

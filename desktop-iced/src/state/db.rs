@@ -54,6 +54,7 @@ pub enum DbTabKind {
     Sql,
     Structure,
     Ai,
+    Diagnosis,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -790,6 +791,8 @@ pub struct DbStudioState {
     pub drawer: Option<DbConnectionDraft>,
     pub connection_busy: bool,
     pub commit: Option<DbCommit>,
+    pub diagnosis: Option<crate::state::DbDiagnosisReport>,
+    pub diagnosis_commit: Option<crate::state::DbDiagnosisCommitPreview>,
     pub export_path: Option<String>,
     pub pointer: (f32, f32),
     pub drag: Option<(u64, DbResize, f32)>,
@@ -945,6 +948,25 @@ pub enum DbMessage {
     Exported(Result<Value, String>),
     ActionPoll(Result<Value, String>),
     Shortcut,
+    OpenDiagnosis,
+    SelectDiagnosisNode(Option<String>),
+    MoveDiagnosisNode(String, f32, f32),
+    PanDiagnosis(f32, f32),
+    ZoomDiagnosis(f32),
+    ResetDiagnosisView,
+    ToggleDiagnosisProposal(String, bool),
+    ToggleNodeProposals(String, bool),
+    JumpDiagnosisTarget {
+        schema: String,
+        table: String,
+        column: Option<String>,
+        find_value: Option<String>,
+    },
+    PreviewDiagnosisCommit,
+    ConfirmDiagnosisProd(bool),
+    CopyRollbackSql(String),
+    ExecuteDiagnosisCommit,
+    DiagnosisCommitDone(Result<usize, DbCommitFailure>),
 }
 
 pub fn is_pg_binary_snapshot(value: &Value) -> bool {

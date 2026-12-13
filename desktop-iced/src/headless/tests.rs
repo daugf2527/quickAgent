@@ -526,3 +526,70 @@ fn headless_offscreen_render_produces_valid_png_and_widget_tree() {
         let _ = std::fs::remove_file(&out);
     });
 }
+
+#[test]
+fn db_diagnosis_graph_renders_checks_proposals_and_previews_rollback_sql() {
+    use crate::state::DbMessage;
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0),
+            1.0,
+            Some("tiny-skia"),
+            None,
+            0,
+        )
+        .await
+        .expect("headless tiny-skia session");
+        session
+            .exec_action(HeadlessAction::State {
+                name: "db_diagnosis_ai_ppt".into(),
+            })
+            .await
+            .unwrap();
+
+        let diag = session
+            .app
+            .state
+            .db
+            .diagnosis
+            .as_ref()
+            .expect("diagnosis loaded");
+        assert_eq!(diag.nodes.len(), 5);
+        assert!(diag.proposals.iter().all(|p| !p.checked));
+        assert_eq!(diag.selected_node_id.as_deref(), Some("drafts"));
+
+        // Verify key UI elements rendered into widget tree.
+        assert!(!session.find_text_nodes("ai-ppt-server 库-码体检与脏数据诊治", false).is_empty());
+        assert!(!session.find_text_nodes("字段代码血缘", false).is_empty());
+        assert!(!session.find_text_nodes("推荐修正草案", false).is_empty());
+
+        // Check two proposals and open the transaction preview dialog.
+        let _ = session.app.update(Message::Db(DbMessage::ToggleDiagnosisProposal(
+            "fix-total-pages".into(),
+            true,
+        )));
+        let _ = session.app.update(Message::Db(DbMessage::ToggleDiagnosisProposal(
+            "archive-null-drafts".into(),
+            true,
+        )));
+        let _ = session.app.update(Message::Db(DbMessage::PreviewDiagnosisCommit));
+
+        let preview = session
+            .app
+            .state
+            .db
+            .diagnosis_commit
+            .as_ref()
+            .expect("commit preview opened");
+        assert!(preview.prod && !preview.confirmed);
+        assert_eq!(preview.statements.len(), 2);
+        assert!(preview.forward_sql.contains("SET total_pages = 0"));
+        assert!(preview.rollback_sql.contains("SET deleted_at = NULL"));
+        assert!(!session.find_text_nodes("反向回滚 SQL（Rollback）", false).is_empty());
+    });
+}

@@ -2,6 +2,7 @@
 
 mod compact_text;
 mod db;
+mod db_diagnosis;
 mod event_index;
 mod excel_studio;
 mod markdown_studio;
@@ -18,6 +19,7 @@ mod word_studio;
 
 pub use compact_text::CompactText;
 pub use db::*;
+pub use db_diagnosis::*;
 pub use event_index::EventIndex;
 pub use excel_studio::*;
 pub use markdown_studio::*;

@@ -595,4 +595,23 @@ fn where_order_and_dml_require_primary_keys() {
         build_delete(DbDialect::Sqlite, "", "t", &[("id".into(), json!(2))]).unwrap(),
         "DELETE FROM \"t\" WHERE \"id\" = 2"
     );
+
+    let commit = crate::state::DbCommit {
+        tab: 1,
+        patches: vec![crate::state::DbCellPatch {
+            column: "total_pages".into(),
+            keys: std::collections::BTreeMap::from([("id".into(), json!(2))]),
+            previous: json!(12),
+            value: json!(0),
+        }],
+        inserts: Vec::new(),
+        deletes: Vec::new(),
+        prod: true,
+        confirmed: false,
+    };
+    let rollback = build_commit_rollback_sql(DbDialect::Mysql, "gva", "sys_ppt_drafts", &commit);
+    assert_eq!(
+        rollback,
+        "UPDATE `gva`.`sys_ppt_drafts` SET `total_pages` = 12 WHERE `id` = 2;"
+    );
 }

@@ -222,6 +222,9 @@ fn focus_grid(tab: &mut DbTab) -> Task<Message> {
 
 impl QuickAgentApp {
     pub(super) fn update_db(&mut self, msg: DbMessage) -> Task<Message> {
+        if let Some(task) = self.update_db_diagnosis(&msg) {
+            return task;
+        }
         use DbMessage::*;
         let workspace = matches!(msg, Enter(_) | Connections | Target(_) | NewSql)
             .then(|| strip_verbatim_prefix(&self.state.active_workspace()).replace('\\', "/"))
@@ -675,6 +678,7 @@ impl QuickAgentApp {
             }
             CancelDialog => {
                 if self.state.db.commit.take().is_none()
+                    && self.state.db.diagnosis_commit.take().is_none()
                     && self.state.db.export_path.take().is_none()
                 {
                     self.db_grid(|g| g.editing = None);
@@ -799,6 +803,20 @@ impl QuickAgentApp {
                     return self.db_run(false);
                 }
             }
+            OpenDiagnosis
+            | SelectDiagnosisNode(_)
+            | MoveDiagnosisNode(_, _, _)
+            | PanDiagnosis(_, _)
+            | ZoomDiagnosis(_)
+            | ResetDiagnosisView
+            | ToggleDiagnosisProposal(_, _)
+            | ToggleNodeProposals(_, _)
+            | JumpDiagnosisTarget { .. }
+            | PreviewDiagnosisCommit
+            | ConfirmDiagnosisProd(_)
+            | CopyRollbackSql(_)
+            | ExecuteDiagnosisCommit
+            | DiagnosisCommitDone(_) => {}
         }
         Task::none()
     }
@@ -809,7 +827,7 @@ impl QuickAgentApp {
         }
     }
 
-    fn db_open_table(
+    pub(super) fn db_open_table(
         &mut self,
         schema: String,
         table: String,
@@ -1465,6 +1483,10 @@ impl QuickAgentApp {
             for a in actions {
                 let p = &a["params"];
                 let kind = a["action"].as_str().unwrap_or_default();
+                if kind == "present_diagnosis" {
+                    tasks.push(self.db_apply_diagnosis_action(p));
+                    continue;
+                }
                 if !matches!(kind, "focus_view" | "show_query") {
                     continue;
                 }

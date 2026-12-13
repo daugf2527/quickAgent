@@ -473,3 +473,49 @@ pub fn build_delete(
     ))
 }
 
+/// Builds a best-effort inverse Rollback SQL script for a staged `DbCommit` plan
+/// (exact `UPDATE ... SET col = <previous> WHERE <pk>` for every cell patch, plus
+/// safe rollback guidance for inserts and deletes).
+pub fn build_commit_rollback_sql(
+    dialect: DbDialect,
+    schema: &str,
+    table: &str,
+    commit: &crate::state::DbCommit,
+) -> String {
+    let mut parts = Vec::new();
+    for patch in commit.patches.iter().rev() {
+        let keys: Vec<(String, Value)> = patch
+            .keys
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let prev = crate::state::db_display_value(&patch.previous).clone();
+        match build_update(dialect, schema, table, &[(patch.column.clone(), prev)], &keys) {
+            Ok(sql) => parts.push(format!("{sql};")),
+            Err(err) => parts.push(format!("-- 无法生成字段 {} 回滚语句: {err}", patch.column)),
+        }
+    }
+    for row in commit.inserts.iter().rev() {
+        let pairs: Vec<(String, Value)> = row
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !pairs.is_empty() {
+            if let Ok(sql) = build_delete(dialect, schema, table, &pairs) {
+                parts.push(format!("-- 回滚新增行\n{sql};"));
+            }
+        }
+    }
+    for del in commit.deletes.iter().rev() {
+        parts.push(format!(
+            "-- 删除行回滚提示（主键 {}）：建议从事务前快照恢复整行",
+            serde_json::json!(del.keys)
+        ));
+    }
+    if parts.is_empty() {
+        "-- 无可回滚变更".to_owned()
+    } else {
+        parts.join("\n")
+    }
+}
+

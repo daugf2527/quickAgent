@@ -1,4 +1,5 @@
 mod browse_controls;
+mod diagnosis_graph;
 mod editor;
 mod grid;
 mod modals;
@@ -464,12 +465,15 @@ pub fn view_db(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
         );
     }
-    let tabbar = row![
+    let mut tabbar_row = row![
         crate::theme::paper_scroll_x(tabs, p).width(Length::Fill),
-        selected("+ 新建 SQL 查询", NewSql, p)
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    if db.diagnosis.is_some() {
+        tabbar_row = tabbar_row.push(control("诊治图", Some(OpenDiagnosis), p));
+    }
+    let tabbar = tabbar_row.push(selected("+ 新建 SQL 查询", NewSql, p));
     let header = row![
         button(
             text("← 返回创作台")
@@ -547,6 +551,7 @@ pub fn view_db(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
             DbTabKind::Sql | DbTabKind::Ai => editor::view(db, tab, app.tone.is_dark(), p),
             DbTabKind::Table => grid::table_view(db, tab, p),
             DbTabKind::Structure => modals::structure(tab, p),
+            DbTabKind::Diagnosis => diagnosis_graph::view(db, p),
         });
     } else {
         center = center.push(empty_workspace_view(db, p));

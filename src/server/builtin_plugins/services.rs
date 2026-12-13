@@ -181,6 +181,30 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
         return;
     }
 
+    if name == "db__present_diagnosis" {
+        let mut params = args.clone();
+        if let (Some(dst), Some(out_obj)) = (params.as_object_mut(), output.as_object()) {
+            for key in [
+                "connection_id",
+                "sqlite_path",
+                "title",
+                "summary",
+                "mode",
+                "nodes",
+                "edges",
+                "proposals",
+            ] {
+                if !dst.contains_key(key)
+                    && let Some(v) = out_obj.get(key)
+                {
+                    dst.insert(key.to_owned(), v.clone());
+                }
+            }
+        }
+        crate::server::ai_proxy::push_studio_action("db", "present_diagnosis", params);
+        return;
+    }
+
     if name == "db__query" && args["show_in_ui"].as_bool() == Some(true) {
         crate::server::ai_proxy::push_studio_action(
             "db",
@@ -232,6 +256,21 @@ mod studio_action_bridge_tests {
         );
         let (_, actions3) = crate::server::ai_proxy::poll_studio_actions("db", seq2);
         assert!(actions3.is_empty());
+
+        forward_tool_ui_action(
+            "db__present_diagnosis",
+            &json!({
+                "title": "sys_ppt_drafts 库-码体检",
+                "mode": "hybrid",
+                "nodes": [{"id": "drafts", "table": "sys_ppt_drafts", "health": "drifted"}]
+            }),
+            &json!({ "presented": true, "node_count": 1 }),
+        );
+        let (seq3, diag_actions) = crate::server::ai_proxy::poll_studio_actions("db", seq2);
+        assert!(seq3 > seq2);
+        assert_eq!(diag_actions.len(), 1);
+        assert_eq!(diag_actions[0]["action"], "present_diagnosis");
+        assert_eq!(diag_actions[0]["params"]["title"], "sys_ppt_drafts 库-码体检");
 
         let (base_xl, _) = crate::server::ai_proxy::poll_studio_actions("excel", 0);
         forward_tool_ui_action(

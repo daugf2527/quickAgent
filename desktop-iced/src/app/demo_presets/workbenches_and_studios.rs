@@ -490,6 +490,206 @@ impl QuickAgentApp {
                         tab.grid.read_only_reason = None;
                         tab.grid.selection = Some(DbSelection::Cell(0, 3));
                     }
+                    Some("db_diagnosis_ai_ppt") => {
+                        self.state.active_dock = ActiveDock::Database;
+                        let db = &mut self.state.db;
+                        db.connections = vec![DbConnection {
+                            id: "ai-ppt-prod".into(),
+                            name: "ai-ppt-server (MySQL)".into(),
+                            driver: "mysql".into(),
+                            env: "prod".into(),
+                            read_only: false,
+                            database: "gva".into(),
+                        }];
+                        db.target = Some(DbTarget::Saved("ai-ppt-prod".into()));
+                        db.schemas = vec!["gva".into()];
+                        db.selected_schema = "gva".into();
+                        db.tables = vec![
+                            "sys_users".into(),
+                            "sys_ppt_drafts".into(),
+                            "sys_ppt_draft_slides".into(),
+                            "sys_ppt_works".into(),
+                            "sys_login_logs".into(),
+                        ];
+                        let diag_params = json!({
+                            "title": "ai-ppt-server 库-码体检与脏数据诊治",
+                            "summary": "发现 4 个已弃用僵尸列、8 个新版缺失列、114 行缺时间戳、13 行主子表页数失真，以及 6 张代码 0 引用僵尸表",
+                            "mode": "hybrid",
+                            "nodes": [
+                                {
+                                    "id": "users",
+                                    "table": "sys_users",
+                                    "schema": "gva",
+                                    "record_label": "2 行",
+                                    "health": "healthy",
+                                    "row_count": 2,
+                                    "badges": ["主键完整", "153 条草稿均有效关联"],
+                                    "findings": [],
+                                    "columns": [
+                                        {"name": "id", "status": "active", "code_refs": ["model/system/sys_user.go"], "note": "主关联键"}
+                                    ],
+                                    "x": 182.0,
+                                    "y": 16.0
+                                },
+                                {
+                                    "id": "drafts",
+                                    "table": "sys_ppt_drafts",
+                                    "schema": "gva",
+                                    "record_label": "153 行",
+                                    "health": "broken",
+                                    "row_count": 153,
+                                    "badges": ["4 僵尸列: current_step / ai_context ...", "缺 8 新列: kind / storage_backend ...", "114 行缺时间戳 · 13 行页数失真"],
+                                    "findings": [
+                                        {
+                                            "severity": "broken",
+                                            "title": "13 行 total_pages (8~12) 与子表 0 行冲突",
+                                            "detail": "id=2..19 停留在旧版 wait_outline，子表 sys_ppt_draft_slides 为空，新版 UI 判空异常",
+                                            "code_ref": "model/system/sys_ppt.go:L26",
+                                            "column": "total_pages",
+                                            "find_value": "12"
+                                        },
+                                        {
+                                            "severity": "drifted",
+                                            "title": "114 / 153 行 created_at 为 NULL (74.5%)",
+                                            "detail": "id=40..153 为旧脚本直接写入，按时间排序与归档策略失效",
+                                            "code_ref": "model/system/sys_ppt.go:L11",
+                                            "column": "created_at"
+                                        },
+                                        {
+                                            "severity": "zombie",
+                                            "title": "4 个僵尸列仍占大体积 (ai_context 121 行)",
+                                            "detail": "current_step / ai_context / active_skill / pending_errors 已从 Go Model 移除且 0 引用",
+                                            "code_ref": "model/system/sys_ppt.go:L7"
+                                        }
+                                    ],
+                                    "columns": [
+                                        {"name": "ai_context", "status": "zombie", "code_refs": [], "note": "121/153 行含旧对话 JSON，代码 0 引用"},
+                                        {"name": "current_step", "status": "zombie", "code_refs": [], "note": "新版已取消状态机，153 行残留 init/wait_outline"},
+                                        {"name": "kind", "status": "missing_in_db", "code_refs": ["model/system/sys_ppt.go:L27"], "note": "需补列并回填默认 'deck'"},
+                                        {"name": "storage_backend", "status": "missing_in_db", "code_refs": ["model/system/sys_ppt.go:L18"], "note": "替代旧本地 project_path"}
+                                    ],
+                                    "x": 182.0,
+                                    "y": 204.0
+                                },
+                                {
+                                    "id": "draft_slides",
+                                    "table": "sys_ppt_draft_slides",
+                                    "schema": "gva",
+                                    "record_label": "0 行",
+                                    "health": "drifted",
+                                    "row_count": 0,
+                                    "badges": ["content 已弃用 (改走 content_path)", "缺 revision / source_hash"],
+                                    "findings": [
+                                        {
+                                            "severity": "drifted",
+                                            "title": "缺少新版 revision 与 source_hash 字段",
+                                            "detail": "断点续传与版本指纹校验依赖这两列",
+                                            "code_ref": "model/system/sys_ppt.go:L44"
+                                        }
+                                    ],
+                                    "columns": [
+                                        {"name": "content", "status": "deprecated", "code_refs": ["model/system/sys_ppt.go:L50"], "note": "SVG源码(弃用)"},
+                                        {"name": "revision", "status": "missing_in_db", "code_refs": ["model/system/sys_ppt.go:L44"], "note": "新增乐观锁版本"}
+                                    ],
+                                    "x": 20.0,
+                                    "y": 402.0
+                                },
+                                {
+                                    "id": "works",
+                                    "table": "sys_ppt_works",
+                                    "schema": "gva",
+                                    "record_label": "0 行",
+                                    "health": "drifted",
+                                    "row_count": 0,
+                                    "badges": ["cover_image 全仓 0 引用", "缺 pptx_object_key / source_hash"],
+                                    "findings": [],
+                                    "columns": [
+                                        {"name": "cover_image", "status": "zombie", "code_refs": [], "note": "Model 残留但 Service 0 引用"},
+                                        {"name": "pptx_object_key", "status": "missing_in_db", "code_refs": ["model/system/sys_ppt.go:L75"], "note": "对象存储 Key"}
+                                    ],
+                                    "x": 344.0,
+                                    "y": 402.0
+                                },
+                                {
+                                    "id": "zombies",
+                                    "table": "sys_login_logs",
+                                    "schema": "gva",
+                                    "record_label": "12 行 · 僵尸表",
+                                    "health": "zombie",
+                                    "row_count": 12,
+                                    "badges": ["代码 0 引用 (Model 已移除)", "同批另有 5 张空僵尸表"],
+                                    "findings": [
+                                        {
+                                            "severity": "zombie",
+                                            "title": "6 张僵尸表建议软下线而非直接 DROP",
+                                            "detail": "sys_login_logs(12行)、sys_api_tokens、exa_files 等均 0 引用，先 RENAME 观察 14 天",
+                                            "code_ref": "initialize/gorm.go"
+                                        }
+                                    ],
+                                    "columns": [],
+                                    "x": 182.0,
+                                    "y": 572.0
+                                }
+                            ],
+                            "edges": [
+                                {"from": "users", "to": "drafts", "label": "user_id = 1 (153 行)", "broken": false},
+                                {"from": "drafts", "to": "draft_slides", "label": "draft_id · 13 行页数失真!", "broken": true},
+                                {"from": "drafts", "to": "works", "label": "draft_id (0 成品)", "broken": false}
+                            ],
+                            "proposals": [
+                                {
+                                    "id": "fix-total-pages",
+                                    "node_id": "drafts",
+                                    "kind": "cell_update",
+                                    "title": "归零 13 条无子页草稿的 total_pages",
+                                    "table": "sys_ppt_drafts",
+                                    "schema": "gva",
+                                    "column": "total_pages",
+                                    "previous": 12,
+                                    "proposed": 0,
+                                    "forward_sql": "UPDATE gva.sys_ppt_drafts SET total_pages = 0 WHERE id IN (2,3,4,5,6,7,8,9,11,12,13,18,19);",
+                                    "rollback_sql": "UPDATE gva.sys_ppt_drafts SET total_pages = 10 WHERE id IN (2,3,13); UPDATE gva.sys_ppt_drafts SET total_pages = 12 WHERE id IN (4,5,6,7,9,11,18,19);",
+                                    "code_ref": "model/system/sys_ppt.go:L26"
+                                },
+                                {
+                                    "id": "archive-null-drafts",
+                                    "node_id": "drafts",
+                                    "kind": "soft_delete",
+                                    "title": "软删 114 条缺时间戳空壳测试草稿",
+                                    "table": "sys_ppt_drafts",
+                                    "schema": "gva",
+                                    "column": "deleted_at",
+                                    "previous": null,
+                                    "proposed": "2026-12-13 14:00:00",
+                                    "forward_sql": "UPDATE gva.sys_ppt_drafts SET deleted_at = '2026-12-13 14:00:00' WHERE id BETWEEN 40 AND 153 AND created_at IS NULL;",
+                                    "rollback_sql": "UPDATE gva.sys_ppt_drafts SET deleted_at = NULL WHERE id BETWEEN 40 AND 153 AND deleted_at = '2026-12-13 14:00:00';",
+                                    "code_ref": "model/system/sys_ppt.go:L11"
+                                },
+                                {
+                                    "id": "add-kind-col",
+                                    "node_id": "drafts",
+                                    "kind": "schema_migration",
+                                    "title": "补齐新版 kind 列并回填默认 deck",
+                                    "table": "sys_ppt_drafts",
+                                    "schema": "gva",
+                                    "forward_sql": "ALTER TABLE gva.sys_ppt_drafts ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'deck';",
+                                    "rollback_sql": "ALTER TABLE gva.sys_ppt_drafts DROP COLUMN kind;",
+                                    "code_ref": "model/system/sys_ppt.go:L27"
+                                },
+                                {
+                                    "id": "rename-login-logs",
+                                    "node_id": "zombies",
+                                    "kind": "safe_rename_archive",
+                                    "title": "软下线僵尸表 sys_login_logs (保留 12 行备份)",
+                                    "table": "sys_login_logs",
+                                    "schema": "gva",
+                                    "forward_sql": "ALTER TABLE gva.sys_login_logs RENAME TO _deprecated_20261213_sys_login_logs;",
+                                    "rollback_sql": "ALTER TABLE gva._deprecated_20261213_sys_login_logs RENAME TO sys_login_logs;"
+                                }
+                            ]
+                        });
+                        let _ = self.db_apply_diagnosis_action(&diag_params);
+                    }
                     Some("plugins") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));
                     }

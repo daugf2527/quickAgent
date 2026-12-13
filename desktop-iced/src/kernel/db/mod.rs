@@ -11,8 +11,8 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use mutations::{
-    DbLargeCellQuery, build_delete, build_insert, build_order_by, build_update, build_where,
-    db_large_cell_query,
+    DbLargeCellQuery, build_commit_rollback_sql, build_delete, build_insert, build_order_by,
+    build_update, build_where, db_large_cell_query,
 };
 #[allow(unused_imports)]
 use mutations::BrowseLob;

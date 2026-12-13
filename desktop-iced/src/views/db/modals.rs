@@ -1,4 +1,5 @@
 use super::{control, grid, selected};
+use crate::kernel::{DbDialect, build_commit_rollback_sql};
 use crate::state::{DbMessage, DbStudioState, DbTab, Message, db_display_value, value_text};
 use crate::theme::{Palette, flat_surface, paper_scroll, rgba};
 use crate::views::semibold_font;
@@ -103,6 +104,11 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
                 serde_json::json!(row.keys)
             ));
         }
+        let dialect = t
+            .connection(&db.connections)
+            .map(|c| DbDialect::from_driver(&c.driver))
+            .unwrap_or(DbDialect::Sqlite);
+        let rollback_sql = build_commit_rollback_sql(dialect, &t.schema, &t.table, commit);
         contents = contents
             .push(
                 text("事务预览")
@@ -120,7 +126,24 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
                 .shaping(text::Shaping::Advanced),
             )
             .push(
-                paper_scroll(grid::rich(preview, 590.0, p, true), p).height(Length::Fixed(185.0)),
+                paper_scroll(grid::rich(preview, 590.0, p, true), p).height(Length::Fixed(150.0)),
+            )
+            .push(
+                row![
+                    text("自动生成反向回滚 SQL（Rollback）")
+                        .size(12.0)
+                        .font(semibold_font())
+                        .color(rgba(p.brand_deep))
+                        .shaping(text::Shaping::Advanced),
+                    iced::widget::space::horizontal(),
+                    control("复制回滚 SQL", Some(CopyRollbackSql(rollback_sql.clone())), p)
+                        .padding([3, 8]),
+                ]
+                .align_y(iced::Alignment::Center),
+            )
+            .push(
+                paper_scroll(grid::rich(rollback_sql, 590.0, p, true), p)
+                    .height(Length::Fixed(96.0)),
             );
         if commit.prod {
             contents = contents.push(
@@ -139,6 +162,76 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
                 selected("确认提交", Commit, p).on_press_maybe(
                     (!commit.prod || commit.confirmed).then_some(Message::Db(Commit))
                 )
+            ]
+            .spacing(8),
+        );
+    } else if let Some(preview) = &db.diagnosis_commit {
+        contents = contents
+            .push(
+                text("诊治修正单 · 事务预览")
+                    .size(18)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced),
+            )
+            .push(
+                text(format!(
+                    "已人工勾选 {} 项修正（同一事务执行，附带完整反向回滚 SQL）",
+                    preview.proposal_ids.len()
+                ))
+                .size(12)
+                .color(rgba(p.ink_2))
+                .shaping(text::Shaping::Advanced),
+            )
+            .push(
+                text("正向修正 SQL（Forward）")
+                    .size(12)
+                    .font(semibold_font())
+                    .color(rgba(p.ink_1))
+                    .shaping(text::Shaping::Advanced),
+            )
+            .push(
+                paper_scroll(grid::rich(preview.forward_sql.clone(), 590.0, p, true), p)
+                    .height(Length::Fixed(145.0)),
+            )
+            .push(
+                row![
+                    text("反向回滚 SQL（Rollback）")
+                        .size(12)
+                        .font(semibold_font())
+                        .color(rgba(p.brand_deep))
+                        .shaping(text::Shaping::Advanced),
+                    iced::widget::space::horizontal(),
+                    control(
+                        "复制回滚 SQL",
+                        Some(CopyRollbackSql(preview.rollback_sql.clone())),
+                        p,
+                    )
+                    .padding([3, 8]),
+                ]
+                .align_y(iced::Alignment::Center),
+            )
+            .push(
+                paper_scroll(grid::rich(preview.rollback_sql.clone(), 590.0, p, true), p)
+                    .height(Length::Fixed(115.0)),
+            );
+        if preview.prod {
+            contents = contents.push(
+                checkbox(preview.confirmed)
+                    .label("确认写入 PROD 生产环境")
+                    .size(16)
+                    .text_size(12.5)
+                    .text_shaping(text::Shaping::Advanced)
+                    .style(paper_checkbox_style(p))
+                    .on_toggle(|b| Message::Db(ConfirmDiagnosisProd(b))),
+            );
+        }
+        contents = contents.push(
+            row![
+                control("取消", Some(CancelDialog), p),
+                selected("确认执行修正单", ExecuteDiagnosisCommit, p).on_press_maybe(
+                    (!preview.prod || preview.confirmed)
+                        .then_some(Message::Db(ExecuteDiagnosisCommit))
+                ),
             ]
             .spacing(8),
         );

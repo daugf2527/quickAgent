@@ -102,6 +102,7 @@ fn db_context(db: &DbStudioState) -> StudioContextTag {
         Some(DbTabKind::Structure) => ("structure", "数据库", "表结构"),
         Some(DbTabKind::Sql) => ("sql", "SQL", "SQL 编辑器"),
         Some(DbTabKind::Ai) => ("ai", "SQL", "AI 查询结果"),
+        Some(DbTabKind::Diagnosis) => ("diagnosis", "诊治图", "库-码体检与脏数据诊治图"),
         None => ("connection", "数据库", "连接浏览"),
     };
     let mut prompt = format!(
