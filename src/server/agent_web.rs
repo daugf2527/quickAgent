@@ -292,7 +292,7 @@ fn strip_leading_slash_before_drive(path: &str) -> String {
 
 async fn run_clipboard_cmd(program: &str, args: &[&str], max_bytes: usize) -> Option<Vec<u8>> {
     use std::process::Stdio;
-    use tokio::{io::AsyncReadExt, process::Command};
+    use tokio::io::AsyncReadExt;
 
     #[cfg(target_os = "linux")]
     let resolved_program: PathBuf = {
@@ -312,14 +312,12 @@ async fn run_clipboard_cmd(program: &str, args: &[&str], max_bytes: usize) -> Op
     #[cfg(not(target_os = "linux"))]
     let resolved_program = program;
 
-    let mut cmd = Command::new(&resolved_program);
+    let mut cmd = crate::platform::bg_tokio_command(&resolved_program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;

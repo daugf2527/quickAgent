@@ -1046,7 +1046,7 @@ pub fn plan_check_icon<'a, M: 'a>(size: f32, stroke_hex: &str) -> Element<'a, M>
 }
 
 /// Embedded official QuickAgent 4-leaf emerald application icon (`512x512` RGBA PNG).
-const APP_ICON_PNG: &[u8] = include_bytes!("../../desktop/icons/icon.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icons/icon.png");
 
 /// Decode the embedded QuickAgent logo PNG into RGBA8 and box-downsample to `target_size`
 /// so window managers (Windows / macOS / X11 / Wayland) receive a crisp, lightweight icon.

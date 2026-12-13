@@ -357,7 +357,7 @@
         unsafe_ref.attachment_id = "../secret".into();
         assert!(unsafe_ref.download_url("session 1").is_none());
 
-        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/icons/icon.png");
+        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/icon.png");
         let body = format!("check this\n@{}", icon.display());
         let (text, legacy) = split_legacy_user_attachments(body);
         assert_eq!(text, "check this");

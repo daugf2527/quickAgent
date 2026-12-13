@@ -172,23 +172,13 @@ pub fn extract_markdown_headings(markdown: &str) -> Vec<MarkdownHeading> {
 
 /// Validate and normalize a new Markdown filename relative to the workspace root.
 pub fn normalize_new_markdown_relpath(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    let clean = trimmed.trim_start_matches("./").trim_matches('/');
-    if clean.is_empty() {
-        return Err("请输入文档名称（例如 notes.md 或 docs/plan.md）".into());
-    }
-    if clean.starts_with('/')
-        || clean.contains(':')
-        || clean.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err("文档路径不能包含绝对路径、盘符或 `..`".into());
-    }
-    let lower = clean.to_ascii_lowercase();
-    if lower.ends_with(".md") || lower.ends_with(".markdown") {
-        Ok(clean.to_owned())
-    } else {
-        Ok(format!("{clean}.md"))
-    }
+    super::normalize_new_studio_relpath(
+        raw,
+        &[".md", ".markdown"],
+        ".md",
+        "请输入文档名称（例如 notes.md 或 docs/plan.md）",
+        true,
+    )
 }
 
 #[cfg(test)]

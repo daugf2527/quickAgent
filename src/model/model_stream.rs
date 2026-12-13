@@ -17,497 +17,16 @@ pub const REASONING_ITEMS: &str = "_reasoning_items";
 /// transport replay data, never part of the conversation the model reads.
 pub const THINKING_BLOCKS: &str = "_thinking_blocks";
 
-/// The pure-JS + `return <<<` response protocol used by Context-as-Code v2.
+/// Parsed response submission under the single-shell `run_js` protocol.
 ///
-/// - Normal execution steps emit raw JavaScript directly (no XML `<run>` tags,
-///   no JSON tool calls).
-/// - Final user-facing Markdown replies (which may freely contain ```` ```js ````
-///   example code blocks with zero escaping) begin with `return <<<` followed by
-///   the raw Markdown reply until EOF (optional trailing `>>>` closing line is
-///   stripped cleanly).
-/// - `CodeAndReply`: executable JS followed by `return <<<`:
-///   - If running `source` makes 0 external host tool calls (pure in-memory
-///     slicing/projection), the host pins `// =>` and immediately delivers `markdown`.
-///   - If running `source` makes `> 0` external host tool calls (First-Trap
-///     Truncation), the host keeps the real tool results in `EPHEMERAL_PEEK` and
-///     discards the premature `markdown` so the model inspects real output next.
+/// - `Run`: executable JavaScript statements extracted from a `run_js({ code })` tool call.
+/// - `Reply`: plain assistant Markdown reply emitted without calling `run_js`.
+/// - `Rejected`: protocol or truncation error fed back to the model for retry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunSubmission {
     Run { source: String },
     Reply { markdown: String },
-    CodeAndReply { source: String, markdown: String },
     Rejected { code: &'static str, message: String },
-}
-
-/// Find the first `return <<<` boundary (either at line start or immediately
-/// after a JS token boundary such as `;` or whitespace) and return
-/// `(prefix_end_byte, reply_body_start_byte)`.
-fn find_reply_heredoc(text: &str) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut search_from = 0usize;
-    while let Some(rel) = text[search_from..].find("return") {
-        let start = search_from + rel;
-        search_from = start + 6;
-        // Must not be part of a longer identifier (e.g. `myreturn`) or inside a `//` line comment.
-        if start > 0 {
-            let prev = text[..start].chars().next_back().unwrap();
-            if prev.is_ascii_alphanumeric() || prev == '_' || prev == '$' {
-                continue;
-            }
-        }
-        let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
-        if text[line_start..start].trim_start().starts_with("//") {
-            continue;
-        }
-        let after_return = &text[start + 6..];
-        let Some(after_space) = after_return.strip_prefix(|c: char| c == ' ' || c == '\t') else {
-            continue;
-        };
-        let after_ws = after_space.trim_start_matches([' ', '\t']);
-        let Some(after_marker) = after_ws.strip_prefix("<<<") else {
-            continue;
-        };
-        let after_trailing = after_marker.trim_start_matches([' ', '\t']);
-        if let Some(after_nl) = after_trailing
-            .strip_prefix("\r\n")
-            .or_else(|| after_trailing.strip_prefix('\n'))
-        {
-            let body_start = text.len() - after_nl.len();
-            return Some((start, body_start));
-        }
-        if after_trailing.is_empty() && bytes.len() == text.len() {
-            return Some((start, text.len()));
-        }
-    }
-    None
-}
-
-fn clean_heredoc_markdown(raw: &str) -> String {
-    let trimmed = raw.trim_end();
-    // Strip an optional closing `>>>` or `<<<` line if the model echoed delimiters.
-    for closer in [">>>", "<<<"] {
-        if let Some(prefix) = trimmed.strip_suffix(closer) {
-            let before = prefix.trim_end_matches([' ', '\t']);
-            if before.is_empty() || before.ends_with('\n') {
-                return before.trim_end().to_owned();
-            }
-        }
-    }
-    trimmed.to_owned()
-}
-
-/// Clean stray RL tool-tag tails (e.g. `</parameter>`) that models occasionally
-/// emit right after a valid JS statement.
-fn clean_js_source(raw: &str) -> String {
-    let mut s = raw.trim().to_owned();
-    for stray in ["</parameter>", "</invoke>", "</tool_call>", "</function>"] {
-        if let Some(stripped) = s.strip_suffix(stray) {
-            s = stripped.trim_end().to_owned();
-        }
-    }
-    s
-}
-
-/// Strip a single outer Markdown code fence (```` ```js ... ``` ````) if the
-/// model accidentally wrapped an executable JS step in fences with no prose outside.
-fn strip_single_js_fence(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    if !trimmed.starts_with("```") {
-        return None;
-    }
-    let first_nl = trimmed.find('\n')?;
-    let lang = trimmed[3..first_nl].trim().to_ascii_lowercase();
-    if !matches!(lang.as_str(), "" | "js" | "javascript" | "ts" | "typescript") {
-        return None;
-    }
-    let body = &trimmed[first_nl + 1..];
-    let stripped = body.strip_suffix("```")?;
-    if stripped.contains("\n```") {
-        return None;
-    }
-    let inner = stripped
-        .strip_suffix("\r\n")
-        .or_else(|| stripped.strip_suffix('\n'))
-        .unwrap_or(stripped);
-    Some(inner.to_owned())
-}
-
-/// Returns `true` when `text` already contains at least one syntactically
-/// balanced executable JS statement/block (ending in `;` or `}`) and is NOT a
-/// `return <<<` Markdown reply. Used to stop reasoning models cleanly when they
-/// finish a JS step and resume reasoning inside the same HTTP stream expecting
-/// a native tool output (otherwise they repeat `const ...` declarations and
-/// fail compilation with `is already declared in this scope`).
-pub fn is_complete_js_burst(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || find_reply_heredoc(trimmed).is_some() {
-        return false;
-    }
-    let owned_inner;
-    let source = if trimmed.starts_with("```") {
-        let Some(inner) = strip_single_js_fence(trimmed) else {
-            return false;
-        };
-        owned_inner = inner;
-        owned_inner.as_str()
-    } else {
-        trimmed
-    };
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum LexMode {
-        Code,
-        SingleQuote,
-        DoubleQuote,
-        Template,
-        LineComment,
-        BlockComment,
-    }
-
-    let bytes = source.as_bytes();
-    let mut i = 0usize;
-    let mut mode = LexMode::Code;
-    let mut paren = 0i32;
-    let mut bracket = 0i32;
-    let mut brace = 0i32;
-    // Stack of brace depths at which `${` opened inside a template literal.
-    let mut template_expr_braces: Vec<i32> = Vec::new();
-    let mut last_code_byte: Option<u8> = None;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        match mode {
-            LexMode::Code => {
-                if b == b'/' && i + 1 < bytes.len() {
-                    if bytes[i + 1] == b'/' {
-                        mode = LexMode::LineComment;
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i + 1] == b'*' {
-                        mode = LexMode::BlockComment;
-                        i += 2;
-                        continue;
-                    }
-                }
-                match b {
-                    b'\'' => {
-                        mode = LexMode::SingleQuote;
-                        last_code_byte = Some(b);
-                    }
-                    b'"' => {
-                        mode = LexMode::DoubleQuote;
-                        last_code_byte = Some(b);
-                    }
-                    b'`' => {
-                        mode = LexMode::Template;
-                        last_code_byte = Some(b);
-                    }
-                    b'(' => {
-                        paren += 1;
-                        last_code_byte = Some(b);
-                    }
-                    b')' => {
-                        paren -= 1;
-                        if paren < 0 {
-                            return false;
-                        }
-                        last_code_byte = Some(b);
-                    }
-                    b'[' => {
-                        bracket += 1;
-                        last_code_byte = Some(b);
-                    }
-                    b']' => {
-                        bracket -= 1;
-                        if bracket < 0 {
-                            return false;
-                        }
-                        last_code_byte = Some(b);
-                    }
-                    b'{' => {
-                        brace += 1;
-                        last_code_byte = Some(b);
-                    }
-                    b'}' => {
-                        if template_expr_braces.last().copied() == Some(brace) {
-                            template_expr_braces.pop();
-                            brace -= 1;
-                            mode = LexMode::Template;
-                        } else {
-                            brace -= 1;
-                            if brace < 0 {
-                                return false;
-                            }
-                            last_code_byte = Some(b);
-                        }
-                    }
-                    b if b.is_ascii_whitespace() => {}
-                    _ => {
-                        last_code_byte = Some(b);
-                    }
-                }
-                i += 1;
-            }
-            LexMode::SingleQuote => {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == b'\'' {
-                    mode = LexMode::Code;
-                    last_code_byte = Some(b);
-                } else if b == b'\n' {
-                    return false;
-                }
-                i += 1;
-            }
-            LexMode::DoubleQuote => {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    mode = LexMode::Code;
-                    last_code_byte = Some(b);
-                } else if b == b'\n' {
-                    return false;
-                }
-                i += 1;
-            }
-            LexMode::Template => {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == b'`' {
-                    mode = LexMode::Code;
-                    last_code_byte = Some(b);
-                    i += 1;
-                    continue;
-                }
-                if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                    brace += 1;
-                    template_expr_braces.push(brace);
-                    mode = LexMode::Code;
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-            }
-            LexMode::LineComment => {
-                if b == b'\n' {
-                    mode = LexMode::Code;
-                }
-                i += 1;
-            }
-            LexMode::BlockComment => {
-                if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                    mode = LexMode::Code;
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-            }
-        }
-    }
-
-    matches!(mode, LexMode::Code | LexMode::LineComment)
-        && paren == 0
-        && bracket == 0
-        && brace == 0
-        && template_expr_braces.is_empty()
-        && matches!(last_code_byte, Some(b';' | b'}'))
-}
-
-/// Parse one completed model response under the pure-JS + `return <<<` protocol.
-pub fn parse_run_submission(text: &str, finish_reason: Option<&str>) -> RunSubmission {
-    let heredoc = find_reply_heredoc(text);
-    let is_pure_reply = heredoc.is_some_and(|(start, _)| text[..start].trim().is_empty());
-    if finish_reason == Some("length") {
-        let code = if is_pure_reply {
-            "REPLY_TRUNCATED"
-        } else {
-            "OUTPUT_TRUNCATED"
-        };
-        return RunSubmission::Rejected {
-            code,
-            message: "The model response hit the output token limit. Resubmit a shorter JS step or a concise `return <<<` reply.".into(),
-        };
-    }
-    if text.trim().is_empty() {
-        return RunSubmission::Rejected {
-            code: "EMPTY_RESPONSE",
-            message: "Empty response. Emit JavaScript statements to continue, or start with `return <<<` followed by your final Markdown reply.".into(),
-        };
-    }
-    if let Some((prefix_end, body_start)) = heredoc {
-        let prefix = &text[..prefix_end];
-        let markdown = clean_heredoc_markdown(&text[body_start..]);
-        if prefix.trim().is_empty() {
-            if markdown.is_empty() {
-                return RunSubmission::Rejected {
-                    code: "EMPTY_REPLY",
-                    message: "The `return <<<` reply body was empty. Provide your final Markdown reply after `return <<<`.".into(),
-                };
-            }
-            return RunSubmission::Reply { markdown };
-        }
-        if let Some(stripped) = strip_single_js_fence(prefix) {
-            let source = clean_js_source(&stripped);
-            if markdown.is_empty() {
-                return RunSubmission::Run { source };
-            }
-            return RunSubmission::CodeAndReply { source, markdown };
-        }
-        if prefix.trim_start().starts_with("```") {
-            // Non-JS Markdown fences (e.g. ```rust / ```toml) must NEVER be fed to
-            // the JS compiler where ``` parses as an empty tagged template literal!
-            return RunSubmission::Rejected {
-                code: "MARKDOWN_NOT_JS",
-                message: "Non-JavaScript Markdown code fences (such as ```rust) cannot be executed as JS. To send a final Markdown answer with example code, start line 1 with `return <<<`.".into(),
-            };
-        }
-        let source = clean_js_source(prefix);
-        if markdown.is_empty() {
-            return RunSubmission::Run { source };
-        }
-        return RunSubmission::CodeAndReply { source, markdown };
-    }
-    if let Some(stripped) = strip_single_js_fence(text) {
-        return RunSubmission::Run {
-            source: clean_js_source(&stripped),
-        };
-    }
-    if text.trim_start().starts_with("```") {
-        return RunSubmission::Rejected {
-            code: "MARKDOWN_NOT_JS",
-            message: "Non-JavaScript Markdown code fences (such as ```rust) cannot be executed as JS. To send a final Markdown answer with example code, start line 1 with `return <<<`.".into(),
-        };
-    }
-    RunSubmission::Run {
-        source: clean_js_source(text),
-    }
-}
-
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg(test)]
-pub enum RunStreamEvent {
-    RunProgress(String),
-    ReplyDelta(String),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(test)]
-enum GateMode {
-    #[default]
-    Undecided,
-    Code,
-    Reply,
-}
-
-/// UTF-8-safe streaming gate for pure-JS + `return <<<` output.
-///
-/// Only responses beginning with `return <<<\n` stream user-visible Markdown
-/// deltas (`ReplyDelta`). All executable JavaScript steps stay in `Code` mode
-/// (`RunProgress`) so raw execution code never leaks into chat bubbles.
-#[derive(Default)]
-#[cfg(test)]
-pub struct RunStreamGate {
-    pending: String,
-    mode: GateMode,
-}
-
-#[cfg(test)]
-impl RunStreamGate {
-    pub fn is_code(&self) -> bool {
-        self.mode == GateMode::Code
-    }
-
-    pub fn push(&mut self, chunk: &str) -> Vec<RunStreamEvent> {
-        if chunk.is_empty() {
-            return Vec::new();
-        }
-        match self.mode {
-            GateMode::Reply => return vec![RunStreamEvent::ReplyDelta(chunk.to_owned())],
-            GateMode::Code => return vec![RunStreamEvent::RunProgress(chunk.to_owned())],
-            GateMode::Undecided => {}
-        }
-        self.pending.push_str(chunk);
-        let mut events = Vec::new();
-        let trimmed_start_len = self.pending.len() - self.pending.trim_start().len();
-        let candidate = &self.pending[trimmed_start_len..];
-        if candidate.is_empty() {
-            return events;
-        }
-        // Check whether `candidate` can still match `return[ \t]+<<<[ \t]*\r?\n`.
-        if "return".starts_with(candidate) {
-            return events;
-        }
-        let Some(after_return) = candidate.strip_prefix("return") else {
-            self.mode = GateMode::Code;
-            events.push(RunStreamEvent::RunProgress(std::mem::take(&mut self.pending)));
-            return events;
-        };
-        let after_ws = after_return.trim_start_matches([' ', '\t']);
-        if after_ws.is_empty() {
-            // Seen `return` + spaces/tabs so far; wait for next token.
-            if after_return.is_empty() {
-                return events;
-            }
-            return events;
-        }
-        if after_return.len() == after_ws.len() {
-            // Something like `returnValue` or `return(` — definitely JS code.
-            self.mode = GateMode::Code;
-            events.push(RunStreamEvent::RunProgress(std::mem::take(&mut self.pending)));
-            return events;
-        }
-        if "<<<".starts_with(after_ws) {
-            return events;
-        }
-        let Some(after_marker) = after_ws.strip_prefix("<<<") else {
-            // e.g. `return "ok";` or `return { ... };` — JS return expression.
-            self.mode = GateMode::Code;
-            events.push(RunStreamEvent::RunProgress(std::mem::take(&mut self.pending)));
-            return events;
-        };
-        let after_trailing = after_marker.trim_start_matches([' ', '\t']);
-        if after_trailing.is_empty() || after_trailing == "\r" {
-            // Wait for the newline terminating the `return <<<` header line.
-            return events;
-        }
-        if let Some(after_nl) = after_trailing
-            .strip_prefix("\r\n")
-            .or_else(|| after_trailing.strip_prefix('\n'))
-        {
-            self.mode = GateMode::Reply;
-            let body = after_nl.to_owned();
-            self.pending.clear();
-            if !body.is_empty() {
-                events.push(RunStreamEvent::ReplyDelta(body));
-            }
-            return events;
-        }
-        // Non-whitespace on the same line after `<<<` -> treat as code.
-        self.mode = GateMode::Code;
-        events.push(RunStreamEvent::RunProgress(std::mem::take(&mut self.pending)));
-        events
-    }
-
-    pub fn finish(&mut self) -> Vec<RunStreamEvent> {
-        if self.pending.is_empty() {
-            return Vec::new();
-        }
-        let event = match self.mode {
-            GateMode::Reply => RunStreamEvent::ReplyDelta(std::mem::take(&mut self.pending)),
-            GateMode::Code | GateMode::Undecided => {
-                RunStreamEvent::RunProgress(std::mem::take(&mut self.pending))
-            }
-        };
-        vec![event]
-    }
 }
 
 /// The event kinds of an Anthropic Messages stream that carry the answer.
@@ -862,9 +381,6 @@ pub struct ChatStream {
     event_name: String,
     text: String,
     text_loop_check: usize,
-    /// First complete JS code burst captured if a reasoning model resumes
-    /// thinking mid-stream after already emitting executable JS statements.
-    first_code_burst: Option<String>,
     reasoning: String,
     reasoning_chars: usize,
     tools: BTreeMap<usize, PartialTool>,
@@ -905,7 +421,6 @@ impl ChatStream {
             event_name: String::new(),
             text: String::new(),
             text_loop_check: 0,
-            first_code_burst: None,
             reasoning: String::new(),
             reasoning_chars: 0,
             tools: BTreeMap::new(),
@@ -934,25 +449,6 @@ impl ChatStream {
 
     pub fn received_done(&self) -> bool {
         self.received_done
-    }
-
-    /// If a reasoning model resumed reasoning after emitting a syntactically
-    /// complete JS burst, returns that clean first burst so the caller can
-    /// stop reading the HTTP stream early and execute it without duplicate
-    /// variable-declaration compile errors.
-    #[cfg(test)]
-    pub fn interrupted_code_burst(&self) -> Option<&str> {
-        self.first_code_burst.as_deref()
-    }
-
-    fn note_reasoning_piece(&mut self, piece: &str) {
-        if self.first_code_burst.is_none()
-            && !piece.trim().is_empty()
-            && !self.text.trim().is_empty()
-            && is_complete_js_burst(&self.text)
-        {
-            self.first_code_burst = Some(self.text.clone());
-        }
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> anyhow::Result<Delta> {
@@ -1129,7 +625,6 @@ impl ChatStream {
             .or_else(|| choice_delta.get("reasoning").and_then(Value::as_str))
             .filter(|piece| !piece.is_empty());
         if let Some(piece) = reasoning {
-            self.note_reasoning_piece(piece);
             self.reasoning_chars += piece.chars().count();
             if self.limits.retain_reasoning {
                 self.reasoning.push_str(piece);
@@ -1196,7 +691,6 @@ impl ChatStream {
                 model_delta = true;
             },
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => if let Some(piece) = piece {
-                self.note_reasoning_piece(piece);
                 self.reasoning_chars += piece.chars().count();
                 if self.limits.retain_reasoning {
                     self.reasoning.push_str(piece);
@@ -1364,7 +858,6 @@ impl ChatStream {
                     }
                     Some("thinking_delta") => {
                         if let Some(text) = piece["thinking"].as_str().filter(|text| !text.is_empty()) {
-                            self.note_reasoning_piece(text);
                             self.reasoning_chars += text.chars().count();
                             if self.limits.retain_reasoning {
                                 self.reasoning.push_str(text);
@@ -1540,31 +1033,6 @@ impl ChatStream {
             "keepalives":self.keepalives,"first_chunk_ms":self.first_chunk_ms,"first_delta_ms":self.first_delta_ms,
             "first_tool_delta_ms":self.first_tool_delta_ms,"text_chars":self.text.chars().count(),
             "reasoning_chars":self.reasoning_chars,"tool_calls":self.tools.len(),"tool_argument_bytes":self.tool_argument_bytes()})
-    }
-
-    /// Finish early using the captured clean first JS code burst after a
-    /// reasoning model resumed thinking mid-stream expecting a host output.
-    #[cfg(test)]
-    pub fn finish_truncated_code_burst(mut self) -> anyhow::Result<Completed> {
-        let Some(burst) = self.first_code_burst.take() else {
-            return self.finish();
-        };
-        let complete_ms = self.elapsed_ms();
-        self.text = burst;
-        self.item_text.clear();
-        self.pending.clear();
-        self.data = None;
-        self.finish_reason = json!("stop");
-        self.received_done = true;
-        let message = self.message();
-        let mut stats = self.stats();
-        stats["response_complete_ms"] = json!(complete_ms);
-        stats["truncated_on_reasoning_resume"] = json!(true);
-        Ok(Completed {
-            message,
-            stats,
-            terminated: true,
-        })
     }
 
     pub fn finish(mut self) -> anyhow::Result<Completed> {

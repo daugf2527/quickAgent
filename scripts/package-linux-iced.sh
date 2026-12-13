@@ -119,8 +119,8 @@ if [[ "$ENABLE_SMART_SEARCH" == "1" && -f "$SMART_SEARCH_ENGINE_BIN" ]]; then
 fi
 
 # Copy desktop icon if available
-if [[ -f "$REPO_ROOT/desktop/icons/icon.png" ]]; then
-  cp -p "$REPO_ROOT/desktop/icons/icon.png" "$APP_DIR/quickagent.png"
+if [[ -f "$REPO_ROOT/desktop-iced/assets/icons/icon.png" ]]; then
+  cp -p "$REPO_ROOT/desktop-iced/assets/icons/icon.png" "$APP_DIR/quickagent.png"
 fi
 
 # Portable launch wrapper
@@ -165,8 +165,8 @@ exec /opt/quickagent/quickagent-iced "$@"
 EOF
   chmod 0755 "$DEB_ROOT/usr/bin/quickagent"
 
-  if [[ -f "$REPO_ROOT/desktop/icons/icon.png" ]]; then
-    install -m 0644 "$REPO_ROOT/desktop/icons/icon.png" \
+  if [[ -f "$REPO_ROOT/desktop-iced/assets/icons/icon.png" ]]; then
+    install -m 0644 "$REPO_ROOT/desktop-iced/assets/icons/icon.png" \
       "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/quickagent.png"
   fi
 

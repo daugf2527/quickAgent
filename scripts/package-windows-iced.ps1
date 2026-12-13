@@ -233,7 +233,7 @@ if (-not $SkipInstaller) {
   } else {
     Write-Step "Building Windows Setup installer (.exe) via Inno Setup 6"
     $IssFile  = Join-Path $BuildRepo "scripts\quickagent-iced.iss"
-    $IconFile = Join-Path $BuildRepo "desktop\icons\icon.ico"
+    $IconFile = Join-Path $BuildRepo "desktop-iced\assets\icons\icon.ico"
     & $Iscc.Source `
       "/DAppVersion=$Version" `
       "/DStageDir=$StageDir" `

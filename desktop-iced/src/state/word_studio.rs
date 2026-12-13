@@ -384,18 +384,22 @@ impl WordStudioState {
     }
 
     pub fn push_undo(&mut self) {
-        self.undo_stack.push((self.document.clone(), self.paper));
-        if self.undo_stack.len() > MAX_UNDO {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        super::push_undo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            (self.document.clone(), self.paper),
+            MAX_UNDO,
+        );
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some((prev, selection)) = self.undo_stack.pop() else {
+        let Some((prev, selection)) = super::pop_undo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            (self.document.clone(), self.paper),
+        ) else {
             return false;
         };
-        self.redo_stack.push((self.document.clone(), self.paper));
         self.document = prev;
         self.paper = selection;
         self.dirty = true;
@@ -405,10 +409,13 @@ impl WordStudioState {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some((next, selection)) = self.redo_stack.pop() else {
+        let Some((next, selection)) = super::pop_redo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            (self.document.clone(), self.paper),
+        ) else {
             return false;
         };
-        self.undo_stack.push((self.document.clone(), self.paper));
         self.document = next;
         self.paper = selection;
         self.dirty = true;
@@ -788,23 +795,13 @@ pub fn template_document(template: WordTemplate, title: &str) -> Document {
 
 /// Cross-platform relative path normalizer for newly created `.docx` documents.
 pub fn normalize_new_word_relpath(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    let stripped = trimmed.trim_start_matches("./");
-    if stripped.is_empty() {
-        return Err("请输入文档名称（例如 docs/方案.docx）".into());
-    }
-    if stripped.starts_with('/') || stripped.contains(':') {
-        return Err("请填写工作区内的相对路径，不能使用绝对路径或盘符".into());
-    }
-    if stripped.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-        return Err("路径不能包含 `..` 或空目录段".into());
-    }
-    let lower = stripped.to_ascii_lowercase();
-    if lower.ends_with(".docx") {
-        Ok(stripped.to_owned())
-    } else {
-        Ok(format!("{stripped}.docx"))
-    }
+    super::normalize_new_studio_relpath(
+        raw,
+        &[".docx"],
+        ".docx",
+        "请输入文档名称（例如 docs/方案.docx）",
+        false,
+    )
 }
 
 #[cfg(test)]

@@ -225,18 +225,22 @@ impl ExcelStudioState {
     }
 
     pub fn push_undo(&mut self) {
-        self.undo_stack.push(self.workbook.clone());
-        if self.undo_stack.len() > MAX_UNDO {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        super::push_undo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            self.workbook.clone(),
+            MAX_UNDO,
+        );
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
+        let Some(prev) = super::pop_undo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            self.workbook.clone(),
+        ) else {
             return false;
         };
-        self.redo_stack.push(self.workbook.clone());
         self.workbook = prev;
         self.active_sheet = self
             .active_sheet
@@ -247,10 +251,13 @@ impl ExcelStudioState {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
+        let Some(next) = super::pop_redo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            self.workbook.clone(),
+        ) else {
             return false;
         };
-        self.undo_stack.push(self.workbook.clone());
         self.workbook = next;
         self.active_sheet = self
             .active_sheet
@@ -413,26 +420,13 @@ pub fn template_workbook(template: ExcelTemplate) -> Workbook {
 
 /// Cross-platform relative path normalizer for newly created `.xlsx` workbooks.
 pub fn normalize_new_excel_relpath(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    let stripped = trimmed.trim_start_matches("./");
-    if stripped.is_empty() {
-        return Err("请输入工作簿名称（例如 reports/预算表.xlsx）".into());
-    }
-    if stripped.starts_with('/') || stripped.contains(':') {
-        return Err("请填写工作区内的相对路径，不能使用绝对路径或盘符".into());
-    }
-    if stripped
-        .split('/')
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err("路径不能包含 `..` 或空目录段".into());
-    }
-    let lower = stripped.to_ascii_lowercase();
-    if lower.ends_with(".xlsx") {
-        Ok(stripped.to_owned())
-    } else {
-        Ok(format!("{stripped}.xlsx"))
-    }
+    super::normalize_new_studio_relpath(
+        raw,
+        &[".xlsx"],
+        ".xlsx",
+        "请输入工作簿名称（例如 reports/预算表.xlsx）",
+        false,
+    )
 }
 
 #[cfg(test)]

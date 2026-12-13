@@ -234,11 +234,7 @@ pub fn run_ssh_oneshot_command(
     }
     cmd.arg(format!("{username}@{host}"));
     cmd.arg(command);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    quickagent_bridge::platform::configure_bg_command(&mut cmd);
     let output = cmd.output().context("无法启动本机 ssh 客户端")?;
     let code = output.status.code().unwrap_or(-1);
     let stdout = strip_ansi_escapes(&String::from_utf8_lossy(&output.stdout));

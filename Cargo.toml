@@ -7,7 +7,7 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/hahaliangchen/quickAgent"
 [workspace]
 members = ["quickagent-bridge"]
-exclude = ["desktop-iced", "desktop"]
+exclude = ["desktop-iced"]
 resolver = "3"
 
 [features]

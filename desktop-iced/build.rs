@@ -2,7 +2,7 @@
 //! and version metadata on MSVC Windows targets without extra build crates.
 
 fn main() {
-    println!("cargo:rerun-if-changed=../desktop/icons/icon.ico");
+    println!("cargo:rerun-if-changed=assets/icons/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -13,7 +13,7 @@ fn main() {
     let manifest_dir = std::path::PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
     );
-    let ico_path = manifest_dir.join("../desktop/icons/icon.ico");
+    let ico_path = manifest_dir.join("assets/icons/icon.ico");
     if !ico_path.is_file() {
         println!(
             "cargo:warning=Windows icon not found at {}; skipping .rc embedding",

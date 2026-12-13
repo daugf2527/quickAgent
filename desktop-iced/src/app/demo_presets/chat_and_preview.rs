@@ -1,0 +1,816 @@
+//! Chat, flow, composer, and right-panel headless screenshot presets.
+
+#[allow(unused_imports)]
+use crate::QuickAgentApp;
+#[allow(unused_imports)]
+use crate::{tool_format, views};
+#[allow(unused_imports)]
+use crate::kernel::*;
+#[allow(unused_imports)]
+use crate::state::*;
+#[allow(unused_imports)]
+use crate::theme::PaperTone;
+#[allow(unused_imports)]
+use iced::widget::{operation, scrollable, text_editor};
+use iced::Task;
+#[allow(unused_imports)]
+use serde_json::json;
+#[allow(unused_imports)]
+use std::path::Path;
+
+impl QuickAgentApp {
+    pub(super) fn try_apply_chat_and_preview_preset(
+        &mut self,
+        shot_state: Option<&str>,
+        tasks_out: &mut Vec<Task<Message>>,
+    ) -> bool {
+        match shot_state {
+                    Some("hero") => {
+                        self.state.hero_mode = true;
+                        self.state.active_task_id = None;
+                    }
+                    Some("composer_multiline") => {
+                        self.state.hero_mode = true;
+                        self.state.active_task_id = None;
+                        self.state.workspace_menu_open = true;
+                        if self.state.projects.is_empty() {
+                            self.state.projects = vec![
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/codex-workspace-mcp".into(),
+                                    title: "codex-workspace-mcp".into(),
+                                },
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/ai-ppt-server".into(),
+                                    title: "ai-ppt-server".into(),
+                                },
+                                ProjectItem {
+                                    path: "D:/enterpriseProject/rag-go".into(),
+                                    title: "rag-go".into(),
+                                },
+                            ];
+                        }
+                        if self.state.selected_workspace.is_none() {
+                            self.state.selected_workspace =
+                                self.state.projects.first().map(|p| p.path.clone());
+                        }
+                        self.state.set_draft(
+                            "请帮我梳理右侧文件预览和 Composer 输入体验的收口要点：\n1. 支持多行自适应高度与 Shift+Enter 换行\n2. 核对 Hero 态工作区快速切换菜单的留白与层次\n3. 验证跨平台 Ctrl+V 粘贴截图与文件附件胶囊",
+                        );
+                        self.state.composer_attachments = vec![
+                            "desktop-iced/assets/icons/icon.png".into(),
+                            "reports/Q4产品汇报.pptx".into(),
+                            "metrics/营收明细.xlsx".into(),
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                        ];
+                    }
+                    Some("search") => {
+                        self.state.sidebar_search_open = true;
+                        self.state.sidebar_search = "蓝图".into();
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                    }
+                    Some("chat_mode") => {
+                        self.state.sidebar_mode = SidebarMode::Chat;
+                        self.state.hero_mode = true;
+                    }
+                    Some("row_menu") => {
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id.clone())));
+                            self.state.open_row_menu = Some(RowMenuTarget::Session(id));
+                        }
+                    }
+                    Some("dark") => {
+                        self.state.tone = PaperTone::FlatInk;
+                        self.text_cache
+                            .sync_display(self.state.tone, self.state.scale_factor);
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                    }
+                    Some("plan_open") => {
+                        if let Some(target) = self
+                            .state
+                            .tasks
+                            .iter()
+                            .find(|t| !t.archived && t.prompt.contains("391c419"))
+                            .or_else(|| self.state.tasks.iter().find(|t| !t.archived))
+                        {
+                            let id = target.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        self.state.plan_expanded = Some(true);
+                    }
+                    Some("plan_chat") => {
+                        if let Some(target) = self
+                            .state
+                            .tasks
+                            .iter()
+                            .find(|t| !t.archived && t.prompt.contains("391c419"))
+                            .or_else(|| self.state.tasks.iter().find(|t| !t.archived))
+                        {
+                            let id = target.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        self.state.plan_expanded = Some(false);
+                    }
+                    Some("flow") => {
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                    }
+                    Some("flow_blueprint") => {
+                        const TASK: &str = "demo-blueprint-archive-flow";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "梳理认证与会话存储的调用链".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":"梳理认证与会话存储的调用链"})),
+                            event(2, "assistant/message", json!({"turn":1,"text":"认证边界由 AuthService 校验后写入 SessionStore。"})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                        self.state.flow.task_id = Some(TASK.into());
+                        self.state.flow.turn_statuses = vec![BlueprintTurnStatus {
+                            turn: 1,
+                            status: "applied".into(),
+                            worth_archiving: true,
+                            touched_nodes: vec!["app.Auth".into(), "storage.Session".into()],
+                            touched_edges: vec!["auth->session".into()],
+                            undo_id: Some("undo-demo".into()),
+                            summary: "合并并验证身份校验与会话持久化边界".into(),
+                        }];
+                    }
+                    Some("flow_many_turns") => {
+                        const TASK: &str = "demo-flow-many-turns";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "检查多轮任务的执行流程".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        self.state.apply_chat_events((1..=24).flat_map(|turn| {
+                            [
+                                AgentEventItem {
+                                    seq: turn * 2 - 1,
+                                    time: 0,
+                                    event_type: "user/message".into(),
+                                    data: json!({"turn": turn, "text": format!("执行第 {turn} 轮检查")}),
+                                },
+                                AgentEventItem {
+                                    seq: turn * 2,
+                                    time: 0,
+                                    event_type: "assistant/message".into(),
+                                    data: json!({"turn": turn, "text": format!("第 {turn} 轮检查已通过。")}),
+                                },
+                            ]
+                        }).collect());
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                    }
+                    Some("flow_branches") => {
+                        const TASK: &str = "demo-flow-branches";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "请先阅读仓库里的 AGENTS.md 和 docs/GRADE4_AI_TEACHER_HANDOFF.md，完成四年级训练并审计".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":"请先阅读仓库里的 AGENTS.md 和 docs/GRADE4_AI_TEACHER_HANDOFF.md，完成四年级训练并审计"})),
+                            event(2, "assistant/message", json!({"turn":1,"text":"我先读仓库铁律和四年级交接文档，再跑指定的三年级基线；确认继承和审计的要求后再动代码。"})),
+                            event(3, "tool/call", json!({"callId":"p1","name":"plan_set","input":{"steps":[{"id":"read","title":"读铁律与四年级交接文档","status":"in_progress"},{"id":"baseline","title":"复现三年级基线与零遗忘边界","status":"pending"},{"id":"grade4","title":"实现四年级增量训练与联合审计","status":"pending"}]}})),
+                            event(4, "tool/result", json!({"callId":"p1","name":"plan_set","ok":true,"output":{}})),
+                            event(5, "tool/call", json!({"callId":"t1","name":"io.read","input":{"path":"AGENTS.md"}})),
+                            event(6, "tool/result", json!({"callId":"t1","name":"io.read","ok":true,"output":{}})),
+                            event(7, "tool/call", json!({"callId":"u1","name":"plan_update","input":{"id":"read","status":"done","note":"已确认零遗忘审计规则"}})),
+                            event(8, "tool/result", json!({"callId":"u1","name":"plan_update","ok":true,"output":{}})),
+                            event(9, "tool/call", json!({"callId":"u2","name":"plan_update","input":{"id":"baseline","status":"in_progress"}})),
+                            event(10, "tool/result", json!({"callId":"u2","name":"plan_update","ok":true,"output":{}})),
+                            event(11, "tool/call", json!({"callId":"t2","name":"exec_command","input":{"command":"cargo test school_grade3"}})),
+                            event(12, "tool/result", json!({"callId":"t2","name":"exec_command","ok":true,"output":{}})),
+                            event(13, "assistant/message", json!({"turn":1,"text":"三年级基线已跑通，低年级短查询召回各 5/6，准备切换四年级训练。"})),
+                            event(14, "tool/call", json!({"callId":"u3","name":"plan_update","input":{"id":"baseline","status":"done"}})),
+                            event(15, "tool/result", json!({"callId":"u3","name":"plan_update","ok":true,"output":{}})),
+                            event(16, "tool/call", json!({"callId":"u4","name":"plan_update","input":{"id":"grade4","status":"in_progress"}})),
+                            event(17, "tool/result", json!({"callId":"u4","name":"plan_update","ok":true,"output":{}})),
+                            event(18, "tool/call", json!({"callId":"t3","name":"edit_file","input":{"path":"hermitcrab_rs/src/school_grade4.rs"}})),
+                            event(19, "tool/result", json!({"callId":"t3","name":"edit_file","ok":true,"output":{}})),
+                            event(20, "tool/call", json!({"callId":"u5","name":"plan_update","input":{"id":"grade4","status":"done","note":"联合零遗忘审计最大漂移 0.0000000000"}})),
+                            event(21, "tool/result", json!({"callId":"u5","name":"plan_update","ok":true,"output":{}})),
+                            event(22, "assistant/message", json!({"turn":1,"reasoning":"检查四年级增量与 1–3 年级联合复考边界，确认最大漂移严格为 0。","text":"`test-grade4` 已实现并提交为 `269360d`。**1–4 年级联合零遗忘审计通过**，最大漂移为 `0.0000000000`。\n\n### 已完成\n- 增量记忆从 `12,539` 房扩到 `21,471` 房\n- 复考使用旧课原题：C2、C3 各 60/60，C8 零样本 4/4\n\n### 主要文件\n- [school_grade4.rs](hermitcrab_rs/src/school_grade4.rs#L274)：四年级入口、评分和联合审计\n- [school_grade3.rs](hermitcrab_rs/src/school_grade3.rs#L730)：共享毕业入口"})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Flow)));
+                        self.state.flow.selected_frame_id = Some("t1-reply-22".into());
+                    }
+                    Some("math_preview") => {
+                        const TASK: &str = "demo-math-preview";
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: TASK.into(),
+                            prompt: "在线训练 CausalActionRoom 公式验证".into(),
+                            status: "completed".into(),
+                            ..Default::default()
+                        }];
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        let katex_user = "与基础自然例一起在线训练 CausalActionRoom（\ns\n(\nA\n,\nV\n,\nB\n)\n=\n(\ne\nA\n×\ne\nB\n)\n·\nv\ns(A,V,B)=(e\nA\n\n×e\nB\n)⋅v），结合双极闭包 \n𝑇\n∗\nT\n∗\n) 一起验证。";
+                        let math_reply = "已按给定公式完成校验：行内公式 $s(A, V, B) = (e_A \\times e_B) \\cdot v$ 与双极闭包 $T^*$ 均已正确排版（成本 \\$100 与 $200 不受影响）。\n\n$$\n\\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} \\left( s(A_i, V_i, B_i) - y_i \\right)^2 + \\lambda \\sqrt{\\alpha^2 + \\beta_1^2}\n$$\n\n- 支持行内公式 \\(\\forall x \\in \\mathbb{R},\\; x^2 \\ge 0\\) 与块级公式复制。";
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"turn":1,"text":katex_user})),
+                            event(2, "assistant/message", json!({"turn":1,"text":math_reply})),
+                        ]);
+                        tasks_out.push(self.update(Message::SelectChatSubView(ChatSubView::Transcript)));
+                    }
+                    Some("perm_menu") => {
+                        self.state.perm_menu_open = true;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                    }
+                    Some("model_menu") => {
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        tasks_out.push(self.update(Message::OpenModelPicker(ModelPickerTarget::Main)));
+                    }
+                    Some("risk_confirm") => {
+                        self.state.risk_confirm_target = Some((PermissionTarget::Main,
+                            self.state.tasks.iter().find(|t| !t.archived).map(|t| t.task_id.clone())));
+                        self.state.risk_acknowledged = false;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                    }
+                    Some("scroll_away") => {
+                        if let Some(target) = self
+                            .state
+                            .tasks
+                            .iter()
+                            .find(|t| !t.archived && t.prompt.contains("391c419"))
+                            .or_else(|| self.state.tasks.iter().find(|t| !t.archived))
+                        {
+                            let id = target.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        self.state.chat_scrolled_away = true;
+                    }
+                    Some("right_changes") => {
+                        self.state.right_open = true;
+                        self.state.inspector_tab = InspectorTab::Changes;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                    }
+                    Some("right_preview") => {
+                        self.state.hero_mode = false;
+                        self.state.right_open = true;
+                        self.state.right_panel_width = 430.0;
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        tasks_out.push(self.update(Message::LoadWorkspaceFiles));
+                    }
+                    Some("queued_messages") => {
+                        let id = "demo-queue";
+                        self.state.hero_mode = false;
+                        self.state.active_task_id = Some(id.into());
+                        self.state.tasks = vec![serde_json::from_value(json!({
+                            "task_id":id,"status":"running","title":"排队消息验收"
+                        })).unwrap()];
+                        let events = [
+                            AgentEventItem { seq:1, time:0, event_type:"user/message".into(), data:json!({"text":"先核对当前运行状态。"}) },
+                            AgentEventItem { seq:2, time:0, event_type:"user/interjection".into(), data:json!({"text":"补充：保留当前日志。"}) },
+                        ];
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
+                        self.state.set_draft("**下一轮**请核对这个结果。\n\n- 第一项：核对生成的文件和日志，保留完整上下文。\n- 第二项：确认这一段正文没有被缩写或省略。");
+                        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/icon.png");
+                        self.state.composer_attachments = vec![icon.to_string_lossy().into_owned()];
+                        tasks_out.push(self.update(Message::QueuePrompt));
+                    }
+                    Some("copied_file_reference") => {
+                        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+                        self.state.selected_workspace = Some(root.to_string_lossy().into_owned());
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some("demo-file-reference".into());
+                        let reference = |file: &str| {
+                            let abs = root.join(file).to_string_lossy().replace('\\', "/");
+                            format!("[{}](file;file:///{})", workspace_basename(file), abs.trim_start_matches('/'))
+                        };
+                        tasks_out.push(self.update(Message::ComposerPasteResolved {
+                            origin: self.state.composer_origin(PermissionTarget::Main),
+                            files: Vec::new(), fallback_text: Some(reference("desktop-iced/Cargo.toml")),
+                        }));
+                        let text = format!("请核对这份文件。\n\n{}", reference("AGENTS.md"));
+                        self.state.transcript_blocks = build_transcript_blocks(&[AgentEventItem {
+                            seq: 1, time: 0, event_type: "user/message".into(), data: json!({"text": text}),
+                        }]).into();
+                    }
+                    Some("user_attachment_message") => {
+                        let task = "demo-user-attachments";
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some(task.into());
+                        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/icon.png");
+                        let id = format!("sha256:{}", "f".repeat(64));
+                        let events = [AgentEventItem { seq: 1, time: 0, event_type: "user/message".into(), data: json!({
+                            "message":{"content":[
+                                {"type":"text","text":"请核对这张图片和验收文件。"},
+                                {"type":"image","attachment":{"name":"app-icon.png","attachmentId":id}},
+                                {"type":"file","attachment":{"name":"验收清单.md","attachmentId":"file-1"}}
+                            ]}
+                        })}];
+                        let attachments = extract_user_attachments(&events[0]);
+                        self.state.user_attachment_paths.insert(attachments[0].download_url(task).unwrap(), Some(image));
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
+                    }
+                    Some("chat_disclosure_anchor") => {
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some("demo-disclosure-anchor".into());
+                        self.state.chat_history_start = Some(16);
+                        self.state.chat_scrolled_away = true;
+                        self.state.expanded_process.clear();
+                        let mut events = Vec::new();
+                        for turn in 1..=21 {
+                            events.push(json!({"type":"user/message","data":{"text":format!("历史问题 {turn:02}")}}));
+                            if turn == 10 {
+                                let details = (1..=48).map(|i| format!("第 {i} 项长过程明细\n\n")).collect::<String>();
+                                events.push(json!({"type":"assistant/reasoning","data":{"delta":details}}));
+                            }
+                            events.push(json!({"type":"assistant/message","data":{"text":format!("历史答复 {turn:02}")}}));
+                        }
+                        let events = events.into_iter().enumerate().map(|(seq, mut event)| {
+                            event["seq"] = json!(seq + 1);
+                            serde_json::from_value(event).expect("headless disclosure event fixture")
+                        }).collect::<Vec<AgentEventItem>>();
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
+                        // Simulate reading near the oldest loaded message without paging back.
+                        tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::END));
+                    }
+                    Some("chat_history_prepend") => {
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some("demo-history-prepend".into());
+                        self.state.chat_history_start = None;
+                        self.state.chat_scrolled_away = false;
+                        self.state.expanded_process.clear();
+                        let mut events = Vec::new();
+                        for turn in 1..=28 {
+                            let question = format!("历史问题 {turn:02}");
+                            let answer = format!("历史答复 {turn:02}：完整保留本轮消息和执行过程。");
+                            events.push(json!({"type":"user/message","data":{"text":question}}));
+                            if turn == 28 {
+                                for index in 0..96 {
+                                    events.push(json!({"type":"tool/call","data":{"name":"io.read","callId":index.to_string(),"input":{"path":"desktop-iced/src/views/chat.rs"}}}));
+                                }
+                            }
+                            events.push(json!({"type":"assistant/message","data":{"message":{"content":[{"type":"text","text":answer}]}}}));
+                        }
+                        let events = events.into_iter().enumerate().map(|(seq, mut event)| {
+                            event["seq"] = json!(seq + 1);
+                            serde_json::from_value(event).expect("headless history event fixture")
+                        }).collect::<Vec<AgentEventItem>>();
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
+                        tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
+                    }
+                    Some("chat_markdown_image" | "right_markdown_image") => {
+                        let in_panel = shot_state.as_deref() == Some("right_markdown_image");
+                        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+                        let workspace = root.to_string_lossy().into_owned();
+                        self.state.selected_workspace = Some(workspace.clone());
+                        self.state.hero_mode = false;
+                        self.state.right_open = in_panel;
+                        self.state.active_task_id = Some("demo-markdown-image".into());
+                        self.state.tasks.push(serde_json::from_value(json!({
+                            "task_id":"demo-markdown-image", "title":"Markdown 图片预览",
+                            "status":"completed", "kind":"code", "workspace": workspace,
+                        })).unwrap());
+                        let markdown = "## Markdown 图片预览\n\n![聊天图片预览](desktop-iced/assets/icons/icon.png)\n\n![找不到文件](desktop/icons/not-found.png)";
+                        self.state.apply_chat_events(vec![
+                            AgentEventItem { seq:1,time:0,event_type:"user/message".into(),data:json!({"turn":1,"text":"展示 Markdown 图片。"}) },
+                            AgentEventItem { seq:2,time:0,event_type:"assistant/message".into(),data:json!({"turn":1,"message":{"content":markdown}}) },
+                        ]);
+                        if in_panel {
+                            self.state.right_panel_width = 430.0;
+                            self.state.inspector_tab = InspectorTab::Preview;
+                            let path = "docs/demo-image.md".to_owned();
+                            let text = "## 文档相对路径\n\n![文档图片预览](../desktop-iced/assets/icons/icon.png)".to_owned();
+                            self.state.open_preview_tabs = vec![OpenPreviewTab {
+                                path: path.clone(),
+                                doc: Some(WorkspaceDoc {
+                                    path, version: "v1".into(), bytes: text.len(), line_ending: "lf".into(),
+                                    truncated: false, binary: false, editable: true, text: text.clone(),
+                                }),
+                                editor_columns: Self::preview_columns(&text),
+                                editor_viewport: Default::default(), highlight_lines: None,
+                                is_image: false, is_svg: false, image_path: None, markdown_source: false,
+                                editor: iced::widget::text_editor::Content::with_text(&text),
+                                dirty: false, saving: false, loading: false, error: None,
+                            }];
+                            self.state.active_preview_idx = 0;
+                        }
+                    }
+                    Some("chat_user_question") => {
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        let task = "demo-user-question";
+                        self.state.active_task_id = Some(task.into());
+                        self.state.tasks.push(serde_json::from_value(json!({
+                            "task_id":task,"title":"确认预览布局","status":"completed","kind":"code",
+                        })).unwrap());
+                        let events = [
+                            AgentEventItem { seq:1,time:0,event_type:"user/message".into(),data:json!({"turn":1,"text":"把工作区的文件预览整理一下。"}) },
+                            AgentEventItem { seq:2,time:0,event_type:"assistant/message".into(),data:json!({
+                                "turn":1,"message":{"content":"你希望文件预览默认怎么打开？"},
+                                "user_question":{"question":"你希望文件预览默认怎么打开？","options":[
+                                    {"label":"在右侧打开","description":"保留当前对话，方便同时查看代码和回复。","recommended":true},
+                                    {"label":"打开编辑器全览","description":"给文件更多空间，适合连续阅读和修改。"},
+                                    {"label":"沿用现有行为","description":"只整理布局，不改变默认打开方式。"}
+                                ]}
+                            }) },
+                        ];
+                        self.state.apply_chat_events(events.to_vec());
+                    }
+                    Some("shared_chat_main" | "shared_chat_side") => {
+                        const TASK: &str = "demo-shared-chat";
+                        let workspace = self.state.active_workspace();
+                        let task = serde_json::from_value(json!({
+                            "task_id": TASK, "status": "completed", "title": "共用聊天验收", "workspace": workspace,
+                        })).expect("shared chat mock task");
+                        self.state.tasks.push(task);
+                        self.state.slash_commands = vec![("review".into(), "检查当前改动".into())];
+                        let events: Vec<AgentEventItem> = [
+                            json!({"seq":1,"type":"turn/start","data":{"turn":1}}),
+                            json!({"seq":2,"type":"user/message","data":{"text":"请检查桌面聊天的代码和测试。"}}),
+                            json!({"seq":3,"type":"tool/call","data":{"name":"io.read","callId":"read","input":{"path":"desktop-iced/src/views/chat/mod.rs"}}}),
+                            json!({"seq":4,"type":"tool/result","data":{"callId":"read","output":"已读取聊天组件"}}),
+                            json!({"seq":5,"type":"assistant/message","data":{"text":"## 聊天组件检查完成\n\n工具和计划使用同一套显示方式。"}}),
+                            json!({"seq":6,"type":"workspace/changes","data":{"turn":1,"files":[{"path":"desktop-iced/src/views/chat/mod.rs","added":4,"removed":2}]}}),
+                            json!({"seq":7,"type":"plan/updated","data":{"steps":[{"id":"review","title":"核对聊天组件","status":"done"}]}}),
+                        ].into_iter().map(|event| serde_json::from_value(event).expect("shared chat mock event")).collect();
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.apply_chat_events(events);
+                        if shot_state.as_deref() == Some("shared_chat_side") {
+                            tasks_out.push(self.update(Message::SelectDock(ActiveDock::Git)));
+                            self.state.code_chat.open = true;
+                            self.state.right_panel_width = 350.0;
+                            self.state.switch_side_draft(SidebarMode::Code, Some(TASK.into()));
+                            self.state.sync_side_transcript_from_main(TASK, true);
+                        }
+                    }
+                    Some("chat_process_tool" | "chat_process_reasoning") => {
+                        const TASK: &str = "demo-compact-process";
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.tasks.retain(|task| task.task_id != TASK);
+                        self.state.tasks.push(serde_json::from_value(json!({
+                            "task_id": TASK, "status": "running", "title": "Markdown 与执行过程",
+                        })).expect("headless task fixture"));
+                        self.state.expanded_process.clear();
+                        self.state.expanded_tools.clear();
+                        self.state.cached_visuals.clear();
+                        let markdown = "## 发布验收\n\n请检查 **离线构建** 和 `main.rs`。\n\n- [x] 核对配置\n- [ ] 验证改动\n\n```rust\nfn verify() {\n    assert!(true);\n}\n```";
+                        let mut events = vec![
+                            json!({"seq":1,"type":"user/message","data":{"text":markdown}}),
+                            json!({"seq":2,"type":"assistant/reasoning","data":{"delta":"先核对当前工作区。\n确认离线构建能命中缓存。"}}),
+                            json!({"seq":3,"type":"tool/call","data":{"name":"io.read","callId":"read","input":{"path":"desktop-iced/src/views/chat.rs"}}}),
+                            json!({"seq":4,"type":"tool/result","data":{"callId":"read","output":"source loaded"}}),
+                        ];
+                        if shot_state.as_deref() == Some("chat_process_reasoning") {
+                            events.push(json!({"seq":5,"type":"assistant/reasoning","data":{"delta":"当前要确认执行摘要不会遮住最终回复。接下来检查工具调用密集的历史会话，保证完整的上下文能随滚动及时出现；这段较长的思考文字应该自然换行，最后几个字也必须看得到。"}}));
+                        } else {
+                            events.push(json!({"seq":5,"type":"tool/call","data":{"name":"io.read","callId":"render","input":{"path":"desktop-iced/src/views/long-directory-for-the-running-step/another-long-directory-for-wrapping/historical-transcript-renderer-final-marker.rs"}}}));
+                        }
+                        let events = events.into_iter().map(|event| {
+                            serde_json::from_value(event).expect("headless event fixture")
+                        }).collect::<Vec<AgentEventItem>>();
+                        self.state.transcript_blocks = build_transcript_blocks(&events).into();
+                    }
+                    Some("chat_visual_reasoning") => {
+                        const TASK: &str = "demo-visual-reasoning";
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.active_task_id = Some(TASK.into());
+                        let event = |seq, event_type: &str, data| AgentEventItem {
+                            seq, time: 0, event_type: event_type.into(), data,
+                        };
+                        self.state.reset_chat_history();
+                        self.state.apply_chat_events(vec![
+                            event(1, "user/message", json!({"text":"请检查图片预览。"})),
+                            event(2, "assistant/delta", json!({"reasoning":"**Inspecting UI API content**"})),
+                            event(3, "assistant/delta", json!({"reasoning":"**Searching response handlers**\n- 核对 `artifact_id` 与调用记录。"})),
+                            event(4, "tool/call", json!({"callId":"register","name":"register_image"})),
+                            event(5, "tool/result", json!({"message":{"toolCallId":"register"},"meta":{"result":{"artifact_id":"preview.png"}}})),
+                            event(6, "tool/call", json!({"callId":"analyze","name":"analyze_images","input":{"artifact_ids":["preview.png"]}})),
+                            event(7, "tool/result", json!({"message":{"toolCallId":"analyze"},"meta":{"result":{"analysis":"图标清晰。"}}})),
+                            event(8, "assistant/message", json!({"text":"已检查图片预览。"})),
+                        ]);
+                        self.state.expanded_process.clear();
+                        self.state.expanded_tools.clear();
+                        self.state.expanded_process.insert(2);
+                        self.state.expanded_tools.insert(6);
+                        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons/icon.png");
+                        self.state.visual_cache_paths.insert(format!("{TASK}/preview.png"), path);
+                        tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
+                    }
+                    Some("tool_json_and_table") => {
+                        self.state.hero_mode = false;
+                        self.state.active_dock = ActiveDock::Home;
+                        self.state.active_task_id = Some("demo-g09".into());
+                        self.state.right_open = false;
+                        let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("assets/icons/icon.png");
+                        let demo_args = json!({
+                            "target": "desktop-iced",
+                            "include_metrics": true
+                        });
+                        let demo_res = json!({
+                            "status": "passed",
+                            "duration_ms": 1420,
+                            "zero_warnings": true,
+                            "deprecated_api": null,
+                            "modules": {
+                                "right_panel": "G07 multi-tab + #L highlight",
+                                "composer": "G08 multiline + paste",
+                                "tool_format": "G09 JsonTree + VisualEvidence"
+                            },
+                            "checks": [
+                                "cargo test --offline",
+                                "cargo build --offline",
+                                "wgpu screenshot verify"
+                            ]
+                        });
+                        let full_res = serde_json::to_string_pretty(&demo_res).unwrap_or_default();
+                        let meta = tool_format::classify_tool(
+                            "browser_screenshot",
+                            &demo_args,
+                            &demo_res,
+                            "done",
+                            Some(1420),
+                        );
+                        self.state.transcript_blocks = vec![
+                            TranscriptBlock::User {
+                                seq: 1,
+                                turn: 1,
+                                text: "请检查 G09 的 JSON Tree 折叠树、视觉证据缩略条以及 Markdown GFM 表格渲染效果。".into(),
+                                studio_badge: None,
+                                attachments: Vec::new(),
+                                interjection: false,
+                            },
+                            TranscriptBlock::Tool {
+                                seq: 2,
+                                call_id: "call-g09-demo".into(),
+                                name: "browser_screenshot".into(),
+                                meta,
+                                status: "done".into(),
+                                full_args: r#"{"target":"desktop-iced","include_metrics":true}"#.to_owned().into(),
+                                full_result: full_res.clone().into(),
+                                detail_seq: None,
+                                result_preview: full_res,
+                            },
+                            TranscriptBlock::Assistant {
+                                seq: 3,
+                                turn: 1,
+                                text: "已完成 **G09** 三项核心组件升级，各模块实测状态如下：\n\n| 模块编号 | 组件名称 | 核心交互与视觉特性 | 当前状态 |\n| --- | --- | --- | --- |\n| G07 | FilePreviewPane | 多标签切换、等宽行号、#L 高亮自动定位 | 已验收 |\n| G08 | Multiline Composer | 44–180px 自适应高度、Hero 工作区切换、Ctrl+V 粘贴 | 已验收 |\n| G09 | JsonTree & GFM Table | 语法着色可折叠树、无边框斑马纹表格、缩略条直入灯箱 | 实机审图中 |\n| G10 | Blueprint Canvas | 节点点选拖拽缩放 + 9 模式检查抽屉 + 蓝图助手 | 待推进 |\n".into(),
+                                reasoning: String::new(),
+                                streaming: false,
+                                tool_progress: None,
+                                question: None,
+                            },
+                        ].into();
+                        self.state.expanded_process.insert(2);
+                        self.state.expanded_tools.insert(2);
+                        // Collapse `checks` array by default in demo so both collapsed badge `[… 3 items]`
+                        // and expanded object `{ 3 }` plus full GFM table fit on one screen!
+                        self.state.toggled_json_paths.insert("2.checks".into());
+                        self.state.cached_visuals = vec![
+                            VisualEvidenceItem {
+                                task_id: "demo-g09".into(),
+                                artifact_id: "shot-main.png".into(),
+                                tool: "screenshot".into(),
+                                call_id: Some("call-g09-demo".into()),
+                            },
+                            VisualEvidenceItem {
+                                task_id: "demo-g09".into(),
+                                artifact_id: "brand-2x.png".into(),
+                                tool: "analyze".into(),
+                                call_id: Some("call-g09-demo".into()),
+                            },
+                        ];
+                        if icon_path.is_file() {
+                            self.state.visual_cache_paths.insert(
+                                "demo-g09/shot-main.png".into(),
+                                icon_path.clone(),
+                            );
+                            self.state.visual_cache_paths.insert(
+                                "demo-g09/brand-2x.png".into(),
+                                icon_path,
+                            );
+                        }
+                        tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
+                    }
+                    Some("right_large_diff") => {
+                        self.state.hero_mode = false;
+                        self.state.right_open = true;
+                        self.state.right_panel_width = 570.0;
+                        self.state.inspector_tab = InspectorTab::Changes;
+                        let path = "desktop-iced/src/main.rs".to_owned();
+                        let old: Vec<_> = (1..=7200).map(|i| format!("// original line {i}")).collect();
+                        let mut new = old.clone();
+                        new.splice(7197..7197, (1..=4).map(|i| format!("// bottom insertion {i}")));
+                        new.splice(3..3, (1..=3).map(|i| format!("// top insertion {i}")));
+                        self.state.active_diff = Some(FileDiff {
+                            path: path.clone(), old_text: old.join("\n"), new_text: Some(new.join("\n")),
+                            ..FileDiff::default()
+                        });
+                        self.state.selected_diff_path = path.clone();
+                        self.state.cached_changes = vec![TurnChangeSummary { turn: 1,
+                            files: vec![FileChangeEntry { path, added: 7, deleted: 0, reverted: false }],
+                            undo_available: false,
+                        }];
+                    }
+                    Some("right_preview_tabs") | Some("right_preview_image") | Some("right_preview_editor") => {
+                        let show_image = shot_state.as_deref() == Some("right_preview_image");
+                        self.state.hero_mode = false;
+                        self.state.right_open = true;
+                        self.state.right_panel_width = 430.0;
+                        self.state.inspector_tab = InspectorTab::Preview;
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
+                        let sample_rs = [
+                            "//! Right Tonal Inspector (`预览 | 变更`) + Multi-Tab Preview",
+                            "use crate::kernel::{ParsedFileLink, parse_local_file_link};",
+                            "use crate::state::{AppRuntime, Message, OpenPreviewTab};",
+                            "use crate::theme::{Palette, flat_surface, paper_scroll};",
+                            "use iced::{Alignment, Element, Length, Padding};",
+                            "",
+                            "pub const PREVIEW_CODE_LINE_HEIGHT: f32 = 19.0;",
+                            "",
+                            "/// Resolve local `#L15-L22` target and jump to the matching line.",
+                            "pub fn open_preview_target(",
+                            "    app: &mut AppRuntime,",
+                            "    href: &str,",
+                            ") -> Option<ParsedFileLink> {",
+                            "    let ws = app.active_workspace();",
+                            "    let parsed = parse_local_file_link(href, &ws)?;",
+                            "    if let Some(idx) = app.open_preview_tabs.iter().position(|t| t.path == parsed.path) {",
+                            "        app.active_preview_idx = idx;",
+                            "        app.open_preview_tabs[idx].highlight_lines = parsed.lines;",
+                            "    } else {",
+                            "        app.open_preview_tabs.push(OpenPreviewTab::new(parsed.path.clone(), parsed.lines));",
+                            "        app.active_preview_idx = app.open_preview_tabs.len() - 1;",
+                            "    }",
+                            "    Some(parsed)",
+                            "}",
+                            "",
+                            "/// Keep line numbers right-aligned and vertically locked to code rows.",
+                            "pub fn format_line_badge(range: (usize, usize)) -> String {",
+                            "    if range.0 == range.1 {",
+                            "        format!(\"L{}\", range.0)",
+                            "    } else {",
+                            "        format!(\"L{}-{}\", range.0, range.1)",
+                            "    }",
+                            "}",
+                        ]
+                        .join("\n");
+                        let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("assets/icons/icon.png");
+                        let sample_editor = iced::widget::text_editor::Content::with_text(&sample_rs);
+                        let md_text = "# QuickAgent Desktop Parity\n\n- **G07**: Multi-tab file preview & `#L` jump\n".to_string();
+                        let md_editor = iced::widget::text_editor::Content::with_text(&md_text);
+                        self.state.open_preview_tabs = vec![
+                            OpenPreviewTab {
+                                path: "desktop-iced/src/views/right_panel.rs".into(),
+                                editor_columns: Self::preview_columns(&sample_rs),
+                                editor_viewport: Default::default(),
+                                doc: Some(WorkspaceDoc {
+                                    path: "desktop-iced/src/views/right_panel.rs".into(),
+                                    version: "v1".into(),
+                                    bytes: sample_rs.len(),
+                                    line_ending: "lf".into(),
+                                    truncated: false,
+                                    binary: false,
+                                    editable: true,
+                                    text: sample_rs,
+                                }),
+                                highlight_lines: Some((15, 22)),
+                                is_image: false,
+                                is_svg: false,
+                                image_path: None,
+                                markdown_source: false,
+
+                                editor: sample_editor,
+                                dirty: false,
+                                saving: false,
+                                loading: false,
+                                error: None,
+                            },
+                            OpenPreviewTab {
+                                path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                editor_columns: Self::preview_columns(&md_text),
+                                editor_viewport: Default::default(),
+                                doc: Some(WorkspaceDoc {
+                                    path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                                    version: "v1".into(),
+                                    bytes: md_text.len(),
+                                    line_ending: "lf".into(),
+                                    truncated: false,
+                                    binary: false,
+                                    editable: true,
+                                    text: md_text,
+                                }),
+                                highlight_lines: None,
+                                is_image: false,
+                                is_svg: false,
+                                image_path: None,
+                                markdown_source: false,
+                                editor: md_editor,
+                                dirty: false,
+                                saving: false,
+                                loading: false,
+                                error: None,
+                            },
+                            OpenPreviewTab {
+                                path: "desktop-iced/assets/icons/icon.png".into(),
+                                editor_columns: 0,
+                                editor_viewport: Default::default(),
+                                doc: None,
+                                highlight_lines: None,
+                                is_image: true,
+                                is_svg: false,
+                                image_path: icon_path.is_file().then_some(icon_path),
+                                markdown_source: false,
+                                editor: iced::widget::text_editor::Content::new(),
+                                dirty: false,
+                                saving: false,
+                                loading: false,
+                                error: None,
+                            },
+                        ];
+                        self.state.active_preview_idx = if show_image { 2 } else { 0 };
+                        self.state.workspace_files_root = Some(self.state.active_workspace());
+                        self.state.workspace_files = vec![
+                            "desktop-iced/src/views/right_panel.rs".into(),
+                            "frontend/src/App.tsx".into(),
+                            "scripts/check.py".into(),
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
+                            "desktop-iced/assets/icons/icon.png".into(),
+                            "docs/architecture.pdf".into(),
+                            "docs/quarterly-report.docx".into(),
+                            "benchmarks/latency.xlsx".into(),
+                            "docs/release-deck.pptx".into(),
+                        ];
+                        if !show_image {
+                            let target_y = (15usize.saturating_sub(5) as f32)
+                                * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
+                            tasks_out.push(operation::scroll_to(
+                                views::right_panel::preview_code_scroll_id(),
+                                scrollable::AbsoluteOffset {
+                                    x: 0.0,
+                                    y: target_y,
+                                },
+                            ));
+                        }
+                    }
+            _ => return false,
+        }
+        true
+    }
+}

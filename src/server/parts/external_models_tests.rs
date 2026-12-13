@@ -318,5 +318,5 @@ async fn remote_install_and_hot_swap_keep_credentials_in_memory_and_run_sse_tool
     assert_private(&std::fs::read_to_string(&package_path).unwrap());
     response_json(client.put(&replace).json(&first_provider), StatusCode::BAD_REQUEST).await;
     runtime.shutdown().unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    let _ = std::fs::remove_dir_all(root);
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// Persisted desktop UI preferences stored in `desktop_data_dir()/iced-prefs.json`.
@@ -504,15 +504,9 @@ pub fn strip_studio_view_context(raw: &str) -> String {
     raw.trim().to_owned()
 }
 
-/// Strip Windows verbatim prefix (`\\?\UNC\` or `\\?\`).
+/// Strip Windows verbatim prefix (`\\?\UNC\`, `//?/UNC/`, `\\?\`, or `//?/`).
 pub fn strip_verbatim_prefix(path: &str) -> String {
-    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        path.to_owned()
-    }
+    quickagent_bridge::platform::strip_verbatim_prefix_str(path)
 }
 
 pub fn same_workspace_path(a: &str, b: &str) -> bool {
@@ -780,14 +774,12 @@ pub fn open_path_in_os(path: &std::path::Path) -> Result<()> {
     let clean = strip_verbatim_prefix(&path.to_string_lossy());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let win_path = clean.replace('/', "\\");
-        let mut cmd = Command::new("explorer");
+        let mut cmd = quickagent_bridge::platform::bg_command("explorer");
         cmd.arg(win_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000);
+            .stderr(Stdio::null());
         cmd.spawn()?;
         return Ok(());
     }

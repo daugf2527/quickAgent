@@ -6,6 +6,7 @@ mod resources;
 mod index;
 mod media;
 pub mod memory_trim;
+pub mod platform;
 mod model;
 mod context;
 mod tools;

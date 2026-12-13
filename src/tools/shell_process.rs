@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(v["encoding"]["stdout"], if cfg!(windows) { "gbk" } else { "utf-8-lossy" }, "{v}");
         #[cfg(windows)]
         {
-            let wrapped = pwsh_command("Write-Output ok");
+            let wrapped = pwsh_wrapper_script();
             assert!(!wrapped.contains("Invoke-Expression"), "{wrapped}");
             let v = f.run("$value = '中文$literal'; Write-Output \"$value`\"quote\"\nWrite-Output 'next'").await?;
             assert_eq!(v["exit_code"], 0, "{v}");

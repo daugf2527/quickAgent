@@ -290,11 +290,12 @@ impl PdfStudioState {
         if self.pdf_bytes.is_empty() {
             return;
         }
-        self.undo_stack.push(self.pdf_bytes.clone());
-        if self.undo_stack.len() > MAX_UNDO {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        super::push_undo_snapshot(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            self.pdf_bytes.clone(),
+            MAX_UNDO,
+        );
     }
 
     pub fn add_reading_note(&mut self, text: String) {
@@ -467,26 +468,13 @@ pub fn apply_page_ops_to_pdf(bytes: &[u8], ops: &[PageOp]) -> Result<Vec<u8>, St
 
 /// Cross-platform relative path normalizer for exported `.pdf` files.
 pub fn normalize_new_pdf_relpath(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    let stripped = trimmed.trim_start_matches("./");
-    if stripped.is_empty() {
-        return Err("请输入输出 PDF 路径（例如 exports/output.pdf）".into());
-    }
-    if stripped.starts_with('/') || stripped.contains(':') {
-        return Err("请填写工作区内的相对路径，不能使用绝对路径或盘符".into());
-    }
-    if stripped
-        .split('/')
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err("路径不能包含 `..` 或空目录段".into());
-    }
-    let lower = stripped.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
-        Ok(stripped.to_owned())
-    } else {
-        Ok(format!("{stripped}.pdf"))
-    }
+    super::normalize_new_studio_relpath(
+        raw,
+        &[".pdf"],
+        ".pdf",
+        "请输入输出 PDF 路径（例如 exports/output.pdf）",
+        false,
+    )
 }
 
 #[cfg(test)]

@@ -11,7 +11,8 @@ mod update_excel;
 mod update_git_daily;
 mod update_markdown;
 mod update_pdf;
-mod update_plugins_settings;
+mod update_plugins;
+mod update_settings;
 mod update_ppt;
 mod update_preview;
 pub(crate) mod sidebar_cache;
@@ -551,7 +552,9 @@ impl QuickAgentApp {
                 | Message::InstallSkillPackage
                 | Message::OpenPluginPage(..)
                 | Message::SkillOpDone(..)
-                | Message::SelectSettingsTab(..)
+            ) => self.update_plugins(msg),
+            msg @ (
+                Message::SelectSettingsTab(..)
                 | Message::OpenMemoryDiagnostics
                 | Message::MemoryTick
                 | Message::RefreshMemoryDiagnostics
@@ -637,7 +640,7 @@ impl QuickAgentApp {
                 | Message::HistoryShiftMonth(..)
                 | Message::HistorySelectDate(..)
                 | Message::OpenLightbox { .. }
-            ) => self.update_plugins_settings(msg),
+            ) => self.update_settings(msg),
         }
     }
 }

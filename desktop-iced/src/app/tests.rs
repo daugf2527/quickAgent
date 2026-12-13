@@ -518,7 +518,7 @@ mod chat_continuation_tests {
             "reasoning_effort": "low",
             "context_window": 131072
         });
-        let unchanged = crate::app::update_plugins_settings::merge_special_model_settings(
+        let unchanged = crate::app::update_settings::merge_special_model_settings(
             Some(&existing),
             "",
             "",
@@ -526,7 +526,7 @@ mod chat_continuation_tests {
         assert_eq!(unchanged["reasoning_effort"], "low");
         assert_eq!(unchanged["context_window"], 131072);
 
-        let changed_model = crate::app::update_plugins_settings::merge_special_model_settings(
+        let changed_model = crate::app::update_settings::merge_special_model_settings(
             Some(&existing),
             "deepseek",
             "deepseek-chat",
@@ -557,7 +557,7 @@ mod chat_continuation_tests {
             "reasoning_effort": "high",
             "fast_mode": true
         });
-        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+        crate::app::update_settings::apply_orchestrator_fallback(
             payload.as_object_mut().unwrap(),
             "",
             "",
@@ -575,7 +575,7 @@ mod chat_continuation_tests {
             "reasoning_effort": "medium",
             "fast_mode": true
         });
-        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+        crate::app::update_settings::apply_orchestrator_fallback(
             preserved.as_object_mut().unwrap(),
             "openai",
             "gpt-4o-mini",
@@ -593,7 +593,7 @@ mod chat_continuation_tests {
             "reasoning_effort": "high",
             "fast_mode": true
         });
-        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+        crate::app::update_settings::apply_orchestrator_fallback(
             deleted_active.as_object_mut().unwrap(),
             "removed",
             "old-model",
@@ -610,7 +610,7 @@ mod chat_continuation_tests {
             "reasoning_effort": "high",
             "fast_mode": true
         });
-        crate::app::update_plugins_settings::apply_orchestrator_fallback(
+        crate::app::update_settings::apply_orchestrator_fallback(
             none_left.as_object_mut().unwrap(),
             "openai",
             "gpt-4o",

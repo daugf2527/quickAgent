@@ -1,9 +1,7 @@
 //! Cross-platform Git CLI wrappers, commit graph layout, stash management, and diff reading.
 
 use anyhow::{Context, Result, bail};
-use std::{
-    process::{Command, Stdio},
-};
+use std::process::Stdio;
 
 #[derive(Clone, Debug, Default)]
 pub struct GitStatusEntry {
@@ -175,18 +173,13 @@ pub fn parse_git_stash_list(raw: &str) -> Vec<GitStashEntry> {
 
 /// Cross-platform `git` command helper with Windows `CREATE_NO_WINDOW`.
 fn run_git_result(workspace: &str, args: &[&str]) -> Result<String> {
-    let clean_ws = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
-    let mut cmd = Command::new("git");
+    let clean_ws = quickagent_bridge::platform::strip_verbatim_prefix_str(workspace);
+    let mut cmd = quickagent_bridge::platform::bg_command("git");
     cmd.args(args)
         .current_dir(clean_ws)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let out = cmd.output().context("无法启动 git 命令")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();

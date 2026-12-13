@@ -11,7 +11,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef IconFile
-  #define IconFile "..\desktop\icons\icon.ico"
+  #define IconFile "..\desktop-iced\assets\icons\icon.ico"
 #endif
 
 [Setup]

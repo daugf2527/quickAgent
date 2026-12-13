@@ -1,17 +1,16 @@
-//! Context-as-Code v2 agent driver (Step 1: minimal pure-JS + Rust proxy loop).
+//! Context-as-Code v2 agent driver (single-shell `run_js` + Rust proxy loop).
 //!
-//! - Model ABI: raw JavaScript continuation inside `async function executeTask()`,
-//!   zero JSON Schema `tools`, `.d.ts` host library declarations in `system`,
-//!   and `return <<<` (or native JS `return <expr>;`) to finish a turn.
-//! - Host ABI: Rust JS VM (`crate::agent_program::Runtime`) traps tool calls
-//!   via `ActionKind::Tool` and proxies them into `host_tools` with full
+//! - Model ABI: incremental JavaScript statements via the single native tool
+//!   `run_js({ code, buffers? })`, zero business-tool JSON Schemas, `.d.ts` host
+//!   library declarations in `system`, and plain Markdown assistant text (without
+//!   calling `run_js`) to finish a turn.
+//! - Host ABI: Rust JS VM (`crate::runtime::agent_program::Runtime`) traps tool
+//!   calls via `ActionKind::Tool` and proxies them into `host_tools` with full
 //!   permission, sandbox, and file-baseline enforcement.
 //! - Context layout: immutable Append-Only code + `// =>` receipts above, and
 //!   one-step `EPHEMERAL_PEEK` at the bottom (100% KV-cache friendly).
 //! - Per-turn isolation: every user turn starts with a brand-new empty VM and
 //!   destroys it immediately upon emitting the final `assistant` reply.
-
-#![allow(dead_code)]
 
 use crate::server::agent_service::AgentServiceState;
 use anyhow::{Result, bail};
@@ -20,7 +19,6 @@ use tokio_util::sync::CancellationToken;
 
 mod context_doc;
 mod context_engine;
-mod external_changes;
 mod flow_runtime;
 mod host_folder;
 mod host_tools;
@@ -30,10 +28,10 @@ mod model_gateway;
 mod model_pricing_tool;
 pub(crate) mod modules;
 mod program_bundle;
+mod prompts;
 mod runtime_nudges;
 mod session_diagnostics;
 mod step_runner;
-mod task_frames;
 #[cfg(test)]
 mod tests;
 mod tool_executor;
@@ -89,6 +87,7 @@ impl Session<'_> {
 }
 
 /// Primary agent entry point (convenience wrapper without explicit plugin resource).
+#[cfg(test)]
 pub(crate) async fn run_task(
     state: AgentServiceState,
     task: String,
@@ -266,7 +265,6 @@ impl AgentTurnRunner<'_> {
                 NextAction::RunJs {
                     source,
                     buffers,
-                    pending_reply,
                     assistant_msg,
                     call_id,
                 } => {
@@ -283,7 +281,6 @@ impl AgentTurnRunner<'_> {
                             turn_started,
                             source,
                             buffers,
-                            pending_reply,
                             assistant_msg,
                             call_id,
                         )

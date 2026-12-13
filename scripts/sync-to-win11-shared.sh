@@ -12,7 +12,6 @@ rsync -a --delete \
   --exclude='.git/' \
   --exclude='target/' \
   --exclude='desktop-iced/target/' \
-  --exclude='desktop/target/' \
   --exclude='office/target/' \
   --exclude='office/web/' \
   --include='frontend/' \

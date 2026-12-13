@@ -11,7 +11,7 @@ use std::{path::PathBuf, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
 use tokio::{io::AsyncBufReadExt, runtime::Handle};
 use tokio_util::io::StreamReader;
 
-pub use codex_workspace_mcp::{TaskEvent, TaskEventsPage, memory_trim};
+pub use codex_workspace_mcp::{TaskEvent, TaskEventsPage, memory_trim, platform};
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<TaskEvent>> + Send>>;
 
 #[derive(Clone)]

@@ -1,0 +1,528 @@
+use super::*;
+use std::sync::Arc;
+
+
+
+#[test]
+fn settings_model_cards_discover_and_save_only_selected_models() {
+    use crate::state::{ModelDiscovery, ProviderField};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for (expected, response) in [
+            ("POST /agent/settings/discover", json!({"models":["gpt-4.1", "not-picked", "gpt-4.1"]})),
+            ("PUT /agent/settings/data", json!(null)),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            assert!(header.starts_with(expected));
+            let mut length = 0;
+            loop {
+                header.clear();
+                assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let response = if response.is_null() {
+                assert_eq!(body["providers"][0]["models"], json!(["gpt-4o", "gpt-4.1"]));
+                assert_eq!(body["orchestrator_model"], "gpt-4o");
+                body
+            } else {
+                assert_eq!(body, json!({
+                    "id":"example", "url":"https://changed.example.test/v1", "api_key":"test-key",
+                }));
+                response
+            }.to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        }
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(Size::new(1200.0, 950.0), 1.0, Some("tiny-skia"), None, 2000).await.unwrap();
+        session.exec_action(HeadlessAction::State { name: "settings_model_directory".into() }).await.unwrap();
+        let client = KernelClient::test_client_at(&base_url);
+        session.app.state.client = Some(Arc::new(client));
+
+        let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::Url, "https://changed.example.test/v1".into()));
+        let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::ApiKey, "test-key".into()));
+        let _ = session.app.update(Message::SettingsModelsDiscovered(0, 0, Ok(vec!["stale".into()])));
+        assert!(matches!(session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Idle));
+        session.exec_action(HeadlessAction::ClickText { text: "从端点拉取".into(), index: 0, exact: true }).await.unwrap();
+        assert!(matches!(&session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Ready(ids) if ids == &["gpt-4.1", "not-picked"]));
+        session.exec_action(HeadlessAction::ClickText { text: "gpt-4.1".into(), index: 0, exact: true }).await.unwrap();
+        assert_eq!(session.app.state.settings_draft.providers[0].models, ["gpt-4o", "gpt-4.1"]);
+        session.exec_action(HeadlessAction::ClickText { text: "保存设置".into(), index: 0, exact: true }).await.unwrap();
+        assert!(!session.app.state.settings_draft.dirty);
+    });
+    server.join().unwrap();
+}
+
+#[test]
+fn git_workbench_resizes_and_opens_diff_only_for_a_file() {
+    use crate::kernel::{GitCommitDetail, GitCommitEntry, GitSnapshot};
+
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+        ).await.unwrap();
+        let state = &mut session.app.state;
+        state.active_dock = ActiveDock::Git;
+        state.git.workspace = state.active_workspace();
+        state.git.snapshot = Some(GitSnapshot {
+            branch: "main".into(),
+            commits: vec![GitCommitEntry {
+                full_hash: "abc123456".into(),
+                hash: "abc1234".into(),
+                subject: "提交标题".into(),
+                message: "提交标题\n\n完整提交说明".into(),
+                on_upstream: true,
+                ..GitCommitEntry::default()
+            }],
+            ..GitSnapshot::default()
+        });
+        fn node(session: &mut HeadlessSession, id: &str) -> Option<TreeNode> {
+            session.collect_tree().into_iter().find(|n| n.id.as_deref().is_some_and(|actual| actual.contains(id)))
+        }
+        assert!(node(&mut session, "git-close-diff").is_none());
+        let working = node(&mut session, "git-working-changes").unwrap();
+        let history = node(&mut session, "git-commit-history").unwrap();
+        let grip_y = (working.y + working.height + history.y) / 2.0;
+        session.exec_action(HeadlessAction::Drag {
+            from_x: working.cx, from_y: grip_y, to_x: working.cx, to_y: grip_y + 60.0,
+        }).await.unwrap();
+        assert!(node(&mut session, "git-working-changes").unwrap().height > working.height + 40.0);
+        assert!(node(&mut session, "git-commit-history").unwrap().height < history.height - 40.0);
+
+        let revision = session.app.state.git.selection_revision;
+        let ws = session.app.state.active_workspace();
+        let _ = session.app.update(Message::GitCommitDetailLoaded(revision, ws.clone(), Ok(GitCommitDetail {
+            hash: "abc123456".into(),
+            files: vec![("changed.txt".into(), 1, 0)],
+            ..GitCommitDetail::default()
+        })));
+        assert!(node(&mut session, "git-close-diff").is_none());
+        assert!(session.app.state.git.selected_commit.is_some());
+        session.exec_action(HeadlessAction::ClickText {
+            text: "changed.txt".into(), index: 0, exact: true,
+        }).await.unwrap();
+        let close = node(&mut session, "git-close-diff").unwrap();
+        let revision = session.app.state.git.selection_revision;
+        session.exec_action(HeadlessAction::Click { x: close.cx, y: close.cy, button: None }).await.unwrap();
+        let _ = session.app.update(Message::GitDiffLoaded(revision, ws, "+stale result".into()));
+        assert!(node(&mut session, "git-close-diff").is_none());
+        assert!(session.app.state.git.active_diff_text.is_empty());
+    });
+}
+
+#[test]
+fn db_studio_drags_selects_copies_and_previews() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        use crate::state::{DbSelection, DbTabKind};
+
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+        ).await.unwrap();
+        session.exec_action(HeadlessAction::State { name: "db_studio".into() }).await.unwrap();
+        fn node(session: &mut HeadlessSession, id: &str) -> TreeNode {
+            session.collect_tree().into_iter().find(|n| n.id.as_deref()
+                .is_some_and(|actual| actual.contains(id))).unwrap_or_else(|| panic!("missing {id}"))
+        }
+        async fn click(session: &mut HeadlessSession, text: &str, index: usize) {
+            session.exec_action(HeadlessAction::ClickText { text: text.into(), index, exact: true }).await.unwrap();
+        }
+        async fn drag(session: &mut HeadlessSession, x: f32, y: f32, dx: f32, dy: f32) {
+            session.exec_action(HeadlessAction::Drag {
+                from_x: x, from_y: y, to_x: x + dx, to_y: y + dy,
+            }).await.unwrap();
+        }
+        let grip = node(&mut session, "db-col-handle-1");
+        let before = session.app.state.db.tab().unwrap().grid.col_widths[1];
+        drag(&mut session, grip.cx, grip.cy, 55.0, 0.0).await;
+        assert_eq!(session.app.state.db.tab().unwrap().grid.col_widths[1], before + 55.0);
+        let grip = node(&mut session, "db-row-handle-0");
+        drag(&mut session, grip.cx, grip.cy, 0.0, 18.0).await;
+        assert_eq!(session.app.state.db.tab().unwrap().grid.row_height, 50.0);
+        click(&mut session, "宽松 48", 0).await;
+        assert_eq!(session.app.state.db.tab().unwrap().grid.row_height, 48.0);
+
+        let label = session.find_text_nodes("QuickAgent", true).into_iter().next().unwrap();
+        // The ASCII sample has ten glyphs; stop at the fifth glyph boundary.
+        drag(&mut session, label.x + 0.5, label.cy, label.width * 0.49, 0.0).await;
+        session.exec_action(HeadlessAction::Key {
+            key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+            shift: false, alt: false,
+        }).await.unwrap();
+        assert_eq!(crate::widgets::recent_internal_clipboard_copy().as_deref(), Some("Quick"));
+        assert_eq!(session.app.state.db.tab().unwrap().grid.selection, Some(DbSelection::Cell(1, 2)));
+
+        let header = node(&mut session, "db-col-handle-1");
+        let body = node(&mut session, "db-vertical-1");
+        session.exec_action(HeadlessAction::Scroll {
+            x: body.x + 50.0, y: body.y + 50.0, dx: 0.0, dy: -210.0,
+        }).await.unwrap();
+        assert!(node(&mut session, "db-vertical-1").scroll_y.unwrap() > 0.0);
+        assert_eq!(node(&mut session, "db-col-handle-1").y, header.y);
+
+        click(&mut session, "SQL 查询", 0).await;
+        assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Sql);
+        assert!(session.app.state.db.tab().unwrap().sql.text().contains("ORDER BY config_id"));
+        click(&mut session, "sys_config · 结构", 0).await;
+        assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Structure);
+        assert!(!session.find_text_nodes("建表 DDL", true).is_empty());
+        click(&mut session, "sys_config", 1).await;
+        assert_eq!(session.app.state.db.tab().unwrap().kind, DbTabKind::Table);
+        click(&mut session, "编辑值", 0).await;
+        assert!(session.app.state.db.tab().unwrap().grid.editing.is_some());
+        click(&mut session, "设为 NULL", 0).await;
+        click(&mut session, "提交更改 (1)", 0).await;
+        assert!(!session.find_text_nodes("事务预览", true).is_empty());
+        let commit = session.app.state.db.commit.as_ref().unwrap();
+        assert!(commit.prod && !commit.confirmed);
+        assert_eq!(commit.patches.len(), 1);
+        let patch = &commit.patches[0];
+        assert_eq!(patch.keys["config_id"], serde_json::json!(2));
+        assert_eq!(patch.column, "config_value");
+        assert_eq!(patch.previous, serde_json::json!("QuickAgent"));
+        assert!(patch.value.is_null());
+    });
+}
+
+#[test]
+fn visual_reasoning_renders_markdown_and_opens_one_thumbnail() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+        ).await.unwrap();
+        session.exec_action(HeadlessAction::State { name: "chat_visual_reasoning".into() })
+            .await.unwrap();
+        let nodes = session.collect_tree();
+        let find = |label| nodes.iter().find(|node| node.text.as_deref() == Some(label)).unwrap();
+        assert!(find("Inspecting UI API content").y < find("Searching response handlers").y);
+        assert!(!nodes.iter().any(|node| node.text.as_deref() == Some("加载图片…")));
+        let thumbnail = |node: &&TreeNode| node.id.as_deref()
+            .is_some_and(|id| id.contains("visual-evidence-thumbnail"));
+        let thumbs: Vec<_> = nodes.iter().filter(thumbnail).collect();
+        assert_eq!(thumbs.len(), 1);
+        assert!(thumbs[0].y > find("分析了图片").y);
+        session.exec_action(HeadlessAction::Click {
+            x: thumbs[0].cx, y: thumbs[0].cy, button: None,
+        }).await.unwrap();
+        let lightbox = session.app.state.lightbox.take().expect("thumbnail opens lightbox");
+        assert_eq!(lightbox.items[0].title, "preview.png");
+        let _ = session.app.update(Message::ToggleProcessExpand(2));
+        assert_eq!(session.collect_tree().iter().filter(thumbnail).count(), 1);
+    });
+}
+
+#[test]
+fn settings_modal_blocks_clicks_on_covered_thumbnail() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 80,
+        ).await.unwrap();
+        session.exec_action(HeadlessAction::State { name: "chat_visual_reasoning".into() })
+            .await.unwrap();
+        let thumb = session.collect_tree().into_iter().find(|node| {
+            node.id.as_deref().is_some_and(|id| id.contains("visual-evidence-thumbnail"))
+        }).expect("fixture thumbnail");
+
+        session.exec_action(HeadlessAction::Modal { name: Some("settings".into()) })
+            .await.unwrap();
+        session.perform_click(Point::new(thumb.cx, thumb.cy), mouse::Button::Left).await;
+        assert_eq!(session.app.state.active_modal, Some(ModalKind::Settings));
+        assert!(session.app.state.lightbox.is_none(), "click reached the covered thumbnail");
+
+        session.exec_action(HeadlessAction::ClickText {
+            text: "模型与提供商".into(), index: 0, exact: true,
+        }).await.unwrap();
+        assert!(session.app.state.settings_tab == crate::state::SettingsTab::Models);
+
+        session.exec_action(HeadlessAction::Modal { name: None }).await.unwrap();
+        session.perform_click(Point::new(thumb.cx, thumb.cy), mouse::Button::Left).await;
+        assert_eq!(session.app.state.lightbox.as_ref().unwrap().items[0].title, "preview.png");
+    });
+}
+
+// Headless sessions share the process-wide text selection and clipboard mirror.
+pub(super) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn ssh_ai_terminal_drags_and_copies_colored_output_across_lines() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1440.0, 900.0), 1.0, Some("tiny-skia"), None, 0,
+        ).await.unwrap();
+        session.exec_action(HeadlessAction::State { name: "ssh_ai_terminal".into() }).await.unwrap();
+        let nodes = session.collect_tree();
+        assert!(nodes.iter().any(|n| n.text.as_deref() == Some("➜ prod-gpu-201 /srv/rag-go git:(main) ✗ ❯")));
+        let script = nodes.iter().find(|n| {
+            n.text.as_deref().is_some_and(|s| s.starts_with("target=notes.txt\nif"))
+        }).unwrap();
+        session.exec_action(HeadlessAction::Drag {
+            from_x: script.x + 18.0,
+            from_y: script.y + script.height - 8.0,
+            to_x: script.x + 0.5,
+            to_y: script.y + 8.0,
+        }).await.unwrap();
+        session.exec_action(HeadlessAction::Key {
+            key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+            shift: false, alt: false,
+        }).await.unwrap();
+        assert_eq!(crate::widgets::recent_internal_clipboard_copy().as_deref(), script.text.as_deref(), "{script:?}");
+        let output = nodes.iter().find(|n| {
+            n.text.as_deref().is_some_and(|s| s.starts_with("M src/main.rs"))
+        }).unwrap();
+        session.exec_action(HeadlessAction::Drag {
+            from_x: output.x + 0.5,
+            from_y: output.y + 8.0,
+            to_x: output.x + output.width - 0.5,
+            to_y: output.y + output.height - 8.0,
+        }).await.unwrap();
+        session.exec_action(HeadlessAction::Key {
+            key: "c".into(), ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"),
+            shift: false, alt: false,
+        }).await.unwrap();
+        assert_eq!(
+            crate::widgets::recent_internal_clipboard_copy().as_deref(),
+            Some(" M src/main.rs\n\n?? notes.txt\nwarning: sample output"),
+        );
+        session.exec_action(HeadlessAction::ClickText {
+            text: "✦ 彩色提示符已启用".into(), index: 0, exact: true,
+        }).await.unwrap();
+        assert!(session.collect_tree().iter().any(|n| n.text.as_deref() == Some("prod-gpu-201:/srv/rag-go$")));
+    });
+}
+
+#[test]
+fn parses_cli_flags_and_action_scripts() {
+    let args: Vec<String> = vec![
+        "--headless",
+        "--state",
+        "tool_json_and_table",
+        "--theme",
+        "dark",
+        "--size",
+        "1280x720",
+        "--scale",
+        "1.5",
+        "--crop",
+        "10,20,300,200",
+        "--zoom",
+        "2",
+        "--out",
+        "out.png",
+        "--dump-tree",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert!(should_intercept(&args));
+    let cfg = parse_cli_args(&args).unwrap();
+    assert_eq!(cfg.state.as_deref(), Some("tool_json_and_table"));
+    assert_eq!(cfg.theme.as_deref(), Some("dark"));
+    assert_eq!(cfg.size, Some(Size::new(1280.0, 720.0)));
+    assert!((cfg.scale - 1.5).abs() < 0.001);
+    assert_eq!(cfg.crop, Some([10.0, 20.0, 300.0, 200.0]));
+    assert_eq!(cfg.zoom, 2);
+    assert!(cfg.dump_tree);
+
+    let json_arr = r#"[
+        {"op":"state","name":"hero"},
+        {"op":"click_text","text":"新会话"},
+        {"op":"screenshot","out":"hero.png","zoom":2}
+    ]"#;
+    let parsed = parse_action_script(json_arr).unwrap();
+    assert_eq!(parsed.len(), 3);
+
+    let jsonl = "{\"op\":\"dock\",\"name\":\"git\"}\n{\"op\":\"dump_tree\"}\n";
+    let parsed_jsonl = parse_action_script(jsonl).unwrap();
+    assert_eq!(parsed_jsonl.len(), 2);
+}
+
+#[test]
+fn crop_and_zoom_rgba_preserve_exact_pixels() {
+    // 2x2 image: TL=red, TR=green, BL=blue, BR=white
+    let src = vec![
+        255, 0, 0, 255, 0, 255, 0, 255, // row 0
+        0, 0, 255, 255, 255, 255, 255, 255, // row 1
+    ];
+    let (cw, ch, cropped) = crop_rgba(&src, 2, 2, 1, 0, 1, 2);
+    assert_eq!((cw, ch), (1, 2));
+    assert_eq!(&cropped[0..4], &[0, 255, 0, 255]);
+    assert_eq!(&cropped[4..8], &[255, 255, 255, 255]);
+
+    let (zw, zh, zoomed) = zoom_rgba_nearest(&cropped, cw, ch, 2);
+    assert_eq!((zw, zh), (2, 4));
+    // Top-left 2x2 block is green
+    assert_eq!(&zoomed[0..4], &[0, 255, 0, 255]);
+    assert_eq!(&zoomed[4..8], &[0, 255, 0, 255]);
+    // Bottom-right pixel is white
+    let last = zoomed.len() - 4;
+    assert_eq!(&zoomed[last..], &[255, 255, 255, 255]);
+}
+
+#[test]
+fn disclosure_preserves_the_reading_offset_and_only_upward_scroll_loads_history() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut session = HeadlessSession::new(
+            Size::new(1320.0, 800.0), 1.0, Some("tiny-skia"), None, 220,
+        ).await.unwrap();
+        async fn reset(session: &mut HeadlessSession) {
+            session.exec_action(HeadlessAction::State { name: "chat_disclosure_anchor".into() }).await.unwrap();
+        }
+        fn layout(session: &mut HeadlessSession) -> (TreeNode, TreeNode) {
+            let nodes = session.collect_tree();
+            let by_id = |id: &str| nodes.iter().find(|node| {
+                node.id.as_deref().is_some_and(|value| value.contains(id))
+            }).unwrap().clone();
+            (by_id("chat_stream_scroll"), by_id("chat-process-21"))
+        }
+        async fn wheel(session: &mut HeadlessSession, dy: f32) {
+            let (pane, _) = layout(session);
+            session.exec_action(HeadlessAction::Scroll { x: pane.x + 90.0, y: pane.y + 240.0, dx: 0.0, dy }).await.unwrap();
+        }
+        async fn assert_toggle_cycle(session: &mut HeadlessSession) {
+            let (pane, header) = layout(session);
+            let top = pane.scroll_y.unwrap();
+            let anchor_y = header.cy - top;
+            let initial_height = pane.content_height.unwrap();
+            let history_start = session.app.state.chat_history_start;
+            for expanded in [true, false] {
+                session.perform_click(Point::new(header.cx, anchor_y), mouse::Button::Left).await;
+                let (pane, header) = layout(session);
+                assert_eq!(pane.scroll_y, Some(top));
+                assert!((header.cy - top - anchor_y).abs() < 0.5);
+                if expanded {
+                    assert!(pane.content_height.unwrap() > initial_height + 1000.0);
+                } else {
+                    assert_eq!(pane.content_height, Some(initial_height));
+                }
+                assert_eq!(session.app.state.chat_history_start, history_start);
+            }
+        }
+
+        reset(&mut session).await;
+        assert_eq!(session.app.state.chat_history_start, Some(16));
+        assert_toggle_cycle(&mut session).await;
+        wheel(&mut session, -200.0).await;
+        assert_eq!(session.app.state.chat_history_start, Some(16));
+        assert_toggle_cycle(&mut session).await;
+        wheel(&mut session, 160.0).await;
+        assert!(session.app.state.chat_history_start.unwrap() < 16);
+
+        reset(&mut session).await;
+        assert_eq!(layout(&mut session).0.scroll_y, Some(0.0));
+        wheel(&mut session, 40.0).await;
+        assert!(session.app.state.chat_history_start.unwrap() < 16);
+    });
+}
+
+#[test]
+fn follow_up_is_appended_before_the_network_task_runs() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        use crate::state::{PermissionTarget, TranscriptBlock};
+        let mut session = HeadlessSession::new(
+            Size::new(1320.0, 800.0), 1.0, Some("tiny-skia"), None, 80,
+        ).await.unwrap();
+        session.app.state.active_task_id = Some("existing".into());
+        session.app.state.hero_mode = false;
+        let old = crate::kernel::AgentEventItem { seq: 1, time: 0,
+            event_type: "user/message".into(), data: json!({"text":"An earlier message"}) };
+        session.app.state.apply_chat_events(vec![old.clone()]);
+        // Seed a local client without ever polling the returned send task.
+        let client = Arc::new(KernelClient::test_client());
+        session.app.state.client = Some(client);
+        session.app.state.set_draft("Instant follow-up");
+        let _send = session.app.update(Message::SendPrompt);
+        assert!(session.app.state.draft.is_empty());
+        assert!(session.app.state.sending);
+        assert_eq!(session.app.state.events.fingerprint().0, 1);
+        fn bubbles(session: &mut HeadlessSession) -> Vec<TreeNode> {
+            session.collect_tree().into_iter().filter(|node| {
+                node.kind == "container" && node.id.as_deref().is_some_and(|id| id.contains("chat-user-"))
+            }).collect()
+        }
+        let immediate = bubbles(&mut session);
+        assert_eq!(immediate.len(), 2);
+        assert!(immediate[0].id.as_deref().unwrap().contains("chat-user-1"));
+        assert!(immediate[1].id.as_deref().unwrap().contains("chat-user-pending-"));
+        assert!(immediate[1].y > immediate[0].y);
+        let request_id = session.app.state.visible_pending(PermissionTarget::Main).next().unwrap().request_id.clone();
+        let accepted = crate::kernel::AgentEventItem { seq: 2, time: 0,
+            event_type: "user/message".into(), data: json!({"text":"Instant follow-up", "requestId":request_id}) };
+        let _poll = session.app.update(Message::TaskPolled {
+            task_id: "existing".into(), task: None, events: Some(vec![old, accepted]),
+        });
+        assert!(session.app.state.visible_pending(PermissionTarget::Main).next().is_none());
+        assert!(matches!(session.app.state.transcript_blocks.last(), Some(TranscriptBlock::User { seq: 2, .. })));
+        let confirmed = bubbles(&mut session);
+        assert_eq!(confirmed.len(), 2);
+        assert!(confirmed[1].id.as_deref().unwrap().contains("chat-user-2"));
+        assert_eq!((immediate[0].y, immediate[1].y), (confirmed[0].y, confirmed[1].y));
+    });
+}
+
+#[test]
+fn headless_offscreen_render_produces_valid_png_and_widget_tree() {
+    let _ui = UI_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // Use tiny-skia in unit tests so it runs deterministically even on headless CI without GPU.
+        let mut session = HeadlessSession::new(
+            Size::new(960.0, 640.0),
+            1.0,
+            Some("tiny-skia"),
+            None,
+            80,
+        )
+        .await
+        .expect("headless tiny-skia session");
+
+        let nodes = session.find_text_nodes("新会话", false);
+        assert!(!nodes.is_empty(), "expected sidebar button text `新会话` in widget tree");
+
+        let out = std::env::temp_dir().join("quickagent_iced_headless_smoke.png");
+        let out_str = out.to_string_lossy().into_owned();
+        let (w, h, bytes) = session.capture_png(&out_str, None, 1).unwrap();
+        assert_eq!((w, h), (960, 640));
+        assert!(bytes > 1024);
+        let _ = std::fs::remove_file(&out);
+    });
+}

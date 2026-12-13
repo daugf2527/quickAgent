@@ -873,11 +873,7 @@ fn run_git(root: &Path, args: &[&str]) -> Result<GitOutput> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    crate::platform::configure_bg_command(&mut cmd);
     let output = cmd.output().map_err(ToolError::from)?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();

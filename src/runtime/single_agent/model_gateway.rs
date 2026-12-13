@@ -14,7 +14,6 @@ pub(super) enum NextAction {
     RunJs {
         source: String,
         buffers: BTreeMap<String, String>,
-        pending_reply: Option<String>,
         assistant_msg: Option<Value>,
         call_id: Option<String>,
     },
@@ -85,14 +84,6 @@ impl<'s, 'a> ModelGateway<'s, 'a> {
             RunSubmission::Run { source } => NextAction::RunJs {
                 source,
                 buffers,
-                pending_reply: None,
-                assistant_msg,
-                call_id,
-            },
-            RunSubmission::CodeAndReply { source, markdown } => NextAction::RunJs {
-                source,
-                buffers,
-                pending_reply: Some(markdown),
                 assistant_msg,
                 call_id,
             },

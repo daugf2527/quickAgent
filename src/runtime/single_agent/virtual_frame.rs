@@ -498,7 +498,6 @@ async fn run_virtual_loop(
                 doc.record_rejection(assistant_msg, call_id, code, &message);
                 continue;
             }
-            crate::model::model_stream::RunSubmission::CodeAndReply { source, .. } => source,
             crate::model::model_stream::RunSubmission::Run { source } => source,
         };
 
