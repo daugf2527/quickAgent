@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod mutations;
+mod workspace_detect;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +14,10 @@ mod tests;
 pub use mutations::{
     DbLargeCellQuery, build_commit_rollback_sql, build_delete, build_insert, build_order_by,
     build_update, build_where, db_large_cell_query,
+};
+#[allow(unused_imports)]
+pub use workspace_detect::{
+    DetectedDbProfile, detect_workspace_db_configs, format_unix_timestamp_hint,
 };
 #[allow(unused_imports)]
 use mutations::BrowseLob;

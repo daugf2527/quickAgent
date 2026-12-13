@@ -375,6 +375,10 @@ impl QuickAgentApp {
             Drawer(open) => {
                 if !self.state.db.connection_busy {
                     self.state.db.schema_menu_open = false;
+                    if open {
+                        let ws = self.state.active_workspace();
+                        self.state.db.detected_profiles = detect_workspace_db_configs(&ws);
+                    }
                     self.state.db.drawer = open.then(|| DbConnectionDraft {
                         driver: "sqlite".into(),
                         env: "dev".into(),
@@ -424,10 +428,12 @@ impl QuickAgentApp {
                 }
             }
             Open(table, kind) => {
+                self.state.db.quick_jump_open = false;
                 let schema = self.state.db.selected_schema.clone();
                 return self.db_open_table(schema, table, kind, None);
             }
             NewSql => {
+                self.state.db.quick_jump_open = false;
                 if self.state.db.workspace.is_empty() {
                     self.state.db.workspace = workspace;
                 }
@@ -677,7 +683,9 @@ impl QuickAgentApp {
                 }
             }
             CancelDialog => {
-                if self.state.db.commit.take().is_none()
+                if self.state.db.quick_jump_open {
+                    self.state.db.quick_jump_open = false;
+                } else if self.state.db.commit.take().is_none()
                     && self.state.db.diagnosis_commit.take().is_none()
                     && self.state.db.export_path.take().is_none()
                 {
@@ -816,7 +824,13 @@ impl QuickAgentApp {
             | ConfirmDiagnosisProd(_)
             | CopyRollbackSql(_)
             | ExecuteDiagnosisCommit
-            | DiagnosisCommitDone(_) => {}
+            | DiagnosisCommitDone(_)
+            | InspectorFilter(_)
+            | QuickJump(_)
+            | QuickJumpQuery(_)
+            | QuickJumpSubmit
+            | DetectWorkspaceConfigs
+            | ApplyDetectedProfile(_) => {}
         }
         Task::none()
     }
@@ -1383,6 +1397,75 @@ impl QuickAgentApp {
             }
             DbCopy::Insert => return Task::none(),
             DbCopy::Json => pretty_db_value(value, pairs),
+            DbCopy::Markdown => {
+                let esc = |s: String| s.replace('|', "\\|").replace('\n', " ");
+                if !pairs.is_empty() {
+                    let headers = pairs
+                        .iter()
+                        .map(|(k, _)| esc(k.clone()))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    let sep = pairs.iter().map(|_| "---").collect::<Vec<_>>().join(" | ");
+                    let vals = pairs
+                        .iter()
+                        .map(|(_, v)| esc(value_text(db_display_value(v))))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    format!("| {headers} |\n| {sep} |\n| {vals} |")
+                } else if let Some(col_idx) = selection.column() {
+                    let cname = t
+                        .grid
+                        .columns
+                        .get(col_idx)
+                        .map(|c| esc(c.name.clone()))
+                        .unwrap_or_else(|| "value".into());
+                    let mut lines = vec![format!("| {cname} |"), "| --- |".to_owned()];
+                    for r in 0..t.grid.row_count().min(200) {
+                        let cell_txt = t
+                            .grid
+                            .value(r, col_idx)
+                            .map(|v| esc(value_text(db_display_value(v))))
+                            .unwrap_or_else(|| "NULL".into());
+                        lines.push(format!("| {cell_txt} |"));
+                    }
+                    lines.join("\n")
+                } else {
+                    return Task::none();
+                }
+            }
+            DbCopy::InList => {
+                let Some(col_idx) = selection.column() else {
+                    return Task::none();
+                };
+                let mut seen = std::collections::HashSet::new();
+                let mut literals = Vec::new();
+                for r in 0..t.grid.row_count().min(500) {
+                    if let Some(raw) = t.grid.value(r, col_idx) {
+                        let v = db_display_value(raw);
+                        if v.is_null() {
+                            continue;
+                        }
+                        let lit = match v {
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+                            _ => format!("'{}'", value_text(v).replace('\'', "''")),
+                        };
+                        if seen.insert(lit.clone()) {
+                            literals.push(lit);
+                        }
+                    }
+                }
+                if literals.is_empty() {
+                    return Task::none();
+                }
+                let cname = t
+                    .grid
+                    .columns
+                    .get(col_idx)
+                    .map(|c| c.name.as_str())
+                    .unwrap_or("id");
+                format!("{cname} IN ({})", literals.join(", "))
+            }
             DbCopy::Ai => {
                 let name = selection
                     .column()

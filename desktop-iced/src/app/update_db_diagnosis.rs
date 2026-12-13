@@ -62,6 +62,7 @@ impl QuickAgentApp {
         use DbMessage::*;
         match message {
             OpenDiagnosis => {
+                self.state.db.quick_jump_open = false;
                 let title = self
                     .state
                     .db
@@ -251,6 +252,65 @@ impl QuickAgentApp {
                     Err(DbCommitFailure::Conflict) => {
                         self.state.db.error = Some("数据在审阅期间已变化，事务已中止，未写入".into());
                     }
+                }
+                Some(Task::none())
+            }
+            InspectorFilter(q) => {
+                self.state.db.inspector_filter = q.clone();
+                Some(Task::none())
+            }
+            QuickJump(open) => {
+                self.state.db.quick_jump_open = *open;
+                if *open {
+                    self.state.db.quick_jump_query.clear();
+                }
+                Some(Task::none())
+            }
+            QuickJumpQuery(q) => {
+                self.state.db.quick_jump_query = q.clone();
+                Some(Task::none())
+            }
+            QuickJumpSubmit => {
+                let q = self.state.db.quick_jump_query.trim().to_ascii_lowercase();
+                let target_table = self
+                    .state
+                    .db
+                    .tables
+                    .iter()
+                    .find(|t| q.is_empty() || t.to_ascii_lowercase().contains(&q))
+                    .cloned();
+                self.state.db.quick_jump_open = false;
+                self.state.db.quick_jump_query.clear();
+                if let Some(table) = target_table {
+                    let schema = self.state.db.selected_schema.clone();
+                    return Some(self.db_open_table(schema, table, DbTabKind::Table, None));
+                }
+                Some(Task::none())
+            }
+            DetectWorkspaceConfigs => {
+                let ws = self.state.active_workspace();
+                let found = crate::kernel::detect_workspace_db_configs(&ws);
+                let count = found.len();
+                self.state.db.detected_profiles = found;
+                if count == 0 {
+                    self.state.db.notice = Some("未在工作区根目录发现 .env / config.yaml / docker-compose 数据库配置".into());
+                } else {
+                    self.state.db.notice = Some(format!("已嗅探到 {count} 份工作区数据库配置，可一键填入"));
+                }
+                Some(Task::none())
+            }
+            ApplyDetectedProfile(idx) => {
+                if let Some(profile) = self.state.db.detected_profiles.get(*idx).cloned() {
+                    let draft = self.state.db.drawer.get_or_insert_with(Default::default);
+                    draft.name = profile.name;
+                    draft.driver = profile.driver;
+                    draft.host = profile.host;
+                    draft.port = profile.port;
+                    draft.database = profile.database;
+                    draft.user = profile.user;
+                    draft.password = profile.password;
+                    draft.env = profile.env;
+                    self.state.db.notice = Some(format!("已从 {} 填入连接参数", profile.source));
                 }
                 Some(Task::none())
             }

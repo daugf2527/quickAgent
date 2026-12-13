@@ -1086,7 +1086,10 @@ impl QuickAgentApp {
             Message::KeyShortcut(key) => match key {
                 ShortcutKey::Escape => {
                     if self.state.active_dock == ActiveDock::Database
-                        && (self.state.db.commit.is_some() || self.state.db.export_path.is_some()
+                        && (self.state.db.commit.is_some()
+                            || self.state.db.diagnosis_commit.is_some()
+                            || self.state.db.quick_jump_open
+                            || self.state.db.export_path.is_some()
                             || self.state.db.tab().is_some_and(|t| t.grid.editing.is_some()))
                     {
                         return self.update(Message::Db(DbMessage::CancelDialog));
@@ -1120,6 +1123,10 @@ impl QuickAgentApp {
                     Task::none()
                 }
                 ShortcutKey::FocusSearch => {
+                    if self.state.active_dock == ActiveDock::Database {
+                        let open = !self.state.db.quick_jump_open;
+                        return self.update(Message::Db(DbMessage::QuickJump(open)));
+                    }
                     self.state.active_dock = ActiveDock::Home;
                     self.state.sidebar_collapsed = false;
                     self.state.sidebar_search_open = true;

@@ -681,6 +681,8 @@ pub enum DbCopy {
     Tsv,
     Insert,
     Json,
+    Markdown,
+    InList,
     Ai,
 }
 #[derive(Clone, Copy, Debug)]
@@ -793,6 +795,10 @@ pub struct DbStudioState {
     pub commit: Option<DbCommit>,
     pub diagnosis: Option<crate::state::DbDiagnosisReport>,
     pub diagnosis_commit: Option<crate::state::DbDiagnosisCommitPreview>,
+    pub inspector_filter: String,
+    pub quick_jump_open: bool,
+    pub quick_jump_query: String,
+    pub detected_profiles: Vec<crate::kernel::DetectedDbProfile>,
     pub export_path: Option<String>,
     pub pointer: (f32, f32),
     pub drag: Option<(u64, DbResize, f32)>,
@@ -967,6 +973,12 @@ pub enum DbMessage {
     CopyRollbackSql(String),
     ExecuteDiagnosisCommit,
     DiagnosisCommitDone(Result<usize, DbCommitFailure>),
+    InspectorFilter(String),
+    QuickJump(bool),
+    QuickJumpQuery(String),
+    QuickJumpSubmit,
+    DetectWorkspaceConfigs,
+    ApplyDetectedProfile(usize),
 }
 
 pub fn is_pg_binary_snapshot(value: &Value) -> bool {

@@ -235,6 +235,87 @@ pub(super) fn dialog(db: &DbStudioState, p: Palette) -> Option<Element<'_, Messa
             ]
             .spacing(8),
         );
+    } else if db.quick_jump_open {
+        let q = db.quick_jump_query.trim().to_ascii_lowercase();
+        let matches: Vec<&String> = db
+            .tables
+            .iter()
+            .filter(|t| q.is_empty() || t.to_ascii_lowercase().contains(&q))
+            .take(18)
+            .collect();
+        contents = contents
+            .push(
+                row![
+                    text("快速跳表 (Ctrl+K)")
+                        .size(17)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced),
+                    iced::widget::space::horizontal(),
+                    control("关闭", Some(QuickJump(false)), p).padding([3, 8]),
+                ]
+                .align_y(iced::Alignment::Center),
+            )
+            .push(
+                text_input("输入表名关键字，回车直接打开…", &db.quick_jump_query)
+                    .size(13.0)
+                    .padding([8, 11])
+                    .style(paper_input_style(p))
+                    .on_input(|s| Message::Db(QuickJumpQuery(s)))
+                    .on_submit(Message::Db(QuickJumpSubmit)),
+            );
+        let mut list = column![].spacing(5).width(Length::Fill);
+        if db.diagnosis.is_some() {
+            list = list.push(
+                row![
+                    selected("打开当前库-码诊治图", OpenDiagnosis, p),
+                    control("+ 新建 SQL 查询", Some(NewSql), p),
+                ]
+                .spacing(6),
+            );
+        }
+        if matches.is_empty() {
+            list = list.push(
+                text("当前连接下没有匹配的数据表")
+                    .size(12.0)
+                    .color(rgba(p.ink_3))
+                    .shaping(text::Shaping::Advanced),
+            );
+        } else {
+            for tbl in matches {
+                let row_hint = db
+                    .table_objects
+                    .get(tbl)
+                    .and_then(|o| o.estimated_rows)
+                    .map(|n| format!("≈ {n} 行"))
+                    .unwrap_or_default();
+                list = list.push(
+                    row![
+                        control(
+                            if row_hint.is_empty() {
+                                tbl.clone()
+                            } else {
+                                format!("{tbl}   ({row_hint})")
+                            },
+                            Some(Open(tbl.clone(), crate::state::DbTabKind::Table)),
+                            p,
+                        )
+                        .width(Length::Fill),
+                        control(
+                            "结构",
+                            Some(Open(tbl.clone(), crate::state::DbTabKind::Structure)),
+                            p,
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
+        contents = contents.push(
+            paper_scroll(list, p)
+                .width(Length::Fill)
+                .height(Length::Fixed(270.0)),
+        );
     } else if let Some(path) = &db.export_path {
         contents = contents
             .push(

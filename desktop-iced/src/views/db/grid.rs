@@ -121,6 +121,13 @@ pub(super) fn table_view<'a>(
             .size(12)
             .shaping(text::Shaping::Advanced),
         );
+    } else if let Some(side_inspector) = super::row_inspector::view(db, tab, p) {
+        layout = layout.push(
+            row![view_grid(tab, p), side_inspector]
+                .spacing(8)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
     } else {
         layout = layout.push(view_grid(tab, p));
     }
@@ -517,9 +524,9 @@ fn inspector(tab: &DbTab, p: Palette) -> Element<'_, Message> {
     let tools = row![
         control(
             if g.show_inspector {
-                "▾ 单元格详情"
+                "▾ 整行详情"
             } else {
-                "▸ 单元格详情"
+                "▸ 整行详情"
             },
             Some(Inspector),
             p
@@ -536,6 +543,16 @@ fn inspector(tab: &DbTab, p: Palette) -> Element<'_, Message> {
             p
         ),
         control("复制 JSON", row.is_some().then_some(Copy(DbCopy::Json)), p),
+        control(
+            "复制 MD",
+            (row.is_some() || col.is_some()).then_some(Copy(DbCopy::Markdown)),
+            p
+        ),
+        control(
+            "复制 IN",
+            col.is_some().then_some(Copy(DbCopy::InList)),
+            p
+        ),
         control(
             "同步选区给 AI",
             g.selection.is_some().then_some(Copy(DbCopy::Ai)),
@@ -573,22 +590,6 @@ fn inspector(tab: &DbTab, p: Palette) -> Element<'_, Message> {
                 );
         } else if let Some(detail_view) = super::browse_controls::large_cell_detail(tab, p) {
             detail = detail.push(detail_view);
-        } else if let Some(value) = cell {
-            let value = db_display_value(value);
-            let parsed = value
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            let json = parsed.as_ref().unwrap_or(value);
-            let pretty = if json.is_object() || json.is_array() {
-                serde_json::to_string_pretty(json).unwrap_or_else(|_| value_text(value))
-            } else {
-                value_text(value)
-            };
-            detail = detail.push(
-                paper_scroll(container(rich(pretty, 1800.0, p, true)).padding([4, 8]), p)
-                    .height(Length::Fixed(72.0))
-                    .width(Length::Fill),
-            );
         }
     }
     detail.into()

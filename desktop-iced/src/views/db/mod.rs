@@ -3,6 +3,7 @@ mod diagnosis_graph;
 mod editor;
 mod grid;
 mod modals;
+mod row_inspector;
 mod sidebar;
 
 use crate::icons::{UiIcon, ui_icon};
@@ -494,6 +495,7 @@ pub fn view_db(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
             .shaping(text::Shaping::Advanced)
             .color(rgba(p.ink_1)),
         space::horizontal(),
+        control("⌘K 搜表", Some(QuickJump(true)), p),
         control("诊断日志", Some(OpenDiagnostics), p),
         control("刷新连接", Some(Connections), p),
         button(

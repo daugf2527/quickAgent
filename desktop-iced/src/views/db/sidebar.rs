@@ -321,7 +321,7 @@ pub(super) fn view(db: &DbStudioState, p: Palette) -> Element<'_, Message> {
 
     // 3. Inline New Connection Card (Pure-Paper styled)
     if let Some(draft) = &db.drawer {
-        content = content.push(drawer(draft, db.connection_busy, p));
+        content = content.push(drawer(draft, &db.detected_profiles, db.connection_busy, p));
     }
 
     // Subtle hairline separator between Connections and Object Explorer
@@ -696,7 +696,12 @@ fn drawer_field<'a>(
     .into()
 }
 
-fn drawer(draft: &DbConnectionDraft, busy: bool, p: Palette) -> Element<'_, Message> {
+fn drawer<'a>(
+    draft: &'a DbConnectionDraft,
+    detected: &'a [crate::kernel::DetectedDbProfile],
+    busy: bool,
+    p: Palette,
+) -> Element<'a, Message> {
     use DbConnectionField::*;
     use DbMessage::*;
     let ink1 = rgba(p.ink_1);
@@ -784,33 +789,75 @@ fn drawer(draft: &DbConnectionDraft, busy: bool, p: Palette) -> Element<'_, Mess
 
     let mut form = column![
         title_bar,
-        drawer_field("连接名称", "例如：业务主库", &draft.name, Name, false, p),
-        column![
-            text("数据库类型")
+        row![
+            text("工作区配置嗅探")
                 .size(10.5)
                 .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
-            container(driver_seg)
-                .padding(2)
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+                .color(ink3)
+                .shaping(text::Shaping::Advanced),
+            space::horizontal(),
+            button(
+                text("扫描 .env / yml")
+                    .size(10.5)
+                    .font(semibold_font())
+                    .color(brand_deep)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([3, 7])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 6.0.into()))
+            .on_press(Message::Db(DetectWorkspaceConfigs)),
         ]
-        .spacing(3),
-        column![
-            text("环境标识")
-                .size(10.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink3),
-            container(env_seg)
-                .padding(2)
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
-        ]
-        .spacing(3),
+        .align_y(Alignment::Center),
     ]
     .spacing(8);
+    if !detected.is_empty() {
+        let mut chips = column![].spacing(4).width(Length::Fill);
+        for (idx, prof) in detected.iter().take(4).enumerate() {
+            chips = chips.push(
+                button(
+                    text(format!("⚡ {} · {}:{}", prof.name, prof.host, prof.port))
+                        .size(10.5)
+                        .font(mono_font())
+                        .color(brand_deep)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .width(Length::Fill)
+                .padding([4, 7])
+                .style(flat_button(p.brand_mist, p.brand_soft, brand_deep, 6.0.into()))
+                .on_press(Message::Db(ApplyDetectedProfile(idx))),
+            );
+        }
+        form = form.push(chips);
+    }
+    form = form.push(drawer_field("连接名称", "例如：业务主库", &draft.name, Name, false, p))
+        .push(
+            column![
+                text("数据库类型")
+                    .size(10.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+                container(driver_seg)
+                    .padding(2)
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+            ]
+            .spacing(3),
+        )
+        .push(
+            column![
+                text("环境标识")
+                    .size(10.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+                container(env_seg)
+                    .padding(2)
+                    .width(Length::Fill)
+                    .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
+            ]
+            .spacing(3),
+        );
 
     if draft.driver == "sqlite" {
         form = form.push(drawer_field(
