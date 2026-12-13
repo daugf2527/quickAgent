@@ -2,12 +2,14 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use iced::widget::{image, text_editor};
-use rust_docx::ast::{Align, Block, BlockStyle, Cell, Document, Margins, Page, Row, Run};
+use rust_docx::ast::{Align, Block, BlockStyle, Cell, Comment, Document, Margins, Page, Row, Run};
 use rust_docx::ops;
 use std::collections::BTreeMap;
 
 mod paper;
 pub use paper::*;
+mod review;
+pub use review::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WordSidebarTab {
@@ -127,37 +129,43 @@ impl std::fmt::Display for WordMarginPreset {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordFontSizeOption {
-    Pt10,
+    XiaoWu,
+    WuHao,
     Pt11,
-    Pt12,
-    Pt14,
-    Pt16,
-    Pt18,
-    Pt22,
+    XiaoSi,
+    SiHao,
+    XiaoSan,
+    SanHao,
+    XiaoEr,
+    ErHao,
     Pt26,
 }
 
 impl WordFontSizeOption {
-    pub const ALL: [Self; 8] = [
-        Self::Pt10,
+    pub const ALL: [Self; 10] = [
+        Self::XiaoWu,
+        Self::WuHao,
         Self::Pt11,
-        Self::Pt12,
-        Self::Pt14,
-        Self::Pt16,
-        Self::Pt18,
-        Self::Pt22,
+        Self::XiaoSi,
+        Self::SiHao,
+        Self::XiaoSan,
+        Self::SanHao,
+        Self::XiaoEr,
+        Self::ErHao,
         Self::Pt26,
     ];
 
     pub fn pt(self) -> f64 {
         match self {
-            Self::Pt10 => 10.0,
+            Self::XiaoWu => 9.0,
+            Self::WuHao => 10.5,
             Self::Pt11 => 11.0,
-            Self::Pt12 => 12.0,
-            Self::Pt14 => 14.0,
-            Self::Pt16 => 16.0,
-            Self::Pt18 => 18.0,
-            Self::Pt22 => 22.0,
+            Self::XiaoSi => 12.0,
+            Self::SiHao => 14.0,
+            Self::XiaoSan => 15.0,
+            Self::SanHao => 16.0,
+            Self::XiaoEr => 18.0,
+            Self::ErHao => 22.0,
             Self::Pt26 => 26.0,
         }
     }
@@ -173,11 +181,28 @@ impl WordFontSizeOption {
             })
             .unwrap_or(Self::Pt11)
     }
+
+    pub fn step(self, delta: i8) -> Self {
+        let idx = Self::ALL.iter().position(|x| *x == self).unwrap_or(2) as isize;
+        let next = (idx + delta as isize).clamp(0, (Self::ALL.len() - 1) as isize) as usize;
+        Self::ALL[next]
+    }
 }
 
 impl std::fmt::Display for WordFontSizeOption {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} pt", self.pt() as u32)
+        match self {
+            Self::XiaoWu => write!(f, "小五 9"),
+            Self::WuHao => write!(f, "五号 10.5"),
+            Self::Pt11 => write!(f, "11 pt"),
+            Self::XiaoSi => write!(f, "小四 12"),
+            Self::SiHao => write!(f, "四号 14"),
+            Self::XiaoSan => write!(f, "小三 15"),
+            Self::SanHao => write!(f, "三号 16"),
+            Self::XiaoEr => write!(f, "小二 18"),
+            Self::ErHao => write!(f, "二号 22"),
+            Self::Pt26 => write!(f, "26 pt"),
+        }
     }
 }
 
@@ -186,6 +211,7 @@ pub enum WordFontFamilyOption {
     Default,
     MicrosoftYaHei,
     SimSun,
+    FangSong,
     SimHei,
     KaiTi,
     TimesNewRoman,
@@ -194,10 +220,11 @@ pub enum WordFontFamilyOption {
 }
 
 impl WordFontFamilyOption {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Default,
         Self::MicrosoftYaHei,
         Self::SimSun,
+        Self::FangSong,
         Self::SimHei,
         Self::KaiTi,
         Self::TimesNewRoman,
@@ -210,6 +237,7 @@ impl WordFontFamilyOption {
             Self::Default => None,
             Self::MicrosoftYaHei => Some("Microsoft YaHei"),
             Self::SimSun => Some("SimSun"),
+            Self::FangSong => Some("FangSong"),
             Self::SimHei => Some("SimHei"),
             Self::KaiTi => Some("KaiTi"),
             Self::TimesNewRoman => Some("Times New Roman"),
@@ -225,6 +253,8 @@ impl WordFontFamilyOption {
         let lower = raw.to_ascii_lowercase();
         if lower.contains("yahei") || raw.contains("雅黑") {
             Self::MicrosoftYaHei
+        } else if lower.contains("fangsong") || raw.contains("仿宋") {
+            Self::FangSong
         } else if lower.contains("simsun") || lower.contains("song") || raw.contains("宋体") {
             Self::SimSun
         } else if lower.contains("simhei") || lower.contains("heiti") || raw.contains("黑体") {
@@ -253,6 +283,7 @@ impl std::fmt::Display for WordFontFamilyOption {
             Self::Default => write!(f, "默认字体"),
             Self::MicrosoftYaHei => write!(f, "微软雅黑"),
             Self::SimSun => write!(f, "宋体"),
+            Self::FangSong => write!(f, "仿宋"),
             Self::SimHei => write!(f, "黑体"),
             Self::KaiTi => write!(f, "楷体"),
             Self::TimesNewRoman => write!(f, "Times New Roman"),
@@ -313,6 +344,9 @@ pub enum WordBlockKind {
     Heading1,
     Heading2,
     Heading3,
+    Heading4,
+    Quote,
+    Divider,
     BulletList,
     OrderedList,
     Table,
@@ -365,17 +399,78 @@ pub enum WordMessage {
     ToggleItalic,
     ToggleUnderline,
     ToggleStrike,
+    ToggleSuperscript,
+    ToggleSubscript,
     SetAlign(Align),
     SetFontFamily(WordFontFamilyOption),
     SetFontSize(WordFontSizeOption),
+    StepFontSize(i8),
     SetTextColor(Option<String>),
     SetHighlight(Option<String>),
     SetLineSpacing(WordLineSpacingOption),
+    SetSpaceBeforeAfter(Option<f64>, Option<f64>),
+    SetParagraphShading(Option<String>),
+    ToggleBoxBorder,
     ToggleFirstLineIndent,
     AdjustIndent(i8),
     ToggleFormatPainter,
     ApplyFormatPainter,
     ClearFormatting,
+    SetRibbonTab(WordRibbonTab),
+    SwitchDocTab(usize),
+    CloseDocTab(usize),
+    ToggleRuler,
+    TogglePilcrow,
+    LinkUrlDraftChanged(String),
+    ApplyHyperlink,
+    ClearHyperlink,
+    InsertToc,
+    InsertQuoteBlock,
+    InsertDivider,
+    TableSetCellShading(Option<String>),
+    TableToggleMergeRight,
+    TableSplitCell,
+    TableInsertRowRelative(bool),
+    TableInsertColRelative(bool),
+    SetTableBorderStyle(WordTableBorderStyle),
+    InsertCodeBlock,
+    InsertCurrentDate,
+    SetViewMode(WordViewMode),
+    DragMarginMm {
+        is_left: bool,
+        mm: f64,
+    },
+    AdjustZoomDelta(i16),
+    OpenActiveLink,
+    PastePlainText,
+    ToggleOrientation,
+    WatermarkDraftChanged(String),
+    ApplyWatermark(Option<String>),
+    SetPageBackground(Option<String>),
+    ApplyPresetStyle(ops::PresetStyle),
+    ToggleReviewPanel,
+    CommentDraftChanged(String),
+    AddComment,
+    ToggleCommentResolved(String),
+    DeleteComment(String),
+    JumpToBlockId(String),
+    AcceptAiRevision(u64),
+    RejectAiRevision(u64),
+    AcceptAllAiRevisions,
+    RejectAllAiRevisions,
+    TriggerAiProofread,
+    TriggerAiSelectionAction(&'static str),
+    ShowFloatingMenu(WordFloatingMenu),
+    HideFloatingMenu,
+    ContextRightClick {
+        caret: Option<WordCaret>,
+        menu: WordFloatingMenu,
+    },
+    CopySelection,
+    CutSelection,
+    RequestPaste,
+    PasteClipboard(Option<String>),
+    DismissNotice,
     SetPagePreset(WordPagePreset),
     SetMarginPreset(WordMarginPreset),
     SetHeaderText(String),
@@ -452,14 +547,28 @@ pub struct WordStudioState {
     pub error: Option<String>,
     pub action_seq: u64,
     pub action_polling: bool,
+    pub ribbon_tab: WordRibbonTab,
+    pub open_tabs: Vec<WordDocTab>,
+    pub active_tab: usize,
+    pub show_ruler: bool,
+    pub show_pilcrow: bool,
+    pub review_panel_open: bool,
+    pub comment_draft: String,
+    pub link_url_draft: String,
+    pub watermark_draft: String,
+    pub pending_ai_revisions: Vec<WordAiRevision>,
+    pub floating_menu: Option<WordFloatingMenu>,
+    pub view_mode: WordViewMode,
+    next_revision_id: u64,
     next_id_seq: u64,
 }
 
 impl Default for WordStudioState {
     fn default() -> Self {
+        let doc = template_document(WordTemplate::Blank, "未命名文档");
         let mut s = Self {
             file_path: None,
-            document: template_document(WordTemplate::Blank, "未命名文档"),
+            document: doc.clone(),
             dirty: false,
             saving: false,
             saving_document: None,
@@ -494,6 +603,25 @@ impl Default for WordStudioState {
             error: None,
             action_seq: 0,
             action_polling: false,
+            ribbon_tab: WordRibbonTab::Home,
+            open_tabs: vec![WordDocTab {
+                path: None,
+                title: tab_display_title(None, &doc),
+                document: doc,
+                dirty: false,
+                paper: WordSelection::default(),
+            }],
+            active_tab: 0,
+            show_ruler: true,
+            show_pilcrow: false,
+            review_panel_open: false,
+            comment_draft: String::new(),
+            link_url_draft: String::new(),
+            watermark_draft: String::new(),
+            pending_ai_revisions: Vec::new(),
+            floating_menu: None,
+            view_mode: WordViewMode::Page,
+            next_revision_id: 1,
             next_id_seq: 100,
         };
         s.normalize_paper();
@@ -530,7 +658,8 @@ impl WordStudioState {
     }
 
     pub fn load_document(&mut self, path: Option<String>, doc: Document) {
-        self.file_path = path;
+        self.sync_active_tab_snapshot();
+        self.file_path = path.clone();
         self.paper_epoch = self.paper_epoch.wrapping_add(1);
         self.document = doc;
         self.dirty = false;
@@ -542,10 +671,187 @@ impl WordStudioState {
         self.selected_cell = None;
         self.format_painter = None;
         self.find_active_index = 0;
+        self.pending_ai_revisions.clear();
+        self.floating_menu = None;
+        self.watermark_draft = self.document.page.watermark_text.clone().unwrap_or_default();
         self.error = None;
         self.rebuild_media_handles();
         self.normalize_paper();
         self.rebuild_derived();
+        self.upsert_active_tab_entry(path);
+    }
+
+    pub fn sync_active_tab_snapshot(&mut self) {
+        if let Some(tab) = self.open_tabs.get_mut(self.active_tab) {
+            tab.path = self.file_path.clone();
+            tab.title = tab_display_title(self.file_path.as_deref(), &self.document);
+            tab.document = self.document.clone();
+            tab.dirty = self.dirty;
+            tab.paper = self.paper;
+        }
+    }
+
+    fn upsert_active_tab_entry(&mut self, path: Option<String>) {
+        let title = tab_display_title(path.as_deref(), &self.document);
+        if let Some(ref p) = path
+            && let Some(existing) = self
+                .open_tabs
+                .iter()
+                .position(|t| t.path.as_deref().is_some_and(|tp| paths_equal_cross_platform(tp, p)))
+        {
+            self.active_tab = existing;
+            self.sync_active_tab_snapshot();
+            return;
+        }
+        // Replace initial clean untitled blank tab if it has no path and wasn't modified
+        if self.open_tabs.len() == 1
+            && self.open_tabs[0].path.is_none()
+            && !self.open_tabs[0].dirty
+            && ops::word_count(&self.open_tabs[0].document) == 0
+        {
+            self.open_tabs[0] = WordDocTab {
+                path,
+                title,
+                document: self.document.clone(),
+                dirty: self.dirty,
+                paper: self.paper,
+            };
+            self.active_tab = 0;
+            return;
+        }
+        self.open_tabs.push(WordDocTab {
+            path,
+            title,
+            document: self.document.clone(),
+            dirty: self.dirty,
+            paper: self.paper,
+        });
+        self.active_tab = self.open_tabs.len().saturating_sub(1);
+    }
+
+    pub fn switch_doc_tab(&mut self, index: usize) {
+        if index >= self.open_tabs.len() || index == self.active_tab {
+            return;
+        }
+        self.sync_active_tab_snapshot();
+        self.active_tab = index;
+        let tab = self.open_tabs[index].clone();
+        self.file_path = tab.path;
+        self.document = tab.document;
+        self.dirty = tab.dirty;
+        self.paper = tab.paper;
+        self.paper_epoch = self.paper_epoch.wrapping_add(1);
+        self.selected_cell = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.pending_ai_revisions.clear();
+        self.floating_menu = None;
+        self.watermark_draft = self.document.page.watermark_text.clone().unwrap_or_default();
+        self.rebuild_media_handles();
+        self.repair_paper_selection();
+        self.rebuild_derived();
+    }
+
+    pub fn close_doc_tab(&mut self, index: usize) {
+        if self.open_tabs.len() <= 1 || index >= self.open_tabs.len() {
+            return;
+        }
+        self.sync_active_tab_snapshot();
+        self.open_tabs.remove(index);
+        if self.active_tab >= self.open_tabs.len() {
+            self.active_tab = self.open_tabs.len() - 1;
+        } else if index < self.active_tab {
+            self.active_tab -= 1;
+        }
+        let tab = self.open_tabs[self.active_tab].clone();
+        self.file_path = tab.path;
+        self.document = tab.document;
+        self.dirty = tab.dirty;
+        self.paper = tab.paper;
+        self.paper_epoch = self.paper_epoch.wrapping_add(1);
+        self.selected_cell = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.pending_ai_revisions.clear();
+        self.floating_menu = None;
+        self.watermark_draft = self.document.page.watermark_text.clone().unwrap_or_default();
+        self.rebuild_media_handles();
+        self.repair_paper_selection();
+        self.rebuild_derived();
+    }
+
+    pub fn accept_ai_revision(&mut self, rev_id: u64) {
+        self.pending_ai_revisions.retain(|r| r.id != rev_id);
+    }
+
+    pub fn reject_ai_revision(&mut self, rev_id: u64) -> bool {
+        let Some(pos) = self.pending_ai_revisions.iter().position(|r| r.id == rev_id) else {
+            return false;
+        };
+        let rev = self.pending_ai_revisions.remove(pos);
+        self.push_undo();
+        match rev.kind {
+            "modified" => {
+                if let Some(orig) = rev.before_block
+                    && let Some(slot) = self.document.blocks.iter_mut().find(|b| b.id() == rev.block_id)
+                {
+                    *slot = orig;
+                }
+            }
+            "added" => {
+                self.document.blocks.retain(|b| b.id() != rev.block_id);
+            }
+            "removed" => {
+                if let Some(orig) = rev.before_block {
+                    self.document.blocks.push(orig);
+                }
+            }
+            _ => {}
+        }
+        self.dirty = true;
+        self.rebuild_derived();
+        self.resync_selection();
+        true
+    }
+
+    pub fn accept_all_ai_revisions(&mut self) {
+        self.pending_ai_revisions.clear();
+    }
+
+    pub fn reject_all_ai_revisions(&mut self) -> bool {
+        if self.pending_ai_revisions.is_empty() {
+            return false;
+        }
+        let ids: Vec<u64> = self.pending_ai_revisions.iter().map(|r| r.id).collect();
+        for id in ids {
+            self.reject_ai_revision(id);
+        }
+        true
+    }
+
+    pub fn add_comment_to_selected(&mut self, text: String) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.selected_block else {
+            return false;
+        };
+        let Some(block_id) = self.document.blocks.get(idx).map(|b| b.id().to_owned()) else {
+            return false;
+        };
+        self.push_undo();
+        let id = self.next_id("c");
+        self.document.comments.push(Comment {
+            id,
+            block_id,
+            author: "用户".into(),
+            text: trimmed.to_owned(),
+            created_at: String::new(),
+            resolved: false,
+        });
+        self.dirty = true;
+        true
     }
 
     pub fn push_undo(&mut self) {
@@ -640,20 +946,20 @@ impl WordStudioState {
         tool: &str,
     ) {
         let same_file = self.file_path.as_deref().is_some_and(|cur| {
-            let a = cur.replace('\\', "/");
-            let b = path.replace('\\', "/");
-            if cfg!(windows) {
-                a.eq_ignore_ascii_case(&b)
-            } else {
-                a == b
-            }
+            paths_equal_cross_platform(cur, &path)
         });
         if same_file {
+            let diffs = compute_ai_revisions(&self.document, &doc, &mut self.next_revision_id);
             self.push_undo();
             self.document = doc;
             self.dirty = false;
             self.loading = false;
             self.error = None;
+            self.watermark_draft = self.document.page.watermark_text.clone().unwrap_or_default();
+            if !diffs.is_empty() {
+                self.pending_ai_revisions.extend(diffs);
+                self.review_panel_open = true;
+            }
             self.rebuild_media_handles();
             self.rebuild_derived();
             if let Some(bid) = focus_block_id {
@@ -663,8 +969,9 @@ impl WordStudioState {
             } else {
                 self.resync_selection();
             }
+            self.sync_active_tab_snapshot();
             if !tool.is_empty() {
-                self.notice = Some(format!("AI 已实时更新文档（{tool}）· 可 Ctrl+Z 撤销"));
+                self.notice = Some(format!("AI 已实时更新文档（{tool}）· 可在审阅面板逐条接受/拒绝"));
             }
         } else {
             self.load_document(Some(path), doc);
@@ -763,6 +1070,26 @@ impl WordStudioState {
         count
     }
 
+    pub fn selected_char_count(&self) -> usize {
+        if self.paper.collapsed() {
+            0
+        } else {
+            self.paper_selected_text().chars().count()
+        }
+    }
+
+    pub fn table_border_style(&self, block_idx: usize) -> WordTableBorderStyle {
+        let Some(block) = self.document.blocks.get(block_idx) else {
+            return WordTableBorderStyle::FullGrid;
+        };
+        let tag = self
+            .document
+            .block_styles
+            .get(block.id())
+            .and_then(|st| st.border_box.as_deref());
+        WordTableBorderStyle::from_tag(tag)
+    }
+
     pub fn estimated_page_count(&self) -> usize {
         let explicit_breaks = self
             .document
@@ -838,7 +1165,7 @@ impl WordStudioState {
         for b in &self.document.blocks {
             match b {
                 Block::Heading { level, runs, .. } => {
-                    out.push_str(&"#".repeat((*level).clamp(1, 3) as usize));
+                    out.push_str(&"#".repeat((*level).clamp(1, 4) as usize));
                     out.push(' ');
                     out.push_str(&ops::text(runs));
                     out.push_str("\n\n");
@@ -932,11 +1259,21 @@ impl WordStudioState {
                 if let Some(fam) = &r.font_family {
                     css.push_str(&format!("font-family:'{}',sans-serif;", esc(fam)));
                 }
-                let text = esc(&r.text).replace('\n', "<br/>");
-                if css.is_empty() {
-                    out.push_str(&text);
+                let mut text = esc(&r.text).replace('\n', "<br/>");
+                if r.vert_align.as_deref() == Some("superscript") {
+                    text = format!("<sup>{text}</sup>");
+                } else if r.vert_align.as_deref() == Some("subscript") {
+                    text = format!("<sub>{text}</sub>");
+                }
+                let inner = if css.is_empty() {
+                    text
                 } else {
-                    out.push_str(&format!(r#"<span style="{css}">{text}</span>"#));
+                    format!(r#"<span style="{css}">{text}</span>"#)
+                };
+                if let Some(url) = r.link.as_deref().filter(|u| !u.trim().is_empty()) {
+                    out.push_str(&format!(r#"<a href="{}" style="color:#2563eb;text-decoration:underline;">{inner}</a>"#, esc(url)));
+                } else {
+                    out.push_str(&inner);
                 }
             }
             out
@@ -962,18 +1299,39 @@ impl WordStudioState {
                 if let Some(lvl) = st.indent_level.filter(|l| *l > 0) {
                     css.push_str(&format!("margin-left:{}em;", lvl * 2));
                 }
+                if let Some(sb) = st.space_before_pt {
+                    css.push_str(&format!("margin-top:{sb}pt;"));
+                }
+                if let Some(sa) = st.space_after_pt {
+                    css.push_str(&format!("margin-bottom:{sa}pt;"));
+                }
+                if let Some(sh) = st.shading.as_deref().filter(|s| !s.trim().is_empty()) {
+                    css.push_str(&format!("background-color:{};padding:6px 10px;border-radius:4px;", esc(sh)));
+                }
+                if let Some(bl) = st.border_left.as_deref().filter(|s| !s.trim().is_empty()) {
+                    css.push_str(&format!("border-left:4px solid {};padding-left:12px;", esc(bl)));
+                }
+                if let Some(bb) = st.border_box.as_deref().filter(|s| !s.trim().is_empty()) {
+                    css.push_str(&format!("border:1px solid {};padding:8px 12px;border-radius:4px;", esc(bb)));
+                }
+                if st.divider {
+                    css.push_str("border-bottom:1.5px solid #94a3b8;padding-bottom:6px;");
+                }
             }
             css
         };
 
         let mut body = String::new();
+        if let Some(wm) = self.document.page.watermark_text.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.push_str(&format!(r#"<div class="doc-watermark">{}</div>"#, esc(wm)));
+        }
         if let Some(hdr) = self.document.page.header_text.as_deref().filter(|s| !s.trim().is_empty()) {
             body.push_str(&format!(r#"<header class="doc-header">{}</header>"#, esc(hdr)));
         }
         for b in &self.document.blocks {
             match b {
                 Block::Heading { id, level, align, runs } => {
-                    let lv = (*level).clamp(1, 3);
+                    let lv = (*level).clamp(1, 4);
                     let css = block_css(id, Some(*align));
                     body.push_str(&format!(r#"<h{lv} style="{css}">{}</h{lv}>"#, render_runs(runs)));
                 }
@@ -999,7 +1357,18 @@ impl WordStudioState {
                                 .filter_map(|cb| cb.runs().map(render_runs))
                                 .collect::<Vec<_>>()
                                 .join("<br/>");
-                            body.push_str(&format!("<{tag}>{content}</{tag}>"));
+                            let colspan = c
+                                .col_span
+                                .filter(|s| *s > 1)
+                                .map(|s| format!(r#" colspan="{s}""#))
+                                .unwrap_or_default();
+                            let style = c
+                                .shading
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!(r#" style="background-color:{};""#, esc(s)))
+                                .unwrap_or_default();
+                            body.push_str(&format!("<{tag}{colspan}{style}>{content}</{tag}>"));
                         }
                         body.push_str("</tr>");
                     }
@@ -1024,6 +1393,7 @@ impl WordStudioState {
             body.push_str(&format!(r#"<footer class="doc-footer">{}</footer>"#, esc(ftr)));
         }
         let p = &self.document.page;
+        let sheet_bg = p.background_color.as_deref().unwrap_or("#ffffff");
         format!(
             r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1033,7 +1403,8 @@ impl WordStudioState {
 <style>
   @page {{ size: {}mm {}mm; margin: {}mm {}mm {}mm {}mm; }}
   body {{ font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #1f2937; background: #f3f4f6; margin: 0; padding: 24px; }}
-  .sheet {{ max-width: {}mm; min-height: {}mm; margin: 0 auto; background: #fff; padding: {}mm {}mm {}mm {}mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); box-sizing: border-box; }}
+  .sheet {{ position: relative; max-width: {}mm; min-height: {}mm; margin: 0 auto; background: {}; padding: {}mm {}mm {}mm {}mm; box-shadow: 0 2px 12px rgba(0,0,0,.08); box-sizing: border-box; }}
+  .doc-watermark {{ text-align: center; font-size: 28pt; font-weight: 700; letter-spacing: 8px; color: rgba(100,116,139,0.16); margin-bottom: 8px; user-select: none; }}
   table {{ width: 100%; border-collapse: collapse; margin: 12px 0; }}
   th, td {{ border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; }}
   th {{ background: #f9fafb; }}
@@ -1050,6 +1421,7 @@ impl WordStudioState {
             p.width_mm, p.height_mm,
             p.margins_mm.top, p.margins_mm.right, p.margins_mm.bottom, p.margins_mm.left,
             p.width_mm, p.height_mm,
+            esc(sheet_bg),
             p.margins_mm.top, p.margins_mm.right, p.margins_mm.bottom, p.margins_mm.left,
         )
     }
@@ -1083,6 +1455,8 @@ pub fn make_table_block(
                             ..Run::default()
                         }],
                     }],
+                    shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
+                    col_span: None,
                 })
                 .collect();
             Row {
@@ -1228,6 +1602,7 @@ pub fn template_document(template: WordTemplate, title: &str) -> Document {
         blocks,
         media: BTreeMap::new(),
         block_styles: BTreeMap::new(),
+        comments: Vec::new(),
         preserved_package_base64: None,
     }
 }
@@ -1289,5 +1664,42 @@ mod tests {
         assert!(normalize_new_word_relpath("../escape.docx").is_err());
         assert!(normalize_new_word_relpath("C:\\temp\\bad.docx").is_err());
         assert!(normalize_new_word_relpath("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn word_chinese_font_sizes_tabs_and_ai_revision_review_work() {
+        assert_eq!(WordFontSizeOption::nearest(10.5), WordFontSizeOption::WuHao);
+        assert_eq!(WordFontSizeOption::WuHao.step(1), WordFontSizeOption::Pt11);
+        assert_eq!(WordFontSizeOption::from_ooxml_test_fangsong(), WordFontFamilyOption::FangSong);
+
+        let mut st = WordStudioState::default();
+        let doc1 = template_document(WordTemplate::TechSpec, "方案一");
+        let doc2 = template_document(WordTemplate::MeetingNotes, "纪要二");
+        st.load_document(Some("docs/plan.docx".into()), doc1.clone());
+        st.load_document(Some("docs/notes.docx".into()), doc2);
+        assert_eq!(st.open_tabs.len(), 2);
+        assert_eq!(st.active_tab, 1);
+        st.switch_doc_tab(0);
+        assert_eq!(st.document.title, "方案一");
+
+        // Simulate AI editing the active document -> produces review diffs
+        let mut ai_doc = st.document.clone();
+        if let Some(Block::Paragraph { runs, .. }) = ai_doc.blocks.get_mut(1) {
+            runs[0].text = "AI 润色后的段落内容".into();
+        }
+        st.apply_ai_synced_document("docs/plan.docx".into(), ai_doc, None, "word__update_block");
+        assert_eq!(st.pending_ai_revisions.len(), 1);
+        assert!(st.review_panel_open);
+        let rev_id = st.pending_ai_revisions[0].id;
+        assert!(st.reject_ai_revision(rev_id));
+        assert!(st.pending_ai_revisions.is_empty());
+        assert!(st.document.blocks[1].runs().unwrap()[0].text.contains("rust-docx"));
+    }
+}
+
+#[cfg(test)]
+impl WordFontSizeOption {
+    fn from_ooxml_test_fangsong() -> WordFontFamilyOption {
+        WordFontFamilyOption::from_ooxml(Some("仿宋_GB2312"))
     }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    ast::{Align, Block, BlockStyle, Cell as AstCell, Document, Margins, Media, Row, Run},
+    ast::{Align, Block, BlockStyle, Cell as AstCell, Comment, Document, Margins, Media, Row, Run},
     ooxml, ops,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -17,7 +17,7 @@ const INPUT: usize = 1024 * 1024 + 1;
 const OUTPUT: usize = 200 * 1024;
 const PAGE: usize = OUTPUT - 4096;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-pub const TOOLS: [&str; 13] = [
+pub const TOOLS: [&str; 16] = [
     "word__get_outline",
     "word__read_blocks",
     "word__replace_block",
@@ -31,6 +31,9 @@ pub const TOOLS: [&str; 13] = [
     "word__modify_table",
     "word__insert_image",
     "word__focus_view",
+    "word__apply_preset_style",
+    "word__manage_comments",
+    "word__insert_toc",
 ];
 
 pub fn stdio() -> Result<()> {
@@ -170,6 +173,8 @@ struct RunStylePatch {
     highlight: Option<String>,
     font_size_pt: Option<f64>,
     font_family: Option<String>,
+    vert_align: Option<String>,
+    link: Option<String>,
     #[serde(default)]
     clear_color: bool,
     #[serde(default)]
@@ -185,12 +190,19 @@ struct FormatBlocks {
     line_spacing: Option<f64>,
     first_line_indent_chars: Option<f64>,
     indent_level: Option<u8>,
+    space_before_pt: Option<f64>,
+    space_after_pt: Option<f64>,
+    shading: Option<String>,
+    border_left: Option<String>,
+    border_box: Option<String>,
+    divider: Option<bool>,
     run_style: Option<RunStylePatch>,
 }
 #[derive(Deserialize)]
 struct SetPageSetup {
     title: Option<String>,
     preset: Option<String>,
+    orientation: Option<String>,
     width_mm: Option<f64>,
     height_mm: Option<f64>,
     margin_preset: Option<String>,
@@ -198,6 +210,8 @@ struct SetPageSetup {
     header_text: Option<String>,
     footer_text: Option<String>,
     show_page_numbers: Option<bool>,
+    watermark_text: Option<String>,
+    background_color: Option<String>,
 }
 #[derive(Deserialize)]
 struct ModifyTable {
@@ -208,6 +222,26 @@ struct ModifyTable {
     cells: Option<Vec<String>>,
     header: Option<String>,
     values: Option<Vec<String>>,
+    shading: Option<String>,
+    col_span: Option<u8>,
+}
+#[derive(Deserialize)]
+struct ApplyPresetStyleArgs {
+    preset: String,
+}
+#[derive(Deserialize)]
+struct ManageCommentsArgs {
+    action: String, // list | add | resolve | delete
+    #[serde(default)]
+    comment_id: Option<String>,
+    #[serde(default)]
+    block_id: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    resolved: Option<bool>,
 }
 #[derive(Deserialize)]
 struct InsertImage {
@@ -572,6 +606,7 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                         "heading1" => Block::Heading { id: id.clone(), level: 1, align: cur_align, runs: runs_vec },
                         "heading2" => Block::Heading { id: id.clone(), level: 2, align: cur_align, runs: runs_vec },
                         "heading3" => Block::Heading { id: id.clone(), level: 3, align: cur_align, runs: runs_vec },
+                        "heading4" => Block::Heading { id: id.clone(), level: 4, align: cur_align, runs: runs_vec },
                         "bullet_list" => Block::ListItem { id: id.clone(), ordered: false, level: 0, runs: runs_vec },
                         "ordered_list" => Block::ListItem { id: id.clone(), ordered: true, level: 0, runs: runs_vec },
                         other => bail!("unsupported block_kind: {other}"),
@@ -603,6 +638,8 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                             r.highlight = None;
                             r.font_size_pt = None;
                             r.font_family = None;
+                            r.vert_align = None;
+                            r.link = None;
                         }
                         if let Some(v) = patch.bold { r.bold = Some(v); }
                         if let Some(v) = patch.italic { r.italic = Some(v); }
@@ -616,10 +653,32 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                         if let Some(ff) = &patch.font_family {
                             r.font_family = if ff.trim().is_empty() { None } else { Some(ff.clone()) };
                         }
+                        if let Some(va) = &patch.vert_align {
+                            r.vert_align = if va.trim().is_empty() || va == "baseline" {
+                                None
+                            } else {
+                                Some(va.clone())
+                            };
+                        }
+                        if let Some(lk) = &patch.link {
+                            if lk.trim().is_empty() {
+                                r.link = None;
+                            } else {
+                                r.link = Some(lk.clone());
+                                r.color.get_or_insert_with(|| "#1D4ED8".into());
+                                r.underline = Some(true);
+                            }
+                        }
                     }
                 }
                 if a.line_spacing.is_some()
                     || a.first_line_indent_chars.is_some()
+                    || a.space_before_pt.is_some()
+                    || a.space_after_pt.is_some()
+                    || a.shading.is_some()
+                    || a.border_left.is_some()
+                    || a.border_box.is_some()
+                    || a.divider.is_some()
                     || (a.indent_level.is_some() && !matches!(block, Block::ListItem { .. }))
                     || a.run_style.as_ref().is_some_and(|p| p.clear_formatting)
                 {
@@ -634,6 +693,24 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                     if let Some(fl) = a.first_line_indent_chars {
                         ensure!((0.0..=16.0).contains(&fl), "first_line_indent_chars must be 0..=16");
                         st.first_line_indent_chars = (fl > 0.0).then_some(fl);
+                    }
+                    if let Some(sb) = a.space_before_pt {
+                        st.space_before_pt = (sb > 0.0).then_some(sb.clamp(0.0, 120.0));
+                    }
+                    if let Some(sa) = a.space_after_pt {
+                        st.space_after_pt = (sa > 0.0).then_some(sa.clamp(0.0, 120.0));
+                    }
+                    if let Some(shd) = &a.shading {
+                        st.shading = (!shd.trim().is_empty() && shd != "none").then(|| shd.clone());
+                    }
+                    if let Some(bl) = &a.border_left {
+                        st.border_left = (!bl.trim().is_empty() && bl != "none").then(|| bl.clone());
+                    }
+                    if let Some(bb) = &a.border_box {
+                        st.border_box = (!bb.trim().is_empty() && bb != "none").then(|| bb.clone());
+                    }
+                    if let Some(div) = a.divider {
+                        st.divider = div;
                     }
                     if let Some(lvl) = a.indent_level
                         && !matches!(block, Block::ListItem { .. })
@@ -669,6 +746,23 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
             }
             if let Some(w) = a.width_mm { d.page.width_mm = w; }
             if let Some(h) = a.height_mm { d.page.height_mm = h; }
+            if let Some(orient) = a.orientation.as_deref() {
+                let (min_d, max_d) = (
+                    d.page.width_mm.min(d.page.height_mm),
+                    d.page.width_mm.max(d.page.height_mm),
+                );
+                match orient {
+                    "landscape" => {
+                        d.page.width_mm = max_d;
+                        d.page.height_mm = min_d;
+                    }
+                    "portrait" => {
+                        d.page.width_mm = min_d;
+                        d.page.height_mm = max_d;
+                    }
+                    other => bail!("unsupported orientation: {other}"),
+                }
+            }
             if let Some(mp) = a.margin_preset.as_deref() {
                 d.page.margins_mm = match mp {
                     "standard" => Margins { top: 25.4, right: 25.4, bottom: 25.4, left: 25.4 },
@@ -687,6 +781,12 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
             }
             if let Some(show) = a.show_page_numbers {
                 d.page.show_page_numbers = show;
+            }
+            if let Some(wm) = a.watermark_text {
+                d.page.watermark_text = (!wm.trim().is_empty()).then_some(wm);
+            }
+            if let Some(bg) = a.background_color {
+                d.page.background_color = (!bg.trim().is_empty() && bg != "none").then_some(bg);
             }
             save(&file, &d, true)?;
             Ok(json!({"updated":true,"page":d.page,"title":d.title}))
@@ -720,6 +820,8 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                                 align: Align::Left,
                                 runs: vec![Run { text: txt, ..Run::default() }],
                             }],
+                            shading: None,
+                            col_span: None,
                         });
                     }
                     if let Block::Table { rows, .. } = &mut d.blocks[idx] {
@@ -759,6 +861,8 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                                             ..Run::default()
                                         }],
                                     }],
+                                    shading: None,
+                                    col_span: None,
                                 },
                             );
                         }
@@ -773,6 +877,30 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                                 row.cells.remove(target);
                             }
                         }
+                    }
+                }
+                "set_cell_shading" => {
+                    let r = a.row.context("row index required")?;
+                    let c = a.col.context("col index required")?;
+                    if let Block::Table { rows, .. } = &mut d.blocks[idx] {
+                        let cell = rows
+                            .get_mut(r)
+                            .and_then(|row| row.cells.get_mut(c))
+                            .context("cell out of range")?;
+                        cell.shading = a
+                            .shading
+                            .filter(|s| !s.trim().is_empty() && s != "none");
+                    }
+                }
+                "set_col_span" => {
+                    let r = a.row.context("row index required")?;
+                    let c = a.col.context("col index required")?;
+                    if let Block::Table { rows, .. } = &mut d.blocks[idx] {
+                        let cell = rows
+                            .get_mut(r)
+                            .and_then(|row| row.cells.get_mut(c))
+                            .context("cell out of range")?;
+                        cell.col_span = a.col_span.filter(|&n| n > 1);
                     }
                 }
                 other => bail!("unsupported table operation: {other}"),
@@ -853,6 +981,75 @@ fn invoke(name: &str, root: &Path, v: &Value) -> Result<Value> {
                 "open_inspector": a.open_inspector,
                 "message": a.message,
             }))
+        }
+        "word__apply_preset_style" => {
+            let a: ApplyPresetStyleArgs = args(v)?;
+            let preset = ops::PresetStyle::from_str_loose(&a.preset)
+                .context("unknown preset (use official_doc / academic_paper / modern_tech)")?;
+            let count = ops::apply_preset_style(&mut d, preset);
+            save(&file, &d, true)?;
+            Ok(json!({"updated":true,"preset":preset.label(),"styled_blocks":count}))
+        }
+        "word__manage_comments" => {
+            let a: ManageCommentsArgs = args(v)?;
+            match a.action.trim().to_ascii_lowercase().as_str() {
+                "list" => Ok(json!({"comments":d.comments,"count":d.comments.len()})),
+                "add" => {
+                    let block_id = a.block_id.context("block_id is required")?;
+                    let text = a.text.context("text is required")?;
+                    ensure!(!text.trim().is_empty(), "comment text cannot be empty");
+                    ensure!(
+                        d.blocks.iter().any(|b| b.id() == block_id),
+                        "block not found: {block_id}"
+                    );
+                    let next_num = d
+                        .comments
+                        .iter()
+                        .filter_map(|c| c.id.parse::<u64>().ok())
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    let cid = next_num.to_string();
+                    d.comments.push(Comment {
+                        id: cid.clone(),
+                        block_id: block_id.clone(),
+                        author: a.author.unwrap_or_else(|| "QuickAgent AI".into()),
+                        text,
+                        resolved: false,
+                        created_at: String::new(),
+                    });
+                    save(&file, &d, true)?;
+                    Ok(json!({"added":true,"comment_id":cid,"block_id":block_id,"count":d.comments.len()}))
+                }
+                "resolve" => {
+                    let cid = a.comment_id.context("comment_id is required")?;
+                    let c = d
+                        .comments
+                        .iter_mut()
+                        .find(|c| c.id == cid)
+                        .context("comment not found")?;
+                    c.resolved = a.resolved.unwrap_or(true);
+                    let res_val = c.resolved;
+                    save(&file, &d, true)?;
+                    Ok(json!({"updated":true,"comment_id":cid,"resolved":res_val}))
+                }
+                "delete" => {
+                    let cid = a.comment_id.context("comment_id is required")?;
+                    let before = d.comments.len();
+                    d.comments.retain(|c| c.id != cid);
+                    ensure!(d.comments.len() < before, "comment not found");
+                    save(&file, &d, true)?;
+                    Ok(json!({"deleted":true,"comment_id":cid,"count":d.comments.len()}))
+                }
+                other => bail!("unknown manage_comments action: {other}"),
+            }
+        }
+        "word__insert_toc" => {
+            let count = ops::insert_or_update_toc(&mut d);
+            if count > 0 {
+                save(&file, &d, true)?;
+            }
+            Ok(json!({"inserted": count > 0, "heading_count": count}))
         }
         _ => unreachable!(),
     }

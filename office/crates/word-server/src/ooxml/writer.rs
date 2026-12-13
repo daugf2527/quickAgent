@@ -31,6 +31,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>> {
         && doc.blocks == old.blocks
         && doc.media == old.media
         && doc.block_styles == old.block_styles
+        && doc.comments == old.comments
     {
         return Ok(original.unwrap());
     }
@@ -47,9 +48,15 @@ pub fn export(doc: &Document) -> Result<Vec<u8>> {
     if before.as_ref().is_none_or(|b| b.title != doc.title) {
         write_title(&mut parts, &doc.title)?;
     }
+    if before.as_ref().is_none_or(|b| b.comments != doc.comments) {
+        write_comments(&mut parts, &doc.comments)?;
+    }
     // Validate generated XML before publishing, including any spliced fragments.
     for name in [DOC, DOC_RELS, CONTENT_TYPES, CORE, STYLES, NUM] {
         xml_check(&parts, name)?;
+    }
+    if parts.contains_key(COMMENTS) {
+        xml_check(&parts, COMMENTS)?;
     }
     package::write(&parts)
 }
@@ -60,7 +67,7 @@ fn xml_check(parts: &Parts, name: &str) -> Result<()> {
 
 struct Writer {
     list: [u32; 2],
-    heading_styles: [String; 3],
+    heading_styles: [String; 4],
     images: BTreeMap<String, String>,
     drawing_id: u32,
 }
@@ -420,12 +427,54 @@ fn p_properties(
         _ => None,
     };
     if let Some(style) = style {
+        if let Some(hex) = style.border_box.as_deref().and_then(|c| c.strip_prefix('#'))
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            props.push((
+                "pBdr",
+                format!(
+                    r#"<w:pBdr><w:top w:val="single" w:sz="6" w:space="6" w:color="{hex}"/><w:left w:val="single" w:sz="6" w:space="8" w:color="{hex}"/><w:bottom w:val="single" w:sz="6" w:space="6" w:color="{hex}"/><w:right w:val="single" w:sz="6" w:space="8" w:color="{hex}"/></w:pBdr>"#
+                ),
+            ));
+        } else if let Some(hex) = style.border_left.as_deref().and_then(|c| c.strip_prefix('#'))
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            props.push((
+                "pBdr",
+                format!(
+                    r#"<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="{hex}"/></w:pBdr>"#
+                ),
+            ));
+        } else if style.divider {
+            props.push((
+                "pBdr",
+                r#"<w:pBdr><w:bottom w:val="single" w:sz="12" w:space="1" w:color="CBD5E1"/></w:pBdr>"#.into(),
+            ));
+        }
+        if let Some(hex) = style.shading.as_deref().and_then(|c| c.strip_prefix('#'))
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            props.push((
+                "shd",
+                format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{hex}"/>"#),
+            ));
+        }
+        let mut sp_attrs = String::new();
+        if let Some(before) = style.space_before_pt.filter(|v| *v > 0.0) {
+            sp_attrs += &format!(r#" w:before="{}""#, (before * 20.0).round() as u32);
+        }
+        if let Some(after) = style.space_after_pt.filter(|v| *v > 0.0) {
+            sp_attrs += &format!(r#" w:after="{}""#, (after * 20.0).round() as u32);
+        }
         if let Some(mult) = style.line_spacing {
             let line = (mult * 240.0).round().clamp(120.0, 2400.0) as u32;
-            props.push((
-                "spacing",
-                format!(r#"<w:spacing w:line="{line}" w:lineRule="auto"/>"#),
-            ));
+            sp_attrs += &format!(r#" w:line="{line}" w:lineRule="auto""#);
+        }
+        if !sp_attrs.is_empty() {
+            props.push(("spacing", format!(r#"<w:spacing{sp_attrs}/>"#)));
         }
         let mut ind_attrs = String::new();
         if let Some(lvl) = style.indent_level.filter(|l| *l > 0) {
@@ -500,6 +549,11 @@ fn run_properties(r: &Run) -> Result<Vec<(&'static str, String)>> {
             format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{hex}"/>"#),
         ));
     }
+    if let Some(va) = r.vert_align.as_deref()
+        && matches!(va, "superscript" | "subscript")
+    {
+        props.push(("vertAlign", format!(r#"<w:vertAlign w:val="{va}"/>"#)));
+    }
     Ok(props)
 }
 fn run_text(s: &str) -> Result<String> {
@@ -535,8 +589,14 @@ fn wrap(tag: &str, props: Vec<(&str, String)>) -> String {
     }
 }
 fn render_run(r: &Run) -> Result<String> {
+    let link_attr = r
+        .link
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|u| format!(r#" de:link="{}""#, esc(u)))
+        .unwrap_or_default();
     Ok(format!(
-        "<w:r>{}{}</w:r>",
+        "<w:r{link_attr}>{}{}</w:r>",
         wrap("rPr", run_properties(r)?),
         run_text(&r.text)?
     ))
@@ -608,8 +668,25 @@ fn render_row(r: &Row, ctx: &mut Writer) -> Result<String> {
     }
     Ok(out + "</w:tr>")
 }
+fn cell_pr_xml(c: &Cell) -> String {
+    let mut inner = String::new();
+    if let Some(span) = c.col_span.filter(|&s| s > 1) {
+        inner += &format!(r#"<w:gridSpan w:val="{span}"/>"#);
+    }
+    if let Some(hex) = c.shading.as_deref().and_then(|s| s.strip_prefix('#'))
+        && hex.len() == 6
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        inner += &format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{hex}"/>"#);
+    }
+    if inner.is_empty() {
+        String::new()
+    } else {
+        format!("<w:tcPr>{inner}</w:tcPr>")
+    }
+}
 fn render_cell(c: &Cell, ctx: &mut Writer) -> Result<String> {
-    let mut out = format!(r#"<w:tc de:id="{}">"#, esc(&c.id));
+    let mut out = format!(r#"<w:tc de:id="{}">{}"#, esc(&c.id), cell_pr_xml(c));
     for b in &c.blocks {
         out += &render_block(b, None, ctx)?;
     }
@@ -716,6 +793,9 @@ fn patch_cell(
     if old == new {
         return Ok(ensure_id(raw, n, &new.id));
     }
+    if old.shading != new.shading || old.col_span != new.col_span {
+        return render_cell(new, ctx);
+    }
     let xml_ps = n.children().filter(|&x| w(x, "p")).collect::<Vec<_>>();
     let parts = new
         .blocks
@@ -758,7 +838,7 @@ fn patch_paragraph(
     let (a, b) = (old.runs().unwrap(), new.runs().unwrap());
     let mut change = p_properties(new, new_style, ctx);
     let previous = p_properties(old, old_style, ctx);
-    let managed: Vec<_> = ["pStyle", "numPr", "spacing", "ind", "jc", "outlineLvl"]
+    let managed: Vec<_> = ["pStyle", "numPr", "pBdr", "shd", "spacing", "ind", "jc", "outlineLvl"]
         .into_iter()
         .filter(|tag| previous.iter().find(|v| v.0 == *tag) != change.iter().find(|v| v.0 == *tag))
         .collect();
@@ -973,7 +1053,49 @@ fn patch_run(raw: &str, n: Node<'_, '_>, old: &Run, new: &Run) -> Result<String>
         edits.push((first.range(), run_text(&new.text)?));
         edits.extend(content.map(|q| (q.range(), String::new())));
     }
+    if old.link != new.link {
+        return render_run(new);
+    }
     container(raw, n, None, apply(raw, span, edits))
+}
+
+fn write_comments(parts: &mut Parts, comments: &[crate::ast::Comment]) -> Result<()> {
+    if comments.is_empty() {
+        parts.remove(COMMENTS);
+        return Ok(());
+    }
+    let mut out = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="{W}" xmlns:de="{DE}">"#
+    );
+    for c in comments {
+        let res = if c.resolved { "1" } else { "0" };
+        let date_attr = if c.created_at.is_empty() {
+            String::new()
+        } else {
+            format!(r#" w:date="{}""#, esc(&c.created_at))
+        };
+        out += &format!(
+            r#"<w:comment w:id="{}" w:author="{}"{date_attr} de:blockId="{}" de:resolved="{res}"><w:p><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p></w:comment>"#,
+            esc(&c.id),
+            esc(&c.author),
+            esc(&c.block_id),
+            esc(&c.text),
+        );
+    }
+    out += "</w:comments>";
+    let existed = parts.contains_key(COMMENTS);
+    parts.insert(COMMENTS.into(), out.into_bytes());
+    if !existed {
+        let has_rel = xml(parts, DOC_RELS)?.is_some_and(|d| {
+            d.root_element()
+                .children()
+                .any(|n| n.attribute("Target") == Some("comments.xml"))
+        });
+        if !has_rel {
+            attach_doc_part(parts, COMMENTS, "comments")?;
+        }
+    }
+    Ok(())
 }
 
 fn child_xml(

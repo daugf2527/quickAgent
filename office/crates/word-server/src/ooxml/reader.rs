@@ -1,5 +1,5 @@
 use super::*;
-use crate::ast::{Align, Block, BlockStyle, Cell, Document, Media, Page, Row, Run};
+use crate::ast::{Align, Block, BlockStyle, Cell, Comment, Document, Media, Page, Row, Run};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::collections::{BTreeMap, HashSet};
@@ -54,6 +54,7 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
             blocks.push(block);
         }
     }
+    let comments = read_comments(parts)?;
     let core = xml(parts, CORE)?;
     let title = core
         .as_ref()
@@ -72,6 +73,7 @@ pub fn decode(parts: &package::Parts) -> Result<Source> {
             blocks,
             media: ctx.media,
             block_styles: ctx.block_styles,
+            comments,
             preserved_package_base64: None,
         },
         root_range: root.range(),
@@ -165,7 +167,7 @@ impl Reader<'_, '_> {
                             .and_then(heading_level)
                     })
                 })
-                .filter(|n| (1..=3).contains(n));
+                .filter(|n| (1..=4).contains(n));
             return Ok(Some(if let Some(level) = level {
                 Block::Heading {
                     id,
@@ -199,9 +201,23 @@ impl Reader<'_, '_> {
                             runs: read_runs(p),
                         });
                     }
+                    let tc_pr = child(cell, "tcPr");
+                    let shading = tc_pr
+                        .and_then(|p| child(p, "shd"))
+                        .filter(|s| attr(*s, "val") != Some("nil"))
+                        .and_then(|s| attr(s, "fill"))
+                        .filter(|f| f.len() == 6 && f.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(|f| format!("#{f}"));
+                    let col_span = tc_pr
+                        .and_then(|p| child(p, "gridSpan"))
+                        .and_then(val)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .filter(|v| *v > 1);
                     cells.push(Cell {
                         id: cell_id,
                         blocks,
+                        shading,
+                        col_span,
                     });
                 }
                 rows.push(Row { id: row_id, cells });
@@ -413,19 +429,77 @@ pub fn read_runs(p: Node<'_, '_>) -> Vec<Run> {
                 font_family: prop("rFonts")
                     .and_then(|n| attr(n, "ascii").or_else(|| attr(n, "eastAsia")))
                     .map(str::to_owned),
+                vert_align: prop("vertAlign")
+                    .and_then(val)
+                    .filter(|v| matches!(*v, "superscript" | "subscript"))
+                    .map(str::to_owned),
+                link: n
+                    .attribute((DE, "link"))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             }
         })
         .collect()
 }
 
+fn read_comments(parts: &package::Parts) -> Result<Vec<Comment>> {
+    let Some(tree) = xml(parts, COMMENTS)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for node in tree.root_element().children().filter(|&n| w(n, "comment")) {
+        let id = attr(node, "id").unwrap_or_default().to_owned();
+        let author = attr(node, "author").unwrap_or("审阅者").to_owned();
+        let created_at = attr(node, "date").unwrap_or_default().to_owned();
+        let block_id = node
+            .attribute((DE, "blockId"))
+            .unwrap_or_default()
+            .to_owned();
+        let resolved = node.attribute((DE, "resolved")) == Some("1");
+        let text = node
+            .children()
+            .filter(|&p| w(p, "p"))
+            .map(|p| {
+                read_runs(p)
+                    .into_iter()
+                    .map(|r| r.text)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !id.is_empty() && !text.trim().is_empty() {
+            out.push(Comment {
+                id,
+                block_id,
+                author,
+                text,
+                resolved,
+                created_at,
+            });
+        }
+    }
+    Ok(out)
+}
+
 fn read_block_style(pr: Option<Node<'_, '_>>) -> Option<BlockStyle> {
     let pr = pr?;
-    let line_spacing = child(pr, "spacing")
+    let spacing = child(pr, "spacing");
+    let line_spacing = spacing
         .filter(|s| matches!(attr(*s, "lineRule"), None | Some("auto")))
         .and_then(|s| attr(s, "line"))
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|n| *n > 0.0)
         .map(|n| ((n / 240.0) * 100.0).round() / 100.0);
+    let space_before_pt = spacing
+        .and_then(|s| attr(s, "before"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .map(|v| (v / 20.0 * 10.0).round() / 10.0);
+    let space_after_pt = spacing
+        .and_then(|s| attr(s, "after"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .map(|v| (v / 20.0 * 10.0).round() / 10.0);
     let ind = child(pr, "ind");
     let first_line_indent_chars = ind.and_then(|n| {
         attr(n, "firstLineChars")
@@ -444,10 +518,45 @@ fn read_block_style(pr: Option<Node<'_, '_>>) -> Option<BlockStyle> {
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| *v > 0.0)
         .map(|v| ((v / 420.0).round() as u8).clamp(1, 6));
+    let shading = child(pr, "shd")
+        .filter(|s| attr(*s, "val") != Some("nil"))
+        .and_then(|s| attr(s, "fill"))
+        .filter(|f| f.len() == 6 && f.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|f| format!("#{f}"));
+    let pbdr = child(pr, "pBdr");
+    let color_of = |tag: &str| {
+        pbdr.and_then(|b| child(b, tag))
+            .filter(|e| val(*e) != Some("none"))
+            .and_then(|e| attr(e, "color"))
+            .filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|c| format!("#{c}"))
+    };
+    let top_c = color_of("top");
+    let bot_c = color_of("bottom");
+    let left_c = color_of("left");
+    let right_c = color_of("right");
+    let border_box = if top_c.is_some() && bot_c.is_some() && left_c.is_some() && right_c.is_some()
+    {
+        top_c.clone()
+    } else {
+        None
+    };
+    let border_left = if border_box.is_none() {
+        left_c
+    } else {
+        None
+    };
+    let divider = border_box.is_none() && border_left.is_none() && bot_c.is_some();
     let style = BlockStyle {
         line_spacing,
         first_line_indent_chars,
         indent_level,
+        space_before_pt,
+        space_after_pt,
+        shading,
+        border_left,
+        border_box,
+        divider,
     };
     (!style.is_empty()).then_some(style)
 }

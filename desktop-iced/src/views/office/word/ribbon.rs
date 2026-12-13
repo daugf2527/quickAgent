@@ -1,30 +1,221 @@
-//! Word Studio Ribbon toolbar, Find & Replace bar, and Bottom Status Bar.
+//! Word Studio 5-Tab Modern Ribbon (开始 | 插入 | 页面 | 审阅 | 智能排版), Find Bar, and Status Bar.
 
 use crate::icons::{UiIcon, ui_icon};
 use crate::state::{
     AppRuntime, Message, WordBlockKind, WordFontFamilyOption, WordFontSizeOption,
-    WordLineSpacingOption, WordMessage, WordPagePreset,
+    WordLineSpacingOption, WordMarginPreset, WordMessage, WordPagePreset, WordRibbonTab,
+    WordTableBorderStyle, WordViewMode,
 };
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
 use crate::views::ui::{paper_input_style, paper_pick_list};
-use crate::views::{mono_font, semibold_font, ui_font};
+use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
 use rust_docx::ast::{Align, Block};
+use rust_docx::ops::PresetStyle;
 
 use super::chip_btn;
+
+/// Subtle segmented capsule group container for related Ribbon controls.
+fn pill_group<'a>(content: Element<'a, Message>, p: Palette) -> Element<'a, Message> {
+    container(content)
+        .padding([2, 3])
+        .style(move |_| {
+            flat_surface(p.bg_tint_solid, 8.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.16),
+                width: 1.0,
+                radius: 8.0.into(),
+            })
+        })
+        .into()
+}
+
+/// Compact toggle icon/text button inside a segmented Ribbon group.
+fn seg_btn<'a>(
+    label: impl Into<String>,
+    active: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    let bg = if active { p.bg_paper } else { Color::TRANSPARENT };
+    button(
+        text(label.into())
+            .size(11.0)
+            .font(if active { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(fg),
+    )
+    .padding([3, 7])
+    .style(move |_, status| {
+        let mut st = flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 6.0.into())(
+            &iced::Theme::Light,
+            status,
+        );
+        if active {
+            st.border = Border {
+                color: rgba(p.brand).scale_alpha(0.35),
+                width: 1.0,
+                radius: 6.0.into(),
+            };
+        }
+        st
+    })
+    .on_press(msg)
+    .into()
+}
 
 pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     use WordMessage::*;
     let wd = &app.word_studio;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+
+    // Sleek Tab Strip with active bottom accent indicator
+    let mut tab_strip = row![].spacing(4).align_y(Alignment::Center).width(Length::Fill);
+    for tab in WordRibbonTab::ALL {
+        let active = wd.ribbon_tab == tab;
+        let badge = if tab == WordRibbonTab::Review {
+            let n = wd.pending_ai_revisions.len()
+                + wd.document.comments.iter().filter(|c| !c.resolved).count();
+            if n > 0 { Some(n) } else { None }
+        } else {
+            None
+        };
+        let label = match badge {
+            Some(n) => format!("{} ({n})", tab.label()),
+            None => tab.label().to_owned(),
+        };
+        let indicator = container(space().width(Length::Fixed(18.0)).height(Length::Fixed(2.0)))
+            .style(move |_| {
+                flat_surface(
+                    if active { brand } else { Color::TRANSPARENT },
+                    999.0.into(),
+                )
+            });
+        tab_strip = tab_strip.push(
+            button(
+                column![
+                    text(label)
+                        .size(11.5)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { brand_deep } else { ink2 }),
+                    indicator,
+                ]
+                .spacing(3)
+                .align_x(Alignment::Center),
+            )
+            .padding([3, 10])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                ink1,
+                7.0.into(),
+            ))
+            .on_press(Message::Word(SetRibbonTab(tab))),
+        );
+    }
+
+    // Secondary tinted outlined AI proofread pill (so Save remains the single solid primary button)
+    let ai_proof_btn = button(
+        text("✦ AI 校对")
+            .size(11.0)
+            .font(semibold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(brand_deep),
+    )
+    .padding([3, 10])
+    .style(move |_, status| {
+        let mut st = flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into())(
+            &iced::Theme::Light,
+            status,
+        );
+        st.border = Border {
+            color: brand.scale_alpha(0.38),
+            width: 1.0,
+            radius: 999.0.into(),
+        };
+        st
+    })
+    .on_press(Message::Word(TriggerAiProofread));
+
+    tab_strip = tab_strip
+        .push(space::horizontal())
+        .push(pill_group(
+            row![
+                seg_btn(
+                    if wd.show_ruler { "标尺" } else { "标尺" },
+                    wd.show_ruler,
+                    p,
+                    Message::Word(ToggleRuler),
+                ),
+                seg_btn("¶", wd.show_pilcrow, p, Message::Word(TogglePilcrow)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ))
+        .push(ai_proof_btn);
+
+    let body: Element<'a, Message> = match wd.ribbon_tab {
+        WordRibbonTab::Home => view_ribbon_home(app, p),
+        WordRibbonTab::Insert => view_ribbon_insert(app, p),
+        WordRibbonTab::Page => view_ribbon_page(app, p),
+        WordRibbonTab::Review => view_ribbon_review(app, p),
+        WordRibbonTab::Smart => view_ribbon_smart(app, p),
+    };
+
+    container(
+        column![
+            tab_strip,
+            container(space().width(Length::Fill).height(Length::Fixed(1.0)))
+                .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.16), 0.0.into())),
+            body,
+        ]
+        .spacing(6)
+        .width(Length::Fill),
+    )
+    .padding([6, 10])
+    .width(Length::Fill)
+    .style(move |_| {
+        flat_surface(p.bg_paper, 10.0.into()).border(Border {
+            color: rgba(p.ink_4).scale_alpha(0.22),
+            width: 1.0,
+            radius: 10.0.into(),
+        })
+    })
+    .into()
+}
+
+fn sep<'a>(p: Palette) -> Element<'a, Message> {
+    container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
+        .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.24), 1.0.into()))
+        .into()
+}
+
+fn view_ribbon_home<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use WordMessage::*;
+    let wd = &app.word_studio;
+    let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
 
     let sel_block = wd.selected_block.and_then(|i| wd.document.blocks.get(i));
-    let is_para = matches!(sel_block, Some(Block::Paragraph { .. }));
+    let block_style = wd.selected_block_style();
+    let is_quote = matches!(sel_block, Some(Block::Paragraph { .. }))
+        && block_style.border_left.is_some();
+    let is_para = matches!(sel_block, Some(Block::Paragraph { .. })) && !is_quote;
     let is_h1 = matches!(sel_block, Some(Block::Heading { level: 1, .. }));
     let is_h2 = matches!(sel_block, Some(Block::Heading { level: 2, .. }));
     let is_h3 = matches!(sel_block, Some(Block::Heading { level: 3, .. }));
+    let is_h4 = matches!(sel_block, Some(Block::Heading { level: 4, .. }));
     let is_ul = matches!(sel_block, Some(Block::ListItem { ordered: false, .. }));
     let is_ol = matches!(sel_block, Some(Block::ListItem { ordered: true, .. }));
 
@@ -33,19 +224,17 @@ pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     let is_italic = run.and_then(|r| r.italic).unwrap_or(false);
     let is_under = run.and_then(|r| r.underline).unwrap_or(false);
     let is_strike = run.and_then(|r| r.strike).unwrap_or(false);
+    let is_sup = run.and_then(|r| r.vert_align.as_deref()) == Some("superscript");
+    let is_sub = run.and_then(|r| r.vert_align.as_deref()) == Some("subscript");
     let cur_pt = run.and_then(|r| r.font_size_pt).unwrap_or(11.0);
     let cur_size_opt = WordFontSizeOption::nearest(cur_pt);
     let cur_family_opt = WordFontFamilyOption::from_ooxml(run.and_then(|r| r.font_family.as_deref()));
     let cur_align = wd.selected_align();
-    let block_style = wd.selected_block_style();
     let cur_spacing_opt = WordLineSpacingOption::nearest(block_style.line_spacing);
     let has_first_indent = block_style.first_line_indent_chars.unwrap_or(0.0) > 0.0;
+    let has_shading = block_style.shading.is_some();
+    let has_box = block_style.border_box.is_some();
     let painter_on = wd.format_painter.is_some();
-
-    let sep = || {
-        container(space().width(Length::Fixed(1.0)).height(Length::Fixed(16.0)))
-            .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.32), 1.0.into()))
-    };
 
     let color_swatch = |hex: Option<&'static str>, swatch_color: Color, is_hl: bool| {
         let active = if is_hl {
@@ -58,22 +247,22 @@ pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         } else {
             Message::Word(SetTextColor(hex.map(str::to_owned)))
         };
-        let radius = if is_hl { 3.0 } else { 999.0 };
+        let radius = if is_hl { 3.5 } else { 999.0 };
         button(
-            container(space().width(Length::Fixed(12.0)).height(Length::Fixed(12.0)))
+            container(space().width(Length::Fixed(11.0)).height(Length::Fixed(11.0)))
                 .style(move |_| {
                     flat_surface(swatch_color, radius.into()).border(Border {
                         color: if active {
                             rgba(p.brand)
                         } else {
-                            rgba(p.ink_4).scale_alpha(0.45)
+                            rgba(p.ink_4).scale_alpha(0.40)
                         },
                         width: if active { 2.0 } else { 1.0 },
                         radius: radius.into(),
                     })
                 }),
         )
-        .padding(3)
+        .padding(2)
         .style(flat_button(
             if active { p.brand_soft } else { Color::TRANSPARENT },
             p.bg_tint_hover,
@@ -83,130 +272,542 @@ pub(super) fn view_ribbon<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         .on_press(msg)
     };
 
-    // Row 1: History, Style Tools (Format Painter / Clear), Block Kinds, Font Family & Size, Text Formatting
+    // WYSIWYG Style Gallery Card inside a subtle framed group
+    let style_card = |title: &'static str, preview_size: f32, bold_preview: bool, accent_bar: bool, active: bool, kind: WordBlockKind| {
+        let mut inner = row![].spacing(4).align_y(Alignment::Center);
+        if accent_bar {
+            inner = inner.push(
+                container(space().width(Length::Fixed(2.5)).height(Length::Fixed(12.0)))
+                    .style(move |_| flat_surface(rgba(p.brand), 2.0.into())),
+            );
+        }
+        inner = inner.push(
+            text(title)
+                .size(preview_size)
+                .font(if bold_preview { bold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink1 }),
+        );
+        button(inner)
+            .padding([3, 7])
+            .style(move |_, status| {
+                let mut st = flat_button(
+                    if active { p.bg_paper } else { Color::TRANSPARENT },
+                    p.bg_tint_hover,
+                    ink1,
+                    6.0.into(),
+                )(&iced::Theme::Light, status);
+                if active {
+                    st.border = Border {
+                        color: rgba(p.brand).scale_alpha(0.45),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    };
+                }
+                st
+            })
+            .on_press(Message::Word(ConvertBlock(kind)))
+    };
+
+    let history_grp = pill_group(
+        row![
+            button(
+                text("撤销")
+                    .size(11.0)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if wd.undo_stack.is_empty() { ink3 } else { ink2 }),
+            )
+            .padding([3, 6])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press_maybe((!wd.undo_stack.is_empty()).then_some(Message::Word(Undo))),
+            button(
+                text("重做")
+                    .size(11.0)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if wd.redo_stack.is_empty() { ink3 } else { ink2 }),
+            )
+            .padding([3, 6])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press_maybe((!wd.redo_stack.is_empty()).then_some(Message::Word(Redo))),
+            seg_btn(
+                if painter_on { "格式刷 ●" } else { "格式刷" },
+                painter_on,
+                p,
+                Message::Word(ToggleFormatPainter),
+            ),
+            seg_btn("清除", false, p, Message::Word(ClearFormatting)),
+        ]
+        .spacing(1)
+        .align_y(Alignment::Center)
+        .into(),
+        p,
+    );
+
+    let format_grp = pill_group(
+        row![
+            seg_btn("A+", false, p, Message::Word(StepFontSize(1))),
+            seg_btn("A-", false, p, Message::Word(StepFontSize(-1))),
+            seg_btn("B", is_bold, p, Message::Word(ToggleBold)),
+            seg_btn("I", is_italic, p, Message::Word(ToggleItalic)),
+            seg_btn("U", is_under, p, Message::Word(ToggleUnderline)),
+            seg_btn("S", is_strike, p, Message::Word(ToggleStrike)),
+            seg_btn("x²", is_sup, p, Message::Word(ToggleSuperscript)),
+            seg_btn("x₂", is_sub, p, Message::Word(ToggleSubscript)),
+        ]
+        .spacing(1)
+        .align_y(Alignment::Center)
+        .into(),
+        p,
+    );
+
+    let style_gallery = pill_group(
+        row![
+            style_card("正文", 10.5, false, false, is_para, WordBlockKind::Paragraph),
+            style_card("H1", 12.0, true, false, is_h1, WordBlockKind::Heading1),
+            style_card("H2", 11.5, true, false, is_h2, WordBlockKind::Heading2),
+            style_card("H3", 11.0, true, false, is_h3, WordBlockKind::Heading3),
+            style_card("H4", 10.5, true, false, is_h4, WordBlockKind::Heading4),
+            style_card("引用", 10.5, false, true, is_quote, WordBlockKind::Quote),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .into(),
+        p,
+    );
+
+    // Row 1: History + Font Pickers + Text Style Group + Style Gallery
     let row1 = row![
-        button(
-            text("撤销")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if wd.undo_stack.is_empty() { ink3 } else { ink2 }),
-        )
-        .padding([4, 8])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
-        .on_press_maybe((!wd.undo_stack.is_empty()).then_some(Message::Word(Undo))),
-        button(
-            text("重做")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if wd.redo_stack.is_empty() { ink3 } else { ink2 }),
-        )
-        .padding([4, 8])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
-        .on_press_maybe((!wd.redo_stack.is_empty()).then_some(Message::Word(Redo))),
-        chip_btn(
-            if painter_on { "格式刷 ●" } else { "格式刷" },
-            painter_on,
-            p,
-            Message::Word(ToggleFormatPainter),
-        ),
-        chip_btn("清除格式", false, p, Message::Word(ClearFormatting)),
-        sep(),
-        chip_btn("正文", is_para, p, Message::Word(ConvertBlock(WordBlockKind::Paragraph))),
-        chip_btn("H1", is_h1, p, Message::Word(ConvertBlock(WordBlockKind::Heading1))),
-        chip_btn("H2", is_h2, p, Message::Word(ConvertBlock(WordBlockKind::Heading2))),
-        chip_btn("H3", is_h3, p, Message::Word(ConvertBlock(WordBlockKind::Heading3))),
-        chip_btn("• 列表", is_ul, p, Message::Word(ConvertBlock(WordBlockKind::BulletList))),
-        chip_btn("1. 编号", is_ol, p, Message::Word(ConvertBlock(WordBlockKind::OrderedList))),
-        sep(),
+        history_grp,
         paper_pick_list(
             &WordFontFamilyOption::ALL[..],
             Some(cur_family_opt),
             |opt| Message::Word(SetFontFamily(opt)),
             p,
         )
-        .width(Length::Fixed(104.0)),
+        .width(Length::Fixed(86.0)),
         paper_pick_list(
             &WordFontSizeOption::ALL[..],
             Some(cur_size_opt),
             |opt| Message::Word(SetFontSize(opt)),
             p,
         )
-        .width(Length::Fixed(68.0)),
-        chip_btn("B", is_bold, p, Message::Word(ToggleBold)),
-        chip_btn("I", is_italic, p, Message::Word(ToggleItalic)),
-        chip_btn("U", is_under, p, Message::Word(ToggleUnderline)),
-        chip_btn("S", is_strike, p, Message::Word(ToggleStrike)),
+        .width(Length::Fixed(84.0)),
+        format_grp,
+        style_gallery,
     ]
-    .spacing(4)
+    .spacing(6)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Row 2: Text Color, Highlight Swatches, Alignment (incl. Justify), Line Spacing, Indents, Insert Objects & Table Ops
-    let mut row2 = row![
-        text("字色")
-            .size(10.5)
-            .color(ink3)
-            .shaping(text::Shaping::Advanced),
-        color_swatch(None, rgba(p.ink_1), false),
+    let align_grp = pill_group(
+        row![
+            seg_btn("左", cur_align == Align::Left, p, Message::Word(SetAlign(Align::Left))),
+            seg_btn("中", cur_align == Align::Center, p, Message::Word(SetAlign(Align::Center))),
+            seg_btn("右", cur_align == Align::Right, p, Message::Word(SetAlign(Align::Right))),
+            seg_btn("两端", cur_align == Align::Justify, p, Message::Word(SetAlign(Align::Justify))),
+        ]
+        .spacing(1)
+        .into(),
+        p,
+    );
+
+    let list_grp = pill_group(
+        row![
+            seg_btn("• 列表", is_ul, p, Message::Word(ConvertBlock(WordBlockKind::BulletList))),
+            seg_btn("1. 编号", is_ol, p, Message::Word(ConvertBlock(WordBlockKind::OrderedList))),
+        ]
+        .spacing(1)
+        .into(),
+        p,
+    );
+
+    let para_grp = pill_group(
+        row![
+            seg_btn(
+                "段距",
+                block_style.space_after_pt.unwrap_or(0.0) >= 8.0,
+                p,
+                Message::Word(if block_style.space_after_pt.unwrap_or(0.0) >= 8.0 {
+                    SetSpaceBeforeAfter(None, None)
+                } else {
+                    SetSpaceBeforeAfter(Some(6.0), Some(10.0))
+                }),
+            ),
+            seg_btn("首行", has_first_indent, p, Message::Word(ToggleFirstLineIndent)),
+            seg_btn("⇤", false, p, Message::Word(AdjustIndent(-1))),
+            seg_btn("⇥", false, p, Message::Word(AdjustIndent(1))),
+            seg_btn(
+                "底纹",
+                has_shading,
+                p,
+                Message::Word(SetParagraphShading(if has_shading {
+                    None
+                } else {
+                    Some("#F1F5F9".into())
+                })),
+            ),
+            seg_btn("边框", has_box, p, Message::Word(ToggleBoxBorder)),
+        ]
+        .spacing(1)
+        .into(),
+        p,
+    );
+
+    // Row 2: Color Swatches + Align + List + Line Spacing + Paragraph Group
+    let row2 = row![
+        text("字色").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        color_swatch(None, ink1, false),
         color_swatch(Some("#0F766E"), Color::from_rgb8(15, 118, 110), false),
         color_swatch(Some("#1D4ED8"), Color::from_rgb8(29, 78, 216), false),
         color_swatch(Some("#DC2626"), Color::from_rgb8(220, 38, 38), false),
         color_swatch(Some("#B45309"), Color::from_rgb8(180, 83, 9), false),
-        sep(),
-        text("高亮")
-            .size(10.5)
-            .color(ink3)
-            .shaping(text::Shaping::Advanced),
+        sep(p),
+        text("高亮").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
         color_swatch(None, p.bg_paper, true),
         color_swatch(Some("#FEF08A"), Color::from_rgb8(254, 240, 138), true),
         color_swatch(Some("#BBF7D0"), Color::from_rgb8(187, 247, 208), true),
         color_swatch(Some("#BAE6FD"), Color::from_rgb8(186, 230, 253), true),
-        color_swatch(Some("#FBCFE8"), Color::from_rgb8(251, 207, 232), true),
-        sep(),
-        chip_btn("左", cur_align == Align::Left, p, Message::Word(SetAlign(Align::Left))),
-        chip_btn("中", cur_align == Align::Center, p, Message::Word(SetAlign(Align::Center))),
-        chip_btn("右", cur_align == Align::Right, p, Message::Word(SetAlign(Align::Right))),
-        chip_btn("两端", cur_align == Align::Justify, p, Message::Word(SetAlign(Align::Justify))),
-        sep(),
+        sep(p),
+        align_grp,
+        list_grp,
         paper_pick_list(
             &WordLineSpacingOption::ALL[..],
             Some(cur_spacing_opt),
             |opt| Message::Word(SetLineSpacing(opt)),
             p,
         )
-        .width(Length::Fixed(94.0)),
-        chip_btn("首行缩进", has_first_indent, p, Message::Word(ToggleFirstLineIndent)),
-        chip_btn("⇤", false, p, Message::Word(AdjustIndent(-1))),
-        chip_btn("⇥", false, p, Message::Word(AdjustIndent(1))),
-        sep(),
-        chip_btn("+ 图片", false, p, Message::Word(PickInsertImage)),
-        chip_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
-        chip_btn("+ 分页", false, p, Message::Word(InsertBlock(WordBlockKind::PageBreak))),
+        .width(Length::Fixed(86.0)),
+        para_grp,
     ]
-    .spacing(4)
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    column![row1.wrap(), row2.wrap()]
+        .spacing(6)
+        .width(Length::Fill)
+        .into()
+}
+
+fn view_ribbon_insert<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use WordMessage::*;
+    let wd = &app.word_studio;
+    let ink3 = rgba(p.ink_3);
+    let sel_block = wd.selected_block.and_then(|i| wd.document.blocks.get(i));
+
+    let row1 = row![
+        pill_group(
+            row![
+                seg_btn("+ 表格", false, p, Message::Word(InsertBlock(WordBlockKind::Table))),
+                seg_btn("+ 图片", false, p, Message::Word(PickInsertImage)),
+                seg_btn("+ 分页符", false, p, Message::Word(InsertBlock(WordBlockKind::PageBreak))),
+                seg_btn("+ 分割线", false, p, Message::Word(InsertDivider)),
+                seg_btn("+ 引用块", false, p, Message::Word(InsertQuoteBlock)),
+                seg_btn("+ 代码块", false, p, Message::Word(InsertCodeBlock)),
+                seg_btn("+ 日期", false, p, Message::Word(InsertCurrentDate)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+        chip_btn("一键生成目录", false, p, Message::Word(InsertToc)),
+        sep(p),
+        text("超链接").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        text_input("https://example.com", &wd.link_url_draft)
+            .size(11.5)
+            .padding([4, 8])
+            .width(Length::Fixed(164.0))
+            .style(paper_input_style(p))
+            .on_input(|s| Message::Word(LinkUrlDraftChanged(s)))
+            .on_submit(Message::Word(ApplyHyperlink)),
+        chip_btn("设为链接", false, p, Message::Word(ApplyHyperlink)),
+        chip_btn("清除", false, p, Message::Word(ClearHyperlink)),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let cur_tbl_border = wd
+        .selected_block
+        .map(|i| wd.table_border_style(i))
+        .unwrap_or_default();
+
+    let mut row2 = row![
+        text("表格").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        pill_group(
+            row![
+                seg_btn("＋行", false, p, Message::Word(TableAddRow)),
+                seg_btn("−行", false, p, Message::Word(TableRemoveRow)),
+                seg_btn("＋列", false, p, Message::Word(TableAddCol)),
+                seg_btn("−列", false, p, Message::Word(TableRemoveCol)),
+                seg_btn("合并右格", false, p, Message::Word(TableToggleMergeRight)),
+                seg_btn("拆格", false, p, Message::Word(TableSplitCell)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+        pill_group(
+            row![
+                seg_btn(
+                    "全边框",
+                    cur_tbl_border == WordTableBorderStyle::FullGrid,
+                    p,
+                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::FullGrid)),
+                ),
+                seg_btn(
+                    "三线表",
+                    cur_tbl_border == WordTableBorderStyle::ThreeLine,
+                    p,
+                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::ThreeLine)),
+                ),
+                seg_btn(
+                    "无边框",
+                    cur_tbl_border == WordTableBorderStyle::Borderless,
+                    p,
+                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::Borderless)),
+                ),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+        pill_group(
+            row![
+                seg_btn("浅灰底纹", false, p, Message::Word(TableSetCellShading(Some("#F1F5F9".into())))),
+                seg_btn("浅蓝底纹", false, p, Message::Word(TableSetCellShading(Some("#DBEAFE".into())))),
+                seg_btn("清底纹", false, p, Message::Word(TableSetCellShading(None))),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+    ]
+    .spacing(5)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
     if matches!(sel_block, Some(Block::Table { .. })) {
-        row2 = row2.push(sep());
-        for (label, action) in [
-            ("＋行", TableAddRow),
-            ("−行", TableRemoveRow),
-            ("＋列", TableAddCol),
-            ("−列", TableRemoveCol),
-            ("删表", DeleteTable),
-        ] {
-            row2 = row2.push(chip_btn(label, false, p, Message::Word(action)));
-        }
+        row2 = row2.push(chip_btn("删除表格", false, p, Message::Word(DeleteTable)));
     }
 
-    container(column![row1.wrap(), row2.wrap()].spacing(5).width(Length::Fill))
-        .padding([6, 10])
+    column![row1.wrap(), row2.wrap()]
+        .spacing(6)
         .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into()))
         .into()
+}
+
+fn view_ribbon_page<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use WordMessage::*;
+    let wd = &app.word_studio;
+    let ink3 = rgba(p.ink_3);
+    let page = &wd.document.page;
+    let page_preset = WordPagePreset::from_page(page);
+    let margin_preset = WordMarginPreset::from_margins(&page.margins_mm);
+    let is_landscape = page.width_mm > page.height_mm;
+
+    let bg_chip = |label: &'static str, hex: Option<&'static str>| {
+        let active = page.background_color.as_deref() == hex;
+        seg_btn(label, active, p, Message::Word(SetPageBackground(hex.map(str::to_owned))))
+    };
+
+    let row1 = row![
+        text("纸张").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        paper_pick_list(
+            &WordPagePreset::ALL[..],
+            Some(page_preset),
+            |preset| Message::Word(SetPagePreset(preset)),
+            p,
+        )
+        .width(Length::Fixed(164.0)),
+        chip_btn(
+            if is_landscape { "横向 ↔" } else { "纵向 ↕" },
+            is_landscape,
+            p,
+            Message::Word(ToggleOrientation),
+        ),
+        sep(p),
+        text("边距").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        paper_pick_list(
+            &WordMarginPreset::ALL[..],
+            Some(margin_preset),
+            |preset| Message::Word(SetMarginPreset(preset)),
+            p,
+        )
+        .width(Length::Fixed(140.0)),
+        sep(p),
+        text("底色").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        pill_group(
+            row![
+                bg_chip("纯白", None),
+                bg_chip("护眼绿", Some("#F0FDF4")),
+                bg_chip("羊皮纸", Some("#FEFCE8")),
+                bg_chip("淡蓝", Some("#EFF6FF")),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let row2 = row![
+        text("水印").size(10.5).color(ink3).shaping(text::Shaping::Advanced),
+        text_input("输入水印文字…", &wd.watermark_draft)
+            .size(11.5)
+            .padding([4, 8])
+            .width(Length::Fixed(138.0))
+            .style(paper_input_style(p))
+            .on_input(|s| Message::Word(WatermarkDraftChanged(s)))
+            .on_submit(Message::Word(ApplyWatermark(
+                (!wd.watermark_draft.trim().is_empty()).then(|| wd.watermark_draft.clone()),
+            ))),
+        pill_group(
+            row![
+                seg_btn(
+                    "应用",
+                    page.watermark_text.is_some(),
+                    p,
+                    Message::Word(ApplyWatermark(
+                        (!wd.watermark_draft.trim().is_empty()).then(|| wd.watermark_draft.clone()),
+                    )),
+                ),
+                seg_btn("内部机密", page.watermark_text.as_deref() == Some("内部机密"), p, Message::Word(ApplyWatermark(Some("内部机密".into())))),
+                seg_btn("草稿", page.watermark_text.as_deref() == Some("草稿"), p, Message::Word(ApplyWatermark(Some("草稿".into())))),
+                seg_btn("清除", false, p, Message::Word(ApplyWatermark(None))),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+        sep(p),
+        chip_btn(
+            if page.show_page_numbers { "✓ 页码" } else { "页码" },
+            page.show_page_numbers,
+            p,
+            Message::Word(TogglePageNumbers),
+        ),
+        chip_btn("页眉/页脚", wd.inspector_open, p, Message::Word(ToggleInspector)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    column![row1.wrap(), row2.wrap()]
+        .spacing(6)
+        .width(Length::Fill)
+        .into()
+}
+
+fn view_ribbon_review<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use WordMessage::*;
+    let wd = &app.word_studio;
+    let ink3 = rgba(p.ink_3);
+    let rev_n = wd.pending_ai_revisions.len();
+    let cmt_n = wd.document.comments.len();
+
+    row![
+        chip_btn(
+            format!("审阅面板 ({rev_n} 修订 / {cmt_n} 批注)"),
+            wd.review_panel_open,
+            p,
+            Message::Word(ToggleReviewPanel),
+        ),
+        sep(p),
+        text_input("给当前段落写批注…", &wd.comment_draft)
+            .size(11.5)
+            .padding([4, 8])
+            .width(Length::Fixed(210.0))
+            .style(paper_input_style(p))
+            .on_input(|s| Message::Word(CommentDraftChanged(s)))
+            .on_submit(Message::Word(AddComment)),
+        chip_btn("+ 添加批注", false, p, Message::Word(AddComment)),
+        sep(p),
+        pill_group(
+            row![
+                seg_btn("接受全部 AI 修订", false, p, Message::Word(AcceptAllAiRevisions)),
+                seg_btn("拒绝全部 AI 修订", false, p, Message::Word(RejectAllAiRevisions)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+        sep(p),
+        text(format!("{} 词 · {} 字符 · {} 段", wd.word_count(), wd.char_count(), wd.document.blocks.len()))
+            .size(10.5)
+            .color(ink3)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .wrap()
+    .into()
+}
+
+fn view_ribbon_smart<'a>(_app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use WordMessage::*;
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+
+    let preset_card = |title: &'static str, desc: &'static str, style: PresetStyle| {
+        button(
+            column![
+                text(title)
+                    .size(11.5)
+                    .font(semibold_font())
+                    .color(ink1)
+                    .shaping(text::Shaping::Advanced),
+                text(desc)
+                    .size(10.0)
+                    .color(ink3)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(2),
+        )
+        .padding([5, 11])
+        .style(move |_, status| {
+            let mut st = flat_button(p.bg_tint_solid, p.brand_soft, ink1, 8.0.into())(
+                &iced::Theme::Light,
+                status,
+            );
+            st.border = Border {
+                color: rgba(p.ink_4).scale_alpha(0.20),
+                width: 1.0,
+                radius: 8.0.into(),
+            };
+            st
+        })
+        .on_press(Message::Word(ApplyPresetStyle(style)))
+    };
+
+    row![
+        preset_card("国标公文体", "二号宋体居中 · 三号黑体 · 仿宋首行缩进2字符", PresetStyle::OfficialDoc),
+        preset_card("学术论文体", "小二黑体 · 四号标题 · 小四宋体 1.5 倍行距", PresetStyle::AcademicPaper),
+        preset_card("现代技术文档", "微软雅黑 · 清晰层级间距 · 研发方案规范", PresetStyle::ModernTech),
+        sep(p),
+        pill_group(
+            row![
+                seg_btn("一键生成目录", false, p, Message::Word(InsertToc)),
+                seg_btn("导出 MD", false, p, Message::Word(ExportMarkdown)),
+                seg_btn("导出 HTML", false, p, Message::Word(ExportHtml)),
+                seg_btn("定位文件", false, p, Message::Word(RevealFile)),
+            ]
+            .spacing(2)
+            .into(),
+            p,
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .wrap()
+    .into()
 }
 
 pub(super) fn view_find_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -322,7 +923,35 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
     let page_total = wd.estimated_page_count();
     let words = wd.word_count();
     let chars = wd.char_count();
+    let sel_chars = wd.selected_char_count();
     let page_preset = WordPagePreset::from_page(&wd.document.page);
+    let rev_n = wd.pending_ai_revisions.len();
+    let cmt_n = wd.document.comments.iter().filter(|c| !c.resolved).count();
+
+    let count_label = if sel_chars > 0 {
+        format!("已选 {sel_chars} / {chars} 字符")
+    } else {
+        format!("{words} 词 / {chars} 字符")
+    };
+
+    let mode_chip = |mode: WordViewMode| {
+        let active = wd.view_mode == mode;
+        button(
+            text(mode.label())
+                .size(10.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink3 }),
+        )
+        .padding([2, 6])
+        .style(flat_button(
+            if active { p.brand_soft } else { Color::TRANSPARENT },
+            p.bg_tint_hover,
+            ink2,
+            5.0.into(),
+        ))
+        .on_press(Message::Word(SetViewMode(mode)))
+    };
 
     let zoom_chip = |pct: u16| {
         let active = wd.zoom_pct == pct;
@@ -348,10 +977,10 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
             .font(mono_font())
             .color(ink2),
         text("·").size(11.0).color(ink3),
-        text(format!("{words} 词 / {chars} 字符"))
+        text(count_label)
             .size(11.0)
             .shaping(text::Shaping::Advanced)
-            .color(ink3),
+            .color(if sel_chars > 0 { brand_deep } else { ink3 }),
         text("·").size(11.0).color(ink3),
         text(format!("{page_preset}"))
             .size(10.5)
@@ -361,6 +990,21 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
     .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
+
+    if rev_n > 0 || cmt_n > 0 {
+        bar = bar.push(
+            button(
+                text(format!("审阅: {rev_n} 修订 / {cmt_n} 批注"))
+                    .size(10.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([2, 8])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
+            .on_press(Message::Word(ToggleReviewPanel)),
+        );
+    }
 
     if wd.format_painter.is_some() {
         bar = bar.push(
@@ -378,6 +1022,10 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
 
     bar = bar
         .push(space::horizontal())
+        .push(mode_chip(WordViewMode::Page))
+        .push(mode_chip(WordViewMode::Continuous))
+        .push(mode_chip(WordViewMode::Reading))
+        .push(sep(p))
         .push(zoom_chip(75))
         .push(zoom_chip(85))
         .push(zoom_chip(100))
@@ -385,11 +1033,11 @@ pub(super) fn view_status_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
         .push(zoom_chip(130));
 
     container(bar)
-        .padding([5, 12])
+        .padding([4, 12])
         .width(Length::Fill)
         .style(move |_| {
             flat_surface(p.bg_paper, 8.0.into()).border(Border {
-                color: rgba(p.ink_4).scale_alpha(0.22),
+                color: rgba(p.ink_4).scale_alpha(0.20),
                 width: 1.0,
                 radius: 8.0.into(),
             })

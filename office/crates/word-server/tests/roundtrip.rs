@@ -1,8 +1,9 @@
 use rust_docx::{
-    ast::{Align, Block, Cell, Document, Media, Row, Run},
+    ast::{Align, Block, BlockStyle, Cell, Document, Media, Row, Run},
     ooxml::{export, package, parse},
 };
 use serde_json::json;
+use tempfile::tempdir;
 use std::{
     fs,
     io::Write,
@@ -48,6 +49,7 @@ fn sample() -> Document {
             highlight: None,
             font_size_pt: Some(13.5),
             font_family: Some("Noto Serif CJK SC".into()),
+            ..Run::default()
         }],
     });
     for (i, ordered) in [false, true].into_iter().enumerate() {
@@ -70,6 +72,8 @@ fn sample() -> Document {
                     .map(|c| Cell {
                         id: format!("cell{r}{c}"),
                         blocks: vec![para(&format!("p{r}{c}"), "单元格")],
+                        shading: None,
+                        col_span: None,
                     })
                     .collect(),
             })
@@ -113,6 +117,7 @@ fn docx_roundtrip_highlight_block_styles_and_header_footer() {
             line_spacing: Some(1.5),
             first_line_indent_chars: Some(2.0),
             indent_level: Some(1),
+            ..BlockStyle::default()
         },
     );
     let bytes = export(&doc).unwrap();
@@ -126,6 +131,7 @@ fn docx_roundtrip_highlight_block_styles_and_header_footer() {
             line_spacing: Some(2.0),
             first_line_indent_chars: None,
             indent_level: Some(2),
+            ..BlockStyle::default()
         },
     );
     parsed.blocks[3].runs_mut().unwrap()[0].highlight = Some("#BBF7D0".into());
@@ -467,4 +473,76 @@ fn pages_by_wire_bytes_including_a_single_oversized_block() {
     assert_eq!(ids, ["a", "b"]);
     let b: Block = serde_json::from_str(&buffer).unwrap();
     assert_eq!(b, d.blocks[2]);
+}
+
+#[test]
+fn modern_ooxml_comments_presets_toc_and_rich_styles_roundtrip() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = "modern.docx";
+    let mut doc = sample();
+    doc.blocks.push(Block::Heading {
+        id: "h4".into(),
+        level: 4,
+        align: Align::Left,
+        runs: vec![Run {
+            text: "四级小节".into(),
+            vert_align: Some("superscript".into()),
+            link: Some("https://example.com".into()),
+            ..Run::default()
+        }],
+    });
+    doc.block_styles.insert(
+        "p".into(),
+        BlockStyle {
+            line_spacing: Some(1.5),
+            space_before_pt: Some(6.0),
+            space_after_pt: Some(8.0),
+            shading: Some("#F0FDF4".into()),
+            border_left: Some("#0F766E".into()),
+            ..BlockStyle::default()
+        },
+    );
+    doc.page.watermark_text = Some("内部机密".into());
+    doc.page.background_color = Some("#FFFBEB".into());
+    if let Some(Block::Table { rows, .. }) = doc.blocks.iter_mut().find(|b| b.id() == "tbl") {
+        rows[0].cells[0].shading = Some("#E0F2FE".into());
+    }
+    fs::write(root.join(path), export(&doc).unwrap()).unwrap();
+
+    // Test new RPC tools: insert_toc, manage_comments, apply_preset_style
+    let toc = rpc(root, "insert_toc", json!({"path": path}));
+    assert_eq!(toc["result"]["inserted"], true);
+
+    let add_c = rpc(
+        root,
+        "manage_comments",
+        json!({"path": path, "action": "add", "block_id": "p", "author": "AI", "text": "建议补充量化指标"}),
+    );
+    let cid = add_c["result"]["comment_id"].as_str().unwrap().to_owned();
+    let res_c = rpc(
+        root,
+        "manage_comments",
+        json!({"path": path, "action": "resolve", "comment_id": cid, "resolved": true}),
+    );
+    assert_eq!(res_c["result"]["resolved"], true);
+
+    let preset = rpc(
+        root,
+        "apply_preset_style",
+        json!({"path": path, "preset": "official_doc"}),
+    );
+    assert!(preset["result"]["styled_blocks"].as_u64().unwrap() >= 3);
+
+    // Re-parse exported OOXML and verify comments, styles, Heading4, watermark, cell shading
+    let bytes = fs::read(root.join(path)).unwrap();
+    let parsed = parse(&bytes).unwrap();
+    assert_eq!(parsed.comments.len(), 1);
+    assert!(parsed.comments[0].resolved);
+    assert_eq!(parsed.comments[0].block_id, "p");
+    assert_eq!(parsed.page.watermark_text.as_deref(), Some("内部机密"));
+    assert!(parsed.blocks.iter().any(|b| b.id() == "toc_title"));
+    let h4 = parsed.blocks.iter().find(|b| b.id() == "h4").unwrap();
+    assert_eq!(h4.runs().unwrap()[0].vert_align.as_deref(), Some("superscript"));
+    assert_eq!(h4.runs().unwrap()[0].link.as_deref(), Some("https://example.com"));
 }

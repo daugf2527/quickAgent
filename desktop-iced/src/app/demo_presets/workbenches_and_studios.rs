@@ -407,8 +407,12 @@ impl QuickAgentApp {
                             );
                         }
                     }
-                    Some("word_studio" | "word_studio_rich") => {
-                        let rich = shot_state.as_deref() == Some("word_studio_rich");
+                    Some("word_studio" | "word_studio_rich" | "word_studio_context_menu") => {
+                        let rich = matches!(
+                            shot_state.as_deref(),
+                            Some("word_studio_rich" | "word_studio_context_menu")
+                        );
+                        let show_ctx = shot_state.as_deref() == Some("word_studio_context_menu");
                         self.state.active_dock = ActiveDock::Word;
                         self.state.code_chat.open = false;
                         self.state.word_studio.files = vec![
@@ -433,52 +437,111 @@ impl QuickAgentApp {
                             "Q4 桌面端架构评审文档",
                         );
                         if rich {
+                            // Open a secondary tab first so the multi-document tab bar is demonstrated
+                            let notes = template_document(WordTemplate::MeetingNotes, "周会纪要");
+                            self.state.word_studio.load_document(
+                                Some("notes/Weekly-Sync-Notes.docx".into()),
+                                notes,
+                            );
+
                             doc.page.header_text = Some("QuickAgent 技术规范 · 内部评审稿".into());
-                            doc.page.footer_text = Some("QuickAgent Office Studio".into());
+                            doc.page.footer_text = Some("QuickAgent Office Studio · OOXML 原生引擎".into());
                             doc.page.show_page_numbers = true;
+                            doc.page.watermark_text = Some("内部评审".into());
                             if let Some(p1) = doc.blocks.get_mut(1) {
                                 let pid = p1.id().to_owned();
                                 *p1.runs_mut().unwrap() = vec![
                                     rust_docx::ast::Run {
-                                        text: "本窗口内置 Word 工作台采用连续 A4 纸面渲染引擎，支持 ".into(),
-                                        font_size_pt: Some(11.0),
+                                        text: "本窗口内置 Word 工作台采用现代 OOXML 引擎，支持 ".into(),
+                                        font_size_pt: Some(10.5),
                                         ..Default::default()
                                     },
                                     rust_docx::ast::Run {
-                                        text: "跨段落选区、荧光笔高亮".into(),
+                                        text: "多标签 Ribbon、中文标准字号与样式卡片".into(),
                                         bold: Some(true),
                                         highlight: Some("#FEF08A".into()),
-                                        font_size_pt: Some(11.0),
+                                        font_size_pt: Some(10.5),
                                         ..Default::default()
                                     },
                                     rust_docx::ast::Run {
-                                        text: "、首行缩进、1.5× 行距与 ".into(),
-                                        font_size_pt: Some(11.0),
+                                        text: "、一键自动目录、".into(),
+                                        font_size_pt: Some(10.5),
                                         ..Default::default()
                                     },
                                     rust_docx::ast::Run {
-                                        text: "无损 OOXML .docx 往返".into(),
+                                        text: "原生批注与 AI 修订审阅".into(),
                                         bold: Some(true),
                                         color: Some("#0F766E".into()),
                                         highlight: Some("#BBF7D0".into()),
-                                        font_size_pt: Some(11.0),
+                                        font_size_pt: Some(10.5),
                                         ..Default::default()
                                     },
                                     rust_docx::ast::Run {
-                                        text: "，并自带查找高亮、格式刷、页眉页脚与可打印 HTML 导出。".into(),
-                                        font_size_pt: Some(11.0),
+                                        text: "，详见 ".into(),
+                                        font_size_pt: Some(10.5),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "架构白皮书".into(),
+                                        link: Some("https://quickagent.local/docs/ooxml".into()),
+                                        underline: Some(true),
+                                        font_size_pt: Some(10.5),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: " [1]".into(),
+                                        vert_align: Some("superscript".into()),
+                                        font_size_pt: Some(10.5),
+                                        ..Default::default()
+                                    },
+                                    rust_docx::ast::Run {
+                                        text: "。".into(),
+                                        font_size_pt: Some(10.5),
                                         ..Default::default()
                                     },
                                 ];
                                 doc.block_styles.insert(
-                                    pid,
+                                    pid.clone(),
                                     rust_docx::ast::BlockStyle {
                                         line_spacing: Some(1.5),
                                         first_line_indent_chars: Some(2.0),
-                                        indent_level: None,
+                                        ..Default::default()
                                     },
                                 );
+                                doc.comments.push(rust_docx::ast::Comment {
+                                    id: "c-1".into(),
+                                    block_id: pid,
+                                    author: "架构评审组".into(),
+                                    text: "建议正文默认采用五号字体与 1.5 倍行距，并补充跨平台路径规范引用。".into(),
+                                    created_at: "2026-12-13".into(),
+                                    resolved: false,
+                                });
                             }
+                            // Add a styled quote callout block right after the summary paragraph
+                            doc.blocks.insert(
+                                2,
+                                rust_docx::ast::Block::Paragraph {
+                                    id: "q-callout".into(),
+                                    align: rust_docx::ast::Align::Left,
+                                    runs: vec![rust_docx::ast::Run {
+                                        text: "设计原则：聚焦高频现代 OOXML 能力，抛弃老旧二进制 .doc / VBA 包袱，让排版与 AI 协同都轻量高效。".into(),
+                                        font_size_pt: Some(10.5),
+                                        ..Default::default()
+                                    }],
+                                },
+                            );
+                            doc.block_styles.insert(
+                                "q-callout".into(),
+                                rust_docx::ast::BlockStyle {
+                                    border_left: Some("#3B82F6".into()),
+                                    shading: Some("#F8FAFC".into()),
+                                    space_before_pt: Some(4.0),
+                                    space_after_pt: Some(8.0),
+                                    ..Default::default()
+                                },
+                            );
+                            // Auto-generate TOC from headings
+                            rust_docx::ops::insert_or_update_toc(&mut doc);
                         }
                         self.state.word_studio.load_document(
                             Some("docs/Q4-Architecture-Review.docx".into()),
@@ -486,9 +549,36 @@ impl QuickAgentApp {
                         );
                         self.state.word_studio.select_block(1);
                         if rich {
-                            self.state.word_studio.find_open = true;
-                            self.state.word_studio.find_query = "A4".into();
-                            self.state.word_studio.inspector_open = true;
+                            // Simulate an AI edit diff so the Review panel showcases Accept/Reject cards!
+                            let mut ai_doc = self.state.word_studio.document.clone();
+                            if let Some(last_p) = ai_doc.blocks.last_mut()
+                                && let Some(runs) = last_p.runs_mut()
+                            {
+                                runs[0].text = "所有 .docx 读写均遵循 Linux / Windows / macOS 跨平台规范，使用原子文件替换保障零数据损坏，并完整保留原生 word/comments.xml 批注。".into();
+                            }
+                            self.state.word_studio.apply_ai_synced_document(
+                                "docs/Q4-Architecture-Review.docx".into(),
+                                ai_doc,
+                                None,
+                                "word__update_block",
+                            );
+                            self.state.word_studio.review_panel_open = true;
+                            self.state.word_studio.show_ruler = true;
+                            self.state.word_studio.inspector_open = false;
+                            if show_ctx {
+                                self.state.word_studio.paper = WordSelection {
+                                    anchor: WordCaret { block: 6, byte: 0 },
+                                    caret: WordCaret { block: 6, byte: 36 },
+                                };
+                                self.state.word_studio.floating_menu = Some(WordFloatingMenu {
+                                    kind: WordFloatingKind::ContextMenu,
+                                    target: WordContextTarget::Text,
+                                    x: 240.0,
+                                    y: 260.0,
+                                    canvas_w: 840.0,
+                                    canvas_h: 680.0,
+                                });
+                            }
                         }
                     }
                     Some("markdown_studio") => {

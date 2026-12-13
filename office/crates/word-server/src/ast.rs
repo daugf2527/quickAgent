@@ -12,6 +12,8 @@ pub struct Document {
     pub media: BTreeMap<String, Media>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub block_styles: BTreeMap<String, BlockStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserved_package_base64: Option<String>,
 }
@@ -24,9 +26,22 @@ impl Default for Document {
             blocks: vec![],
             media: BTreeMap::new(),
             block_styles: BTreeMap::new(),
+            comments: vec![],
             preserved_package_base64: None,
         }
     }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: String,
+    pub block_id: String,
+    pub author: String,
+    pub text: String,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub created_at: String,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,12 +52,30 @@ pub struct BlockStyle {
     pub first_line_indent_chars: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_before_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_after_pt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_box: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub divider: bool,
 }
 impl BlockStyle {
     pub fn is_empty(&self) -> bool {
         self.line_spacing.is_none()
             && self.first_line_indent_chars.is_none()
             && self.indent_level.is_none()
+            && self.space_before_pt.is_none()
+            && self.space_after_pt.is_none()
+            && self.shading.is_none()
+            && self.border_left.is_none()
+            && self.border_box.is_none()
+            && !self.divider
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +90,10 @@ pub struct Page {
     pub footer_text: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_page_numbers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -72,6 +109,8 @@ impl Default for Page {
             header_text: None,
             footer_text: None,
             show_page_numbers: false,
+            watermark_text: None,
+            background_color: None,
         }
     }
 }
@@ -135,6 +174,10 @@ pub struct Run {
     pub font_size_pt: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert_align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Row {
@@ -142,9 +185,14 @@ pub struct Row {
     pub cells: Vec<Cell>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cell {
     pub id: String,
     pub blocks: Vec<Block>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_span: Option<u8>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -248,7 +296,7 @@ impl Document {
             id(block.id())?;
             match block {
                 Block::Heading { level, .. } => {
-                    ensure!((1..=3).contains(level), "invalid heading level")
+                    ensure!((1..=4).contains(level), "invalid heading level")
                 }
                 Block::ListItem { level, .. } => ensure!(*level < 9, "invalid list level"),
                 Block::Image {

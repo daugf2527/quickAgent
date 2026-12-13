@@ -220,9 +220,14 @@ pub(crate) fn forward_tool_ui_action(name: &str, args: &Value, output: &Value) {
                 | "set_page_setup"
                 | "modify_table"
                 | "insert_image"
+                | "apply_preset_style"
+                | "manage_comments"
+                | "insert_toc"
         )
     {
-        if word_op == "search_replace" && args["dry_run"].as_bool() == Some(true) {
+        if (word_op == "search_replace" && args["dry_run"].as_bool() == Some(true))
+            || (word_op == "manage_comments" && args["action"].as_str() == Some("list"))
+        {
             return;
         }
         let focus_block_id = output

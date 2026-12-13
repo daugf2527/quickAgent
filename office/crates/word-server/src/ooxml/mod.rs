@@ -20,6 +20,7 @@ const DC: &str = "http://purl.org/dc/elements/1.1/";
 const DOC: &str = "word/document.xml";
 const STYLES: &str = "word/styles.xml";
 const NUM: &str = "word/numbering.xml";
+const COMMENTS: &str = "word/comments.xml";
 const DOC_RELS: &str = "word/_rels/document.xml.rels";
 const CONTENT_TYPES: &str = "[Content_Types].xml";
 const CORE: &str = "docProps/core.xml";

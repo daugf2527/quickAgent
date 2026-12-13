@@ -1,12 +1,14 @@
 //! Pure Paper embedded in-window Word Studio (`.docx`).
 
+mod floating_menu;
 mod paper_view;
+mod review_panel;
 mod ribbon;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
     ActiveDock, AppRuntime, Message, WordBlockKind, WordMarginPreset, WordMessage, WordPagePreset,
-    WordSidebarTab, WordTemplate,
+    WordSidebarTab, WordTableBorderStyle, WordTemplate, WordViewMode,
 };
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
@@ -296,7 +298,7 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             if wd.outline.is_empty() {
                 list = list.push(
                     container(
-                        text("文档中暂无标题（使用 H1–H3 自动生成大纲）")
+                        text("文档中暂无标题（使用 H1–H4 自动生成大纲）")
                             .size(11.5)
                             .color(ink3)
                             .shaping(text::Shaping::Advanced),
@@ -373,7 +375,15 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
     let ink = rgba(p.ink_1);
     match block {
         Block::Table { rows, .. } => {
+            let border_style = wd.table_border_style(idx);
             let mut table = column![].width(Length::Fill);
+            let row_count = rows.len();
+            if border_style == WordTableBorderStyle::ThreeLine {
+                table = table.push(
+                    container(space().width(Length::Fill).height(Length::Fixed(1.8)))
+                        .style(move |_| flat_surface(ink.scale_alpha(0.82), 0.0.into())),
+                );
+            }
             for (ri, data) in rows.iter().enumerate() {
                 let mut line = row![].width(Length::Fill);
                 let mut grid = row![].width(Length::Fill).height(Length::Fill);
@@ -400,21 +410,52 @@ fn render_object<'a>(app: &'a AppRuntime, idx: usize, block: &'a Block, p: Palet
                             .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink, 0.0.into()))
                             .on_press(Message::Word(SelectTableCell(idx, ri, ci))).into()
                     };
-                    line = line.push(container(cell_body).width(Length::Fill).style(move |_| {
-                        flat_surface(if selected { p.brand_soft } else { Color::TRANSPARENT }, 0.0.into())
+                    let span = cell.col_span.unwrap_or(1).max(1) as u16;
+                    let cell_bg = if selected {
+                        p.brand_soft
+                    } else if border_style == WordTableBorderStyle::ThreeLine {
+                        Color::TRANSPARENT
+                    } else if let Some(sh) = cell.shading.as_deref().and_then(parse_hex_color) {
+                        sh
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    line = line.push(container(cell_body).width(Length::FillPortion(span)).style(move |_| {
+                        flat_surface(cell_bg, 0.0.into())
                     }));
+                    let grid_w = match border_style {
+                        WordTableBorderStyle::FullGrid => 0.65,
+                        WordTableBorderStyle::ThreeLine | WordTableBorderStyle::Borderless => 0.0,
+                    };
                     grid = grid.push(container(space())
-                        .width(Length::Fill).height(Length::Fill)
+                        .width(Length::FillPortion(span)).height(Length::Fill)
                         .style(move |_| container::Style::default().border(Border {
-                            color: rgba(p.ink_4).scale_alpha(0.44), width: 0.65, radius: 0.0.into(),
+                            color: rgba(p.ink_4).scale_alpha(0.44), width: grid_w, radius: 0.0.into(),
                         })));
                 }
-                // Measure the text first, then draw a full-height grid using the same column widths.
-                let background = if ri == 0 { p.bg_tint_solid } else { p.bg_paper };
+                let background = if border_style == WordTableBorderStyle::ThreeLine {
+                    Color::TRANSPARENT
+                } else if ri == 0 {
+                    p.bg_tint_solid
+                } else {
+                    p.bg_paper
+                };
                 table = table.push(stack![
                     container(line).width(Length::Fill).style(move |_| flat_surface(background, 0.0.into())),
                     grid,
                 ].width(Length::Fill));
+                if border_style == WordTableBorderStyle::ThreeLine && ri == 0 {
+                    table = table.push(
+                        container(space().width(Length::Fill).height(Length::Fixed(1.0)))
+                            .style(move |_| flat_surface(ink.scale_alpha(0.65), 0.0.into())),
+                    );
+                }
+                if border_style == WordTableBorderStyle::ThreeLine && ri + 1 == row_count {
+                    table = table.push(
+                        container(space().width(Length::Fill).height(Length::Fixed(1.8)))
+                            .style(move |_| flat_surface(ink.scale_alpha(0.82), 0.0.into())),
+                    );
+                }
             }
             Some(table.into())
         }
@@ -695,16 +736,70 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
 
-    let title_str = format!(
-        "{}{}",
-        if wd.document.title.trim().is_empty() {
-            "未命名文档"
-        } else {
-            wd.document.title.as_str()
-        },
-        if wd.dirty { " ●" } else { "" }
+    // Compact document tabs embedded right into the unified top header bar
+    let mut tabs_row = row![].spacing(4).align_y(Alignment::Center);
+    for (idx, tab) in wd.open_tabs.iter().enumerate() {
+        let active = idx == wd.active_tab;
+        let is_dirty = if active { wd.dirty } else { tab.dirty };
+        let label = format!(
+            "{}{}",
+            truncate_display_units(&tab.title, 18),
+            if is_dirty { " ●" } else { "" }
+        );
+        let mut inner = row![
+            ui_icon(UiIcon::Doc, 11.5, if active { brand_deep } else { ink3 }),
+            text(label)
+                .size(11.5)
+                .font(if active { semibold_font() } else { crate::views::ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { ink1 } else { ink2 }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        if wd.open_tabs.len() > 1 {
+            inner = inner.push(
+                button(text("×").size(11.0).color(ink3))
+                    .padding([0, 3])
+                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+                    .on_press(Message::Word(CloseDocTab(idx))),
+            );
+        }
+
+        tabs_row = tabs_row.push(
+            button(inner)
+                .padding([5, 10])
+                .style(move |_, status| {
+                    let mut st = flat_button(
+                        if active { p.bg_paper } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        8.0.into(),
+                    )(&iced::Theme::Light, status);
+                    if active {
+                        st.border = Border {
+                            color: rgba(p.ink_4).scale_alpha(0.28),
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        };
+                    }
+                    st
+                })
+                .on_press(Message::Word(SwitchDocTab(idx))),
+        );
+    }
+    tabs_row = tabs_row.push(
+        button(
+            text("+")
+                .size(13.0)
+                .font(semibold_font())
+                .color(ink2),
+        )
+        .padding([3, 7])
+        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 7.0.into()))
+        .on_press(Message::Word(ToggleNewDoc)),
     );
-    let words = wd.word_count();
 
     let header = row![
         button(
@@ -714,7 +809,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .shaping(text::Shaping::Advanced)
                 .color(ink2),
         )
-        .padding([6, 9])
+        .padding([5, 9])
         .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
         .on_press(Message::SelectDock(ActiveDock::Office)),
         button(ui_icon(
@@ -722,7 +817,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             14.0,
             if wd.sidebar_open { brand } else { ink3 },
         ))
-        .padding([6, 8])
+        .padding([5, 8])
         .style(flat_button(
             if wd.sidebar_open { p.brand_soft } else { p.bg_tint_solid },
             p.bg_tint_hover,
@@ -730,54 +825,25 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             8.0.into(),
         ))
         .on_press(Message::Word(ToggleSidebar)),
-        material_studio_icon("word", 19.0),
-        text(truncate_display_units(&title_str, 22))
-            .size(15.0)
-            .font(bold_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(ink1),
-        container(
-            text(format!("{words} 字"))
-                .size(10.5)
-                .font(mono_font())
-                .color(ink3),
-        )
-        .padding([2, 8])
-        .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+        material_studio_icon("word", 18.0),
+        tabs_row,
         space::horizontal(),
-        chip_btn("查找替换", wd.find_open, p, Message::Word(ToggleFindBar)),
+        chip_btn("查找", wd.find_open, p, Message::Word(ToggleFindBar)),
+        chip_btn(
+            {
+                let total_rev = wd.pending_ai_revisions.len()
+                    + wd.document.comments.iter().filter(|c| !c.resolved).count();
+                if total_rev > 0 {
+                    format!("审阅 ({total_rev})")
+                } else {
+                    "审阅".into()
+                }
+            },
+            wd.review_panel_open,
+            p,
+            Message::Word(ToggleReviewPanel),
+        ),
         chip_btn("属性", wd.inspector_open, p, Message::Word(ToggleInspector)),
-        button(
-            text("转 MD")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::Word(ExportMarkdown)),
-        button(
-            text("转 HTML")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::Word(ExportHtml)),
-        button(
-            text("定位")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press_maybe(wd.file_path.is_some().then_some(Message::Word(RevealFile))),
         crate::views::ui::view_studio_download_button(
             wd.file_path.as_deref(),
             app.active_workspace(),
@@ -792,7 +858,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .shaping(text::Shaping::Advanced)
                 .color(p.brand_ink),
         )
-        .padding([6, 13])
+        .padding([5, 14])
         .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
         .on_press_maybe((!wd.saving).then_some(Message::Word(Save))),
     ]
@@ -803,16 +869,69 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     let objects = wd.document.blocks.iter().enumerate().filter_map(|(i, block)| {
         render_object(app, i, block, p).map(|el| (i, el))
     }).collect();
-    let canvas_area = container(paper_scroll(paper_view::view(wd, p, objects), p)
-        .id(paper_view::scroll_id()).width(Length::Fill).height(Length::Fill))
-        .width(Length::Fill).height(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_panel, 2.0.into()));
-
-    let mut center = column![header, ribbon::view_ribbon(app, p)]
-        .spacing(8)
-        .padding([10, 14])
+    let scroll = paper_scroll(paper_view::view(wd, p, objects), p)
+        .id(paper_view::scroll_id())
         .width(Length::Fill)
         .height(Length::Fill);
+    let canvas_body: Element<'a, Message> = if let Some(menu) = wd.floating_menu {
+        stack![scroll, floating_menu::view_floating_overlay(app, menu, p)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        scroll.into()
+    };
+    let canvas_area = container(canvas_body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| {
+            flat_surface(p.bg_tint_panel, 10.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.16),
+                width: 1.0,
+                radius: 10.0.into(),
+            })
+        });
+
+    let reading = wd.view_mode == WordViewMode::Reading;
+    let mut center = if reading {
+        let reading_bar = row![
+            material_studio_icon("word", 16.0),
+            text(format!(
+                "阅读模式 · {}",
+                truncate_display_units(&wd.document.title, 28)
+            ))
+            .size(12.5)
+            .font(semibold_font())
+            .color(ink1)
+            .shaping(text::Shaping::Advanced),
+            space::horizontal(),
+            chip_btn("查找", wd.find_open, p, Message::Word(ToggleFindBar)),
+            button(
+                text("退出阅读模式")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([4, 11])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into()))
+            .on_press(Message::Word(SetViewMode(WordViewMode::Page))),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        column![reading_bar]
+            .spacing(7)
+            .padding([8, 16])
+            .width(Length::Fill)
+            .height(Length::Fill)
+    } else {
+        column![header, ribbon::view_ribbon(app, p)]
+            .spacing(7)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .height(Length::Fill)
+    };
 
     if wd.find_open {
         center = center.push(ribbon::view_find_bar(app, p));
@@ -820,36 +939,75 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     if let Some(err) = &wd.error {
         center = center.push(
             container(
-                text(err)
-                    .size(12.0)
-                    .color(rgba(p.coral))
-                    .shaping(text::Shaping::Advanced),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(rgba(p.coral), 999.0.into())),
+                    text(err)
+                        .size(11.5)
+                        .color(rgba(p.coral))
+                        .shaping(text::Shaping::Advanced),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, rgba(p.coral)))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Word(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding([6, 10])
+            .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.coral_soft, 8.0.into()).border(Border {
+                    color: rgba(p.coral).scale_alpha(0.25),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     } else if let Some(notice) = &wd.notice {
         center = center.push(
             container(
-                text(notice)
-                    .size(12.0)
-                    .color(brand_deep)
-                    .shaping(text::Shaping::Advanced),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(brand, 999.0.into())),
+                    text(notice)
+                        .size(11.0)
+                        .color(ink2)
+                        .shaping(text::Shaping::Advanced),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, ink3))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Word(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding([6, 10])
+            .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                    color: brand.scale_alpha(0.28),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     }
     center = center.push(canvas_area).push(ribbon::view_status_bar(app, p));
 
     let mut shell = row![].width(Length::Fill).height(Length::Fill);
-    if wd.sidebar_open {
+    if !reading && wd.sidebar_open {
         shell = shell.push(view_sidebar(app, p));
     }
     shell = shell.push(center);
-    if wd.inspector_open {
+    if !reading && wd.review_panel_open {
+        shell = shell.push(review_panel::view_review_panel(app, p));
+    }
+    if !reading && wd.inspector_open {
         shell = shell.push(view_inspector(app, p));
     }
     shell.into()

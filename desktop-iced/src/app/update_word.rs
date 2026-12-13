@@ -329,6 +329,10 @@ impl QuickAgentApp {
                 Task::none()
             }
             Paper(action) => {
+                let hide = !matches!(action, PaperEdit::Place(_, true) | PaperEdit::SelectWord(_));
+                if hide {
+                    self.state.word_studio.floating_menu = None;
+                }
                 self.state.word_studio.paper_action(action);
                 Task::none()
             }
@@ -371,6 +375,8 @@ impl QuickAgentApp {
                             align: Align::Left,
                             runs: vec![make_run("")],
                         }],
+                        shading: None,
+                        col_span: None,
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -424,6 +430,8 @@ impl QuickAgentApp {
                                 ..Run::default()
                             }],
                         }],
+                        shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
+                        col_span: None,
                     });
                 }
                 if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
@@ -478,16 +486,38 @@ impl QuickAgentApp {
                     _ => Align::Left,
                 };
                 let converted = match kind {
-                    WordBlockKind::Paragraph => Block::Paragraph { id, align, runs },
-                    WordBlockKind::Heading1 => Block::Heading { id, level: 1, align, runs },
-                    WordBlockKind::Heading2 => Block::Heading { id, level: 2, align, runs },
-                    WordBlockKind::Heading3 => Block::Heading { id, level: 3, align, runs },
-                    WordBlockKind::BulletList => Block::ListItem { id, ordered: false, level: 0, runs },
-                    WordBlockKind::OrderedList => Block::ListItem { id, ordered: true, level: 0, runs },
+                    WordBlockKind::Paragraph | WordBlockKind::Quote | WordBlockKind::Divider => {
+                        Block::Paragraph { id: id.clone(), align, runs }
+                    }
+                    WordBlockKind::Heading1 => Block::Heading { id: id.clone(), level: 1, align, runs },
+                    WordBlockKind::Heading2 => Block::Heading { id: id.clone(), level: 2, align, runs },
+                    WordBlockKind::Heading3 => Block::Heading { id: id.clone(), level: 3, align, runs },
+                    WordBlockKind::Heading4 => Block::Heading { id: id.clone(), level: 4, align, runs },
+                    WordBlockKind::BulletList => Block::ListItem { id: id.clone(), ordered: false, level: 0, runs },
+                    WordBlockKind::OrderedList => Block::ListItem { id: id.clone(), ordered: true, level: 0, runs },
                     WordBlockKind::Table | WordBlockKind::PageBreak => return Task::none(),
                 };
                 st.push_undo();
                 st.document.blocks[idx] = converted;
+                if matches!(kind, WordBlockKind::Quote) {
+                    let entry = st.document.block_styles.entry(id).or_default();
+                    entry.border_left = Some("#3B82F6".into());
+                    entry.shading = Some("#F8FAFC".into());
+                } else if matches!(kind, WordBlockKind::Divider) {
+                    let entry = st.document.block_styles.entry(id).or_default();
+                    entry.divider = true;
+                } else if matches!(kind, WordBlockKind::Paragraph) {
+                    if let Some(entry) = st.document.block_styles.get_mut(&id) {
+                        entry.border_left = None;
+                        entry.divider = false;
+                    }
+                }
+                if st
+                    .floating_menu
+                    .is_some_and(|m| m.kind == WordFloatingKind::ContextMenu)
+                {
+                    st.floating_menu = None;
+                }
                 st.dirty = true;
                 st.rebuild_derived();
                 Task::none()
@@ -495,12 +525,32 @@ impl QuickAgentApp {
             InsertBlock(kind) => {
                 let st = &mut self.state.word_studio;
                 st.push_undo();
+                let mut quote_id: Option<String> = None;
+                let mut divider_id: Option<String> = None;
                 let block = match kind {
                     WordBlockKind::Paragraph => Block::Paragraph {
                         id: st.next_id("p"),
                         align: Align::Left,
                         runs: vec![make_run("")],
                     },
+                    WordBlockKind::Quote => {
+                        let bid = st.next_id("q");
+                        quote_id = Some(bid.clone());
+                        Block::Paragraph {
+                            id: bid,
+                            align: Align::Left,
+                            runs: vec![make_run("重点引用内容…")],
+                        }
+                    }
+                    WordBlockKind::Divider => {
+                        let bid = st.next_id("hr");
+                        divider_id = Some(bid.clone());
+                        Block::Paragraph {
+                            id: bid,
+                            align: Align::Left,
+                            runs: vec![make_run(" ")],
+                        }
+                    }
                     WordBlockKind::Heading1 => Block::Heading {
                         id: st.next_id("h"),
                         level: 1,
@@ -518,6 +568,12 @@ impl QuickAgentApp {
                         level: 3,
                         align: Align::Left,
                         runs: vec![make_run("新三级标题")],
+                    },
+                    WordBlockKind::Heading4 => Block::Heading {
+                        id: st.next_id("h"),
+                        level: 4,
+                        align: Align::Left,
+                        runs: vec![make_run("新四级标题")],
                     },
                     WordBlockKind::BulletList => Block::ListItem {
                         id: st.next_id("li"),
@@ -545,6 +601,15 @@ impl QuickAgentApp {
                         id: st.next_id("pb"),
                     },
                 };
+                if let Some(qid) = quote_id {
+                    let entry = st.document.block_styles.entry(qid).or_default();
+                    entry.border_left = Some("#3B82F6".into());
+                    entry.shading = Some("#F8FAFC".into());
+                }
+                if let Some(did) = divider_id {
+                    let entry = st.document.block_styles.entry(did).or_default();
+                    entry.divider = true;
+                }
                 let insert_at = st
                     .selected_block
                     .map(|i| i + 1)
@@ -605,8 +670,11 @@ impl QuickAgentApp {
             | ToggleItalic
             | ToggleUnderline
             | ToggleStrike
+            | ToggleSuperscript
+            | ToggleSubscript
             | SetFontFamily(_)
             | SetFontSize(_)
+            | StepFontSize(_)
             | SetTextColor(_)
             | SetHighlight(_) => {
                 let st = &mut self.state.word_studio;
@@ -615,13 +683,33 @@ impl QuickAgentApp {
                 let italic = !run.and_then(|r| r.italic).unwrap_or(false);
                 let underline = !run.and_then(|r| r.underline).unwrap_or(false);
                 let strike = !run.and_then(|r| r.strike).unwrap_or(false);
+                let cur_va = run.and_then(|r| r.vert_align.as_deref()).map(str::to_owned);
+                let cur_pt = run.and_then(|r| r.font_size_pt).unwrap_or(11.0);
+                let stepped_pt = WordFontSizeOption::nearest(cur_pt)
+                    .step(if let StepFontSize(d) = msg { d } else { 0 })
+                    .pt();
                 let apply = |r: &mut Run| match &msg {
                     ToggleBold => r.bold = Some(bold),
                     ToggleItalic => r.italic = Some(italic),
                     ToggleUnderline => r.underline = Some(underline),
                     ToggleStrike => r.strike = Some(strike),
+                    ToggleSuperscript => {
+                        r.vert_align = if cur_va.as_deref() == Some("superscript") {
+                            None
+                        } else {
+                            Some("superscript".into())
+                        };
+                    }
+                    ToggleSubscript => {
+                        r.vert_align = if cur_va.as_deref() == Some("subscript") {
+                            None
+                        } else {
+                            Some("subscript".into())
+                        };
+                    }
                     SetFontFamily(opt) => r.font_family = opt.ooxml_name().map(str::to_owned),
                     SetFontSize(opt) => r.font_size_pt = Some(opt.pt()),
+                    StepFontSize(_) => r.font_size_pt = Some(stepped_pt),
                     SetTextColor(color) => r.color = color.clone(),
                     SetHighlight(hl) => r.highlight = hl.clone(),
                     _ => unreachable!(),
@@ -635,6 +723,620 @@ impl QuickAgentApp {
                     st.format_paper(apply);
                     return iced::widget::operation::focus(iced::widget::Id::new("word-paper-editor"));
                 }
+                Task::none()
+            }
+            SetSpaceBeforeAfter(before, after) => {
+                self.state.word_studio.mutate_selected_block_styles(|s| {
+                    s.space_before_pt = before;
+                    s.space_after_pt = after;
+                });
+                Task::none()
+            }
+            SetParagraphShading(hex) => {
+                self.state.word_studio.mutate_selected_block_styles(|s| {
+                    s.shading = hex.clone();
+                });
+                Task::none()
+            }
+            ToggleBoxBorder => {
+                let enable = self.state.word_studio.selected_block_style().border_box.is_none();
+                self.state.word_studio.mutate_selected_block_styles(|s| {
+                    s.border_box = enable.then(|| "#CBD5E1".into());
+                });
+                Task::none()
+            }
+            SetRibbonTab(tab) => {
+                self.state.word_studio.ribbon_tab = tab;
+                self.state.word_studio.floating_menu = None;
+                Task::none()
+            }
+            SwitchDocTab(idx) => {
+                self.state.word_studio.switch_doc_tab(idx);
+                Task::none()
+            }
+            CloseDocTab(idx) => {
+                self.state.word_studio.close_doc_tab(idx);
+                Task::none()
+            }
+            ToggleRuler => {
+                self.state.word_studio.show_ruler = !self.state.word_studio.show_ruler;
+                Task::none()
+            }
+            TogglePilcrow => {
+                self.state.word_studio.show_pilcrow = !self.state.word_studio.show_pilcrow;
+                Task::none()
+            }
+            LinkUrlDraftChanged(s) => {
+                self.state.word_studio.link_url_draft = s;
+                Task::none()
+            }
+            ApplyHyperlink => {
+                let url = self.state.word_studio.link_url_draft.trim().to_owned();
+                if url.is_empty() {
+                    self.state.word_studio.notice = Some("请先输入超链接地址（例如 https://...）".into());
+                    return Task::none();
+                }
+                let st = &mut self.state.word_studio;
+                if st.selected_cell.is_some() {
+                    st.push_undo();
+                    if mutate_selected_runs(st, |runs| {
+                        for r in runs.iter_mut() {
+                            r.link = Some(url.clone());
+                            r.underline = Some(true);
+                        }
+                    }) {
+                        st.dirty = true;
+                    }
+                } else {
+                    let u = url.clone();
+                    st.format_paper(move |r| {
+                        r.link = Some(u.clone());
+                        r.underline = Some(true);
+                    });
+                }
+                st.notice = Some(format!("已设置超链接：{url}"));
+                Task::none()
+            }
+            ClearHyperlink => {
+                let st = &mut self.state.word_studio;
+                if st.selected_cell.is_some() {
+                    st.push_undo();
+                    if mutate_selected_runs(st, |runs| {
+                        for r in runs.iter_mut() {
+                            r.link = None;
+                        }
+                    }) {
+                        st.dirty = true;
+                    }
+                } else {
+                    st.format_paper(|r| {
+                        r.link = None;
+                    });
+                }
+                st.notice = Some("已清除超链接".into());
+                Task::none()
+            }
+            InsertToc => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                let count = ops::insert_or_update_toc(&mut st.document);
+                st.dirty = true;
+                st.rebuild_derived();
+                st.resync_selection();
+                st.notice = Some(if count == 0 {
+                    "文档暂无标题，已插入空目录占位".into()
+                } else {
+                    format!("已自动生成/更新目录（共 {count} 条标题）")
+                });
+                Task::none()
+            }
+            InsertQuoteBlock => self.update(Message::Word(InsertBlock(WordBlockKind::Quote))),
+            InsertDivider => self.update(Message::Word(InsertBlock(WordBlockKind::Divider))),
+            TableSetCellShading(hex) => {
+                let st = &mut self.state.word_studio;
+                if let Some(idx) = st.selected_block
+                    && let Some((r, c)) = st.selected_cell
+                {
+                    st.push_undo();
+                    if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx)
+                        && let Some(cell) = rows.get_mut(r).and_then(|row| row.cells.get_mut(c))
+                    {
+                        cell.shading = hex;
+                        st.dirty = true;
+                    }
+                } else {
+                    st.notice = Some("请先点击选中表格中的单元格".into());
+                }
+                Task::none()
+            }
+            TableToggleMergeRight => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                if let Some(idx) = st.selected_block
+                    && let Some((r, c)) = st.selected_cell
+                {
+                    st.push_undo();
+                    if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx)
+                        && let Some(row) = rows.get_mut(r)
+                        && c + 1 < row.cells.len()
+                    {
+                        let right = row.cells.remove(c + 1);
+                        let right_text = right
+                            .blocks
+                            .iter()
+                            .filter_map(|b| b.runs().map(ops::text))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let right_span = right.col_span.unwrap_or(1);
+                        if let Some(cell) = row.cells.get_mut(c) {
+                            cell.col_span = Some(cell.col_span.unwrap_or(1).saturating_add(right_span));
+                            if !right_text.trim().is_empty()
+                                && let Some(Block::Paragraph { runs, .. }) = cell.blocks.first_mut()
+                            {
+                                runs.push(make_run(format!(" {right_text}")));
+                            }
+                        }
+                        st.dirty = true;
+                        st.select_table_cell(idx, r, c);
+                        st.notice = Some("已向右合并单元格".into());
+                    } else {
+                        st.undo_stack.pop();
+                        st.notice = Some("当前单元格右侧无可合并列".into());
+                    }
+                } else {
+                    st.notice = Some("请先选中表格单元格".into());
+                }
+                Task::none()
+            }
+            TableSplitCell => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                if let Some(idx) = st.selected_block
+                    && let Some((r, c)) = st.selected_cell
+                {
+                    let cur_span = match st.document.blocks.get(idx) {
+                        Some(Block::Table { rows, .. }) => rows
+                            .get(r)
+                            .and_then(|row| row.cells.get(c))
+                            .and_then(|cell| cell.col_span)
+                            .unwrap_or(1),
+                        _ => 1,
+                    };
+                    if cur_span > 1 {
+                        st.push_undo();
+                        let new_cell = Cell {
+                            id: st.next_id("tc"),
+                            blocks: vec![Block::Paragraph {
+                                id: st.next_id("tp"),
+                                align: Align::Left,
+                                runs: vec![make_run("")],
+                            }],
+                            shading: None,
+                            col_span: None,
+                        };
+                        if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx)
+                            && let Some(row) = rows.get_mut(r)
+                            && let Some(cell) = row.cells.get_mut(c)
+                        {
+                            cell.col_span = (cur_span - 1 > 1).then_some(cur_span - 1);
+                            row.cells.insert(c + 1, new_cell);
+                            st.dirty = true;
+                            st.select_table_cell(idx, r, c);
+                            st.notice = Some("已拆分合并单元格".into());
+                        }
+                    } else {
+                        st.notice = Some("当前单元格未合并，无需拆分".into());
+                    }
+                }
+                Task::none()
+            }
+            TableInsertRowRelative(below) => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                let Some(idx) = st.selected_block else { return Task::none(); };
+                let col_count = match st.document.blocks.get(idx) {
+                    Some(Block::Table { rows, .. }) => rows.first().map(|r| r.cells.len()).unwrap_or(3).max(1),
+                    _ => return Task::none(),
+                };
+                st.push_undo();
+                let new_row_id = st.next_id("tr");
+                let mut cells = Vec::with_capacity(col_count);
+                for _ in 0..col_count {
+                    cells.push(Cell {
+                        id: st.next_id("tc"),
+                        blocks: vec![Block::Paragraph {
+                            id: st.next_id("tp"),
+                            align: Align::Left,
+                            runs: vec![make_run("")],
+                        }],
+                        shading: None,
+                        col_span: None,
+                    });
+                }
+                if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
+                    let base_r = st.selected_cell.map(|(r, _)| r).unwrap_or(rows.len().saturating_sub(1));
+                    let insert_at = if below { (base_r + 1).min(rows.len()) } else { base_r.min(rows.len()) };
+                    rows.insert(insert_at, Row { id: new_row_id, cells });
+                    st.dirty = true;
+                    st.select_table_cell(idx, insert_at, 0);
+                }
+                Task::none()
+            }
+            TableInsertColRelative(right) => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                let Some(idx) = st.selected_block else { return Task::none(); };
+                let row_count = match st.document.blocks.get(idx) {
+                    Some(Block::Table { rows, .. }) => rows.len(),
+                    _ => return Task::none(),
+                };
+                st.push_undo();
+                let mut new_cells = Vec::with_capacity(row_count);
+                for ri in 0..row_count {
+                    new_cells.push(Cell {
+                        id: st.next_id("tc"),
+                        blocks: vec![Block::Paragraph {
+                            id: st.next_id("tp"),
+                            align: Align::Left,
+                            runs: vec![Run {
+                                text: if ri == 0 { "新列".into() } else { String::new() },
+                                bold: if ri == 0 { Some(true) } else { None },
+                                ..Run::default()
+                            }],
+                        }],
+                        shading: if ri == 0 { Some("#F1F5F9".into()) } else { None },
+                        col_span: None,
+                    });
+                }
+                if let Some(Block::Table { rows, .. }) = st.document.blocks.get_mut(idx) {
+                    let base_c = st.selected_cell.map(|(_, c)| c).unwrap_or(0);
+                    let insert_c = if right { base_c + 1 } else { base_c };
+                    for (row, cell) in rows.iter_mut().zip(new_cells.into_iter()) {
+                        let pos = insert_c.min(row.cells.len());
+                        row.cells.insert(pos, cell);
+                    }
+                    st.dirty = true;
+                    let r = st.selected_cell.map(|(r, _)| r).unwrap_or(0);
+                    st.select_table_cell(idx, r, insert_c);
+                }
+                Task::none()
+            }
+            SetTableBorderStyle(style) => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                if let Some(idx) = st.selected_block
+                    && let Some(Block::Table { id, .. }) = st.document.blocks.get(idx)
+                {
+                    let tid = id.clone();
+                    st.push_undo();
+                    let entry = st.document.block_styles.entry(tid).or_default();
+                    entry.border_box = style.as_tag().map(str::to_owned);
+                    st.dirty = true;
+                    st.notice = Some(match style {
+                        WordTableBorderStyle::FullGrid => "已切换为全边框表格".into(),
+                        WordTableBorderStyle::ThreeLine => "已切换为学术三线表".into(),
+                        WordTableBorderStyle::Borderless => "已切换为无边框表格".into(),
+                    });
+                }
+                Task::none()
+            }
+            InsertCodeBlock => {
+                let st = &mut self.state.word_studio;
+                st.floating_menu = None;
+                st.push_undo();
+                let bid = st.next_id("code");
+                let insert_at = st
+                    .selected_block
+                    .map(|i| i + 1)
+                    .unwrap_or(st.document.blocks.len())
+                    .min(st.document.blocks.len());
+                st.document.blocks.insert(
+                    insert_at,
+                    Block::Paragraph {
+                        id: bid.clone(),
+                        align: Align::Left,
+                        runs: vec![Run {
+                            text: "// 在此输入代码片段…".into(),
+                            font_family: Some("Consolas".into()),
+                            font_size_pt: Some(10.0),
+                            color: Some("#0F172A".into()),
+                            ..Run::default()
+                        }],
+                    },
+                );
+                let entry = st.document.block_styles.entry(bid).or_default();
+                entry.shading = Some("#F1F5F9".into());
+                entry.border_box = Some("#CBD5E1".into());
+                entry.line_spacing = Some(1.3);
+                st.dirty = true;
+                st.rebuild_derived();
+                st.select_block(insert_at);
+                Task::none()
+            }
+            InsertCurrentDate => {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64 + 8 * 3600)
+                    .unwrap_or(0);
+                let z = secs.div_euclid(86_400) + 719_468;
+                let era = z.div_euclid(146_097);
+                let doe = z - era * 146_097;
+                let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+                let y = yoe + era * 400;
+                let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                let mp = (5 * doy + 2) / 153;
+                let d = doy - (153 * mp + 2) / 5 + 1;
+                let m = if mp < 10 { mp + 3 } else { mp - 9 };
+                let y = if m <= 2 { y + 1 } else { y };
+                let today = format!("{y:04}-{m:02}-{d:02}");
+                self.state.word_studio.floating_menu = None;
+                self.state.word_studio.paper_action(PaperEdit::Insert(today));
+                Task::none()
+            }
+            SetViewMode(mode) => {
+                self.state.word_studio.view_mode = mode;
+                self.state.word_studio.floating_menu = None;
+                Task::none()
+            }
+            DragMarginMm { is_left, mm } => {
+                let m = (mm * 10.0).round() / 10.0;
+                if is_left {
+                    self.state.word_studio.document.page.margins_mm.left = m;
+                } else {
+                    self.state.word_studio.document.page.margins_mm.right = m;
+                }
+                self.state.word_studio.dirty = true;
+                Task::none()
+            }
+            AdjustZoomDelta(delta) => {
+                let cur = self.state.word_studio.zoom_pct as i16;
+                self.state.word_studio.zoom_pct = (cur + delta).clamp(75, 135) as u16;
+                Task::none()
+            }
+            OpenActiveLink => {
+                self.state.word_studio.floating_menu = None;
+                if let Some(url) = self
+                    .state
+                    .word_studio
+                    .selected_primary_run()
+                    .and_then(|r| r.link.as_deref())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                {
+                    let _ = open_path_in_os(Path::new(url));
+                    self.state.word_studio.notice = Some(format!("已打开链接：{url}"));
+                }
+                Task::none()
+            }
+            PastePlainText => {
+                self.state.word_studio.floating_menu = None;
+                iced::clipboard::read().map(|txt| {
+                    let plain = txt.map(|s| s.replace('\r', ""));
+                    Message::Word(PasteClipboard(plain))
+                })
+            }
+            ToggleOrientation => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                std::mem::swap(&mut st.document.page.width_mm, &mut st.document.page.height_mm);
+                st.dirty = true;
+                st.notice = Some(if st.document.page.width_mm > st.document.page.height_mm {
+                    "已切换为横向纸张".into()
+                } else {
+                    "已切换为纵向纸张".into()
+                });
+                Task::none()
+            }
+            WatermarkDraftChanged(s) => {
+                self.state.word_studio.watermark_draft = s;
+                Task::none()
+            }
+            ApplyWatermark(wm) => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                let clean = wm.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                st.watermark_draft = clean.clone().unwrap_or_default();
+                st.document.page.watermark_text = clean.clone();
+                st.dirty = true;
+                st.notice = Some(match clean {
+                    Some(w) => format!("已设置水印：{w}"),
+                    None => "已清除页面水印".into(),
+                });
+                Task::none()
+            }
+            SetPageBackground(bg) => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                st.document.page.background_color = bg;
+                st.dirty = true;
+                Task::none()
+            }
+            ApplyPresetStyle(preset) => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                let n = ops::apply_preset_style(&mut st.document, preset);
+                st.dirty = true;
+                st.rebuild_derived();
+                st.notice = Some(format!(
+                    "已应用「{}」（重排 {n} 个内容块，可 Ctrl+Z 撤销）",
+                    preset.label()
+                ));
+                Task::none()
+            }
+            ToggleReviewPanel => {
+                self.state.word_studio.review_panel_open = !self.state.word_studio.review_panel_open;
+                self.state.word_studio.floating_menu = None;
+                Task::none()
+            }
+            CommentDraftChanged(s) => {
+                self.state.word_studio.comment_draft = s;
+                Task::none()
+            }
+            AddComment => {
+                let draft = self.state.word_studio.comment_draft.clone();
+                if self.state.word_studio.add_comment_to_selected(draft) {
+                    self.state.word_studio.comment_draft.clear();
+                    self.state.word_studio.review_panel_open = true;
+                    self.state.word_studio.notice = Some("已添加批注（将随 word/comments.xml 原生保存）".into());
+                } else {
+                    self.state.word_studio.notice = Some("请先选中一个段落并输入批注内容".into());
+                }
+                Task::none()
+            }
+            ToggleCommentResolved(id) => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                if let Some(c) = st.document.comments.iter_mut().find(|c| c.id == id) {
+                    c.resolved = !c.resolved;
+                    st.dirty = true;
+                }
+                Task::none()
+            }
+            DeleteComment(id) => {
+                let st = &mut self.state.word_studio;
+                st.push_undo();
+                let before = st.document.comments.len();
+                st.document.comments.retain(|c| c.id != id);
+                if st.document.comments.len() != before {
+                    st.dirty = true;
+                }
+                Task::none()
+            }
+            JumpToBlockId(bid) => {
+                self.state.word_studio.select_block_by_id(&bid);
+                Task::none()
+            }
+            AcceptAiRevision(id) => {
+                self.state.word_studio.accept_ai_revision(id);
+                Task::none()
+            }
+            RejectAiRevision(id) => {
+                if self.state.word_studio.reject_ai_revision(id) {
+                    self.state.word_studio.notice = Some("已拒绝该条 AI 修订并恢复原文".into());
+                }
+                Task::none()
+            }
+            AcceptAllAiRevisions => {
+                self.state.word_studio.accept_all_ai_revisions();
+                self.state.word_studio.notice = Some("已接受全部 AI 修订".into());
+                Task::none()
+            }
+            RejectAllAiRevisions => {
+                if self.state.word_studio.reject_all_ai_revisions() {
+                    self.state.word_studio.notice = Some("已拒绝全部 AI 修订并还原原文".into());
+                }
+                Task::none()
+            }
+            TriggerAiProofread => {
+                let target = self
+                    .state
+                    .word_studio
+                    .file_path
+                    .clone()
+                    .unwrap_or_else(|| self.state.word_studio.document.title.clone());
+                let prompt = format!(
+                    "请使用 word 工具全面校对当前文档（{target}）：检查错别字、语法不通顺、中英文标点混用与术语不一致问题；对明确错误直接修改对应段落（系统会在右侧审阅面板展示逐段差异供我接受或拒绝），对需要我决策的建议请通过 word__manage_comments 添加批注。"
+                );
+                self.state.code_chat.open = true;
+                self.state.code_chat.draft = prompt.clone();
+                self.state.code_chat.draft_editor = iced::widget::text_editor::Content::with_text(&prompt);
+                self.state.word_studio.review_panel_open = true;
+                self.state.word_studio.floating_menu = None;
+                self.state.word_studio.notice = Some("已在右侧 AI 助手填入校对指令，按发送即可开始智能校对".into());
+                Task::none()
+            }
+            TriggerAiSelectionAction(action_name) => {
+                let target = self
+                    .state
+                    .word_studio
+                    .file_path
+                    .clone()
+                    .unwrap_or_else(|| self.state.word_studio.document.title.clone());
+                let sel = self.state.word_studio.paper_selected_text();
+                let snippet = if sel.trim().is_empty() {
+                    self.state
+                        .word_studio
+                        .selected_block
+                        .and_then(|i| self.state.word_studio.document.blocks.get(i))
+                        .and_then(|b| b.runs())
+                        .map(ops::text)
+                        .unwrap_or_default()
+                } else {
+                    sel
+                };
+                let prompt = format!(
+                    "请使用 word 工具对文档（{target}）中的以下内容进行「{action_name}」处理，直接写回对应段落以便我在审阅面板逐段确认：\n\n「{snippet}」"
+                );
+                self.state.code_chat.open = true;
+                self.state.code_chat.draft = prompt.clone();
+                self.state.code_chat.draft_editor = iced::widget::text_editor::Content::with_text(&prompt);
+                self.state.word_studio.review_panel_open = true;
+                self.state.word_studio.floating_menu = None;
+                self.state.word_studio.notice = Some(format!("已在右侧 AI 助手填入「{action_name}」指令"));
+                Task::none()
+            }
+            ShowFloatingMenu(menu) => {
+                self.state.word_studio.floating_menu = Some(menu);
+                Task::none()
+            }
+            HideFloatingMenu => {
+                self.state.word_studio.floating_menu = None;
+                Task::none()
+            }
+            ContextRightClick { caret, menu } => {
+                if let Some(c) = caret {
+                    self.state.word_studio.paper_action(PaperEdit::Place(c, false));
+                }
+                match menu.target {
+                    WordContextTarget::Table(bidx) => {
+                        if self.state.word_studio.selected_block != Some(bidx) {
+                            self.state.word_studio.select_block(bidx);
+                        }
+                    }
+                    WordContextTarget::Image(bidx) => {
+                        self.state.word_studio.select_block(bidx);
+                    }
+                    WordContextTarget::Text => {}
+                }
+                self.state.word_studio.floating_menu = Some(menu);
+                Task::none()
+            }
+            CopySelection => {
+                let text = self.state.word_studio.paper_selected_text();
+                self.state.word_studio.floating_menu = None;
+                if text.is_empty() {
+                    return Task::none();
+                }
+                self.state.word_studio.notice = Some("已复制选中内容".into());
+                iced::clipboard::write(text)
+            }
+            CutSelection => {
+                let text = self.state.word_studio.paper_selected_text();
+                self.state.word_studio.floating_menu = None;
+                if text.is_empty() {
+                    return Task::none();
+                }
+                self.state.word_studio.paper_action(PaperEdit::Erase {
+                    forward: true,
+                    word: false,
+                });
+                self.state.word_studio.notice = Some("已剪切选中内容".into());
+                iced::clipboard::write(text)
+            }
+            RequestPaste => {
+                self.state.word_studio.floating_menu = None;
+                iced::clipboard::read().map(|txt| Message::Word(PasteClipboard(txt)))
+            }
+            PasteClipboard(Some(txt)) => {
+                if !txt.is_empty() {
+                    self.state.word_studio.paper_action(PaperEdit::Insert(txt));
+                }
+                Task::none()
+            }
+            PasteClipboard(None) => Task::none(),
+            DismissNotice => {
+                self.state.word_studio.notice = None;
+                self.state.word_studio.error = None;
                 Task::none()
             }
             SetLineSpacing(opt) => {
@@ -675,6 +1377,7 @@ impl QuickAgentApp {
             }
             ToggleFormatPainter => {
                 let st = &mut self.state.word_studio;
+                st.floating_menu = None;
                 if st.format_painter.is_some() {
                     st.format_painter = None;
                     st.notice = Some("已退出格式刷".into());
@@ -694,6 +1397,7 @@ impl QuickAgentApp {
             }
             ClearFormatting => {
                 let st = &mut self.state.word_studio;
+                st.floating_menu = None;
                 if st.selected_cell.is_some() {
                     st.push_undo();
                     if mutate_selected_runs(st, |runs| {
@@ -759,6 +1463,7 @@ impl QuickAgentApp {
             }
             ToggleFindBar => {
                 self.state.word_studio.find_open = !self.state.word_studio.find_open;
+                self.state.word_studio.floating_menu = None;
                 Task::none()
             }
             FindQueryChanged(q) => {
@@ -977,6 +1682,7 @@ impl QuickAgentApp {
                 let snapshot = self.state.word_studio.saving_document.take();
                 self.state.word_studio.dirty = snapshot.as_ref() != Some(&self.state.word_studio.document);
                 self.state.word_studio.file_path = Some(path.clone());
+                self.state.word_studio.sync_active_tab_snapshot();
                 self.state.word_studio.notice = Some("已保存 .docx".into());
                 self.update(Message::Word(RefreshFiles))
             }
