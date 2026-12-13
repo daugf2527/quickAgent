@@ -1174,12 +1174,17 @@ impl QuickAgentApp {
             }
             ActionPoll(Ok(payload)) => {
                 self.state.ppt_studio.action_polling = false;
-                if let Some(seq) = payload["seq"].as_u64() {
+                if let Some(seq) = payload["latest_seq"].as_u64().or_else(|| payload["seq"].as_u64()) {
                     self.state.ppt_studio.action_seq = self.state.ppt_studio.action_seq.max(seq);
                 }
                 let Some(actions) = payload["actions"].as_array() else {
                     return Task::none();
                 };
+                for item in actions {
+                    if let Some(seq) = item["seq"].as_u64() {
+                        self.state.ppt_studio.action_seq = self.state.ppt_studio.action_seq.max(seq);
+                    }
+                }
                 let ws = self.state.active_workspace();
                 let mut tasks = Vec::new();
                 for item in actions {
