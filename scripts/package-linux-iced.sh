@@ -52,6 +52,7 @@ cargo build --release --manifest-path "$REPO_ROOT/office/Cargo.toml" \
   --bin excel-server \
   --bin word-server \
   --bin pdf-server \
+  --bin ppt-server \
   --bin ppt-font-server
 
 MAIN_BIN="$REPO_ROOT/desktop-iced/target/release/quickagent-iced"
@@ -87,15 +88,17 @@ if [[ -d "$REPO_ROOT/bundled_plugins" ]]; then
   mkdir -p "$APP_DIR/bundled_plugins"
   rsync -a --exclude='bin/' "$REPO_ROOT/bundled_plugins/" "$APP_DIR/bundled_plugins/"
 
-  declare -A PLUGIN_BINS=(
-    [db]="db-server"
-    [excel]="excel-server"
-    [word]="word-server"
-    [pdf]="pdf-server"
-    [ppt]="ppt-font-server"
+  PLUGIN_BINS=(
+    "db:db-server"
+    "excel:excel-server"
+    "word:word-server"
+    "pdf:pdf-server"
+    "ppt:ppt-server"
+    "ppt:ppt-font-server"
   )
-  for plugin in db excel word pdf ppt; do
-    bin_name="${PLUGIN_BINS[$plugin]}"
+  for entry in "${PLUGIN_BINS[@]}"; do
+    plugin="${entry%%:*}"
+    bin_name="${entry#*:}"
     src_bin="$REPO_ROOT/office/target/release/$bin_name"
     if [[ ! -f "$src_bin" ]]; then
       echo "ERROR: Expected plugin service binary not found: $src_bin" >&2

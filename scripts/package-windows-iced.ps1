@@ -120,6 +120,7 @@ try {
     --bin excel-server `
     --bin word-server `
     --bin pdf-server `
+    --bin ppt-server `
     --bin ppt-font-server
   if ($LASTEXITCODE -ne 0) {
     throw "cargo build (office plugin services) failed with exit code $LASTEXITCODE"
@@ -173,6 +174,7 @@ if (Test-Path $BundledSrc) {
     @{ Plugin = "excel"; Bin = "excel-server.exe" },
     @{ Plugin = "word";  Bin = "word-server.exe" },
     @{ Plugin = "pdf";   Bin = "pdf-server.exe" },
+    @{ Plugin = "ppt";   Bin = "ppt-server.exe" },
     @{ Plugin = "ppt";   Bin = "ppt-font-server.exe" }
   )
   foreach ($entry in $PluginBins) {
