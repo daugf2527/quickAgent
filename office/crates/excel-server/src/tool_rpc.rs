@@ -210,6 +210,8 @@ struct FormatRange {
     #[serde(default)]
     style: StylePatch,
     merge: Option<bool>,
+    #[serde(default)]
+    clear_formatting: bool,
 }
 #[derive(Deserialize)]
 struct Dimensions {
@@ -515,9 +517,12 @@ fn call(name: &str, root: &str, mut args: Value) -> Result<Value> {
         }
         "excel__format_range" => {
             let a: FormatRange = parse(args)?;
+            if a.clear_formatting {
+                ops::clear_formatting(&mut wb, &a.sheet, &a.range)?;
+            }
             ops::format_range(&mut wb, &a.sheet, &a.range, &a.style, a.merge)?;
             Workspace::save(&dir, &file, &wb, true)?;
-            Ok(json!({"path":path,"sheet":a.sheet,"range":a.range}))
+            Ok(json!({"path":path,"sheet":a.sheet,"range":a.range,"clear_formatting":a.clear_formatting}))
         }
         "excel__manage_rows_cols" => {
             let a: Dimensions = parse(args)?;

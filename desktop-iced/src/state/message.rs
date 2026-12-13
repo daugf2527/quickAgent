@@ -253,6 +253,7 @@ pub enum Message {
     PreviewEditorAction(text_editor::Action),
     PreviewSaveActiveFile,
     PreviewFileSaved(String, String, Result<PatchDocResponse, String>),
+    Editor(EditorMessage),
 
     // FlowView
     LoadTaskFrames,
@@ -629,6 +630,9 @@ pub enum ShortcutKey {
     Escape,
     FocusSearch,
     OpenHistory,
+    QuickOpen,
+    GlobalSearch,
+    GotoLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

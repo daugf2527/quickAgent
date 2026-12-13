@@ -570,6 +570,8 @@ pub struct OpenPreviewTab {
     pub markdown_source: bool,
 
     pub editor: text_editor::Content,
+    pub undo_stack: Vec<String>,
+    pub redo_stack: Vec<String>,
     pub dirty: bool,
     pub saving: bool,
     pub loading: bool,

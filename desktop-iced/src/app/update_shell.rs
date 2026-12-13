@@ -816,6 +816,24 @@ impl QuickAgentApp {
                 let Some(dlg) = self.state.confirm_dialog.take() else {
                     return Task::none();
                 };
+                if let ConfirmAction::DeleteWorkspaceEntry(rel) = dlg.action {
+                    let ws = self.state.active_workspace();
+                    return match delete_workspace_entry(&ws, &rel) {
+                        Ok(()) => {
+                            self.state.open_preview_tabs.retain(|t| {
+                                t.path != rel && !t.path.starts_with(&format!("{rel}/"))
+                            });
+                            if self.state.active_preview_idx >= self.state.open_preview_tabs.len() {
+                                self.state.active_preview_idx =
+                                    self.state.open_preview_tabs.len().saturating_sub(1);
+                            }
+                            let t_refresh = self.update_editor(EditorMessage::RefreshTree);
+                            let t_toast = self.notify_toast(format!("已删除 {rel}"), false);
+                            Task::batch([t_refresh, t_toast])
+                        }
+                        Err(e) => self.notify_toast(format!("删除失败：{e:#}"), true),
+                    };
+                }
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
@@ -988,6 +1006,7 @@ impl QuickAgentApp {
                             Message::RewindDone,
                         )
                     }
+                    ConfirmAction::DeleteWorkspaceEntry(_) => unreachable!(),
                 }
             }
             Message::DismissToast(id) => {
@@ -1142,6 +1161,18 @@ impl QuickAgentApp {
                     {
                         return self.update(Message::Db(DbMessage::CancelDialog));
                     }
+                    if self.state.editor.quick_open_visible {
+                        return self.update_editor(EditorMessage::CloseQuickOpen);
+                    }
+                    if self.state.editor.inline_fs_op.is_some() {
+                        return self.update_editor(EditorMessage::CancelInlineFs);
+                    }
+                    if self.state.editor.goto_line_open {
+                        return self.update_editor(EditorMessage::CloseGotoLine);
+                    }
+                    if self.state.editor.find_open {
+                        return self.update_editor(EditorMessage::CloseFind);
+                    }
                     if self.state.model_picker.target.is_some() {
                         return self.update(Message::CloseModelPicker);
                     }
@@ -1181,7 +1212,39 @@ impl QuickAgentApp {
                     Task::none()
                 }
                 ShortcutKey::OpenHistory => {
-                    self.update(Message::OpenModal(ModalKind::History))
+                    if self.state.active_dock == ActiveDock::Home
+                        && (self.state.editor_overview || self.state.right_open)
+                        && self.state.active_preview_tab().is_some()
+                    {
+                        self.update_editor(EditorMessage::OpenFind { with_replace: false })
+                    } else {
+                        self.update(Message::OpenModal(ModalKind::History))
+                    }
+                }
+                ShortcutKey::QuickOpen => {
+                    if self.state.active_dock == ActiveDock::Home {
+                        self.update_editor(EditorMessage::OpenQuickOpen)
+                    } else {
+                        Task::none()
+                    }
+                }
+                ShortcutKey::GlobalSearch => {
+                    if self.state.active_dock == ActiveDock::Home {
+                        self.state.editor_overview = true;
+                        self.state.editor.sidebar_tab = EditorSidebarTab::Search;
+                        self.ensure_editor_tree_loaded()
+                    } else {
+                        Task::none()
+                    }
+                }
+                ShortcutKey::GotoLine => {
+                    if self.state.active_dock == ActiveDock::Home
+                        && self.state.active_preview_tab().is_some()
+                    {
+                        self.update_editor(EditorMessage::OpenGotoLine)
+                    } else {
+                        Task::none()
+                    }
                 }
             },
 

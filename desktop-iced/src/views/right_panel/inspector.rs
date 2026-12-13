@@ -4,8 +4,7 @@
 
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{
-    DiffLineKind, FileOpenKind, classify_file_open_kind,
-    compute_diff_render_lines, workspace_basename,
+    DiffLineKind, compute_diff_render_lines, workspace_basename,
 };
 use crate::markdown_view::{MarkdownMedia, render_markdown};
 use crate::preview_syntax;
@@ -356,10 +355,38 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         );
     }
 
-    // 2. Active tab toolbar (path + #L range pill + Markdown toggle / Lightbox zoom / Copy / Refresh)
-    let mut toolbar = row![].spacing(6).align_y(Alignment::Center);
-    if let Some(tab) = active_tab {
-        let path_display = truncate_tab_label(&tab.path, 22);
+    // 2. Active tab toolbar (文件树切换 | path | #L range | Markdown toggle | Find | Save | Download | Refresh | 编辑器模式)
+    let mut toolbar = row![].spacing(5).align_y(Alignment::Center);
+    if !app.editor_overview && active_tab.is_some() {
+        let tree_on = app.editor.right_show_explorer;
+        toolbar = toolbar.push(
+            button(
+                row![
+                    ui_icon(UiIcon::Folder, 12.0, if tree_on { brand_deep } else { ink2 }),
+                    text("文件树")
+                        .size(10.5)
+                        .font(if tree_on { semibold_font() } else { ui_font() })
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(if tree_on { brand_deep } else { ink2 }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(flat_button(
+                if tree_on { p.brand_soft } else { p.bg_paper },
+                p.bg_tint_hover,
+                ink1,
+                capsule_cut_radius(),
+            ))
+            .on_press(Message::Editor(EditorMessage::ToggleRightExplorer)),
+        );
+    }
+    if let Some(tab) = active_tab
+        && !(app.editor.right_show_explorer && !app.editor_overview)
+    {
+        let path_display = truncate_tab_label(&tab.path, 20);
         toolbar = toolbar.push(
             container(
                 text(path_display)
@@ -416,6 +443,26 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     .on_press(Message::TogglePreviewMarkdown),
                 );
             }
+
+            toolbar = toolbar.push(
+                button(
+                    container(ui_icon(UiIcon::Search, 12.0, if app.editor.find_open { brand_deep } else { ink2 }))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(flat_button(
+                    if app.editor.find_open { p.brand_soft } else { p.bg_paper },
+                    p.bg_tint_hover,
+                    ink1,
+                    7.0.into(),
+                ))
+                .on_press(Message::Editor(EditorMessage::OpenFind { with_replace: false })),
+            );
 
             if tab.dirty || tab.saving {
                 toolbar = toolbar.push(
@@ -519,7 +566,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         );
     } else {
         toolbar = toolbar.push(
-            text("工作区文件预览")
+            text("工作区文件")
                 .size(12.0)
                 .font(semibold_font())
                 .wrapping(text::Wrapping::None)
@@ -527,10 +574,13 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 .color(ink1),
         );
         toolbar = toolbar.push(space::horizontal());
+    }
+    if !app.editor_overview {
         toolbar = toolbar.push(
             button(
-                text("刷新列表")
+                text("编辑器模式")
                     .size(10.5)
+                    .font(semibold_font())
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
                     .color(brand_deep),
@@ -542,16 +592,15 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 brand_deep,
                 capsule_cut_radius(),
             ))
-            .on_press(Message::LoadWorkspaceFiles),
+            .on_press(Message::ToggleEditorOverview),
         );
-    }
-    if !app.editor_overview {
-        toolbar = toolbar.push(inspector_command("全览", Message::ToggleEditorOverview, p));
     }
     col = col.push(toolbar);
 
-    // 3. Preview body (Inline Image | Markdown Render | Line-Numbered Code with #L highlight)
-    if let Some(tab) = active_tab {
+    // 3. Preview body (Multi-level Explorer | Inline Image | Markdown Render | Zed/VSCode Code Editor)
+    if let Some(tab) = active_tab
+        && !(app.editor.right_show_explorer && !app.editor_overview)
+    {
         if tab.is_image {
             let img_stage: Element<'a, Message> = if let Some(img_path) = &tab.image_path {
                 let lb_item = LightboxItem {
@@ -770,13 +819,24 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         } else {
             let count = tab.editor.line_count().max(1);
             let gutter = preview_editor::gutter_width(count);
-            let width = (tab.editor_columns as f32 * 8.0 + gutter + 2.0 * INSET)
-                .max(panel_width - 40.0);
+            let font_sz = app.editor.font_size.clamp(10.0, 20.0);
+            let wrap = app.editor.word_wrap;
+            let char_w = font_sz * 0.64;
+            let width = if wrap {
+                (panel_width - 40.0).max(240.0)
+            } else {
+                (tab.editor_columns as f32 * char_w + gutter + 2.0 * INSET)
+                    .max(panel_width - 40.0)
+            };
             let editor = text_editor(&tab.editor)
                 .font(mono_font())
-                .size(12.0)
+                .size(font_sz)
                 .line_height(text::LineHeight::Absolute(iced::Pixels(LINE_HEIGHT)))
-                .wrapping(text::Wrapping::None)
+                .wrapping(if wrap {
+                    text::Wrapping::WordOrGlyph
+                } else {
+                    text::Wrapping::None
+                })
                 .width(width)
                 .height(Length::Fixed(count as f32 * LINE_HEIGHT + 2.0 * INSET))
                 .padding(Padding { left: gutter + INSET, ..Padding::new(INSET) })
@@ -800,72 +860,71 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 .style(paper_scrollbar_style(p))
                 .width(Length::Fill)
                 .height(Length::Fill);
-            col = col.push(
-                container(scroller).clip(true).width(Length::Fill).height(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
-            );
+
+            let mut editor_pane = column![crate::views::editor::view_breadcrumbs(&tab.path, p)]
+                .spacing(5)
+                .width(Length::Fill)
+                .height(Length::Fill);
+            if app.editor.find_open {
+                editor_pane = editor_pane.push(crate::views::editor::view_find_replace_bar(app, p));
+            }
+            if app.editor.goto_line_open {
+                editor_pane = editor_pane.push(crate::views::editor::view_goto_line_bar(app, count, p));
+            }
+            editor_pane = editor_pane
+                .push(
+                    container(scroller)
+                        .clip(true)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
+                )
+                .push(crate::views::editor::view_status_bar(app, tab, p));
+            col = col.push(editor_pane);
         }
         }
     } else if app.editor_overview {
         col = col.push(
-            container(text("未打开文件").size(12).shaping(text::Shaping::Advanced).color(ink3))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
+            container(
+                column![
+                    ui_icon(UiIcon::Folder, 24.0, ink3),
+                    text("从左侧文件树选择文件，或按 Ctrl+P 快速打开")
+                        .size(12.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    row![
+                        button(
+                            text("快速打开文件 (Ctrl+P)")
+                                .size(11.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(p.brand_ink),
+                        )
+                        .padding([6, 14])
+                        .style(flat_button(brand, brand_deep, p.brand_ink, capsule_cut_radius()))
+                        .on_press(Message::Editor(EditorMessage::OpenQuickOpen)),
+                        inspector_command(
+                            "全局搜索 (Ctrl+Shift+F)",
+                            Message::Editor(EditorMessage::SetSidebarTab(EditorSidebarTab::Search)),
+                            p,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
         );
     } else {
-        col = col.push(view_preview_catalog(app, p));
+        col = col.push(crate::views::editor::view_explorer_panel(app, p, true));
     }
     col.into()
-}
-
-fn view_preview_catalog(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
-    let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
-    let mut files = column![].spacing(2).width(Length::Fill);
-    if app.workspace_files.is_empty() {
-        files = files.push(container(
-            text("没有可预览的工作区文件").size(12).shaping(text::Shaping::Advanced).color(ink3),
-        ).padding([6, 8]));
-    }
-    for path in &app.workspace_files {
-        let mut entry = row![
-            material_file_icon(path, 16.0),
-            text(path.as_str())
-                .size(11.5)
-                .font(mono_font())
-                .shaping(text::Shaping::Advanced)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .width(Length::Fill)
-                .color(ink2),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-        let badge = match classify_file_open_kind(path) {
-            FileOpenKind::Plugin { .. } => Some("插件 ↗"),
-            FileOpenKind::Image { .. } => Some("图片"),
-            FileOpenKind::Code { .. } => None,
-        };
-        if let Some(badge) = badge {
-            entry = entry.push(text(badge).size(10).font(semibold_font()).color(ink3));
-        }
-        files = files.push(
-            button(entry)
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 8.0.into()))
-                .on_press(Message::PreviewFile(path.clone())),
-        );
-    }
-    container(paper_scroll(files, p).width(Length::Fill).height(Length::Fill))
-        .id(Id::new("preview-workspace-files"))
-        .padding(Padding::from([8, 6]))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .clip(true)
-        .style(move |_| flat_surface(p.bg_paper, 14.0.into()))
-        .into()
 }
 
 fn view_changes(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
@@ -1180,6 +1239,41 @@ fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Bin
             Key::Character(c) if c.eq_ignore_ascii_case("s") && key.modifiers.command() => {
                 return Some(Binding::Custom(Message::PreviewSaveActiveFile));
             }
+            Key::Character(c) if c.eq_ignore_ascii_case("f") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenFind {
+                    with_replace: false,
+                })));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("h") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenFind {
+                    with_replace: true,
+                })));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("g") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenGotoLine)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("p") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenQuickOpen)));
+            }
+            Key::Character(c)
+                if c.eq_ignore_ascii_case("z") && key.modifiers.command() && key.modifiers.shift() =>
+            {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::Redo)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("z") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::Undo)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("y") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::Redo)));
+            }
+            Key::Named(Named::Tab) if !key.modifiers.command() && !key.modifiers.alt() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::InsertTabIndent)));
+            }
+            Key::Named(Named::Enter)
+                if !key.modifiers.command() && !key.modifiers.alt() && !key.modifiers.shift() =>
+            {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::InsertNewlineIndent)));
+            }
             Key::Named(Named::PageUp) => return Some(Binding::Custom(Message::EditorPage(-1, key.modifiers.shift()))),
             Key::Named(Named::PageDown) => return Some(Binding::Custom(Message::EditorPage(1, key.modifiers.shift()))),
             _ => {}
@@ -1189,11 +1283,23 @@ fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Bin
 }
 
 pub fn view_editor_overview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache) -> Element<'a, Message> {
+    let ws = app.active_workspace();
+    let ws_name = if ws.trim().is_empty() {
+        "编辑器".to_string()
+    } else {
+        format!("编辑器 · {}", workspace_basename(&ws))
+    };
     let header = row![
-        text("编辑器").size(13.0).font(semibold_font()).shaping(text::Shaping::Advanced).color(rgba(p.ink_1)),
+        ui_icon(UiIcon::Doc, 14.0, rgba(p.brand_deep)),
+        text(ws_name)
+            .size(13.0)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(rgba(p.ink_1)),
         space::horizontal(),
+        inspector_command("快速打开 (Ctrl+P)", Message::Editor(EditorMessage::OpenQuickOpen), p),
         inspector_command(if app.editor_changes_open { "隐藏变更" } else { "显示变更" }, Message::ToggleEditorChanges, p),
-        inspector_command("退出全览", Message::ToggleEditorOverview, p),
+        inspector_command("返回对话", Message::ToggleEditorOverview, p),
     ].spacing(6).align_y(Alignment::Center);
     let width = app.workspace_columns().center.max(MIN_CENTER_LAYOUT);
     let body = if app.editor_changes_open {
@@ -1202,76 +1308,24 @@ pub fn view_editor_overview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacText
     } else {
         view_preview(app, p, cache, width)
     };
-    container(column![header, body].spacing(10).height(Length::Fill))
+    container(column![header, body].spacing(8).height(Length::Fill))
         .width(Length::Fill).height(Length::Fill).padding(12)
         .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into())).into()
 }
 
-#[derive(Default)]
-struct ExplorerNode {
-    dirs: std::collections::BTreeMap<String, ExplorerNode>,
-    files: std::collections::BTreeMap<String, String>,
-}
-
-impl ExplorerNode {
-    fn add(&mut self, path: &str) {
-        let parts: Vec<_> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
-        let Some((file, folders)) = parts.split_last() else { return; };
-        let mut node = self;
-        for folder in folders {
-            node = node.dirs.entry((*folder).to_owned()).or_default();
-        }
-        node.files.insert((*file).into(), path.into());
-    }
-
-    fn rows<'a>(&self, mut rows: iced::widget::Column<'a, Message>, prefix: &str, depth: usize,
-        app: &AppRuntime, p: Palette) -> iced::widget::Column<'a, Message> {
-        let active = app.active_preview_tab().map(|t| t.path.as_str());
-        let indent = (depth.min(12) * 13 + 7) as f32;
-        let label = |name: String| text(name).size(12.0).wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced).color(rgba(p.ink_1));
-        for (name, child) in &self.dirs {
-            let key = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-            let collapsed = app.editor_collapsed_folders.contains(&key);
-            rows = rows.push(button(row![
-                text(if collapsed { "▸" } else { "▾" }).size(13.0),
-                ui_icon(UiIcon::Folder, 15.0, rgba(p.ink_2)), label(name.clone()),
-            ].spacing(5).align_y(Alignment::Center))
-                .padding(Padding { left: indent, ..Padding::from([4, 7]) }).width(Length::Fill)
-                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_2), 4.0.into()))
-                .on_press(Message::ToggleEditorFolder(key.clone())));
-            if !collapsed {
-                rows = child.rows(rows, &key, depth + 1, app, p);
-            }
-        }
-        for (name, path) in &self.files {
-            let bg = if active == Some(path.as_str()) { p.brand_soft } else { Color::TRANSPARENT };
-            rows = rows.push(button(row![material_file_icon(path, 15.0), label(name.clone())]
-                .spacing(5).align_y(Alignment::Center))
-                .padding(Padding { left: indent + 14.0, ..Padding::from([4, 7]) }).width(Length::Fill)
-                .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 4.0.into()))
-                .on_press(Message::PreviewFile(path.clone())));
-        }
-        rows
-    }
-}
-
 pub fn view_editor_explorer(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
-    let mut tree = ExplorerNode::default();
-    for path in &app.workspace_files {
-        tree.add(path);
-    }
-    let heading = row![
-        text("文件树").size(13.0).font(semibold_font()).shaping(text::Shaping::Advanced).color(rgba(p.ink_1)),
-        space::horizontal(), inspector_command("刷新", Message::LoadWorkspaceFiles, p),
-    ].align_y(Alignment::Center);
-    let mut rows = tree.rows(column![].spacing(1), "", 0, app, p);
-    if app.workspace_files.is_empty() {
-        rows = rows.push(container(text("没有工作区文件").size(11.5).shaping(text::Shaping::Advanced)).padding(10));
-    }
-    container(column![container(heading).padding([8, 10]), paper_scroll(rows, p).height(Length::Fill)].height(Length::Fill))
-        .width(Length::Fixed(app.workspace_columns().left.max(MIN_SIDEBAR_WIDTH))).height(Length::Fill).clip(true)
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into())).into()
+    container(crate::views::editor::view_explorer_panel(app, p, true))
+        .padding(Padding {
+            top: 10.0,
+            right: 8.0,
+            bottom: 10.0,
+            left: 10.0,
+        })
+        .width(Length::Fixed(app.workspace_columns().left.max(MIN_SIDEBAR_WIDTH)))
+        .height(Length::Fill)
+        .clip(true)
+        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+        .into()
 }
 
 // =========================================================================

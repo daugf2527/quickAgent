@@ -19,6 +19,7 @@ mod memory;
 mod os_and_paths;
 mod types_and_parsers;
 mod usage;
+mod workspace_fs;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,7 @@ pub use memory::*;
 pub use os_and_paths::*;
 pub use types_and_parsers::*;
 pub use usage::*;
+pub use workspace_fs::*;
 
 /// Cross-platform QuickAgent desktop data directory (`com.grow.agent`).
 pub fn desktop_data_dir() -> PathBuf {

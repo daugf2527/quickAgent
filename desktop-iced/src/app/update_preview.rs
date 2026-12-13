@@ -16,7 +16,8 @@ impl QuickAgentApp {
                     self.state.workspace_files.clear();
                     self.state.workspace_files_root = Some(workspace.clone());
                 }
-                Task::perform(
+                let t_tree = self.update_editor(EditorMessage::RefreshTree);
+                let t_legacy = Task::perform(
                     async move {
                         let root = workspace.clone();
                         let files = tokio::task::spawn_blocking(move || list_preview_files(&root, 300))
@@ -25,7 +26,8 @@ impl QuickAgentApp {
                         Message::WorkspaceFilesLoaded { workspace, files }
                     },
                     |message| message,
-                )
+                );
+                Task::batch([t_tree, t_legacy])
             }
             Message::WorkspaceFilesLoaded { workspace, files } => {
                 if self.state.workspace_files_root.as_deref() == Some(workspace.as_str()) {
@@ -67,6 +69,7 @@ impl QuickAgentApp {
 
                 self.state.right_open = true;
                 self.state.inspector_tab = InspectorTab::Preview;
+                self.state.editor.right_show_explorer = false;
                 self.state.observer.open = false;
 
                 let (is_img, is_svg) = match kind {
@@ -114,6 +117,8 @@ impl QuickAgentApp {
                         image_path: img_path,
                         markdown_source: lines.is_some(),
                         editor: iced::widget::text_editor::Content::new(),
+                        undo_stack: Vec::new(),
+                        redo_stack: Vec::new(),
                         dirty: false,
                         saving: false,
                         loading: !is_img,
@@ -254,23 +259,31 @@ impl QuickAgentApp {
                 self.reveal_preview_cursor()
             }
             Message::PreviewEditorAction(action) => {
-                let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none(); };
                 let is_edit = action.is_edit();
-                if is_edit && !tab.doc.as_ref().is_some_and(|doc| doc.editable && !doc.binary && !doc.truncated) {
+                let can_edit = self
+                    .state
+                    .active_preview_tab()
+                    .and_then(|t| t.doc.as_ref())
+                    .is_some_and(|doc| doc.editable && !doc.binary && !doc.truncated);
+                if is_edit && !can_edit {
                     return Task::none();
                 }
+                if is_edit {
+                    self.push_active_tab_undo();
+                }
+                let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none(); };
                 tab.editor.perform(action);
                 if is_edit {
                     let text = tab.editor.text();
                     tab.dirty = tab.doc.as_ref().is_some_and(|doc| text != doc.text);
                     tab.editor_columns = Self::preview_columns(&text);
+                    if self.state.editor.find_open {
+                        self.state.editor.recompute_find_matches(&text);
+                    }
                 }
                 self.reveal_preview_cursor()
             }
             Message::PreviewSaveActiveFile => {
-                let Some(client) = self.state.client.clone() else {
-                    return self.notify_toast("本地内核尚未连接，无法保存文件", true);
-                };
                 let ws = self.state.active_workspace();
                 let Some(tab) = self.state.active_preview_tab_mut() else {
                     return Task::none();
@@ -282,21 +295,43 @@ impl QuickAgentApp {
                 let base_ver = tab.doc.as_ref().map(|d| d.version.clone()).unwrap_or_default();
                 let next_text = tab.editor.text();
                 tab.saving = true;
-                Task::perform(
-                    async move {
-                        let p_clone = path.clone();
-                        let snapshot = next_text.clone();
-                        let res = tokio::task::spawn_blocking(move || {
-                            client
-                                .patch_workspace_doc(Some(&ws), &p_clone, &base_ver, &next_text, false)
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()));
-                        (path, snapshot, res)
-                    },
-                    |(path, snapshot, res)| Message::PreviewFileSaved(path, snapshot, res),
-                )
+                if let Some(client) = self.state.client.clone() {
+                    Task::perform(
+                        async move {
+                            let p_clone = path.clone();
+                            let snapshot = next_text.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                client
+                                    .patch_workspace_doc(Some(&ws), &p_clone, &base_ver, &next_text, false)
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            (path, snapshot, res)
+                        },
+                        |(path, snapshot, res)| Message::PreviewFileSaved(path, snapshot, res),
+                    )
+                } else {
+                    Task::perform(
+                        async move {
+                            let p_clone = path.clone();
+                            let snapshot = next_text.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                save_workspace_file_direct(&ws, &p_clone, &next_text)
+                                    .map(|(bytes, line_ending)| PatchDocResponse {
+                                        version: String::new(),
+                                        bytes,
+                                        line_ending,
+                                    })
+                                    .map_err(|e| format!("{e:#}"))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            (path, snapshot, res)
+                        },
+                        |(path, snapshot, res)| Message::PreviewFileSaved(path, snapshot, res),
+                    )
+                }
             }
             Message::PreviewFileSaved(path, saved_text, res) => {
                 let mut notice = None;
@@ -329,6 +364,8 @@ impl QuickAgentApp {
                     Task::none()
                 }
             }
+
+            Message::Editor(em) => self.update_editor(em),
 
             // FlowView
             Message::LoadTaskFrames => {
@@ -433,10 +470,11 @@ impl QuickAgentApp {
 
     pub(super) fn ensure_preview_catalog(&mut self) -> Task<Message> {
         let browsing = self.state.editor_overview
-            || (self.state.right_open && self.state.inspector_tab == InspectorTab::Preview
-                && self.state.open_preview_tabs.is_empty());
-        if browsing && self.state.workspace_files_root.as_deref() != Some(self.state.active_workspace().as_str()) {
-            self.update(Message::LoadWorkspaceFiles)
+            || (self.state.right_open
+                && self.state.inspector_tab == InspectorTab::Preview
+                && (self.state.open_preview_tabs.is_empty() || self.state.editor.right_show_explorer));
+        if browsing {
+            self.ensure_editor_tree_loaded()
         } else {
             Task::none()
         }

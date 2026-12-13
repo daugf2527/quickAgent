@@ -184,6 +184,27 @@ pub fn format_range(
     Ok(())
 }
 
+pub fn clear_formatting(wb: &mut Workbook, sheet: &str, range: &str) -> Result<()> {
+    let i = wb.sheet_index(sheet)?;
+    let range = Range::parse(range)?;
+    ensure!(
+        range.size() <= MAX_SELECTION,
+        "selection is too large to clear formatting"
+    );
+    let s = &mut wb.sheets[i];
+    for a in range.iter() {
+        let key = a.a1();
+        if let Some(cell) = s.cells.get_mut(&key) {
+            cell.style = Default::default();
+            if cell.raw.is_empty() && cell.formula.is_none() {
+                s.cells.remove(&key);
+            }
+        }
+    }
+    recalculate(wb);
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DimensionOp {

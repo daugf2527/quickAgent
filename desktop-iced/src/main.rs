@@ -313,6 +313,7 @@ impl QuickAgentApp {
             editor_overview: false,
             editor_changes_open: false,
             editor_collapsed_folders: Default::default(),
+            editor: EditorUiState::default(),
             editor_stack: vertical_split(0.70),
             git_changes_stack: vertical_split(0.36),
             inspector_changes_stack: vertical_split(0.61),
@@ -450,6 +451,15 @@ impl QuickAgentApp {
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Escape) => Some(Message::KeyShortcut(ShortcutKey::Escape)),
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("f") => {
+                    Some(Message::KeyShortcut(ShortcutKey::GlobalSearch))
+                }
+                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("p") => {
+                    Some(Message::KeyShortcut(ShortcutKey::QuickOpen))
+                }
+                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("g") => {
+                    Some(Message::KeyShortcut(ShortcutKey::GotoLine))
+                }
                 Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("k") => {
                     Some(Message::KeyShortcut(ShortcutKey::FocusSearch))
                 }
@@ -603,6 +613,9 @@ impl QuickAgentApp {
 
         if let Some(mp) = views::chat::view_model_picker_overlay(&self.state, p) {
             layers.push(mp);
+        }
+        if let Some(qo) = views::editor::view_quick_open_overlay(&self.state, p) {
+            layers.push(qo);
         }
         if let Some(modal) = views::extra_views::view_modal_overlay(&self.state, p) {
             layers.push(modal);

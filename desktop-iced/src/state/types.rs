@@ -290,6 +290,7 @@ pub enum ConfirmAction {
     RemoveSkillPackage(String),
     UndoTurnChanges(String, usize),
     RewindToTurn(String, usize),
+    DeleteWorkspaceEntry(String),
 }
 
 #[derive(Debug, Clone)]

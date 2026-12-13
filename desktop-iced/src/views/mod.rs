@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod db;
+pub mod editor;
 pub mod office;
 mod chat_viewport;
 pub mod extra_views;

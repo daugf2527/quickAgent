@@ -437,6 +437,8 @@ impl QuickAgentApp {
                                 editor_viewport: Default::default(), highlight_lines: None,
                                 is_image: false, is_svg: false, image_path: None, markdown_source: false,
                                 editor: iced::widget::text_editor::Content::with_text(&text),
+                                undo_stack: Vec::new(),
+                                redo_stack: Vec::new(),
                                 dirty: false, saving: false, loading: false, error: None,
                             }];
                             self.state.active_preview_idx = 0;
@@ -664,11 +666,20 @@ impl QuickAgentApp {
                             undo_available: false,
                         }];
                     }
-                    Some("right_preview_tabs") | Some("right_preview_image") | Some("right_preview_editor") => {
+                    Some(
+                        "right_preview_tabs"
+                        | "right_preview_image"
+                        | "right_preview_editor"
+                        | "right_workspace_tree"
+                        | "editor_ide_overview",
+                    ) => {
                         let show_image = shot_state.as_deref() == Some("right_preview_image");
+                        let show_tree_right = shot_state.as_deref() == Some("right_workspace_tree");
+                        let show_ide = shot_state.as_deref() == Some("editor_ide_overview");
                         self.state.hero_mode = false;
                         self.state.right_open = true;
-                        self.state.right_panel_width = 430.0;
+                        self.state.editor_overview = show_ide;
+                        self.state.right_panel_width = if show_ide { 380.0 } else { 430.0 };
                         self.state.inspector_tab = InspectorTab::Preview;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
@@ -737,6 +748,8 @@ impl QuickAgentApp {
                                 markdown_source: false,
 
                                 editor: sample_editor,
+                                undo_stack: Vec::new(),
+                                redo_stack: Vec::new(),
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -762,6 +775,8 @@ impl QuickAgentApp {
                                 image_path: None,
                                 markdown_source: false,
                                 editor: md_editor,
+                                undo_stack: Vec::new(),
+                                redo_stack: Vec::new(),
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -778,6 +793,8 @@ impl QuickAgentApp {
                                 image_path: icon_path.is_file().then_some(icon_path),
                                 markdown_source: false,
                                 editor: iced::widget::text_editor::Content::new(),
+                                undo_stack: Vec::new(),
+                                redo_stack: Vec::new(),
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -785,7 +802,8 @@ impl QuickAgentApp {
                             },
                         ];
                         self.state.active_preview_idx = if show_image { 2 } else { 0 };
-                        self.state.workspace_files_root = Some(self.state.active_workspace());
+                        let ws_demo = self.state.active_workspace();
+                        self.state.workspace_files_root = Some(ws_demo.clone());
                         self.state.workspace_files = vec![
                             "desktop-iced/src/views/right_panel.rs".into(),
                             "frontend/src/App.tsx".into(),
@@ -797,6 +815,95 @@ impl QuickAgentApp {
                             "benchmarks/latency.xlsx".into(),
                             "docs/release-deck.pptx".into(),
                         ];
+                        // Populate realistic multi-level lazy directory tree for explorer demos
+                        self.state.editor.reset_for_workspace(ws_demo);
+                        self.state.editor.right_show_explorer = show_tree_right;
+                        let mk = |name: &str, rel: &str, is_dir: bool| WorkspaceDirEntry {
+                            name: name.into(),
+                            rel_path: rel.into(),
+                            is_dir,
+                            size: if is_dir { 0 } else { 2048 },
+                        };
+                        self.state.editor.dir_children.insert(
+                            String::new(),
+                            vec![
+                                mk("desktop-iced", "desktop-iced", true),
+                                mk("docs", "docs", true),
+                                mk("office", "office", true),
+                                mk("src", "src", true),
+                                mk("Cargo.toml", "Cargo.toml", false),
+                                mk("README.md", "README.md", false),
+                            ],
+                        );
+                        self.state.editor.dir_children.insert(
+                            "desktop-iced".into(),
+                            vec![
+                                mk("assets", "desktop-iced/assets", true),
+                                mk("src", "desktop-iced/src", true),
+                                mk("Cargo.toml", "desktop-iced/Cargo.toml", false),
+                            ],
+                        );
+                        self.state.editor.dir_children.insert(
+                            "desktop-iced/src".into(),
+                            vec![
+                                mk("app", "desktop-iced/src/app", true),
+                                mk("kernel", "desktop-iced/src/kernel", true),
+                                mk("state", "desktop-iced/src/state", true),
+                                mk("views", "desktop-iced/src/views", true),
+                                mk("main.rs", "desktop-iced/src/main.rs", false),
+                            ],
+                        );
+                        self.state.editor.dir_children.insert(
+                            "desktop-iced/src/views".into(),
+                            vec![
+                                mk("editor", "desktop-iced/src/views/editor", true),
+                                mk("office", "desktop-iced/src/views/office", true),
+                                mk("right_panel", "desktop-iced/src/views/right_panel", true),
+                                mk("right_panel.rs", "desktop-iced/src/views/right_panel.rs", false),
+                            ],
+                        );
+                        self.state.editor.dir_children.insert(
+                            "desktop-iced/src/views/editor".into(),
+                            vec![
+                                mk("chrome.rs", "desktop-iced/src/views/editor/chrome.rs", false),
+                                mk("explorer.rs", "desktop-iced/src/views/editor/explorer.rs", false),
+                                mk("mod.rs", "desktop-iced/src/views/editor/mod.rs", false),
+                            ],
+                        );
+                        self.state.editor.dir_children.insert(
+                            "docs".into(),
+                            vec![
+                                mk("PLAN_DESKTOP_ICED_REACT_PARITY.md", "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md", false),
+                                mk("quarterly-report.docx", "docs/quarterly-report.docx", false),
+                                mk("release-deck.pptx", "docs/release-deck.pptx", false),
+                            ],
+                        );
+                        for dir in [
+                            "",
+                            "desktop-iced",
+                            "desktop-iced/src",
+                            "desktop-iced/src/views",
+                            "desktop-iced/src/views/editor",
+                            "docs",
+                        ] {
+                            self.state.editor.expanded_dirs.insert(dir.into());
+                        }
+                        self.state.editor.git_status.insert("desktop-iced".into(), 'm');
+                        self.state.editor.git_status.insert("desktop-iced/src".into(), 'm');
+                        self.state.editor.git_status.insert("desktop-iced/src/views".into(), 'm');
+                        self.state.editor.git_status.insert("desktop-iced/src/views/editor".into(), 'm');
+                        self.state.editor.git_status.insert("desktop-iced/src/views/editor/explorer.rs".into(), '?');
+                        self.state.editor.git_status.insert("desktop-iced/src/views/editor/chrome.rs".into(), '?');
+                        self.state.editor.git_status.insert("desktop-iced/src/views/right_panel.rs".into(), 'M');
+                        self.state.editor.git_status.insert("desktop-iced/src/main.rs".into(), 'M');
+                        if show_ide {
+                            self.state.editor.find_open = true;
+                            self.state.editor.find_query = "parse".into();
+                            if let Some(tab) = self.state.open_preview_tabs.first() {
+                                let txt = tab.editor.text();
+                                self.state.editor.recompute_find_matches(&txt);
+                            }
+                        }
                         if !show_image {
                             let target_y = (15usize.saturating_sub(5) as f32)
                                 * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
