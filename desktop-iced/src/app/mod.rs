@@ -273,6 +273,14 @@ impl QuickAgentApp {
                 | Message::DownloadDirPicked(..)
                 | Message::ResetDownloadDir
                 | Message::OpenDownloadDir
+                | Message::SettingsDataDirChanged(..)
+                | Message::PickDataDir
+                | Message::DataDirPicked(..)
+                | Message::ApplyDataDir
+                | Message::DataDirApplied(..)
+                | Message::ResetDataDir
+                | Message::OpenDataDir
+                | Message::RelaunchApp
                 | Message::OpenDirInOs(..)
                 | Message::DownloadAsset(..)
                 | Message::AssetDownloadFinished(..)

@@ -274,7 +274,9 @@ impl QuickAgentApp {
                             _ => BlueprintTab::Canvas,
                         });
                         self.state.blueprint.active_graph_id.clear();
-                        self.state.blueprint.zoom = 1.0;
+                        self.state.blueprint.zoom = 0.72;
+                        self.state.blueprint.pan_x = 10.0;
+                        self.state.blueprint.pan_y = 18.0;
                         self.state.blueprint.selected_node_id = Some("blueprint-store".into());
                         self.state.blueprint.inspector_mode = BlueprintInspectorMode::Entities;
                         self.state.blueprint.impact_report = "目标实体：blueprint-store\n\n上游调用方 (2)：\n  • agent-service:routes (1 跳 · calls)\n  • observer-daemon:apply (1 跳 · composes)\n\n下游依赖 (1)：\n  • knowledge-graph:index (1 跳 · guards)\n\n红线不变量 (1)：\n  ! 写入前必须通过 SWC 语法校验并保留 Undo 快照".into();

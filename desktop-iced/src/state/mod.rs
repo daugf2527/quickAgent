@@ -342,6 +342,9 @@ pub struct AppRuntime {
     pub memory_diag: MemoryDiagnosticsState,
     pub usage_stats: UsageStatsState,
     pub download_dir: String,
+    pub data_dir_draft: String,
+    pub pending_data_dir_restart: Option<String>,
+    pub migrating_data_dir: bool,
 }
 
 impl AppRuntime {

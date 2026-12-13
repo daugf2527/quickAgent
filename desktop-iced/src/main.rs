@@ -74,6 +74,7 @@ fn install_crash_log_hook() {
 
 fn main() -> iced::Result {
     quickagent_bridge::memory_trim::configure_allocator();
+    init_process_storage_env();
     install_crash_log_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if headless::should_intercept(&args) {
@@ -250,6 +251,15 @@ impl QuickAgentApp {
             show_archived: false,
             selected_workspace: prefs.active_workspace,
             download_dir: prefs.download_dir.unwrap_or_default(),
+            data_dir_draft: if load_prefs {
+                configured_custom_data_dir()
+                    .map(|p| display_storage_path(&p))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
+            pending_data_dir_restart: None,
+            migrating_data_dir: false,
             new_project_path: String::new(),
             new_project_title: String::new(),
 

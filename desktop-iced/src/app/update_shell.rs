@@ -1310,6 +1310,108 @@ impl QuickAgentApp {
                 let dir = self.state.effective_download_dir();
                 self.update(Message::OpenDirInOs(dir))
             }
+            Message::SettingsDataDirChanged(val) => {
+                self.state.data_dir_draft = val;
+                Task::none()
+            }
+            Message::PickDataDir => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_folder_dialog_with_title("选择数据与配置存储目录")
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                Message::DataDirPicked,
+            ),
+            Message::DataDirPicked(Some(folder)) => {
+                let clean = strip_verbatim_prefix(folder.trim());
+                if !clean.is_empty() {
+                    self.state.data_dir_draft = clean;
+                    return self.notify_toast("已填入目录，请点击「应用并迁移」完成切换", false);
+                }
+                Task::none()
+            }
+            Message::DataDirPicked(None) => Task::none(),
+            Message::ApplyDataDir => {
+                if self.state.migrating_data_dir {
+                    return Task::none();
+                }
+                let raw = self.state.data_dir_draft.trim().to_owned();
+                if raw.is_empty() {
+                    return self.update(Message::ResetDataDir);
+                }
+                self.state.migrating_data_dir = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            apply_custom_data_dir(&raw).map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("迁移任务异常: {e}")))
+                    },
+                    Message::DataDirApplied,
+                )
+            }
+            Message::DataDirApplied(Ok(outcome)) => {
+                self.state.migrating_data_dir = false;
+                match outcome {
+                    StorageMigrationOutcome::SwitchedToExisting { target } => {
+                        let disp = display_storage_path(&target);
+                        self.state.data_dir_draft = disp.clone();
+                        self.state.pending_data_dir_restart = Some(disp.clone());
+                        self.notify_toast(
+                            format!("目标目录已有数据，已切换指向：{disp}（重启后生效）"),
+                            false,
+                        )
+                    }
+                    StorageMigrationOutcome::Migrated {
+                        target,
+                        files_copied,
+                    } => {
+                        let disp = display_storage_path(&target);
+                        self.state.data_dir_draft = disp.clone();
+                        self.state.pending_data_dir_restart = Some(disp.clone());
+                        self.notify_toast(
+                            format!("已迁移 {files_copied} 个数据与配置文件至 {disp}（重启后生效）"),
+                            false,
+                        )
+                    }
+                    StorageMigrationOutcome::ResetToDefault { default_dir } => {
+                        let disp = display_storage_path(&default_dir);
+                        self.state.data_dir_draft.clear();
+                        self.state.pending_data_dir_restart = Some(disp.clone());
+                        self.notify_toast(
+                            format!("已恢复默认存储目录：{disp}（重启后生效）"),
+                            false,
+                        )
+                    }
+                }
+            }
+            Message::DataDirApplied(Err(err)) => {
+                self.state.migrating_data_dir = false;
+                self.notify_toast(format!("更改存储目录失败：{err}"), true)
+            }
+            Message::ResetDataDir => {
+                if self.state.migrating_data_dir {
+                    return Task::none();
+                }
+                match reset_custom_data_dir() {
+                    Ok(outcome) => self.update(Message::DataDirApplied(Ok(outcome))),
+                    Err(err) => self.notify_toast(format!("恢复默认存储目录失败：{err:#}"), true),
+                }
+            }
+            Message::OpenDataDir => {
+                let dir = desktop_data_dir();
+                self.update(Message::OpenDirInOs(dir))
+            }
+            Message::RelaunchApp => {
+                if let Err(err) = relaunch_current_app() {
+                    return self.notify_toast(format!("重启失败：{err:#}，请手动重新打开应用"), true);
+                }
+                iced::exit()
+            }
             Message::OpenDirInOs(dir) => {
                 if let Err(err) = std::fs::create_dir_all(&dir)
                     .map_err(|e| anyhow::anyhow!("创建目录失败: {e}"))

@@ -278,12 +278,26 @@ impl QuickAgentApp {
                 self.state.blueprint.active_graph_id.clear();
                 self.update(Message::LoadBlueprint)
             }
-            Message::BlueprintLoaded(Ok((summary, kg))) => {
+            Message::BlueprintLoaded(Ok((summary, mut kg))) => {
                 self.state.blueprint.loading = false;
                 if !self.state.blueprint.view_kg_mode && self.state.blueprint.active_graph_id.is_empty()
                 {
                     if let Some((gid, _)) = summary.graphs.first() {
                         self.state.blueprint.active_graph_id = gid.clone();
+                    }
+                }
+                if blueprint_nodes_need_layout(&kg.kg.nodes) {
+                    let pos = auto_layout_blueprint_nodes(&kg.kg.nodes, &kg.kg.edges);
+                    for n in &mut kg.kg.nodes {
+                        if let Some(&(x, y)) = pos.get(&n.id) {
+                            n.x = Some(x);
+                            n.y = Some(y);
+                        }
+                    }
+                    if kg.kg.nodes.len() >= 4 && (self.state.blueprint.zoom - 1.0).abs() < 0.01 {
+                        self.state.blueprint.zoom = 0.78;
+                        self.state.blueprint.pan_x = 16.0;
+                        self.state.blueprint.pan_y = 16.0;
                     }
                 }
                 self.state.blueprint.summary = Some(summary);
@@ -388,8 +402,11 @@ impl QuickAgentApp {
                             n.y = Some(y);
                         }
                     }
+                    self.state.blueprint.zoom = 0.85;
+                    self.state.blueprint.pan_x = 18.0;
+                    self.state.blueprint.pan_y = 18.0;
                 }
-                self.notify_toast("已完成拓扑自动排版", false)
+                self.notify_toast("已完成防重叠分层排版", false)
             }
             Message::BlueprintZoom(z) => {
                 self.state.blueprint.zoom = z.clamp(0.45, 2.0);

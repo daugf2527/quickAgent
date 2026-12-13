@@ -716,6 +716,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         pan_y: app.blueprint.pan_y,
                         scope_query: &app.blueprint.scope_query,
                         scope_namespace: &app.blueprint.scope_namespace,
+                        tone: app.tone,
                         p,
                     })
                     .width(Length::Fill)
@@ -1341,54 +1342,85 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         card_col = card_col.push(typo::body(item.summary.clone(), p));
                     }
 
-                    // Origin strip (source session jump + merged playbook badge)
+                    // Origin strip: stacked non-colliding metadata rows so long session titles
+                    // never crush the right-side playbook badge into a 1-char vertical tower.
                     if item.source_task_id.is_some() || item.merged_playbook_id.is_some() {
-                        let mut origin_row = row![
-                            text("战场来源")
-                                .size(10.5)
-                                .font(semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        ]
-                        .spacing(7)
-                        .align_y(Alignment::Center);
+                        let mut origin_col = column![].spacing(5).width(Length::Fill);
                         if let Some(tid) = item.source_task_id.clone() {
-                            let label = if !item.source_task_title.trim().is_empty() {
-                                format!("{} ↗", item.source_task_title)
+                            let raw_title = if !item.source_task_title.trim().is_empty() {
+                                item.source_task_title.trim().to_owned()
                             } else {
-                                format!("{} ↗", tid.chars().take(14).collect::<String>())
+                                tid.chars().take(18).collect::<String>()
                             };
-                            origin_row = origin_row.push(
-                                button(
-                                    text(label)
-                                        .size(10.8)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(brand_deep),
-                                )
-                                .padding([2, 8])
-                                .style(flat_button(
-                                    p.bg_paper,
-                                    p.brand_soft,
-                                    brand_deep,
-                                    999.0.into(),
-                                ))
-                                .on_press(Message::BlueprintOpenInboxSession(tid)),
+                            let clipped: String = if raw_title.chars().count() > 86 {
+                                let mut s: String = raw_title.chars().take(85).collect();
+                                s.push('…');
+                                s
+                            } else {
+                                raw_title
+                            };
+                            origin_col = origin_col.push(
+                                row![
+                                    container(
+                                        text("战地来源")
+                                            .size(10.5)
+                                            .font(semibold_font())
+                                            .wrapping(text::Wrapping::None)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink3),
+                                    )
+                                    .width(Length::Fixed(56.0)),
+                                    button(
+                                        text(format!("{clipped} ↗"))
+                                            .size(10.8)
+                                            .font(semibold_font())
+                                            .wrapping(text::Wrapping::WordOrGlyph)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(brand_deep),
+                                    )
+                                    .padding([3, 10])
+                                    .width(Length::Fill)
+                                    .style(flat_button(
+                                        p.bg_paper,
+                                        p.brand_soft,
+                                        brand_deep,
+                                        8.0.into(),
+                                    ))
+                                    .on_press(Message::BlueprintOpenInboxSession(tid)),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center)
+                                .width(Length::Fill),
                             );
                         }
                         if let Some(pb_id) = item.merged_playbook_id.as_deref() {
-                            origin_row = origin_row.push(
-                                container(
-                                    text(format!("已关联路径：{pb_id}"))
-                                        .size(10.5)
-                                        .font(mono_font())
-                                        .color(ink2),
-                                )
-                                .padding([2, 8])
-                                .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                            origin_col = origin_col.push(
+                                row![
+                                    container(
+                                        text("关联路径")
+                                            .size(10.5)
+                                            .font(semibold_font())
+                                            .wrapping(text::Wrapping::None)
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink3),
+                                    )
+                                    .width(Length::Fixed(56.0)),
+                                    container(
+                                        text(pb_id)
+                                            .size(10.5)
+                                            .font(mono_font())
+                                            .wrapping(text::Wrapping::None)
+                                            .color(ink2),
+                                    )
+                                    .padding([2, 9])
+                                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center)
+                                .width(Length::Fill),
                             );
                         }
-                        card_col = card_col.push(origin_row);
+                        card_col = card_col.push(origin_col);
                     }
 
                     // Structured details grid (anchors, pitfalls, verify commands)

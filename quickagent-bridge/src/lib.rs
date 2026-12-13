@@ -29,10 +29,20 @@ pub struct Bridge {
 
 impl Bridge {
     pub async fn connect(workspace: PathBuf, remote_url: Option<String>) -> Result<Self> {
+        Self::connect_with_config(workspace, None, remote_url).await
+    }
+
+    pub async fn connect_with_config(
+        workspace: PathBuf,
+        config_path: Option<PathBuf>,
+        remote_url: Option<String>,
+    ) -> Result<Self> {
         if let Some(url) = remote_url {
             return tokio::task::spawn_blocking(move || Self::remote_http(&url)).await?;
         }
-        Self::embedded(EmbeddedKernelOptions::new(workspace)).await
+        let mut opts = EmbeddedKernelOptions::new(workspace);
+        opts.config_path = config_path;
+        Self::embedded(opts).await
     }
 
     pub async fn embedded(options: EmbeddedKernelOptions) -> Result<Self> {

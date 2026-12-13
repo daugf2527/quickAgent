@@ -2,7 +2,6 @@
 //! Desktop DTOs and typed client for the QuickAgent bridge.
 
 use anyhow::Result;
-use std::path::PathBuf;
 
 mod client_chat;
 pub(crate) use client_chat::decode_event;
@@ -17,6 +16,7 @@ mod linux_clipboard;
 mod links_and_diff;
 mod memory;
 mod os_and_paths;
+mod storage_root;
 mod types_and_parsers;
 mod usage;
 mod workspace_fs;
@@ -31,47 +31,10 @@ pub use git::*;
 pub use links_and_diff::*;
 pub use memory::*;
 pub use os_and_paths::*;
+pub use storage_root::*;
 pub use types_and_parsers::*;
 pub use usage::*;
 pub use workspace_fs::*;
-
-/// Cross-platform QuickAgent desktop data directory (`com.grow.agent`).
-pub fn desktop_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("com.grow.agent");
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            return PathBuf::from(profile)
-                .join("AppData")
-                .join("Roaming")
-                .join("com.grow.agent");
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("com.grow.agent");
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(xdg).join("com.grow.agent");
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("com.grow.agent");
-        }
-    }
-    std::env::temp_dir().join("com.grow.agent")
-}
 
 #[derive(Clone)]
 pub struct KernelClient {
@@ -122,7 +85,8 @@ impl KernelClient {
 
     pub async fn connect(remote_url: Option<String>) -> Result<Self> {
         let workspace = desktop_data_dir().join("workspace");
-        let bridge = quickagent_bridge::Bridge::connect(workspace, remote_url).await?;
+        let config_path = Some(desktop_config_dir().join("providers.yml"));
+        let bridge = quickagent_bridge::Bridge::connect_with_config(workspace, config_path, remote_url).await?;
         Ok(Self { bridge })
     }
 }

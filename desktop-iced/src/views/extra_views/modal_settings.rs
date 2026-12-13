@@ -5,6 +5,10 @@
 use crate::icons::{
     SettingsIcon, UiIcon, settings_icon, ui_icon,
 };
+use crate::kernel::{
+    configured_custom_data_dir, default_desktop_data_dir, desktop_config_dir, desktop_data_dir,
+    display_storage_path,
+};
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TextTone, TitleLevel};
@@ -275,10 +279,158 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             .on_press(Message::ResetDownloadDir),
                         );
                     }
+                    let default_data_disp = display_storage_path(&default_desktop_data_dir());
+                    let active_data_disp = display_storage_path(&desktop_data_dir());
+                    let active_cfg_disp = display_storage_path(&desktop_config_dir());
+                    let data_placeholder = format!("留空使用系统默认（{default_data_disp}）");
+                    let has_custom_data = configured_custom_data_dir().is_some()
+                        || !app.data_dir_draft.trim().is_empty();
+                    let mut data_actions = row![
+                        button(
+                            text("选择文件夹")
+                                .size(11.5)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([6, 12])
+                        .style(flat_button(
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            brand_deep,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::PickDataDir),
+                        button(
+                            text(if app.migrating_data_dir {
+                                "迁移中…"
+                            } else {
+                                "应用并迁移"
+                            })
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(p.brand_ink),
+                        )
+                        .padding([6, 12])
+                        .style(flat_button(
+                            rgba(p.brand),
+                            rgba(p.brand_deep),
+                            p.brand_ink,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press_maybe((!app.migrating_data_dir).then_some(Message::ApplyDataDir)),
+                        button(
+                            text("打开目录")
+                                .size(11.5)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink1),
+                        )
+                        .padding([6, 12])
+                        .style(flat_button(
+                            p.bg_paper,
+                            p.bg_tint_hover,
+                            ink1,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::OpenDataDir),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if has_custom_data {
+                        data_actions = data_actions.push(
+                            button(
+                                text("恢复默认")
+                                    .size(11.5)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink2),
+                            )
+                            .padding([6, 12])
+                            .style(flat_button(
+                                p.bg_paper,
+                                p.bg_tint_hover,
+                                ink1,
+                                capsule_cut_radius(),
+                            ))
+                            .on_press_maybe((!app.migrating_data_dir).then_some(Message::ResetDataDir)),
+                        );
+                    }
+                    let mut data_dir_card_col = column![
+                        typo::caption(
+                            "存放会话数据库（SQLite）、模型与 API 密钥配置、插件数据及本地缓存；迁移后原目录文件会保留作备份，重启应用生效",
+                            p,
+                        ),
+                        row![
+                            container(
+                                text_input(&data_placeholder, &app.data_dir_draft)
+                                    .id(iced::widget::Id::new("settings-data-dir-input"))
+                                    .on_input(Message::SettingsDataDirChanged)
+                                    .size(11.5)
+                                    .font(mono_font())
+                                    .padding([6, 9])
+                                    .style(borderless_input(p)),
+                            )
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        data_actions,
+                        row![
+                            ui_icon(UiIcon::Folder, 13.0, brand_deep),
+                            text(format!("当前数据目录：{active_data_disp}"))
+                                .size(11.0)
+                                .font(mono_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink3),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        text(format!("当前配置目录：{active_cfg_disp}"))
+                            .size(10.6)
+                            .font(mono_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    ]
+                    .spacing(8);
+                    if let Some(pending_target) = &app.pending_data_dir_restart {
+                        data_dir_card_col = data_dir_card_col.push(
+                            container(
+                                row![
+                                    text(format!("已切换至 {pending_target}（重启应用后生效）"))
+                                        .size(11.2)
+                                        .font(semibold_font())
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(rgba(p.ochre))
+                                        .width(Length::Fill),
+                                    button(
+                                        text("立即重启")
+                                            .size(11.0)
+                                            .font(semibold_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(p.brand_ink),
+                                    )
+                                    .padding([5, 12])
+                                    .style(flat_button(
+                                        rgba(p.brand),
+                                        rgba(p.brand_deep),
+                                        p.brand_ink,
+                                        capsule_cut_radius(),
+                                    ))
+                                    .on_press(Message::RelaunchApp),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([8, 10])
+                            .width(Length::Fill)
+                            .style(move |_| flat_surface(p.ochre_soft, 10.0.into())),
+                        );
+                    }
                     let general_col = column![
                         column![
                             typo::title("通用设置", TitleLevel::H2, p),
-                            typo::secondary("自定义纸面主题、纸面水印、默认下载目录与命令运行环境。", p),
+                            typo::secondary("自定义纸面主题、数据与配置目录、默认下载目录与命令运行环境。", p),
                         ]
                         .spacing(4),
                         // Appearance Block: 3-way Paper Tone Swatch Cards (PureWhite / WarmCotton / FlatInk)
@@ -431,6 +583,15 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             .padding(Padding::from([12, 14]))
                             .width(Length::Fill)
                             .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                        ]
+                        .spacing(8),
+                        // Data, SQLite DB & Settings Storage Root Block
+                        column![
+                            typo::field_label("数据与配置存储目录", p),
+                            container(data_dir_card_col)
+                                .padding(Padding::from([12, 14]))
+                                .width(Length::Fill)
+                                .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
                         ]
                         .spacing(8),
                         // Default Asset Download Directory Block

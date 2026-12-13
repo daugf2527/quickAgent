@@ -493,20 +493,61 @@ pub struct BlueprintStateSummary {
     pub inbox: Vec<BlueprintInboxItem>,
 }
 
-/// Topological layered auto-layout for Blueprint Knowledge Graph nodes.
+pub const BLUEPRINT_CARD_W: f32 = 264.0;
+pub const BLUEPRINT_CARD_H: f32 = 128.0;
+
+/// Returns true if any node lacks coordinates or any two blueprint cards overlap.
+pub fn blueprint_nodes_need_layout(nodes: &[KgNode]) -> bool {
+    if nodes.is_empty() {
+        return false;
+    }
+    let mut rects: Vec<(f32, f32)> = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        let (Some(x), Some(y)) = (n.x, n.y) else {
+            return true;
+        };
+        rects.push((x, y));
+    }
+    for i in 0..rects.len() {
+        let (x1, y1) = rects[i];
+        for &(x2, y2) in &rects[i + 1..] {
+            if (x1 - x2).abs() < BLUEPRINT_CARD_W + 10.0 && (y1 - y2).abs() < BLUEPRINT_CARD_H + 10.0
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Zero-overlap Global Connected-Component Left-to-Right Layered Auto-Layout for Blueprint Knowledge Graph
+/// (Unreal Blueprint / Sugiyama node-graph flow: Base/Hub on left -> derived & dependent columns on right).
 pub fn auto_layout_blueprint_nodes(
     nodes: &[KgNode],
     edges: &[KgEdge],
 ) -> std::collections::HashMap<String, (f32, f32)> {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+    if nodes.is_empty() {
+        return HashMap::new();
+    }
+
+    let node_by_id: HashMap<&str, &KgNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut name_to_id: HashMap<String, String> = HashMap::new();
     for n in nodes {
         name_to_id.insert(n.id.clone(), n.id.clone());
         name_to_id.insert(format!("{}.{}", n.namespace, n.name), n.id.clone());
         name_to_id.insert(n.name.clone(), n.id.clone());
     }
-    let mut indeg: HashMap<String, usize> = nodes.iter().map(|n| (n.id.clone(), 0)).collect();
+
+    // Build directed flow edges (flip `extends` so base/hub class sits on the LEFT and children fan out RIGHT)
     let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    let mut parents: HashMap<String, Vec<String>> = HashMap::new();
+    let mut undir: HashMap<String, Vec<String>> = HashMap::new();
+    let mut indeg: HashMap<String, usize> = nodes.iter().map(|n| (n.id.clone(), 0)).collect();
+    let mut outdeg: HashMap<String, usize> = nodes.iter().map(|n| (n.id.clone(), 0)).collect();
+    let mut seen_edge: HashSet<(String, String)> = HashSet::new();
+
     for e in edges {
         let src_s = e.source_entity.rsplit('.').next().unwrap_or(&e.source_entity);
         let dst_s = e.target_entity.rsplit('.').next().unwrap_or(&e.target_entity);
@@ -518,59 +559,223 @@ pub fn auto_layout_blueprint_nodes(
             .get(&e.target_entity)
             .or_else(|| name_to_id.get(dst_s))
             .cloned();
-        if let (Some(u), Some(v)) = (src, dst)
-            && u != v
+        if let (Some(u_raw), Some(v_raw)) = (src, dst)
+            && u_raw != v_raw
         {
-            adj.entry(u).or_default().push(v.clone());
-            *indeg.entry(v).or_insert(0) += 1;
+            let (u, v) = if e.relation.eq_ignore_ascii_case("extends") {
+                (v_raw, u_raw)
+            } else {
+                (u_raw, v_raw)
+            };
+            if seen_edge.insert((u.clone(), v.clone())) {
+                adj.entry(u.clone()).or_default().push(v.clone());
+                parents.entry(v.clone()).or_default().push(u.clone());
+                undir.entry(u.clone()).or_default().push(v.clone());
+                undir.entry(v.clone()).or_default().push(u.clone());
+                *indeg.entry(v).or_insert(0) += 1;
+                *outdeg.entry(u).or_insert(0) += 1;
+            }
         }
     }
-    let mut layer: HashMap<String, usize> = HashMap::new();
-    let mut q: VecDeque<String> = VecDeque::new();
+
+    // Partition into connected components (BFS over undirected adjacency)
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut multi_components: Vec<Vec<&KgNode>> = Vec::new();
+    let mut singletons: Vec<&KgNode> = Vec::new();
+
     for n in nodes {
-        if indeg.get(&n.id).copied().unwrap_or(0) == 0 {
-            layer.insert(n.id.clone(), 0);
-            q.push_back(n.id.clone());
+        if !visited.insert(n.id.as_str()) {
+            continue;
         }
-    }
-    while let Some(u) = q.pop_front() {
-        let lu = layer.get(&u).copied().unwrap_or(0);
-        if let Some(nexts) = adj.get(&u) {
-            for v in nexts {
-                let lv = layer.entry(v.clone()).or_insert(0);
-                if lu + 1 > *lv {
-                    *lv = lu + 1;
-                }
-                if let Some(d) = indeg.get_mut(v) {
-                    *d = d.saturating_sub(1);
-                    if *d == 0 {
-                        q.push_back(v.clone());
+        let mut comp: Vec<&KgNode> = Vec::new();
+        let mut q: VecDeque<&str> = VecDeque::new();
+        q.push_back(n.id.as_str());
+        while let Some(cur) = q.pop_front() {
+            if let Some(node) = node_by_id.get(cur) {
+                comp.push(*node);
+            }
+            if let Some(neighbors) = undir.get(cur) {
+                for nxt in neighbors {
+                    if visited.insert(nxt.as_str()) {
+                        q.push_back(nxt.as_str());
                     }
                 }
             }
         }
-    }
-    let mut buckets: std::collections::BTreeMap<usize, Vec<String>> = std::collections::BTreeMap::new();
-    for n in nodes {
-        let l = layer.get(&n.id).copied().unwrap_or(0);
-        buckets.entry(l).or_default().push(n.id.clone());
-    }
-    let mut out = HashMap::new();
-    let card_w = 270.0_f32;
-    let card_h = 128.0_f32;
-    let gap_x = 52.0_f32;
-    let gap_y = 56.0_f32;
-    for (row, ids) in buckets {
-        for (col, id) in ids.into_iter().enumerate() {
-            out.insert(
-                id,
-                (
-                    28.0 + (col as f32) * (card_w + gap_x),
-                    28.0 + (row as f32) * (card_h + gap_y),
-                ),
-            );
+        if comp.len() <= 1 {
+            singletons.extend(comp);
+        } else {
+            multi_components.push(comp);
         }
     }
+
+    // Largest connected architecture graph first, then deterministic namespace/name tie-break
+    multi_components.sort_by(|a, b| {
+        b.len()
+            .cmp(&a.len())
+            .then_with(|| a[0].namespace.cmp(&b[0].namespace))
+            .then_with(|| a[0].name.cmp(&b[0].name))
+    });
+
+    let col_gap = 104.0_f32;
+    let row_gap = 24.0_f32;
+    let col_stride = BLUEPRINT_CARD_W + col_gap;
+    let row_stride = BLUEPRINT_CARD_H + row_gap;
+    let component_gap = 64.0_f32;
+    let max_per_col = 6usize;
+
+    let mut out: HashMap<String, (f32, f32)> = HashMap::new();
+    let mut cursor_y = 32.0_f32;
+
+    for comp in multi_components {
+        let mut local_indeg: HashMap<&str, usize> = comp
+            .iter()
+            .map(|n| (n.id.as_str(), indeg.get(&n.id).copied().unwrap_or(0)))
+            .collect();
+        let mut col_idx: HashMap<&str, usize> = HashMap::new();
+        let mut q: VecDeque<&str> = VecDeque::new();
+
+        for n in &comp {
+            if local_indeg.get(n.id.as_str()).copied().unwrap_or(0) == 0 {
+                col_idx.insert(n.id.as_str(), 0);
+                q.push_back(n.id.as_str());
+            }
+        }
+        // Fallback if component is a pure directed cycle: pick highest net fan-out node as root
+        if q.is_empty()
+            && let Some(root) = comp.iter().max_by_key(|n| {
+                let o = outdeg.get(&n.id).copied().unwrap_or(0) as isize;
+                let i = indeg.get(&n.id).copied().unwrap_or(0) as isize;
+                (o - i, o)
+            })
+        {
+            col_idx.insert(root.id.as_str(), 0);
+            q.push_back(root.id.as_str());
+        }
+
+        let max_rank = comp.len().min(8);
+        let mut processed: HashSet<&str> = HashSet::new();
+        while let Some(u) = q.pop_front() {
+            if !processed.insert(u) {
+                continue;
+            }
+            let cu = col_idx.get(u).copied().unwrap_or(0);
+            if let Some(nexts) = adj.get(u) {
+                for v in nexts {
+                    let v_str = v.as_str();
+                    if !local_indeg.contains_key(v_str) {
+                        continue;
+                    }
+                    let next_rank = (cu + 1).min(max_rank);
+                    let entry = col_idx.entry(v_str).or_insert(0);
+                    if next_rank > *entry {
+                        *entry = next_rank;
+                    }
+                    if let Some(d) = local_indeg.get_mut(v_str) {
+                        *d = d.saturating_sub(1);
+                        if *d == 0 {
+                            q.push_back(v_str);
+                        }
+                    }
+                }
+            }
+        }
+        // Any remaining cycle members not yet popped get placed beside their parents or col 0
+        for n in &comp {
+            col_idx.entry(n.id.as_str()).or_insert(0);
+        }
+
+        let mut cols: BTreeMap<usize, Vec<&KgNode>> = BTreeMap::new();
+        for n in &comp {
+            let c = col_idx.get(n.id.as_str()).copied().unwrap_or(0);
+            cols.entry(c).or_default().push(*n);
+        }
+
+        // Order nodes per column using parent barycenter to minimize edge crossings,
+        // and split any oversized column (> max_per_col) cleanly into adjacent right columns.
+        let mut row_pos: HashMap<&str, f32> = HashMap::new();
+        let mut final_cols: Vec<Vec<&KgNode>> = Vec::new();
+
+        for (c, mut list) in cols {
+            if c == 0 {
+                list.sort_by(|a, b| {
+                    a.namespace
+                        .cmp(&b.namespace)
+                        .then_with(|| {
+                            outdeg
+                                .get(&b.id)
+                                .copied()
+                                .unwrap_or(0)
+                                .cmp(&outdeg.get(&a.id).copied().unwrap_or(0))
+                        })
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+            } else {
+                list.sort_by(|a, b| {
+                    let bary = |node: &KgNode| -> f32 {
+                        let Some(ps) = parents.get(&node.id) else {
+                            return f32::MAX;
+                        };
+                        let mut sum = 0.0_f32;
+                        let mut cnt = 0usize;
+                        for p in ps {
+                            if let Some(&r) = row_pos.get(p.as_str()) {
+                                sum += r;
+                                cnt += 1;
+                            }
+                        }
+                        if cnt == 0 {
+                            f32::MAX
+                        } else {
+                            sum / (cnt as f32)
+                        }
+                    };
+                    let ba = bary(a);
+                    let bb = bary(b);
+                    ba.partial_cmp(&bb)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.namespace.cmp(&b.namespace))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+            }
+            for (idx, n) in list.iter().enumerate() {
+                row_pos.insert(n.id.as_str(), idx as f32);
+            }
+            for chunk in list.chunks(max_per_col) {
+                final_cols.push(chunk.to_vec());
+            }
+        }
+
+        let max_rows = final_cols.iter().map(Vec::len).max().unwrap_or(1);
+        let lane_height = (max_rows as f32) * row_stride - row_gap;
+
+        for (c_idx, col_nodes) in final_cols.iter().enumerate() {
+            let col_h = (col_nodes.len() as f32) * row_stride - row_gap;
+            // Vertically center sparser hub columns (like Unreal Blueprint!)
+            let y_offset = cursor_y + ((lane_height - col_h) * 0.5).max(0.0);
+            let x = 36.0 + (c_idx as f32) * col_stride;
+            for (r_idx, node) in col_nodes.iter().enumerate() {
+                let y = y_offset + (r_idx as f32) * row_stride;
+                out.insert(node.id.clone(), (x, y));
+            }
+        }
+
+        cursor_y += lane_height + component_gap;
+    }
+
+    // Place any isolated singleton entities in a clean 4-column grid below connected graphs
+    if !singletons.is_empty() {
+        singletons.sort_by(|a, b| a.namespace.cmp(&b.namespace).then_with(|| a.name.cmp(&b.name)));
+        let grid_cols = 4usize;
+        for (i, node) in singletons.iter().enumerate() {
+            let c = i % grid_cols;
+            let r = i / grid_cols;
+            let x = 36.0 + (c as f32) * col_stride;
+            let y = cursor_y + (r as f32) * row_stride;
+            out.insert(node.id.clone(), (x, y));
+        }
+    }
+
     out
 }
 
@@ -1419,4 +1624,113 @@ pub struct ObserverStateResponse {
     pub config: ObserverConfig,
     pub link: ObserverLink,
 }
+
+#[cfg(test)]
+mod blueprint_layout_tests {
+    use super::*;
+
+    fn mk_node(id: &str, ns: &str) -> KgNode {
+        KgNode {
+            id: id.into(),
+            name: id.into(),
+            namespace: ns.into(),
+            ..Default::default()
+        }
+    }
+
+    fn mk_edge(src: &str, dst: &str, rel: &str) -> KgEdge {
+        KgEdge {
+            id: format!("{src}->{dst}:{rel}"),
+            source_entity: src.into(),
+            target_entity: dst.into(),
+            relation: rel.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn blueprint_nodes_need_layout_detects_missing_or_overlapping_cards() {
+        let missing = vec![mk_node("a", "ns1")];
+        assert!(blueprint_nodes_need_layout(&missing));
+
+        let mut overlap = vec![mk_node("a", "ns1"), mk_node("b", "ns1")];
+        overlap[0].x = Some(40.0);
+        overlap[0].y = Some(40.0);
+        overlap[1].x = Some(120.0);
+        overlap[1].y = Some(80.0);
+        assert!(blueprint_nodes_need_layout(&overlap));
+
+        overlap[1].x = Some(40.0 + BLUEPRINT_CARD_W + 60.0);
+        assert!(!blueprint_nodes_need_layout(&overlap));
+    }
+
+    #[test]
+    fn auto_layout_blueprint_nodes_zero_overlap_and_left_to_right_flow() {
+        let mut nodes = vec![
+            mk_node("StudioModule", "feature.core"),
+            mk_node("WordStudio", "feature.office"),
+            mk_node("ExcelStudio", "feature.office"),
+            mk_node("PdfStudio", "feature.office"),
+            mk_node("PptStudio", "feature.office"),
+            mk_node("DbStudio", "feature.db"),
+            mk_node("WorkspaceTree", "feature.editor"),
+            mk_node("PricingRule", "decision.pricing"),
+            mk_node("Q4Decision", "decision.q4"),
+            mk_node("CustomerContract", "docs.sales"),
+            mk_node("CycleA", "feature.cycle"),
+            mk_node("CycleB", "feature.cycle"),
+        ];
+        for i in 0..20 {
+            nodes.push(mk_node(&format!("ExtraNode{i}"), &format!("ns.{}", i % 4)));
+        }
+
+        let mut edges = vec![
+            mk_edge("WordStudio", "StudioModule", "extends"),
+            mk_edge("ExcelStudio", "StudioModule", "extends"),
+            mk_edge("PdfStudio", "StudioModule", "extends"),
+            mk_edge("PptStudio", "StudioModule", "extends"),
+            mk_edge("DbStudio", "StudioModule", "extends"),
+            mk_edge("WordStudio", "WorkspaceTree", "calls"),
+            mk_edge("PricingRule", "Q4Decision", "relates_to"),
+            mk_edge("Q4Decision", "CustomerContract", "guards"),
+            mk_edge("CycleA", "CycleB", "calls"),
+            mk_edge("CycleB", "CycleA", "calls"),
+        ];
+        for i in 0..14 {
+            edges.push(mk_edge(
+                "DbStudio",
+                &format!("ExtraNode{i}"),
+                "calls",
+            ));
+        }
+
+        let positions = auto_layout_blueprint_nodes(&nodes, &edges);
+        assert_eq!(positions.len(), nodes.len());
+
+        for n in &mut nodes {
+            let &(x, y) = positions.get(&n.id).expect("every node placed");
+            n.x = Some(x);
+            n.y = Some(y);
+        }
+        assert!(
+            !blueprint_nodes_need_layout(&nodes),
+            "auto_layout_blueprint_nodes must produce strictly zero-overlap positions"
+        );
+
+        // Hub base class sits strictly LEFT of its derived subclasses (`extends` flipped)
+        let (x_base, _) = positions["StudioModule"];
+        for child in ["WordStudio", "ExcelStudio", "PdfStudio", "PptStudio", "DbStudio"] {
+            let (x_child, _) = positions[child];
+            assert!(
+                x_base < x_child,
+                "expected base StudioModule ({x_base}) left of {child} ({x_child})"
+            );
+        }
+
+        // Cross-namespace chain flows strictly Left-to-Right
+        assert!(positions["PricingRule"].0 < positions["Q4Decision"].0);
+        assert!(positions["Q4Decision"].0 < positions["CustomerContract"].0);
+    }
+}
+
 
