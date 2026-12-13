@@ -524,6 +524,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             SelectCell(row, col) => {
+                self.state.excel_studio.context_menu = None;
                 self.state.excel_studio.set_single_selection(Coord { row, col });
                 Task::none()
             }
@@ -1069,10 +1070,100 @@ impl QuickAgentApp {
                 Task::none()
             }
             CopySelectionTsv => {
+                self.state.excel_studio.context_menu = None;
                 let tsv = self.state.excel_studio.selection_to_tsv();
                 let sel = self.state.excel_studio.selection_a1();
                 self.state.excel_studio.notice = Some(format!("已复制 {sel}（TSV 格式，可直接粘贴到 Excel）"));
                 iced::clipboard::write(tsv)
+            }
+            PasteClipboardTsv => {
+                self.state.excel_studio.context_menu = None;
+                iced::clipboard::read().map(|txt| Message::Excel(PasteClipboardLoaded(txt)))
+            }
+            PasteClipboardLoaded(Some(raw)) => {
+                let text = raw.replace("\r\n", "\n").replace('\r', "\n");
+                let lines: Vec<&str> = text.lines().collect();
+                if lines.is_empty() {
+                    return Task::none();
+                }
+                let st = &mut self.state.excel_studio;
+                let Some(sheet_name) = st.current_sheet_name() else {
+                    return Task::none();
+                };
+                let start = st.selected;
+                let mut edits = BTreeMap::new();
+                for (dr, line) in lines.iter().enumerate() {
+                    for (dc, val) in line.split('\t').enumerate() {
+                        let coord = Coord {
+                            row: start.row + dr as u32,
+                            col: start.col + dc as u32,
+                        };
+                        edits.insert(coord.a1(), Input::Text(val.to_owned()));
+                    }
+                }
+                let count = edits.len();
+                if count > 0 {
+                    st.push_undo();
+                    if ops::write_cells(&mut st.workbook, &sheet_name, edits).is_ok() {
+                        st.dirty = true;
+                        st.sync_formula_input();
+                        st.notice = Some(format!("已从剪贴板粘贴 {count} 个单元格"));
+                    } else {
+                        st.undo_stack.pop();
+                    }
+                }
+                Task::none()
+            }
+            PasteClipboardLoaded(None) => Task::none(),
+            SetRibbonTab(tab) => {
+                self.state.excel_studio.ribbon_tab = tab;
+                self.state.excel_studio.context_menu = None;
+                Task::none()
+            }
+            SetRowDensity(density) => {
+                self.state.excel_studio.row_density = density;
+                Task::none()
+            }
+            OpenCellContextMenu(row, col) => {
+                let st = &mut self.state.excel_studio;
+                let coord = Coord { row, col };
+                if !st.selection_range().contains(coord) {
+                    st.set_single_selection(coord);
+                }
+                st.context_menu = Some(ExcelContextMenu { row, col });
+                Task::none()
+            }
+            HideContextMenu => {
+                self.state.excel_studio.context_menu = None;
+                Task::none()
+            }
+            TriggerAiAnalyze(goal) => {
+                let target = self
+                    .state
+                    .excel_studio
+                    .file_path
+                    .clone()
+                    .unwrap_or_else(|| self.state.excel_studio.title.clone());
+                let sheet = self
+                    .state
+                    .excel_studio
+                    .current_sheet_name()
+                    .unwrap_or_else(|| "Sheet1".into());
+                let range = self.state.excel_studio.selection_a1();
+                let prompt = format!(
+                    "请使用 excel 工具对工作簿（{target}）中工作表「{sheet}」的选区 {range} 进行「{goal}」：核查公式与数值异常，如有可优化项直接写入工作表并说明结论。"
+                );
+                self.state.code_chat.open = true;
+                self.state.code_chat.draft = prompt.clone();
+                self.state.code_chat.draft_editor = iced::widget::text_editor::Content::with_text(&prompt);
+                self.state.excel_studio.context_menu = None;
+                self.state.excel_studio.notice = Some(format!("已在右侧 AI 助手填入「{goal}」指令"));
+                Task::none()
+            }
+            DismissNotice => {
+                self.state.excel_studio.notice = None;
+                self.state.excel_studio.error = None;
+                Task::none()
             }
             PickImportCsv => Task::perform(
                 async {

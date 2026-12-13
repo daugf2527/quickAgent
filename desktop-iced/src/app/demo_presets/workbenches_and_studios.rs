@@ -260,8 +260,12 @@ impl QuickAgentApp {
                             },
                         ];
                     }
-                    Some("ppt_studio" | "ppt_studio_rich") => {
-                        let rich = shot_state.as_deref() == Some("ppt_studio_rich");
+                    Some("ppt_studio" | "ppt_studio_rich" | "ppt_studio_menu") => {
+                        let rich = matches!(
+                            shot_state.as_deref(),
+                            Some("ppt_studio_rich" | "ppt_studio_menu")
+                        );
+                        let show_menu = shot_state.as_deref() == Some("ppt_studio_menu");
                         self.state.active_dock = ActiveDock::Ppt;
                         self.state.code_chat.open = false;
                         self.state.ppt_studio.files = vec![
@@ -323,8 +327,17 @@ impl QuickAgentApp {
                             self.state.ppt_studio.selected_shape = Some(2);
                             self.state.ppt_studio.sync_shape_editor_only();
                             self.state.ppt_studio.notice = Some(
-                                "已升级 7 版式 / 原生表格 / 嵌入图片 / 4 主题 / 网格总览 / 12 个 AI 实时工具".into(),
+                                "已升级 4 标签 Ribbon / 7 版式 / 原生表格 / 4 主题 / 悬浮菜单 / 12 个 AI 实时工具".into(),
                             );
+                            if show_menu {
+                                self.state.ppt_studio.context_menu = Some(PptContextMenu {
+                                    shape_index: Some(1),
+                                    x: 240.0,
+                                    y: 120.0,
+                                    stage_w: 760.0,
+                                    stage_h: 428.0,
+                                });
+                            }
                         }
                     }
                     Some("pdf_studio" | "pdf_studio_rich") => {
@@ -366,8 +379,12 @@ impl QuickAgentApp {
                             }
                         }
                     }
-                    Some("excel_studio" | "excel_studio_rich") => {
-                        let rich = shot_state.as_deref() == Some("excel_studio_rich");
+                    Some("excel_studio" | "excel_studio_rich" | "excel_studio_menu") => {
+                        let rich = matches!(
+                            shot_state.as_deref(),
+                            Some("excel_studio_rich" | "excel_studio_menu")
+                        );
+                        let show_menu = shot_state.as_deref() == Some("excel_studio_menu");
                         self.state.active_dock = ActiveDock::Excel;
                         self.state.code_chat.open = false;
                         self.state.excel_studio.files = vec![
@@ -399,8 +416,13 @@ impl QuickAgentApp {
                                     end: excel_editor_engine::model::Coord { row: 8, col: 6 },
                                 },
                             );
-                            self.state.excel_studio.find_open = true;
-                            self.state.excel_studio.find_query = "销售部".into();
+                            if show_menu {
+                                self.state.excel_studio.context_menu =
+                                    Some(ExcelContextMenu { row: 5, col: 5 });
+                            } else {
+                                self.state.excel_studio.find_open = true;
+                                self.state.excel_studio.find_query = "销售部".into();
+                            }
                         } else {
                             self.state.excel_studio.set_single_selection(
                                 excel_editor_engine::model::Coord { row: 4, col: 6 },

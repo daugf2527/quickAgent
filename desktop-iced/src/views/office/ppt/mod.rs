@@ -1,19 +1,21 @@
 //! Pure Paper embedded in-window PPT Studio (`.pptx`).
 
 mod canvas;
+mod floating_menu;
 mod inspector;
+mod ribbon;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, Message, PPT_FONT_SIZES, PptAlign, PptLeftTab, PptMessage, PptTemplate,
-    PptViewMode,
+    ActiveDock, AppRuntime, Message, PptLeftTab, PptMessage, PptTemplate, PptViewMode,
 };
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
-use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
+use crate::views::ui::{paper_input_style, truncate_display_units};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use canvas::SlideCanvas;
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, row, space, text, text_editor, text_input,
+    button, canvas as canvas_widget, column, container, row, space, stack, text, text_editor,
+    text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
@@ -397,15 +399,10 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         .padding([3, 7])
         .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
         space::horizontal(),
-        chip_btn("撤销", ppt.can_undo(), p, Message::Ppt(Undo)),
-        chip_btn("重做", ppt.can_redo(), p, Message::Ppt(Redo)),
         chip_btn("网格", ppt.view_mode == PptViewMode::Grid, p, Message::Ppt(SetViewMode(next_mode))),
         chip_btn("查找", ppt.find_open, p, Message::Ppt(ToggleFindBar)),
-        chip_btn("转 MD", false, p, Message::Ppt(ExportMarkdown)),
-        chip_btn("HTML", false, p, Message::Ppt(ExportHtml)),
         chip_btn("放映", ppt.presenting, p, Message::Ppt(TogglePresent)),
         chip_btn("属性", ppt.show_inspector, p, Message::Ppt(ToggleInspector)),
-        chip_btn("定位", false, p, Message::Ppt(RevealInFolder)),
         crate::views::ui::view_studio_download_button(
             ppt.current_path.as_deref(),
             app.active_workspace(),
@@ -420,7 +417,7 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
                 .shaping(text::Shaping::Advanced)
                 .color(Color::WHITE),
         )
-        .padding([5, 13])
+        .padding([5, 14])
         .style(flat_button(
             brand,
             rgba(p.brand_deep),
@@ -429,66 +426,12 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         ))
         .on_press(Message::Ppt(Save)),
     ]
-    .spacing(5)
-    .align_y(Alignment::Center);
-
-    let sel = ppt.selected_shape();
-    let cur_bold = sel.is_some_and(|s| s.bold);
-    let cur_italic = sel.is_some_and(|s| s.italic);
-    let cur_bullets = sel.is_some_and(|s| s.bullets);
-    let cur_align = sel.map(|s| s.align).unwrap_or(PptAlign::Left);
-    let cur_size = sel.map(|s| s.size.round() as u16).unwrap_or(24);
-    let nearest_size = PPT_FONT_SIZES
-        .iter()
-        .copied()
-        .min_by_key(|&v| v.abs_diff(cur_size))
-        .unwrap_or(24);
-
-    let size_picker = paper_pick_list(
-        PPT_FONT_SIZES,
-        Some(nearest_size),
-        |v| Message::Ppt(SetFontSize(v as f32)),
-        p,
-    )
-    .text_size(11.0)
-    .padding([3, 7])
-    .width(Length::Fixed(58.0));
-
-    let toolbar_row = row![
-        chip_btn("+ 文本", false, p, Message::Ppt(AddTextBox)),
-        chip_btn("+ 卡片", false, p, Message::Ppt(AddCardBlock)),
-        chip_btn("+ 圆角", false, p, Message::Ppt(AddRoundCard)),
-        chip_btn("+ 椭圆", false, p, Message::Ppt(AddOvalBadge)),
-        chip_btn("+ 箭头", false, p, Message::Ppt(AddArrowBadge)),
-        chip_btn("+ 线", false, p, Message::Ppt(AddDividerLine)),
-        chip_btn("+ 表格", false, p, Message::Ppt(AddTable)),
-        chip_btn("+ 图片", false, p, Message::Ppt(PickInsertImage)),
-        text("|").size(11.0).color(rgba(p.ink_4)),
-        chip_btn("B", cur_bold, p, Message::Ppt(ToggleBold)),
-        chip_btn("I", cur_italic, p, Message::Ppt(ToggleItalic)),
-        size_picker,
-        chip_btn("左", cur_align == PptAlign::Left, p, Message::Ppt(SetAlign(PptAlign::Left))),
-        chip_btn("中", cur_align == PptAlign::Center, p, Message::Ppt(SetAlign(PptAlign::Center))),
-        chip_btn("右", cur_align == PptAlign::Right, p, Message::Ppt(SetAlign(PptAlign::Right))),
-        chip_btn("• 列表", cur_bullets, p, Message::Ppt(ToggleBullets)),
-        space::horizontal(),
-        chip_btn("75%", ppt.zoom_pct == 75, p, Message::Ppt(SetZoom(75))),
-        chip_btn("100%", ppt.zoom_pct == 100, p, Message::Ppt(SetZoom(100))),
-        chip_btn("125%", ppt.zoom_pct == 125, p, Message::Ppt(SetZoom(125))),
-        chip_btn("备注", ppt.show_notes, p, Message::Ppt(ToggleNotesDrawer)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-
-    let mut header_col = column![
-        top_row,
-        container(toolbar_row)
-            .padding([5, 8])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
-    ]
     .spacing(6)
-    .width(Length::Fill);
+    .align_y(Alignment::Center);
+
+    let mut header_col = column![top_row, ribbon::view_ribbon(app, p)]
+        .spacing(7)
+        .width(Length::Fill);
 
     if ppt.find_open {
         let hit_badge = if ppt.find_hits.is_empty() {
@@ -542,26 +485,62 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
     if let Some(err) = ppt.error.as_deref() {
         header_col = header_col.push(
             container(
-                text(err)
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(rgba(p.coral)),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(rgba(p.coral), 999.0.into())),
+                    text(err)
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(rgba(p.coral)),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, rgba(p.coral)))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Ppt(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding([5, 10])
+            .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.coral_soft, 8.0.into()).border(Border {
+                    color: rgba(p.coral).scale_alpha(0.25),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     } else if let Some(note) = ppt.notice.as_deref() {
         header_col = header_col.push(
             container(
-                text(note)
-                    .size(11.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(rgba(p.brand_deep)),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(brand, 999.0.into())),
+                    text(note)
+                        .size(11.0)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, ink3))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Ppt(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
             .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                    color: brand.scale_alpha(0.28),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     }
 
@@ -720,20 +699,19 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let slide_w = (base_w * (ppt.zoom_pct as f32 / 100.0)).clamp(420.0, 1480.0);
     let slide_h = (slide_w * ratio).round();
 
-    let stage_card = container(
-        canvas_widget(SlideCanvas {
-            slide,
-            selected: ppt.selected_shape,
-            editing: None,
-            base_width: ppt.deck.width,
-            interactive: true,
-        })
-        .width(Length::Fixed(slide_w))
-        .height(Length::Fixed(slide_h)),
-    )
-    .style(move |_| {
+    let canvas_el = canvas_widget(SlideCanvas {
+        slide,
+        selected: ppt.selected_shape,
+        editing: None,
+        base_width: ppt.deck.width,
+        interactive: true,
+    })
+    .width(Length::Fixed(slide_w))
+    .height(Length::Fixed(slide_h));
+
+    let stage_card = container(canvas_el).style(move |_| {
         flat_surface(Color::WHITE, 10.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.28),
+            color: rgba(p.ink_4).scale_alpha(0.26),
             width: 1.0,
             radius: 10.0.into(),
         })
@@ -846,11 +824,19 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         wrapper = wrapper.push(notes_drawer);
     }
 
-    container(wrapper)
+    let base_stage = container(wrapper)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into()))
-        .into()
+        .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into()));
+
+    if let Some(menu) = ppt.context_menu {
+        stack![base_stage, floating_menu::view_ppt_context_menu(app, menu, p)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        base_stage.into()
+    }
 }
 
 fn view_presentation_mode<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {

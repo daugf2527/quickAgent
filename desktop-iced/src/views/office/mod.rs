@@ -3,6 +3,7 @@
 mod excel;
 mod hub;
 mod markdown;
+pub(super) mod menu_icons;
 mod pdf;
 mod ppt;
 mod word;

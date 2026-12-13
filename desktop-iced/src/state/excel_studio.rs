@@ -4,6 +4,52 @@ use excel_editor_engine::formula::recalculate;
 use excel_editor_engine::model::{Cell, Coord, Range, Sheet, Value, Workbook};
 use excel_editor_engine::sample;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExcelRibbonTab {
+    #[default]
+    Home,
+    Insert,
+    Data,
+    View,
+}
+
+impl ExcelRibbonTab {
+    pub const ALL: [Self; 4] = [Self::Home, Self::Insert, Self::Data, Self::View];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "开始",
+            Self::Insert => "插入",
+            Self::Data => "数据",
+            Self::View => "视图",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExcelRowDensity {
+    Compact,
+    #[default]
+    Normal,
+    Relaxed,
+}
+
+impl ExcelRowDensity {
+    pub fn height_px(self) -> f32 {
+        match self {
+            Self::Compact => 25.0,
+            Self::Normal => 30.0,
+            Self::Relaxed => 37.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcelContextMenu {
+    pub row: u32,
+    pub col: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExcelTemplate {
     Blank,
@@ -128,6 +174,14 @@ pub enum ExcelMessage {
     ReplaceCurrent,
     RunReplaceAll,
     CopySelectionTsv,
+    PasteClipboardTsv,
+    PasteClipboardLoaded(Option<String>),
+    SetRibbonTab(ExcelRibbonTab),
+    SetRowDensity(ExcelRowDensity),
+    OpenCellContextMenu(u32, u32),
+    HideContextMenu,
+    TriggerAiAnalyze(&'static str),
+    DismissNotice,
     PickImportCsv,
     CsvPicked(Vec<String>),
     Undo,
@@ -186,6 +240,9 @@ pub struct ExcelStudioState {
     pub error: Option<String>,
     pub action_seq: u64,
     pub action_polling: bool,
+    pub ribbon_tab: ExcelRibbonTab,
+    pub row_density: ExcelRowDensity,
+    pub context_menu: Option<ExcelContextMenu>,
 }
 
 impl Default for ExcelStudioState {
@@ -223,6 +280,9 @@ impl Default for ExcelStudioState {
             error: None,
             action_seq: 0,
             action_polling: false,
+            ribbon_tab: ExcelRibbonTab::Home,
+            row_density: ExcelRowDensity::Normal,
+            context_menu: None,
         };
         s.sync_formula_input();
         s
@@ -249,6 +309,7 @@ impl ExcelStudioState {
         self.loading = false;
         self.saving = false;
         self.renaming_sheet = false;
+        self.context_menu = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.error = None;

@@ -553,6 +553,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             CanvasSelection(sel) => {
+                self.state.ppt_studio.context_menu = None;
                 self.state.ppt_studio.selected_shape = sel;
                 if self.state.ppt_studio.editing_shape != sel {
                     self.state.ppt_studio.editing_shape = None;
@@ -577,6 +578,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             StartEditText(explicit) => {
+                self.state.ppt_studio.context_menu = None;
                 let idx = explicit.or(self.state.ppt_studio.selected_shape);
                 if let Some(i) = idx
                     && self
@@ -1090,6 +1092,68 @@ impl QuickAgentApp {
             TogglePresentNotes => {
                 self.state.ppt_studio.present_show_notes =
                     !self.state.ppt_studio.present_show_notes;
+                Task::none()
+            }
+            SetRibbonTab(tab) => {
+                self.state.ppt_studio.ribbon_tab = tab;
+                self.state.ppt_studio.context_menu = None;
+                Task::none()
+            }
+            OpenContextMenu(menu) => {
+                if let Some(sidx) = menu.shape_index {
+                    self.state.ppt_studio.selected_shape = Some(sidx);
+                    self.state.ppt_studio.inspector_tab = PptInspectorTab::Element;
+                    self.state.ppt_studio.sync_shape_editor_only();
+                }
+                self.state.ppt_studio.context_menu = Some(menu);
+                Task::none()
+            }
+            HideContextMenu => {
+                self.state.ppt_studio.context_menu = None;
+                Task::none()
+            }
+            StepFontSize(delta) => {
+                if let Some(cur) = self.state.ppt_studio.selected_shape().map(|s| s.size.round() as u16) {
+                    let idx = PPT_FONT_SIZES
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|&(_, &v)| v.abs_diff(cur))
+                        .map(|(i, _)| i as isize)
+                        .unwrap_or(3);
+                    let next = (idx + delta as isize)
+                        .clamp(0, (PPT_FONT_SIZES.len() - 1) as isize)
+                        as usize;
+                    return self.update_ppt(SetFontSize(PPT_FONT_SIZES[next] as f32));
+                }
+                Task::none()
+            }
+            TriggerAiPolish(goal) => {
+                let target = self
+                    .state
+                    .ppt_studio
+                    .current_path
+                    .clone()
+                    .unwrap_or_else(|| self.state.ppt_studio.display_title());
+                let slide_num = self.state.ppt_studio.current_slide + 1;
+                let extra = self
+                    .state
+                    .ppt_studio
+                    .selected_shape()
+                    .map(|s| format!("（当前选中元素文案：「{}」）", s.text.trim()))
+                    .unwrap_or_default();
+                let prompt = format!(
+                    "请使用 ppt 工具对演示文稿（{target}）第 {slide_num} 页进行「{goal}」{extra}：直接更新对应页面与元素以实时同步到画布。"
+                );
+                self.state.code_chat.open = true;
+                self.state.code_chat.draft = prompt.clone();
+                self.state.code_chat.draft_editor = iced::widget::text_editor::Content::with_text(&prompt);
+                self.state.ppt_studio.context_menu = None;
+                self.state.ppt_studio.notice = Some(format!("已在右侧 AI 助手填入「{goal}」指令"));
+                Task::none()
+            }
+            DismissNotice => {
+                self.state.ppt_studio.notice = None;
+                self.state.ppt_studio.error = None;
                 Task::none()
             }
             Undo => {

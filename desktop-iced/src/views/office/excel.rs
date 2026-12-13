@@ -1,5 +1,6 @@
 //! Pure Paper embedded in-window Excel Studio (`.xlsx`).
 
+mod context_menu;
 mod toolbar;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
@@ -8,7 +9,7 @@ use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, paper_scrol
 use crate::views::ui::{paper_input_style, truncate_display_units};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use excel_editor_engine::model::{Coord, Range, Sheet, Value};
-use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length};
 
 fn parse_hex_color(hex: &str) -> Option<Color> {
@@ -366,8 +367,8 @@ fn render_grid_row<'a>(
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
-    let grid_border = rgba(p.ink_4).scale_alpha(0.24);
-    let row_h = 30.0f32;
+    let grid_border = rgba(p.ink_4).scale_alpha(0.22);
+    let row_h = ex.row_density.height_px();
     let row_hdr_w = 42.0f32;
 
     let active_row = r >= sel_range.start.row && r <= sel_range.end.row;
@@ -493,47 +494,49 @@ fn render_grid_row<'a>(
             font.style = iced::font::Style::Italic;
         }
 
-        r_row = r_row.push(
-            button(
-                container(
-                    text(clipped_text)
-                        .size(12.0)
-                        .font(font)
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(fg),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding([0, 8])
-                .clip(true)
-                .align_x(align_x)
-                .align_y(Alignment::Center),
+        let cell_btn = button(
+            container(
+                text(clipped_text)
+                    .size(12.0)
+                    .font(font)
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(fg),
             )
-            .width(Length::Fixed(cell_w))
-            .height(Length::Fixed(row_h))
-            .padding(0)
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered);
-                button::Style {
-                    background: Some(
-                        if hovered && !in_sel_range && !has_fill && find_pos.is_none() {
-                            p.bg_tint_hover
-                        } else {
-                            cell_bg
-                        }
-                        .into(),
-                    ),
-                    border: Border {
-                        color: border_color,
-                        width: border_w,
-                        radius: 0.0.into(),
-                    },
-                    text_color: ink1,
-                    ..button::Style::default()
-                }
-            })
-            .on_press(Message::Excel(SelectCell(r, c))),
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([0, 8])
+            .clip(true)
+            .align_x(align_x)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(cell_w))
+        .height(Length::Fixed(row_h))
+        .padding(0)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            button::Style {
+                background: Some(
+                    if hovered && !in_sel_range && !has_fill && find_pos.is_none() {
+                        p.bg_tint_hover
+                    } else {
+                        cell_bg
+                    }
+                    .into(),
+                ),
+                border: Border {
+                    color: border_color,
+                    width: border_w,
+                    radius: 0.0.into(),
+                },
+                text_color: ink1,
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::Excel(SelectCell(r, c)));
+
+        r_row = r_row.push(
+            mouse_area(cell_btn).on_right_press(Message::Excel(OpenCellContextMenu(r, c))),
         );
 
         c = span_end + 1;
@@ -767,40 +770,10 @@ pub fn view_excel_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
         text_input("筛选当前表行…", &ex.row_filter)
             .size(11.5)
             .padding([5, 9])
-            .width(Length::Fixed(140.0))
+            .width(Length::Fixed(148.0))
             .style(paper_input_style(p))
             .on_input(|s| Message::Excel(RowFilterChanged(s))),
-        chip_btn("查找替换", ex.find_open, p, Message::Excel(ToggleFindBar)),
-        button(
-            text("导入 CSV")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::Excel(PickImportCsv)),
-        button(
-            text("导出 CSV")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::Excel(ExportCsv)),
-        button(
-            text("定位")
-                .size(11.0)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press_maybe(ex.file_path.is_some().then_some(Message::Excel(RevealFile))),
+        chip_btn("查找", ex.find_open, p, Message::Excel(ToggleFindBar)),
         crate::views::ui::view_studio_download_button(
             ex.file_path.as_deref(),
             app.active_workspace(),
@@ -815,7 +788,7 @@ pub fn view_excel_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
                 .shaping(text::Shaping::Advanced)
                 .color(p.brand_ink),
         )
-        .padding([6, 13])
+        .padding([5, 14])
         .style(flat_button(brand, brand_deep, p.brand_ink, 8.0.into()))
         .on_press_maybe((!ex.saving).then_some(Message::Excel(Save))),
     ]
@@ -828,8 +801,8 @@ pub fn view_excel_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
         toolbar::view_ribbon(app, p),
         toolbar::view_formula_bar(app, p),
     ]
-    .spacing(8)
-    .padding([10, 14])
+    .spacing(7)
+    .padding([8, 12])
     .width(Length::Fill)
     .height(Length::Fill);
 
@@ -840,30 +813,77 @@ pub fn view_excel_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mes
     if let Some(err) = &ex.error {
         center = center.push(
             container(
-                text(err)
-                    .size(12.0)
-                    .color(rgba(p.coral))
-                    .shaping(text::Shaping::Advanced),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(rgba(p.coral), 999.0.into())),
+                    text(err)
+                        .size(11.5)
+                        .color(rgba(p.coral))
+                        .shaping(text::Shaping::Advanced),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, rgba(p.coral)))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Excel(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding([6, 10])
+            .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.coral_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.coral_soft, 8.0.into()).border(Border {
+                    color: rgba(p.coral).scale_alpha(0.25),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     } else if let Some(notice) = &ex.notice {
         center = center.push(
             container(
-                text(notice)
-                    .size(12.0)
-                    .color(brand_deep)
-                    .shaping(text::Shaping::Advanced),
+                row![
+                    container(space().width(Length::Fixed(6.0)).height(Length::Fixed(6.0)))
+                        .style(move |_| flat_surface(brand, 999.0.into())),
+                    text(notice)
+                        .size(11.0)
+                        .color(ink2)
+                        .shaping(text::Shaping::Advanced),
+                    space::horizontal(),
+                    button(ui_icon(UiIcon::Close, 11.0, ink3))
+                        .padding(2)
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::Excel(DismissNotice)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding([6, 10])
+            .padding([4, 10])
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.brand_soft, 8.0.into())),
+            .style(move |_| {
+                flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                    color: brand.scale_alpha(0.28),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            }),
         );
     }
 
-    center = center.push(view_grid(app, p));
+    let grid_layer: Element<'a, Message> = if let Some(menu) = ex.context_menu {
+        stack![
+            view_grid(app, p),
+            context_menu::view_excel_context_menu(app, menu, p),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        view_grid(app, p)
+    };
+    center = center.push(grid_layer);
     center = center.push(toolbar::view_sheet_footer(app, p));
 
     let mut shell = row![].width(Length::Fill).height(Length::Fill);

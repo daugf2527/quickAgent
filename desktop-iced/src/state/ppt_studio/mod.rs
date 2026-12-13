@@ -6,6 +6,37 @@ pub use rust_pptx::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PptRibbonTab {
+    #[default]
+    Home,
+    Insert,
+    Design,
+    SlideShow,
+}
+
+impl PptRibbonTab {
+    pub const ALL: [Self; 4] = [Self::Home, Self::Insert, Self::Design, Self::SlideShow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "开始",
+            Self::Insert => "插入",
+            Self::Design => "设计",
+            Self::SlideShow => "放映",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PptContextMenu {
+    pub shape_index: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub stage_w: f32,
+    pub stage_h: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PptLeftTab {
     #[default]
     Slides,
@@ -143,6 +174,12 @@ pub enum PptMessage {
     SetZoom(u16),
     TogglePresent,
     TogglePresentNotes,
+    SetRibbonTab(PptRibbonTab),
+    OpenContextMenu(PptContextMenu),
+    HideContextMenu,
+    StepFontSize(i8),
+    TriggerAiPolish(&'static str),
+    DismissNotice,
     Undo,
     Redo,
     ActionPoll(Result<serde_json::Value, String>),
@@ -203,6 +240,8 @@ pub struct PptStudioState {
     pub error: Option<String>,
     pub action_seq: u64,
     pub action_polling: bool,
+    pub ribbon_tab: PptRibbonTab,
+    pub context_menu: Option<PptContextMenu>,
     undo_stack: Vec<PptSnapshot>,
     redo_stack: Vec<PptSnapshot>,
 }
@@ -259,6 +298,8 @@ impl Default for PptStudioState {
             error: None,
             action_seq: 0,
             action_polling: false,
+            ribbon_tab: PptRibbonTab::Home,
+            context_menu: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }

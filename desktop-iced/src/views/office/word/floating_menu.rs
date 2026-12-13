@@ -1,4 +1,4 @@
-//! WPS-Pro / Linear-grade Floating Selection Mini-Toolbar & Context-Aware Right-Click Menus.
+//! WPS-Pro style Floating Selection Mini-Toolbar & Context-Aware Right-Click Menus for Word Studio.
 
 use crate::icons::{UiIcon, ui_icon};
 use crate::state::{
@@ -6,8 +6,12 @@ use crate::state::{
     WordFontFamilyOption, WordFontSizeOption, WordMessage, WordRibbonTab, WordTableBorderStyle,
 };
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
+use crate::views::office::menu_icons::{
+    OfficeMenuIcon, bottom_dock_card, bottom_dock_tile, dock_vsep, menu_card, menu_divider,
+    menu_row, menu_split_row, top_icon_btn,
+};
 use crate::views::ui::paper_pick_list;
-use crate::views::{mono_font, semibold_font, ui_font};
+use crate::views::{semibold_font, ui_font};
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use rust_docx::ast::Align;
@@ -28,13 +32,12 @@ fn seg_capsule<'a>(content: Element<'a, Message>, p: Palette) -> Element<'a, Mes
 fn mini_btn<'a>(
     label: &'static str,
     active: bool,
-    fill: bool,
     p: Palette,
     msg: Message,
 ) -> Element<'a, Message> {
     let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
     let bg = if active { p.bg_paper } else { Color::TRANSPARENT };
-    let mut b = button(
+    button(
         text(label)
             .size(11.0)
             .font(if active { semibold_font() } else { ui_font() })
@@ -57,82 +60,7 @@ fn mini_btn<'a>(
         }
         st
     })
-    .on_press(msg);
-    if fill {
-        b = b.width(Length::Fill);
-    }
-    b.into()
-}
-
-fn icon_menu_row<'a>(
-    icon: UiIcon,
-    label: &'static str,
-    shortcut: &'static str,
-    danger: bool,
-    p: Palette,
-    msg: Message,
-) -> Element<'a, Message> {
-    let fg = if danger { rgba(p.coral) } else { rgba(p.ink_1) };
-    let icon_color = if danger { rgba(p.coral) } else { rgba(p.ink_3) };
-    let hover_bg = if danger { p.coral_soft } else { p.bg_tint_hover };
-
-    let mut r = row![
-        container(ui_icon(icon, 13.0, icon_color))
-            .width(Length::Fixed(20.0))
-            .center_x(Length::Fixed(20.0)),
-        text(label)
-            .size(11.5)
-            .font(ui_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(fg),
-        space::horizontal(),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-
-    if !shortcut.is_empty() {
-        r = r.push(
-            container(
-                text(shortcut)
-                    .size(9.5)
-                    .font(mono_font())
-                    .color(rgba(p.ink_3))
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([1, 5])
-            .style(move |_| flat_surface(p.bg_tint_solid, 4.0.into())),
-        );
-    }
-
-    button(r)
-        .width(Length::Fill)
-        .padding([6, 8])
-        .style(flat_button(Color::TRANSPARENT, hover_bg, fg, 7.0.into()))
-        .on_press(msg)
-        .into()
-}
-
-fn menu_divider<'a>(p: Palette) -> Element<'a, Message> {
-    container(
-        container(space().width(Length::Fill).height(Length::Fixed(1.0)))
-            .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.16), 0.0.into())),
-    )
-    .padding([3, 6])
-    .width(Length::Fill)
-    .into()
-}
-
-fn section_label<'a>(label: &'static str, p: Palette) -> Element<'a, Message> {
-    container(
-        text(label)
-            .size(9.5)
-            .font(semibold_font())
-            .color(rgba(p.ink_3))
-            .shaping(text::Shaping::Advanced),
-    )
-    .padding([2, 6])
+    .on_press(msg)
     .into()
 }
 
@@ -192,15 +120,14 @@ fn build_mini_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.22), 1.0.into()))
     };
 
-    // Row 1: Font pickers + segmented text style capsule + close
     let style_grp = seg_capsule(
         row![
-            mini_btn("A+", false, false, p, Message::Word(StepFontSize(1))),
-            mini_btn("A-", false, false, p, Message::Word(StepFontSize(-1))),
-            mini_btn("B", is_bold, false, p, Message::Word(ToggleBold)),
-            mini_btn("I", is_italic, false, p, Message::Word(ToggleItalic)),
-            mini_btn("U", is_under, false, p, Message::Word(ToggleUnderline)),
-            mini_btn("S", is_strike, false, p, Message::Word(ToggleStrike)),
+            mini_btn("A+", false, p, Message::Word(StepFontSize(1))),
+            mini_btn("A-", false, p, Message::Word(StepFontSize(-1))),
+            mini_btn("B", is_bold, p, Message::Word(ToggleBold)),
+            mini_btn("I", is_italic, p, Message::Word(ToggleItalic)),
+            mini_btn("U", is_under, p, Message::Word(ToggleUnderline)),
+            mini_btn("S", is_strike, p, Message::Word(ToggleStrike)),
         ]
         .spacing(1)
         .align_y(Alignment::Center)
@@ -234,13 +161,12 @@ fn build_mini_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Row 2: Text colors + Highlights + Segmented Align
     let align_grp = seg_capsule(
         row![
-            mini_btn("左", cur_align == Align::Left, false, p, Message::Word(SetAlign(Align::Left))),
-            mini_btn("中", cur_align == Align::Center, false, p, Message::Word(SetAlign(Align::Center))),
-            mini_btn("右", cur_align == Align::Right, false, p, Message::Word(SetAlign(Align::Right))),
-            mini_btn("两端", cur_align == Align::Justify, false, p, Message::Word(SetAlign(Align::Justify))),
+            mini_btn("左", cur_align == Align::Left, p, Message::Word(SetAlign(Align::Left))),
+            mini_btn("中", cur_align == Align::Center, p, Message::Word(SetAlign(Align::Center))),
+            mini_btn("右", cur_align == Align::Right, p, Message::Word(SetAlign(Align::Right))),
+            mini_btn("两端", cur_align == Align::Justify, p, Message::Word(SetAlign(Align::Justify))),
         ]
         .spacing(1)
         .into(),
@@ -266,7 +192,6 @@ fn build_mini_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    // Row 3: Signature recessed AI Action Strip
     let ai_chip = |label: &'static str, msg: Message| {
         button(
             text(label)
@@ -345,240 +270,176 @@ fn build_context_menu<'a>(
     target: WordContextTarget,
     p: Palette,
 ) -> Element<'a, Message> {
+    use OfficeMenuIcon::*;
     use WordMessage::*;
+
     let wd = &app.word_studio;
     let has_sel = !wd.paper.collapsed();
     let painter_on = wd.format_painter.is_some();
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
-    let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
 
-    let card_shell = |body: Element<'a, Message>, width: f32| -> Element<'a, Message> {
-        container(body)
-            .padding(8)
-            .width(Length::Fixed(width))
-            .style(move |_| {
-                flat_surface(p.bg_paper, 12.0.into())
-                    .border(Border {
-                        color: rgba(p.ink_4).scale_alpha(0.26),
-                        width: 1.0,
-                        radius: 12.0.into(),
-                    })
-                    .shadow(Shadow {
-                        color: Color::BLACK.scale_alpha(0.15),
-                        offset: Vector::new(0.0, 10.0),
-                        blur_radius: 26.0,
-                    })
-            })
-            .into()
+    let close_btn = || {
+        button(ui_icon(UiIcon::Close, 11.0, ink3))
+            .padding(4)
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::Word(HideFloatingMenu))
     };
 
-    if let WordContextTarget::Table(bidx) = target {
-        let cur_border = wd.table_border_style(bidx);
-        let grid_btn = |icon: UiIcon, label: &'static str, msg: Message| {
-            button(
-                row![
-                    ui_icon(icon, 11.5, ink3),
-                    text(label)
-                        .size(11.0)
-                        .color(ink1)
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([5, 8])
-            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 7.0.into()))
-            .on_press(msg)
-        };
-
-        let border_bar = seg_capsule(
+    if let WordContextTarget::Table(_bidx) = target {
+        let top_bar = container(
             row![
-                mini_btn(
-                    "全边框",
-                    cur_border == WordTableBorderStyle::FullGrid,
-                    true,
+                top_icon_btn(TableInsertRow, true, p, Message::Word(TableInsertRowRelative(true))),
+                top_icon_btn(TableInsertCol, true, p, Message::Word(TableInsertColRelative(true))),
+                top_icon_btn(TableMerge, true, p, Message::Word(TableToggleMergeRight)),
+                top_icon_btn(Delete, true, p, Message::Word(TableRemoveRow)),
+                space::horizontal(),
+                close_btn(),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([2, 4]);
+
+        let main_card = menu_card(
+            column![
+                top_bar,
+                menu_divider(p),
+                menu_row(TableInsertRow, "上方插入行", "", false, p, Message::Word(TableInsertRowRelative(false))),
+                menu_row(TableInsertRow, "下方插入行", "", false, p, Message::Word(TableInsertRowRelative(true))),
+                menu_row(TableInsertCol, "左侧插入列", "", false, p, Message::Word(TableInsertColRelative(false))),
+                menu_row(TableInsertCol, "右侧插入列", "", false, p, Message::Word(TableInsertColRelative(true))),
+                menu_divider(p),
+                menu_split_row(
+                    TableMerge,
+                    "向右合并单元格",
+                    Message::Word(TableToggleMergeRight),
+                    TableSplit,
+                    Message::Word(TableSplitCell),
                     p,
-                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::FullGrid)),
                 ),
-                mini_btn(
-                    "三线表",
-                    cur_border == WordTableBorderStyle::ThreeLine,
-                    true,
+                menu_row(
+                    BorderFrame,
+                    "设为学术三线表",
+                    "",
+                    false,
                     p,
                     Message::Word(SetTableBorderStyle(WordTableBorderStyle::ThreeLine)),
                 ),
-                mini_btn(
-                    "无边框",
-                    cur_border == WordTableBorderStyle::Borderless,
-                    true,
+                menu_row(
+                    FillBucket,
+                    "表头浅灰底纹",
+                    "",
+                    false,
                     p,
-                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::Borderless)),
+                    Message::Word(TableSetCellShading(Some("#F1F5F9".into()))),
+                ),
+                menu_divider(p),
+                menu_row(Delete, "删除当前行", "", true, p, Message::Word(TableRemoveRow)),
+                menu_row(Delete, "删除当前列", "", true, p, Message::Word(TableRemoveCol)),
+                menu_row(Delete, "删除整个表格", "", true, p, Message::Word(DeleteTable)),
+            ]
+            .spacing(1)
+            .width(Length::Fill)
+            .into(),
+            236.0,
+            p,
+        );
+
+        let dock = bottom_dock_card(
+            row![
+                bottom_dock_tile(
+                    BorderFrame,
+                    "全边框",
+                    false,
+                    p,
+                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::FullGrid)),
+                ),
+                bottom_dock_tile(
+                    StyleBrush,
+                    "三线表",
+                    false,
+                    p,
+                    Message::Word(SetTableBorderStyle(WordTableBorderStyle::ThreeLine)),
+                ),
+                bottom_dock_tile(
+                    FillBucket,
+                    "浅蓝底纹",
+                    false,
+                    p,
+                    Message::Word(TableSetCellShading(Some("#EFF6FF".into()))),
+                ),
+                bottom_dock_tile(
+                    ClearFormat,
+                    "清底纹",
+                    false,
+                    p,
+                    Message::Word(TableSetCellShading(None)),
                 ),
             ]
             .spacing(2)
-            .width(Length::Fill)
+            .align_y(Alignment::Center)
             .into(),
             p,
         );
 
-        let shade_bar = seg_capsule(
-            row![
-                mini_btn("浅灰", false, true, p, Message::Word(TableSetCellShading(Some("#F1F5F9".into())))),
-                mini_btn("浅绿", false, true, p, Message::Word(TableSetCellShading(Some("#ECFDF5".into())))),
-                mini_btn("浅蓝", false, true, p, Message::Word(TableSetCellShading(Some("#EFF6FF".into())))),
-                mini_btn("清除", false, true, p, Message::Word(TableSetCellShading(None))),
-            ]
-            .spacing(2)
-            .width(Length::Fill)
-            .into(),
-            p,
-        );
-
-        let body = column![
-            section_label("行列插入", p),
-            row![
-                grid_btn(UiIcon::ArrowUp, "上方插行", Message::Word(TableInsertRowRelative(false))),
-                grid_btn(UiIcon::ArrowDown, "下方插行", Message::Word(TableInsertRowRelative(true))),
-            ]
-            .spacing(5)
-            .width(Length::Fill),
-            row![
-                grid_btn(UiIcon::Plus, "左侧插列", Message::Word(TableInsertColRelative(false))),
-                grid_btn(UiIcon::ArrowRight, "右侧插列", Message::Word(TableInsertColRelative(true))),
-            ]
-            .spacing(5)
-            .width(Length::Fill),
-            menu_divider(p),
-            icon_menu_row(UiIcon::Table, "向右合并单元格", "", false, p, Message::Word(TableToggleMergeRight)),
-            icon_menu_row(UiIcon::Layers, "拆分合并单元格", "", false, p, Message::Word(TableSplitCell)),
-            menu_divider(p),
-            section_label("边框样式", p),
-            border_bar,
-            section_label("单元格底纹", p),
-            shade_bar,
-            menu_divider(p),
-            icon_menu_row(UiIcon::Trash, "删除当前行", "", true, p, Message::Word(TableRemoveRow)),
-            icon_menu_row(UiIcon::Trash, "删除当前列", "", true, p, Message::Word(TableRemoveCol)),
-            icon_menu_row(UiIcon::Trash, "删除整个表格", "", true, p, Message::Word(DeleteTable)),
-        ]
-        .spacing(3)
-        .width(Length::Fill);
-        return card_shell(body.into(), 252.0);
+        return column![main_card, dock]
+            .spacing(6)
+            .align_x(Alignment::Start)
+            .into();
     }
 
     if let WordContextTarget::Image(bidx) = target {
-        let size_bar = seg_capsule(
+        let top_bar = container(
             row![
-                mini_btn("小 240", false, true, p, Message::Word(SetImageWidth(bidx, 240.0))),
-                mini_btn("中 420", false, true, p, Message::Word(SetImageWidth(bidx, 420.0))),
-                mini_btn("全宽", false, true, p, Message::Word(SetImageWidth(bidx, 580.0))),
+                top_icon_btn(Image, true, p, Message::Word(PickInsertImage)),
+                top_icon_btn(Properties, true, p, Message::Word(SetImageWidth(bidx, 420.0))),
+                top_icon_btn(Delete, true, p, Message::Word(DeleteImage(bidx))),
+                space::horizontal(),
+                close_btn(),
             ]
-            .spacing(2)
-            .width(Length::Fill)
-            .into(),
-            p,
-        );
-        let body = column![
-            section_label("图片宽度", p),
-            size_bar,
-            menu_divider(p),
-            icon_menu_row(UiIcon::Plus, "插入新图片…", "", false, p, Message::Word(PickInsertImage)),
-            icon_menu_row(UiIcon::Trash, "删除图片", "", true, p, Message::Word(DeleteImage(bidx))),
-        ]
-        .spacing(3)
-        .width(Length::Fill);
-        return card_shell(body.into(), 224.0);
-    }
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([2, 4]);
 
-    // Text Context Menu: Top 3-column Clipboard Dock with shortcut sub-labels
-    let clip_tile = |label: &'static str, key: &'static str, enabled: bool, msg: Message| {
-        button(
+        let main_card = menu_card(
             column![
-                text(label)
-                    .size(11.0)
-                    .font(semibold_font())
-                    .color(if enabled { ink1 } else { ink3 })
-                    .shaping(text::Shaping::Advanced),
-                text(key)
-                    .size(9.0)
-                    .font(mono_font())
-                    .color(ink3),
+                top_bar,
+                menu_divider(p),
+                menu_row(Image, "小尺寸 (240px)", "", false, p, Message::Word(SetImageWidth(bidx, 240.0))),
+                menu_row(Image, "标准宽度 (420px)", "", false, p, Message::Word(SetImageWidth(bidx, 420.0))),
+                menu_row(Image, "通栏全宽 (580px)", "", false, p, Message::Word(SetImageWidth(bidx, 580.0))),
+                menu_divider(p),
+                menu_row(Image, "插入新图片…", "", false, p, Message::Word(PickInsertImage)),
+                menu_row(Delete, "删除图片", "Del", true, p, Message::Word(DeleteImage(bidx))),
             ]
             .spacing(1)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([5, 4])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 6.0.into()))
-        .on_press_maybe(enabled.then_some(msg))
-    };
+            .width(Length::Fill)
+            .into(),
+            224.0,
+            p,
+        );
+        return main_card;
+    }
 
-    let clipboard_dock = seg_capsule(
+    // Text Context Menu — WPS pure-colorful-icon top bar + one-feature-per-row + bottom detached quick dock
+    let top_bar = container(
         row![
-            clip_tile("剪切", "Ctrl+X", has_sel, Message::Word(CutSelection)),
-            clip_tile("复制", "Ctrl+C", has_sel, Message::Word(CopySelection)),
-            clip_tile("粘贴", "Ctrl+V", true, Message::Word(RequestPaste)),
-        ]
-        .spacing(3)
-        .width(Length::Fill)
-        .into(),
-        p,
-    );
-
-    let ai_card_row = button(
-        row![
-            container(ui_icon(UiIcon::Bolt, 13.0, brand_deep))
-                .width(Length::Fixed(20.0))
-                .center_x(Length::Fixed(20.0)),
-            text(if has_sel { "AI 润色选中内容" } else { "AI 一键校对文档" })
-                .size(11.5)
-                .font(semibold_font())
-                .color(brand_deep)
-                .shaping(text::Shaping::Advanced),
+            top_icon_btn(Copy, has_sel, p, Message::Word(CopySelection)),
+            top_icon_btn(Cut, has_sel, p, Message::Word(CutSelection)),
+            top_icon_btn(Paste, true, p, Message::Word(RequestPaste)),
+            top_icon_btn(PastePlain, true, p, Message::Word(PastePlainText)),
             space::horizontal(),
-            ui_icon(UiIcon::ArrowRight, 11.5, brand_deep),
+            close_btn(),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
-    .width(Length::Fill)
-    .padding([6, 8])
-    .style(move |_, status| {
-        let mut st = flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 8.0.into())(
-            &iced::Theme::Light,
-            status,
-        );
-        st.border = Border {
-            color: brand.scale_alpha(0.28),
-            width: 1.0,
-            radius: 8.0.into(),
-        };
-        st
-    })
-    .on_press(Message::Word(if has_sel {
-        TriggerAiSelectionAction("润色")
-    } else {
-        TriggerAiProofread
-    }));
-
-    let heading_bar = seg_capsule(
-        row![
-            mini_btn("正文", false, true, p, Message::Word(ConvertBlock(WordBlockKind::Paragraph))),
-            mini_btn("H1", false, true, p, Message::Word(ConvertBlock(WordBlockKind::Heading1))),
-            mini_btn("H2", false, true, p, Message::Word(ConvertBlock(WordBlockKind::Heading2))),
-            mini_btn("H3", false, true, p, Message::Word(ConvertBlock(WordBlockKind::Heading3))),
-            mini_btn("引用", false, true, p, Message::Word(ConvertBlock(WordBlockKind::Quote))),
-        ]
-        .spacing(2)
-        .width(Length::Fill)
-        .into(),
-        p,
-    );
+    .padding([2, 4]);
 
     let has_link = wd
         .selected_primary_run()
@@ -586,43 +447,106 @@ fn build_context_menu<'a>(
         .is_some_and(|u| !u.trim().is_empty());
 
     let mut body = column![
-        clipboard_dock,
-        icon_menu_row(UiIcon::Doc, "仅粘贴纯文本", "Ctrl+Shift+V", false, p, Message::Word(PastePlainText)),
+        top_bar,
         menu_divider(p),
-        ai_card_row,
-        section_label("段落样式", p),
-        heading_bar,
-    ]
-    .spacing(3)
-    .width(Length::Fill);
-
-    if has_link {
-        body = body
-            .push(menu_divider(p))
-            .push(icon_menu_row(UiIcon::ArrowRight, "打开超链接", "", false, p, Message::Word(OpenActiveLink)))
-            .push(icon_menu_row(UiIcon::Close, "清除超链接", "", true, p, Message::Word(ClearHyperlink)));
-    }
-
-    body = body
-        .push(menu_divider(p))
-        .push(icon_menu_row(UiIcon::Layers, "项目符号列表", "", false, p, Message::Word(ConvertBlock(WordBlockKind::BulletList))))
-        .push(icon_menu_row(UiIcon::Layers, "编号列表", "", false, p, Message::Word(ConvertBlock(WordBlockKind::OrderedList))))
-        .push(icon_menu_row(
-            UiIcon::Pencil,
+        menu_split_row(
+            Heading,
+            "转为标题 1",
+            Message::Word(ConvertBlock(WordBlockKind::Heading1)),
+            StyleBrush,
+            Message::Word(ConvertBlock(WordBlockKind::Heading2)),
+            p,
+        ),
+        menu_split_row(
+            BulletList,
+            "项目符号列表",
+            Message::Word(ConvertBlock(WordBlockKind::BulletList)),
+            NumberList,
+            Message::Word(ConvertBlock(WordBlockKind::OrderedList)),
+            p,
+        ),
+        menu_divider(p),
+        menu_row(
+            FormatPainter,
             if painter_on { "关闭格式刷" } else { "格式刷" },
             "",
             false,
             p,
             Message::Word(ToggleFormatPainter),
-        ))
-        .push(menu_divider(p))
-        .push(icon_menu_row(UiIcon::Paperclip, "插入超链接…", "Ctrl+K", false, p, Message::Word(SetRibbonTab(WordRibbonTab::Insert))))
-        .push(icon_menu_row(UiIcon::Chat, "插入批注", "", false, p, Message::Word(ToggleReviewPanel)))
-        .push(icon_menu_row(UiIcon::Search, "查找与替换", "Ctrl+F", false, p, Message::Word(ToggleFindBar)))
-        .push(menu_divider(p))
-        .push(icon_menu_row(UiIcon::Trash, "清除格式", "", true, p, Message::Word(ClearFormatting)));
+        ),
+    ]
+    .spacing(1)
+    .width(Length::Fill);
 
-    card_shell(body.into(), 252.0)
+    if has_link {
+        body = body
+            .push(menu_row(Link, "打开超链接", "", false, p, Message::Word(OpenActiveLink)))
+            .push(menu_row(ClearFormat, "清除超链接", "", true, p, Message::Word(ClearHyperlink)));
+    }
+
+    body = body
+        .push(menu_row(
+            Link,
+            "超链接…",
+            "Ctrl+K",
+            false,
+            p,
+            Message::Word(SetRibbonTab(WordRibbonTab::Insert)),
+        ))
+        .push(menu_row(Comment, "插入批注", "", false, p, Message::Word(ToggleReviewPanel)))
+        .push(menu_row(Search, "查找与替换", "Ctrl+F", false, p, Message::Word(ToggleFindBar)))
+        .push(menu_divider(p))
+        .push(menu_row(ClearFormat, "清除格式", "", true, p, Message::Word(ClearFormatting)));
+
+    let main_card = menu_card(body.into(), 238.0, p);
+
+    let dock = bottom_dock_card(
+        row![
+            bottom_dock_tile(BoldStyle, "加粗", false, p, Message::Word(ToggleBold)),
+            bottom_dock_tile(
+                StyleBrush,
+                "正文",
+                false,
+                p,
+                Message::Word(ConvertBlock(WordBlockKind::Paragraph)),
+            ),
+            bottom_dock_tile(
+                FillBucket,
+                "高亮",
+                false,
+                p,
+                Message::Word(SetHighlight(Some("#FEF08A".into()))),
+            ),
+            bottom_dock_tile(
+                FormatPainter,
+                "格式刷",
+                false,
+                p,
+                Message::Word(ToggleFormatPainter),
+            ),
+            dock_vsep(p),
+            bottom_dock_tile(
+                AiPrism,
+                if has_sel { "AI 润色" } else { "AI 校对" },
+                true,
+                p,
+                Message::Word(if has_sel {
+                    TriggerAiSelectionAction("润色")
+                } else {
+                    TriggerAiProofread
+                }),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .into(),
+        p,
+    );
+
+    column![main_card, dock]
+        .spacing(6)
+        .align_x(Alignment::Start)
+        .into()
 }
 
 pub(super) fn view_floating_overlay<'a>(
@@ -630,11 +554,12 @@ pub(super) fn view_floating_overlay<'a>(
     menu: WordFloatingMenu,
     p: Palette,
 ) -> Element<'a, Message> {
-    let mini = build_mini_toolbar(app, p);
-    let max_x = (menu.canvas_w - 414.0).max(8.0);
+    let max_x_mini = (menu.canvas_w - 414.0).max(8.0);
+    let max_x_ctx = (menu.canvas_w - 290.0).max(8.0);
     let (left, top, content): (f32, f32, Element<'a, Message>) = match menu.kind {
         WordFloatingKind::SelectionBar => {
-            let x = (menu.x - 40.0).clamp(8.0, max_x);
+            let mini = build_mini_toolbar(app, p);
+            let x = (menu.x - 40.0).clamp(8.0, max_x_mini);
             let above_y = menu.y - 118.0;
             let y = if above_y >= 8.0 {
                 above_y
@@ -644,18 +569,15 @@ pub(super) fn view_floating_overlay<'a>(
             (x, y, mini)
         }
         WordFloatingKind::ContextMenu => {
-            let x = menu.x.clamp(8.0, max_x);
+            let x = menu.x.clamp(8.0, max_x_ctx);
             let ctx = build_context_menu(app, menu.target, p);
-            let show_mini = matches!(menu.target, WordContextTarget::Text);
-            let total_h = if show_mini { 496.0 } else { 388.0 };
-            let y = (menu.y - if show_mini { 114.0 } else { 12.0 })
-                .clamp(8.0, (menu.canvas_h - total_h).max(8.0));
-            let content = if show_mini {
-                column![mini, ctx].spacing(7).align_x(Alignment::Start).into()
-            } else {
-                ctx
+            let total_h = match menu.target {
+                WordContextTarget::Text => 400.0,
+                WordContextTarget::Table(_) => 450.0,
+                WordContextTarget::Image(_) => 260.0,
             };
-            (x, y, content)
+            let y = (menu.y - 14.0).clamp(8.0, (menu.canvas_h - total_h).max(8.0));
+            (x, y, ctx)
         }
     };
 

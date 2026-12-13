@@ -1,6 +1,8 @@
 //! Interactive 16:9 slide canvas (and thumbnail renderer) for in-window PPT Studio.
 
-use crate::state::{Message, PptAlign, PptMessage, PptShape, PptSlide, PptVAlign, PptVisual};
+use crate::state::{
+    Message, PptAlign, PptContextMenu, PptMessage, PptShape, PptSlide, PptVAlign, PptVisual,
+};
 use crate::views::{bold_font, ui_font};
 use iced::advanced::mouse::{Click, click};
 use iced::font::{Font, Style};
@@ -147,6 +149,29 @@ impl canvas::Program<Message> for SlideCanvas<'_> {
         }
         let local = cursor.position_from(bounds.position());
         match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let p = cursor.position_in(bounds)?;
+                state.drag = None;
+                state.snap_x = None;
+                state.snap_y = None;
+                let shape_index = self
+                    .slide
+                    .shapes
+                    .iter()
+                    .rposition(|s| shape_rect(s, bounds.size()).contains(p));
+                return Some(
+                    canvas::Action::publish(Message::Ppt(PptMessage::OpenContextMenu(
+                        PptContextMenu {
+                            shape_index,
+                            x: p.x,
+                            y: p.y,
+                            stage_w: bounds.width,
+                            stage_h: bounds.height,
+                        },
+                    )))
+                    .and_capture(),
+                );
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let p = cursor.position_in(bounds)?;
                 state.drag = None;
