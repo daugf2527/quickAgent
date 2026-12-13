@@ -12,6 +12,7 @@ members = [
     "crates/pdf-server",
     "crates/pdf-iced",
     "crates/ppt-font-server",
+    "crates/ppt-server",
     "crates/ppt-iced",
 ]
 exclude = [

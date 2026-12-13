@@ -1,10 +1,8 @@
 use iced::widget::text_editor;
 
-pub mod package;
-
-pub use package::{
-    PptAlign, PptDeck, PptShape, PptSlide, PptVisual, normalize_new_ppt_relpath,
-    strip_verbatim_path,
+pub use rust_pptx::{
+    AlignOnSlide, PptAlign, PptDeck, PptLayout, PptShape, PptSlide, PptTheme, PptVAlign, PptVisual,
+    ZOrderOp, normalize_new_ppt_relpath, ops, strip_verbatim_path,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,6 +17,13 @@ pub enum PptInspectorTab {
     #[default]
     Element,
     Slide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PptViewMode {
+    #[default]
+    Stage,
+    Grid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +68,7 @@ pub enum PptMessage {
     ToggleInspector,
     SelectInspectorTab(PptInspectorTab),
     ToggleNotesDrawer,
+    SetViewMode(PptViewMode),
     OpenFile(String),
     Loaded(Result<LoadedPptPayload, String>),
     LoadDemo,
@@ -70,11 +76,14 @@ pub enum PptMessage {
     CreateNew(PptTemplate),
     Save,
     Saved(Result<String, String>),
+    ExportMarkdown,
+    ExportHtml,
     RevealInFolder,
     SelectSlide(usize),
     PrevSlide,
     NextSlide,
     AddSlide,
+    AddSlideWithLayout(PptLayout),
     DuplicateSlide,
     MoveSlideUp,
     MoveSlideDown,
@@ -90,22 +99,63 @@ pub enum PptMessage {
     ShapeTextAction(text_editor::Action),
     AddTextBox,
     AddCardBlock,
+    AddRoundCard,
     AddOvalBadge,
+    AddArrowBadge,
+    AddDividerLine,
+    AddTable,
+    PickInsertImage,
+    ImagesPicked(Vec<String>),
+    DuplicateSelectedShape,
     DeleteSelectedShape,
     ToggleBold,
+    ToggleItalic,
+    ToggleUnderline,
     ToggleBullets,
     SetAlign(PptAlign),
+    SetVAlign(PptVAlign),
     SetFontSize(f32),
     SetTextColor(u32),
     SetFillColor(Option<u32>),
+    SetStrokeColor(Option<u32>),
+    ReorderShape(ZOrderOp),
+    AlignShape(AlignOnSlide),
+    SelectTableCell(usize, usize),
+    TableCellDraftChanged(String),
+    TableAddRow,
+    TableAddCol,
+    TableDeleteRow,
+    TableHeaderFill(u32),
     SetSlideBackground(u32),
+    ApplyTheme(PptTheme),
+    FooterTextChanged(String),
+    ToggleSlideNumbers,
+    ApplyFooterNumbers,
+    ToggleFindBar,
+    FindQueryChanged(String),
+    ReplaceQueryChanged(String),
+    RunFind,
+    FindStep(isize),
+    ReplaceAll,
     NudgeShape { dx: f32, dy: f32 },
     ResizeShape { dw: f32, dh: f32 },
     NotesAction(text_editor::Action),
     SetZoom(u16),
     TogglePresent,
+    TogglePresentNotes,
     Undo,
     Redo,
+    ActionPoll(Result<serde_json::Value, String>),
+    AiSyncedReload {
+        payload: LoadedPptPayload,
+        slide: Option<usize>,
+        shape_index: Option<usize>,
+        view_mode: Option<PptViewMode>,
+        show_notes: Option<bool>,
+        presenting: Option<bool>,
+        tool: String,
+        message: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +163,8 @@ struct PptSnapshot {
     slides: Vec<PptSlide>,
     current_slide: usize,
     selected_shape: Option<usize>,
+    footer_text: String,
+    show_slide_numbers: bool,
 }
 
 #[derive(Debug)]
@@ -123,8 +175,10 @@ pub struct PptStudioState {
     pub show_left_panel: bool,
     pub show_inspector: bool,
     pub inspector_tab: PptInspectorTab,
+    pub view_mode: PptViewMode,
     pub show_notes: bool,
     pub presenting: bool,
+    pub present_show_notes: bool,
     pub zoom_pct: u16,
     pub current_path: Option<String>,
     pub new_file_path: String,
@@ -132,13 +186,23 @@ pub struct PptStudioState {
     pub current_slide: usize,
     pub selected_shape: Option<usize>,
     pub editing_shape: Option<usize>,
+    pub selected_table_cell: Option<(usize, usize)>,
+    pub table_cell_draft: String,
     pub shape_editor: text_editor::Content,
     pub notes_editor: text_editor::Content,
+    pub footer_draft: String,
+    pub find_open: bool,
+    pub find_query: String,
+    pub replace_query: String,
+    pub find_hits: Vec<ops::PptSearchHit>,
+    pub find_active_index: usize,
     pub dirty: bool,
     pub loading: bool,
     pub saving: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub action_seq: u64,
+    pub action_polling: bool,
     undo_stack: Vec<PptSnapshot>,
     redo_stack: Vec<PptSnapshot>,
 }
@@ -146,6 +210,7 @@ pub struct PptStudioState {
 impl Default for PptStudioState {
     fn default() -> Self {
         let deck = PptDeck::demo();
+        let footer_draft = deck.footer_text.clone();
         let notes_editor = text_editor::Content::with_text(
             deck.slides
                 .first()
@@ -166,8 +231,10 @@ impl Default for PptStudioState {
             show_left_panel: true,
             show_inspector: true,
             inspector_tab: PptInspectorTab::Element,
+            view_mode: PptViewMode::Stage,
             show_notes: false,
             presenting: false,
+            present_show_notes: false,
             zoom_pct: 100,
             current_path: None,
             new_file_path: "decks/untitled.pptx".to_string(),
@@ -175,13 +242,23 @@ impl Default for PptStudioState {
             current_slide: 0,
             selected_shape: Some(1),
             editing_shape: None,
+            selected_table_cell: None,
+            table_cell_draft: String::new(),
             shape_editor,
             notes_editor,
+            footer_draft,
+            find_open: false,
+            find_query: String::new(),
+            replace_query: String::new(),
+            find_hits: Vec::new(),
+            find_active_index: 0,
             dirty: false,
             loading: false,
             saving: false,
             notice: None,
             error: None,
+            action_seq: 0,
+            action_polling: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -205,6 +282,15 @@ pub const PPT_FILL_SWATCHES: &[(&str, Option<u32>)] = &[
     ("暖沙", Some(0xf5ede0)),
     ("深翠", Some(0x0d7a66)),
     ("深墨", Some(0x102520)),
+];
+
+pub const PPT_STROKE_SWATCHES: &[(&str, Option<u32>)] = &[
+    ("无", None),
+    ("浅灰", Some(0xcbd5e1)),
+    ("青绿", Some(0x087164)),
+    ("钴蓝", Some(0x2563eb)),
+    ("琥珀", Some(0xd97706)),
+    ("墨黑", Some(0x172f47)),
 ];
 
 pub const PPT_BG_SWATCHES: &[(&str, u32)] = &[
@@ -262,6 +348,8 @@ impl PptStudioState {
             slides: self.deck.slides.clone(),
             current_slide: self.current_slide,
             selected_shape: self.selected_shape,
+            footer_text: self.deck.footer_text.clone(),
+            show_slide_numbers: self.deck.show_slide_numbers,
         });
         if self.undo_stack.len() > 30 {
             self.undo_stack.remove(0);
@@ -277,8 +365,13 @@ impl PptStudioState {
             slides: self.deck.slides.clone(),
             current_slide: self.current_slide,
             selected_shape: self.selected_shape,
+            footer_text: self.deck.footer_text.clone(),
+            show_slide_numbers: self.deck.show_slide_numbers,
         });
         self.deck.slides = prev.slides;
+        self.deck.footer_text = prev.footer_text;
+        self.deck.show_slide_numbers = prev.show_slide_numbers;
+        self.footer_draft = self.deck.footer_text.clone();
         self.current_slide = prev.current_slide.min(self.deck.slides.len().saturating_sub(1));
         self.selected_shape = prev.selected_shape;
         self.editing_shape = None;
@@ -295,8 +388,13 @@ impl PptStudioState {
             slides: self.deck.slides.clone(),
             current_slide: self.current_slide,
             selected_shape: self.selected_shape,
+            footer_text: self.deck.footer_text.clone(),
+            show_slide_numbers: self.deck.show_slide_numbers,
         });
         self.deck.slides = next.slides;
+        self.deck.footer_text = next.footer_text;
+        self.deck.show_slide_numbers = next.show_slide_numbers;
+        self.footer_draft = self.deck.footer_text.clone();
         self.current_slide = next.current_slide.min(self.deck.slides.len().saturating_sub(1));
         self.selected_shape = next.selected_shape;
         self.editing_shape = None;
@@ -308,6 +406,7 @@ impl PptStudioState {
     pub fn apply_loaded(&mut self, payload: LoadedPptPayload, dirty: bool) {
         self.current_path = payload.path;
         self.deck = payload.deck;
+        self.footer_draft = self.deck.footer_text.clone();
         self.current_slide = 0;
         self.selected_shape = self
             .deck
@@ -319,9 +418,52 @@ impl PptStudioState {
         self.loading = false;
         self.saving = false;
         self.error = None;
+        self.find_hits.clear();
+        self.find_active_index = 0;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.sync_editors_from_selection();
+    }
+
+    pub fn apply_ai_synced_deck(&mut self, payload: LoadedPptPayload, tool: &str) {
+        let same_file = self.current_path.as_deref().is_some_and(|cur| {
+            payload.path.as_deref().is_some_and(|next| {
+                let a = cur.replace('\\', "/");
+                let b = next.replace('\\', "/");
+                if cfg!(windows) {
+                    a.eq_ignore_ascii_case(&b)
+                } else {
+                    a == b
+                }
+            })
+        });
+        if same_file {
+            self.push_undo();
+            let prev_slide = self.current_slide;
+            self.current_path = payload.path;
+            self.deck = payload.deck;
+            self.footer_draft = self.deck.footer_text.clone();
+            self.current_slide = prev_slide.min(self.deck.slides.len().saturating_sub(1));
+            self.selected_shape = self.selected_shape.filter(|&i| {
+                self.deck
+                    .slides
+                    .get(self.current_slide)
+                    .is_some_and(|s| i < s.shapes.len())
+            });
+            self.editing_shape = None;
+            self.dirty = false;
+            self.loading = false;
+            self.error = None;
+            self.sync_editors_from_selection();
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已实时更新演示文稿（{tool}）· 可 Ctrl+Z 撤销"));
+            }
+        } else {
+            self.apply_loaded(payload, false);
+            if !tool.is_empty() {
+                self.notice = Some(format!("AI 已打开并更新演示文稿（{tool}）"));
+            }
+        }
     }
 
     pub fn sync_editors_from_selection(&mut self) {
@@ -331,12 +473,7 @@ impl PptStudioState {
             .unwrap_or_default()
             .to_string();
         self.notes_editor = text_editor::Content::with_text(&notes);
-        let shape_text = self
-            .selected_shape()
-            .map(|s| s.text.as_str())
-            .unwrap_or_default()
-            .to_string();
-        self.shape_editor = text_editor::Content::with_text(&shape_text);
+        self.sync_shape_editor_only();
     }
 
     pub fn sync_shape_editor_only(&mut self) {
@@ -346,6 +483,28 @@ impl PptStudioState {
             .unwrap_or_default()
             .to_string();
         self.shape_editor = text_editor::Content::with_text(&shape_text);
+        let table_info = if let Some(PptVisual::Table { rows, .. }) =
+            self.selected_shape().map(|s| &s.visual)
+        {
+            let (r, c) = self.selected_table_cell.unwrap_or((0, 0));
+            let nr = r.min(rows.len().saturating_sub(1));
+            let nc = c.min(rows.get(nr).map_or(0, |row| row.len().saturating_sub(1)));
+            let draft = rows
+                .get(nr)
+                .and_then(|row| row.get(nc))
+                .cloned()
+                .unwrap_or_default();
+            Some((nr, nc, draft))
+        } else {
+            None
+        };
+        if let Some((nr, nc, draft)) = table_info {
+            self.selected_table_cell = Some((nr, nc));
+            self.table_cell_draft = draft;
+        } else {
+            self.selected_table_cell = None;
+            self.table_cell_draft.clear();
+        }
     }
 }
 
@@ -367,6 +526,22 @@ mod tests {
         assert_eq!(st.deck.slides[0].title(), orig_title);
         assert!(st.redo());
         assert_eq!(st.deck.slides[0].title(), "修改后的标题");
+
+        // AI live sync pushes undo snapshot when updating same open file
+        st.current_path = Some("decks/q3.pptx".into());
+        let mut next_deck = st.deck.clone();
+        ops::apply_theme(&mut next_deck, PptTheme::MidnightTech, None);
+        st.apply_ai_synced_deck(
+            LoadedPptPayload {
+                path: Some("decks/q3.pptx".into()),
+                deck: next_deck,
+            },
+            "ppt__apply_theme",
+        );
+        assert_eq!(st.deck.slides[0].background, 0x0f172a);
+        assert!(st.can_undo());
+        assert!(st.undo());
+        assert_eq!(st.deck.slides[0].background, 0xf8fcfa);
 
         st.apply_loaded(
             LoadedPptPayload {

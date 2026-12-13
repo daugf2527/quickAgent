@@ -1,22 +1,23 @@
 //! Pure Paper embedded in-window PPT Studio (`.pptx`).
 
 mod canvas;
+mod inspector;
 
 use crate::icons::{UiIcon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, Message, PPT_BG_SWATCHES, PPT_FILL_SWATCHES, PPT_FONT_SIZES,
-    PPT_INK_SWATCHES, PptAlign, PptInspectorTab, PptLeftTab, PptMessage, PptTemplate,
+    ActiveDock, AppRuntime, Message, PPT_FONT_SIZES, PptAlign, PptLeftTab, PptMessage, PptTemplate,
+    PptViewMode,
 };
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::ui::{paper_input_style, paper_pick_list, truncate_display_units};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
-use canvas::{SlideCanvas, rgb};
+use canvas::SlideCanvas;
 use iced::widget::{
     button, canvas as canvas_widget, column, container, row, space, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
-fn chip_btn<'a>(
+pub(super) fn chip_btn<'a>(
     label: impl Into<String>,
     active: bool,
     p: Palette,
@@ -38,7 +39,9 @@ fn chip_btn<'a>(
     .into()
 }
 
-fn paper_editor_style(p: Palette) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style {
+pub(super) fn paper_editor_style(
+    p: Palette,
+) -> impl Fn(&iced::Theme, text_editor::Status) -> text_editor::Style {
     move |_, status| {
         let border_color = match status {
             text_editor::Status::Focused { .. } => rgba(p.brand).scale_alpha(0.70),
@@ -328,7 +331,7 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .width(Length::Fixed(224.0))
+    .width(Length::Fixed(222.0))
     .height(Length::Fill)
     .padding(Padding {
         top: 10.0,
@@ -336,13 +339,7 @@ fn view_sidebar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         bottom: 12.0,
         left: 10.0,
     })
-    .style(move |_| {
-        flat_surface(p.bg_tint_solid, 0.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.18),
-            width: 0.0,
-            radius: 0.0.into(),
-        })
-    })
+    .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into()))
     .into()
 }
 
@@ -354,13 +351,19 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
-    let title_str = truncate_display_units(&ppt.display_title(), 26);
+    let title_str = truncate_display_units(&ppt.display_title(), 22);
     let slide_badge = format!(
         "{} / {} 页{}",
         ppt.current_slide + 1,
         ppt.deck.slides.len().max(1),
         if ppt.dirty { " · 未保存" } else { "" }
     );
+
+    let next_mode = if ppt.view_mode == PptViewMode::Grid {
+        PptViewMode::Stage
+    } else {
+        PptViewMode::Grid
+    };
 
     let top_row = row![
         chip_btn("← 创作台", false, p, Message::Ppt(BackToHub)),
@@ -396,6 +399,10 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         space::horizontal(),
         chip_btn("撤销", ppt.can_undo(), p, Message::Ppt(Undo)),
         chip_btn("重做", ppt.can_redo(), p, Message::Ppt(Redo)),
+        chip_btn("网格", ppt.view_mode == PptViewMode::Grid, p, Message::Ppt(SetViewMode(next_mode))),
+        chip_btn("查找", ppt.find_open, p, Message::Ppt(ToggleFindBar)),
+        chip_btn("转 MD", false, p, Message::Ppt(ExportMarkdown)),
+        chip_btn("HTML", false, p, Message::Ppt(ExportHtml)),
         chip_btn("放映", ppt.presenting, p, Message::Ppt(TogglePresent)),
         chip_btn("属性", ppt.show_inspector, p, Message::Ppt(ToggleInspector)),
         chip_btn("定位", false, p, Message::Ppt(RevealInFolder)),
@@ -422,11 +429,12 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         ))
         .on_press(Message::Ppt(Save)),
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Alignment::Center);
 
     let sel = ppt.selected_shape();
     let cur_bold = sel.is_some_and(|s| s.bold);
+    let cur_italic = sel.is_some_and(|s| s.italic);
     let cur_bullets = sel.is_some_and(|s| s.bullets);
     let cur_align = sel.map(|s| s.align).unwrap_or(PptAlign::Left);
     let cur_size = sel.map(|s| s.size.round() as u16).unwrap_or(24);
@@ -443,15 +451,21 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         p,
     )
     .text_size(11.0)
-    .padding([3, 8])
-    .width(Length::Fixed(64.0));
+    .padding([3, 7])
+    .width(Length::Fixed(58.0));
 
     let toolbar_row = row![
-        chip_btn("+ 文本框", false, p, Message::Ppt(AddTextBox)),
+        chip_btn("+ 文本", false, p, Message::Ppt(AddTextBox)),
         chip_btn("+ 卡片", false, p, Message::Ppt(AddCardBlock)),
+        chip_btn("+ 圆角", false, p, Message::Ppt(AddRoundCard)),
         chip_btn("+ 椭圆", false, p, Message::Ppt(AddOvalBadge)),
+        chip_btn("+ 箭头", false, p, Message::Ppt(AddArrowBadge)),
+        chip_btn("+ 线", false, p, Message::Ppt(AddDividerLine)),
+        chip_btn("+ 表格", false, p, Message::Ppt(AddTable)),
+        chip_btn("+ 图片", false, p, Message::Ppt(PickInsertImage)),
         text("|").size(11.0).color(rgba(p.ink_4)),
-        chip_btn("B 加粗", cur_bold, p, Message::Ppt(ToggleBold)),
+        chip_btn("B", cur_bold, p, Message::Ppt(ToggleBold)),
+        chip_btn("I", cur_italic, p, Message::Ppt(ToggleItalic)),
         size_picker,
         chip_btn("左", cur_align == PptAlign::Left, p, Message::Ppt(SetAlign(PptAlign::Left))),
         chip_btn("中", cur_align == PptAlign::Center, p, Message::Ppt(SetAlign(PptAlign::Center))),
@@ -463,7 +477,7 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
         chip_btn("125%", ppt.zoom_pct == 125, p, Message::Ppt(SetZoom(125))),
         chip_btn("备注", ppt.show_notes, p, Message::Ppt(ToggleNotesDrawer)),
     ]
-    .spacing(5)
+    .spacing(4)
     .align_y(Alignment::Center);
 
     let mut header_col = column![
@@ -473,8 +487,57 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
             .width(Length::Fill)
             .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
     ]
-    .spacing(7)
+    .spacing(6)
     .width(Length::Fill);
+
+    if ppt.find_open {
+        let hit_badge = if ppt.find_hits.is_empty() {
+            "0 处匹配".to_owned()
+        } else {
+            format!(
+                "{} / {} 处",
+                ppt.find_active_index.min(ppt.find_hits.len().saturating_sub(1)) + 1,
+                ppt.find_hits.len()
+            )
+        };
+        let find_bar = container(
+            row![
+                text("全稿查找").size(11.0).font(semibold_font()).color(ink2),
+                text_input("输入关键词…", &ppt.find_query)
+                    .size(11.5)
+                    .padding([4, 8])
+                    .width(Length::Fixed(165.0))
+                    .style(paper_input_style(p))
+                    .on_input(|v| Message::Ppt(FindQueryChanged(v)))
+                    .on_submit(Message::Ppt(RunFind)),
+                text_input("替换为…", &ppt.replace_query)
+                    .size(11.5)
+                    .padding([4, 8])
+                    .width(Length::Fixed(155.0))
+                    .style(paper_input_style(p))
+                    .on_input(|v| Message::Ppt(ReplaceQueryChanged(v))),
+                chip_btn("查找", false, p, Message::Ppt(RunFind)),
+                chip_btn("↑", false, p, Message::Ppt(FindStep(-1))),
+                chip_btn("↓", false, p, Message::Ppt(FindStep(1))),
+                chip_btn("全部替换", true, p, Message::Ppt(ReplaceAll)),
+                text(hit_badge).size(10.5).font(mono_font()).color(ink3),
+                space::horizontal(),
+                chip_btn("关闭", false, p, Message::Ppt(ToggleFindBar)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .width(Length::Fill)
+        .style(move |_| {
+            flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                color: rgba(p.brand).scale_alpha(0.30),
+                width: 1.0,
+                radius: 8.0.into(),
+            })
+        });
+        header_col = header_col.push(find_bar);
+    }
 
     if let Some(err) = ppt.error.as_deref() {
         header_col = header_col.push(
@@ -504,19 +567,136 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
 
     container(header_col)
         .padding(Padding {
-            top: 10.0,
-            right: 14.0,
-            bottom: 8.0,
-            left: 14.0,
+            top: 9.0,
+            right: 12.0,
+            bottom: 7.0,
+            left: 12.0,
         })
         .width(Length::Fill)
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
         .into()
 }
 
+fn view_grid_sorter<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    use PptMessage::*;
+    let ppt = &app.ppt_studio;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+
+    let mut rows_col = column![
+        row![
+            text(format!("幻灯片网格总览 · 共 {} 页", ppt.deck.slides.len()))
+                .size(13.0)
+                .font(bold_font())
+                .color(ink1),
+            space::horizontal(),
+            chip_btn("+ 新建页", false, p, Message::Ppt(AddSlide)),
+            chip_btn("返回编辑画布", true, p, Message::Ppt(SetViewMode(PptViewMode::Stage))),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(14)
+    .width(Length::Fill);
+
+    let per_row = 3usize;
+    for chunk in ppt.deck.slides.chunks(per_row).enumerate() {
+        let (row_idx, slice) = chunk;
+        let mut r = row![].spacing(14).width(Length::Fill);
+        for (offset, slide) in slice.iter().enumerate() {
+            let idx = row_idx * per_row + offset;
+            let active = idx == ppt.current_slide;
+            let thumb = container(
+                canvas_widget(SlideCanvas {
+                    slide,
+                    selected: None,
+                    editing: None,
+                    base_width: ppt.deck.width,
+                    interactive: false,
+                })
+                .width(Length::Fixed(248.0))
+                .height(Length::Fixed(140.0)),
+            )
+            .style(move |_| {
+                flat_surface(Color::WHITE, 7.0.into()).border(Border {
+                    color: rgba(p.ink_4).scale_alpha(0.24),
+                    width: 1.0,
+                    radius: 7.0.into(),
+                })
+            });
+
+            let card = button(
+                column![
+                    thumb,
+                    row![
+                        text(format!("{:02}", idx + 1))
+                            .size(11.0)
+                            .font(mono_font())
+                            .color(if active { brand_deep } else { ink3 }),
+                        text(truncate_display_units(slide.title(), 20))
+                            .size(11.5)
+                            .font(if active { semibold_font() } else { ui_font() })
+                            .shaping(text::Shaping::Advanced)
+                            .color(if active { brand_deep } else { ink2 }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6),
+            )
+            .padding([8, 8])
+            .style(move |_, status| {
+                let bg = if active {
+                    p.brand_soft
+                } else if matches!(status, button::Status::Hovered) {
+                    p.bg_tint_hover
+                } else {
+                    p.bg_paper
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: ink1,
+                    border: Border {
+                        color: if active {
+                            brand.scale_alpha(0.80)
+                        } else {
+                            rgba(p.ink_4).scale_alpha(0.22)
+                        },
+                        width: if active { 1.5 } else { 1.0 },
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::Ppt(SelectSlide(idx)));
+            r = r.push(card);
+        }
+        rows_col = rows_col.push(r);
+    }
+
+    container(
+        paper_scroll(
+            container(rows_col).padding([18, 22]).width(Length::Fill),
+            p,
+        )
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into()))
+    .into()
+}
+
 fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     use PptMessage::*;
     let ppt = &app.ppt_studio;
+    if ppt.view_mode == PptViewMode::Grid {
+        return view_grid_sorter(app, p);
+    }
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
 
@@ -562,7 +742,7 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let nav_strip = row![
         chip_btn("← 上一页", false, p, Message::Ppt(PrevSlide)),
         text(format!(
-            "第 {} / {} 页 · 拖拽元素移动，拖动右下绿点缩放，双击或右侧编辑文案",
+            "第 {} / {} 页 · 拖拽居中自动吸附参考线，右下绿点缩放，双击或右侧编辑",
             ppt.current_slide + 1,
             ppt.deck.slides.len()
         ))
@@ -578,10 +758,10 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .spacing(12)
         .align_x(Alignment::Center)
         .padding(Padding {
-            top: 20.0,
-            right: 20.0,
-            bottom: 20.0,
-            left: 20.0,
+            top: 18.0,
+            right: 18.0,
+            bottom: 18.0,
+            left: 18.0,
         })
         .width(Length::Fill);
 
@@ -673,349 +853,6 @@ fn view_stage<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .into()
 }
 
-fn color_swatch_btn<'a>(
-    label: &'static str,
-    hex: Option<u32>,
-    active: bool,
-    p: Palette,
-    msg: Message,
-) -> Element<'a, Message> {
-    let dot = container(space::horizontal())
-        .width(Length::Fixed(12.0))
-        .height(Length::Fixed(12.0))
-        .style(move |_| {
-            let bg = hex.map(rgb).unwrap_or(Color::TRANSPARENT);
-            flat_surface(bg, 4.0.into()).border(Border {
-                color: rgba(p.ink_3).scale_alpha(0.45),
-                width: 1.0,
-                radius: 4.0.into(),
-            })
-        });
-    button(
-        row![
-            dot,
-            text(label)
-                .size(10.5)
-                .shaping(text::Shaping::Advanced)
-                .color(if active { rgba(p.brand_deep) } else { rgba(p.ink_2) }),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    )
-    .padding([4, 7])
-    .style(flat_button(
-        if active { p.brand_soft } else { p.bg_tint_solid },
-        p.bg_tint_hover,
-        rgba(p.ink_1),
-        7.0.into(),
-    ))
-    .on_press(msg)
-    .into()
-}
-
-fn view_inspector<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    use PptMessage::*;
-    let ppt = &app.ppt_studio;
-    let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
-    let ink3 = rgba(p.ink_3);
-
-    let tab_btn = |tab: PptInspectorTab, label: &'static str| {
-        let active = ppt.inspector_tab == tab;
-        button(
-            text(label)
-                .size(11.0)
-                .font(if active { semibold_font() } else { ui_font() })
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if active { ink1 } else { ink3 }),
-        )
-        .width(Length::Fill)
-        .padding([5, 6])
-        .style(flat_button(
-            if active { p.bg_paper } else { Color::TRANSPARENT },
-            p.bg_tint_hover,
-            ink1,
-            7.0.into(),
-        ))
-        .on_press(Message::Ppt(SelectInspectorTab(tab)))
-    };
-
-    let tabs = row![
-        tab_btn(PptInspectorTab::Element, "元素属性"),
-        tab_btn(PptInspectorTab::Slide, "页面与备注"),
-    ]
-    .spacing(4);
-
-    let card = |content: Element<'a, Message>| {
-        container(content)
-            .width(Length::Fill)
-            .padding([10, 10])
-            .style(move |_| {
-                flat_surface(p.bg_paper, 10.0.into()).border(Border {
-                    color: rgba(p.ink_4).scale_alpha(0.20),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                })
-            })
-    };
-
-    let content: Element<'a, Message> = match ppt.inspector_tab {
-        PptInspectorTab::Element => {
-            if let Some(shape) = ppt.selected_shape() {
-                let geom_info = format!(
-                    "X {:.0}% · Y {:.0}% · 宽 {:.0}% · 高 {:.0}%",
-                    shape.xywh[0] * 100.0,
-                    shape.xywh[1] * 100.0,
-                    shape.xywh[2] * 100.0,
-                    shape.xywh[3] * 100.0,
-                );
-
-                let text_card = card(
-                    column![
-                        row![
-                            text(format!("文本内容 · {}", truncate_display_units(&shape.name, 12)))
-                                .size(11.5)
-                                .font(semibold_font())
-                                .color(ink1),
-                            space::horizontal(),
-                            text(format!("{:.0} pt", shape.size))
-                                .size(10.5)
-                                .font(mono_font())
-                                .color(ink3),
-                        ]
-                        .align_y(Alignment::Center),
-                        text_editor(&ppt.shape_editor)
-                            .size(12.0)
-                            .padding(8)
-                            .height(Length::Fixed(96.0))
-                            .placeholder("输入该元素的文字内容…")
-                            .style(paper_editor_style(p))
-                            .on_action(|a| Message::Ppt(ShapeTextAction(a))),
-                    ]
-                    .spacing(6)
-                    .into(),
-                );
-
-                let mut ink_row1 = row![].spacing(4);
-                let mut ink_row2 = row![].spacing(4);
-                for (idx, &(lbl, hex)) in PPT_INK_SWATCHES.iter().enumerate() {
-                    let btn = color_swatch_btn(
-                        lbl,
-                        Some(hex),
-                        shape.fg == hex,
-                        p,
-                        Message::Ppt(SetTextColor(hex)),
-                    );
-                    if idx < 3 {
-                        ink_row1 = ink_row1.push(btn);
-                    } else {
-                        ink_row2 = ink_row2.push(btn);
-                    }
-                }
-
-                let mut fill_row1 = row![].spacing(4);
-                let mut fill_row2 = row![].spacing(4);
-                for (idx, &(lbl, hex)) in PPT_FILL_SWATCHES.iter().enumerate() {
-                    let btn = color_swatch_btn(
-                        lbl,
-                        hex,
-                        shape.fill == hex,
-                        p,
-                        Message::Ppt(SetFillColor(hex)),
-                    );
-                    if idx < 3 {
-                        fill_row1 = fill_row1.push(btn);
-                    } else {
-                        fill_row2 = fill_row2.push(btn);
-                    }
-                }
-
-                let style_card = card(
-                    column![
-                        text("文字颜色").size(11.0).font(semibold_font()).color(ink2),
-                        ink_row1,
-                        ink_row2,
-                        text("卡片填充").size(11.0).font(semibold_font()).color(ink2),
-                        fill_row1,
-                        fill_row2,
-                    ]
-                    .spacing(6)
-                    .into(),
-                );
-
-                let layout_card = card(
-                    column![
-                        text("位置与尺寸微调").size(11.0).font(semibold_font()).color(ink2),
-                        text(geom_info).size(10.5).font(mono_font()).color(ink3),
-                        row![
-                            chip_btn("←", false, p, Message::Ppt(NudgeShape { dx: -0.02, dy: 0.0 })),
-                            chip_btn("→", false, p, Message::Ppt(NudgeShape { dx: 0.02, dy: 0.0 })),
-                            chip_btn("↑", false, p, Message::Ppt(NudgeShape { dx: 0.0, dy: -0.02 })),
-                            chip_btn("↓", false, p, Message::Ppt(NudgeShape { dx: 0.0, dy: 0.02 })),
-                        ]
-                        .spacing(4),
-                        row![
-                            chip_btn("宽+", false, p, Message::Ppt(ResizeShape { dw: 0.04, dh: 0.0 })),
-                            chip_btn("宽-", false, p, Message::Ppt(ResizeShape { dw: -0.04, dh: 0.0 })),
-                            chip_btn("高+", false, p, Message::Ppt(ResizeShape { dw: 0.0, dh: 0.04 })),
-                            chip_btn("高-", false, p, Message::Ppt(ResizeShape { dw: 0.0, dh: -0.04 })),
-                        ]
-                        .spacing(4),
-                        button(
-                            text("删除选中元素")
-                                .size(11.0)
-                                .shaping(text::Shaping::Advanced)
-                                .color(rgba(p.coral)),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(flat_button(
-                            p.coral_soft,
-                            rgba(p.coral).scale_alpha(0.18),
-                            rgba(p.coral),
-                            8.0.into(),
-                        ))
-                        .on_press(Message::Ppt(DeleteSelectedShape)),
-                    ]
-                    .spacing(7)
-                    .into(),
-                );
-
-                column![text_card, style_card, layout_card]
-                    .spacing(9)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 68.0,
-                        left: 0.0,
-                    })
-                    .into()
-            } else {
-                card(
-                    column![
-                        text("未选中画布元素")
-                            .size(12.0)
-                            .font(semibold_font())
-                            .color(ink1),
-                        text("点击 16:9 画布中的标题、卡片或文本框，即可在此编辑文案、配色与位置。")
-                            .size(11.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink3),
-                        row![
-                            chip_btn("+ 文本框", false, p, Message::Ppt(AddTextBox)),
-                            chip_btn("+ 卡片", false, p, Message::Ppt(AddCardBlock)),
-                        ]
-                        .spacing(6),
-                    ]
-                    .spacing(8)
-                    .into(),
-                )
-                .into()
-            }
-        }
-        PptInspectorTab::Slide => {
-            let cur_bg = ppt.active_slide().map(|s| s.background).unwrap_or(0xffffff);
-            let mut bg_row1 = row![].spacing(4);
-            let mut bg_row2 = row![].spacing(4);
-            for (idx, &(lbl, hex)) in PPT_BG_SWATCHES.iter().enumerate() {
-                let btn = color_swatch_btn(
-                    lbl,
-                    Some(hex),
-                    cur_bg == hex,
-                    p,
-                    Message::Ppt(SetSlideBackground(hex)),
-                );
-                if idx < 3 {
-                    bg_row1 = bg_row1.push(btn);
-                } else {
-                    bg_row2 = bg_row2.push(btn);
-                }
-            }
-
-            let bg_card = card(
-                column![
-                    text("页面背景底色")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .color(ink1),
-                    bg_row1,
-                    bg_row2,
-                ]
-                .spacing(6)
-                .into(),
-            );
-
-            let notes_card = card(
-                column![
-                    text("演讲者备注")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .color(ink1),
-                    text_editor(&ppt.notes_editor)
-                        .size(12.0)
-                        .padding(8)
-                        .height(Length::Fixed(130.0))
-                        .placeholder("写下本页讲解思路与关键数据提示…")
-                        .style(paper_editor_style(p))
-                        .on_action(|a| Message::Ppt(NotesAction(a))),
-                ]
-                .spacing(6)
-                .into(),
-            );
-
-            let slide_count = ppt.deck.slides.len();
-            let shape_count = ppt.active_slide().map(|s| s.shapes.len()).unwrap_or(0);
-            let meta_card = card(
-                column![
-                    text("演示文稿信息")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .color(ink1),
-                    text(format!("页数：第 {} / {slide_count} 页", ppt.current_slide + 1))
-                        .size(11.0)
-                        .color(ink2),
-                    text(format!("本页元素数：{shape_count} 个"))
-                        .size(11.0)
-                        .color(ink2),
-                    text("画幅比例：16:9 宽屏（OOXML 无损保存）")
-                        .size(10.5)
-                        .color(ink3),
-                ]
-                .spacing(5)
-                .into(),
-            );
-
-            column![bg_card, notes_card, meta_card]
-                .spacing(9)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 68.0,
-                    left: 0.0,
-                })
-                .into()
-        }
-    };
-
-    container(
-        column![tabs, paper_scroll(content, p).height(Length::Fill)]
-            .spacing(8)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fixed(272.0))
-    .height(Length::Fill)
-    .padding(Padding {
-        top: 10.0,
-        right: 10.0,
-        bottom: 12.0,
-        left: 10.0,
-    })
-    .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into()))
-    .into()
-}
-
 fn view_presentation_mode<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     use PptMessage::*;
     let ppt = &app.ppt_studio;
@@ -1023,7 +860,7 @@ fn view_presentation_mode<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         return container(text("暂无幻灯片")).into();
     };
     let ratio = (ppt.deck.height / ppt.deck.width.max(1.0)).clamp(0.45, 0.9);
-    let w = 1120.0_f32;
+    let w = if ppt.present_show_notes { 1020.0_f32 } else { 1120.0_f32 };
     let h = (w * ratio).round();
 
     let stage = container(
@@ -1049,35 +886,54 @@ fn view_presentation_mode<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         row![
             chip_btn("← 上一页", false, p, Message::Ppt(PrevSlide)),
             text(format!(
-                "演示放映 · 第 {} / {} 页 · {}",
+                "演示放映 · 第 {} / {} 页 · {}  (←/→ 翻页 · N 备注 · Esc 退出)",
                 ppt.current_slide + 1,
                 ppt.deck.slides.len(),
-                truncate_display_units(slide.title(), 26)
+                truncate_display_units(slide.title(), 22)
             ))
             .size(12.0)
             .font(semibold_font())
             .shaping(text::Shaping::Advanced)
             .color(Color::from_rgb8(236, 244, 241)),
             chip_btn("下一页 →", false, p, Message::Ppt(NextSlide)),
+            chip_btn("演讲备注", ppt.present_show_notes, p, Message::Ppt(TogglePresentNotes)),
             chip_btn("退出演示", true, p, Message::Ppt(TogglePresent)),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center),
     )
     .padding([8, 16])
     .style(move |_| flat_surface(Color::from_rgba8(18, 28, 25, 0.92), 10.0.into()));
 
-    container(
-        column![stage, controls]
-            .spacing(16)
-            .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .style(move |_| flat_surface(Color::from_rgb8(11, 17, 15), 0.0.into()))
-    .into()
+    let mut stack_col = column![stage, controls]
+        .spacing(14)
+        .align_x(Alignment::Center);
+
+    if ppt.present_show_notes {
+        let note_text = if slide.notes.trim().is_empty() {
+            "（本页暂无演讲者备注）"
+        } else {
+            slide.notes.trim()
+        };
+        let notes_bar = container(
+            text(format!("演讲者提示：{note_text}"))
+                .size(13.0)
+                .shaping(text::Shaping::Advanced)
+                .color(Color::from_rgb8(216, 232, 226)),
+        )
+        .width(Length::Fixed(w))
+        .padding([10, 16])
+        .style(move |_| flat_surface(Color::from_rgba8(22, 36, 32, 0.96), 10.0.into()));
+        stack_col = stack_col.push(notes_bar);
+    }
+
+    container(stack_col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_| flat_surface(Color::from_rgb8(11, 17, 15), 0.0.into()))
+        .into()
 }
 
 pub fn view_ppt_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
@@ -1101,7 +957,7 @@ pub fn view_ppt_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
     }
     body = body.push(center);
     if app.ppt_studio.show_inspector {
-        body = body.push(view_inspector(app, p));
+        body = body.push(inspector::view_inspector(app, p));
     }
 
     container(body)

@@ -406,6 +406,25 @@ impl QuickAgentApp {
         }
     }
 
+    pub(crate) fn ppt_present_key_event(event: &Event) -> Option<Message> {
+        let Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) = event else {
+            return None;
+        };
+        match key {
+            Key::Named(Named::ArrowLeft | Named::PageUp) => {
+                Some(Message::Ppt(PptMessage::PrevSlide))
+            }
+            Key::Named(Named::ArrowRight | Named::PageDown | Named::Space | Named::Enter) => {
+                Some(Message::Ppt(PptMessage::NextSlide))
+            }
+            Key::Named(Named::Escape) => Some(Message::Ppt(PptMessage::TogglePresent)),
+            Key::Character(c) if c.eq_ignore_ascii_case("n") => {
+                Some(Message::Ppt(PptMessage::TogglePresentNotes))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn db_window_event(event: &Event) -> Option<Message> {
         let message = match event {
             Event::Mouse(mouse::Event::CursorMoved { position }) => DbMessage::Pointer(position.x, position.y),
@@ -476,6 +495,11 @@ impl QuickAgentApp {
         }
         if self.state.active_dock == ActiveDock::Database {
             subscriptions.push(event::listen_with(|ev, _status, _id| Self::db_window_event(&ev)));
+        }
+        if self.state.active_dock == ActiveDock::Ppt && self.state.ppt_studio.presenting {
+            subscriptions.push(event::listen_with(|ev, _status, _id| {
+                Self::ppt_present_key_event(&ev)
+            }));
         }
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));

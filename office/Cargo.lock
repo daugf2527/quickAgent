@@ -4764,6 +4764,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-pptx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "urlencoding",
+ "zip 4.6.1",
+]
+
+[[package]]
 name = "rust_decimal"
 version = "1.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

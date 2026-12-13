@@ -5431,6 +5431,7 @@ dependencies = [
  "roxmltree",
  "rust-docx",
  "rust-pdf",
+ "rust-pptx",
  "serde",
  "serde_json",
  "tempfile",
@@ -6135,6 +6136,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "rust-pptx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "urlencoding",
+ "zip 4.6.1",
 ]
 
 [[package]]

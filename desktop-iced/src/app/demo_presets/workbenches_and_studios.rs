@@ -260,7 +260,8 @@ impl QuickAgentApp {
                             },
                         ];
                     }
-                    Some("ppt_studio") => {
+                    Some("ppt_studio" | "ppt_studio_rich") => {
+                        let rich = shot_state.as_deref() == Some("ppt_studio_rich");
                         self.state.active_dock = ActiveDock::Ppt;
                         self.state.code_chat.open = false;
                         self.state.ppt_studio.files = vec![
@@ -275,13 +276,56 @@ impl QuickAgentApp {
                                 abs_path: "decks/Q3-Operating-Plan.pptx".into(),
                             },
                         ];
+                        let mut deck = PptDeck::demo();
+                        if rich {
+                            let mut s = PptSlide::from_layout(PptLayout::TitleBody, 1);
+                            s.shapes[0].text = "QUICKAGENT OFFICE  ·  PARITY MATRIX".into();
+                            s.shapes[1].text = "全内置 Office 四大工作台能力总览".into();
+                            s.shapes.pop(); // replace default body with native table + arrow badge
+                            s.shapes.push(PptShape::table_with_data(
+                                "能力对比表",
+                                vec![
+                                    vec!["工作台".into(), "核心渲染与编辑".into(), "AI 实时操控".into()],
+                                    vec!["Word".into(), "连续纸张 / 格式刷 / 插图".into(), "13 工具 + Ctrl+Z".into()],
+                                    vec!["Excel".into(), "区域选区 / 冻结首行 / 公式".into(), "13 工具 + Ctrl+Z".into()],
+                                    vec!["PDF".into(), "连续滚动 / 箭头 / 水印页码".into(), "12 工具 + Ctrl+Z".into()],
+                                    vec!["PPT".into(), "7 版式 / 表格 / 主题 / 网格".into(), "12 工具 + Ctrl+Z".into()],
+                                ],
+                                [0.073, 0.34, 0.64, 0.48],
+                                0x087164,
+                            ));
+                            let mut badge = PptShape::arrow_badge();
+                            badge.text = "全栈就绪".into();
+                            badge.xywh = [0.74, 0.40, 0.19, 0.12];
+                            s.shapes.push(badge);
+                            let mut card = PptShape::round_card();
+                            card.text = "原生无损 OOXML\n表格 / 图片 / 边框\n均完整写回 .pptx".into();
+                            card.xywh = [0.74, 0.56, 0.19, 0.26];
+                            card.size = 13.5;
+                            s.shapes.push(card);
+                            s.notes = "展示 Word / Excel / PDF / PPT 四大原生工作台与 AI 实时操控闭环。".into();
+                            deck.slides.insert(0, s);
+                            ops::apply_footer_and_numbers(
+                                &mut deck,
+                                "QUICKAGENT OFFICE STUDIO · 2026",
+                                true,
+                            );
+                        }
                         self.state.ppt_studio.apply_loaded(
                             LoadedPptPayload {
                                 path: Some("docs/releases/QuickAgent-v2.0-Overview.pptx".into()),
-                                deck: PptDeck::demo(),
+                                deck,
                             },
                             false,
                         );
+                        if rich {
+                            // Select the native table so the interactive Table Cell Editor shows in the inspector!
+                            self.state.ppt_studio.selected_shape = Some(2);
+                            self.state.ppt_studio.sync_shape_editor_only();
+                            self.state.ppt_studio.notice = Some(
+                                "已升级 7 版式 / 原生表格 / 嵌入图片 / 4 主题 / 网格总览 / 12 个 AI 实时工具".into(),
+                            );
+                        }
                     }
                     Some("pdf_studio" | "pdf_studio_rich") => {
                         let rich = shot_state.as_deref() == Some("pdf_studio_rich");

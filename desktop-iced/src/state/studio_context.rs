@@ -592,31 +592,47 @@ fn ppt_context(ppt: &PptStudioState) -> StudioContextTag {
     } else {
         "未载入幻灯片".into()
     };
-    let mut prompt = "当前处于 PPT 工作台。".to_owned();
+    let mut prompt = "当前处于 PPT 工作台（支持 ppt__* 工具实时操控：按版式插页、添加/编辑图形与箭头、嵌入本地图片、建表改单元格、切换主题、页脚页码、全稿查找替换及定位）。".to_owned();
     add(
         &mut prompt,
         "文件：",
         if path.is_empty() { &name } else { &path },
         104,
     );
-    add(&mut prompt, "幻灯片：", &position, 32);
+    add(
+        &mut prompt,
+        "幻灯片：",
+        &format!(
+            "{position} · {} 个元素",
+            slide.map_or(0, |s| s.shapes.len())
+        ),
+        48,
+    );
     if let Some(slide) = slide {
         add(&mut prompt, "当前页标题：", slide.title(), 48);
-        if let Some(shape) = ppt.selected_shape() {
-            add(&mut prompt, "选中元素：", &shape.name, 35);
-            // Reserve room for notes when the selection contains multiple paragraphs.
+        if let Some((idx, shape)) = ppt.selected_shape.and_then(|i| Some((i, slide.shapes.get(i)?))) {
+            add(
+                &mut prompt,
+                "选中元素：",
+                &format!(
+                    "#{idx} {} ({})",
+                    shape.name,
+                    shape.visual.kind_name()
+                ),
+                48,
+            );
             add(
                 &mut prompt,
                 "元素文本（摘录）：",
                 &shape.text,
                 if slide.notes.trim().is_empty() {
-                    200
+                    180
                 } else {
-                    135
+                    120
                 },
             );
         }
-        add(&mut prompt, "演讲者备注（摘录）：", &slide.notes, 150);
+        add(&mut prompt, "演讲者备注（摘录）：", &slide.notes, 140);
     }
     tag(
         object_id("ppt", &[if path.is_empty() { &name } else { &path }]),
