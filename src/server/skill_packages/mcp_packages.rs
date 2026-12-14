@@ -19,12 +19,14 @@ use std::{
 pub(super) struct Server {
     name: String,
     config: Option<Config>,
+    raw_config: Value,
     operation: tokio::sync::Mutex<()>,
     state: Mutex<State>,
 }
 
 struct State {
     enabled: bool,
+    pending_review: bool,
     connecting: bool,
     diagnostics: Arc<Diagnostics>,
 }
@@ -35,6 +37,7 @@ impl Server {
         let connected = package.is_some_and(Package::available);
         json!({
             "id":id,"name":self.name,"library":id.replace('-', "_"),"enabled":state.enabled,
+            "pending_review":state.pending_review,
             "status":if state.connecting { "connecting" } else if connected { "connected" } else { "disconnected" },
             "transport":self.config.as_ref().map_or("invalid", Config::transport),
             "tool_count":package.filter(|_| connected).map_or(0, |p| p.manifest.tools.len()),
@@ -81,17 +84,31 @@ impl Registry {
     }
 }
 
-pub(crate) async fn restore(runtime: Arc<PluginRuntime>, registry: Arc<Registry>) -> Result<()> {
-    let Some(path) = mcp_client::config_path() else {
-        return Ok(());
-    };
-    let servers = mcp_client::read_config(&path).await?;
+pub(crate) fn config_path(grow_config_dir: &std::path::Path) -> PathBuf {
+    mcp_client::config_path(grow_config_dir)
+}
+
+/// Register any MCP servers defined in `mcp-servers.json` that are not yet in the live roster.
+pub(crate) async fn reload_from_disk(
+    runtime: &Arc<PluginRuntime>,
+    registry: &Arc<Registry>,
+    path: &std::path::Path,
+) -> Result<()> {
+    let servers = mcp_client::read_config(path).await?;
     if servers.is_empty() {
         return Ok(());
     }
     let enabled = super::settings()?.enabled;
-    register(&runtime, &registry, servers, &enabled);
+    register(runtime, registry, servers, &enabled);
     Ok(())
+}
+
+/// Compute the deterministic `mcp-*` registry ID assigned to a configured server name.
+pub(crate) fn server_id_map(names: impl Iterator<Item = String>) -> BTreeMap<String, String> {
+    server_ids(names)
+        .into_iter()
+        .map(|(id, name)| (name, id))
+        .collect()
 }
 
 fn stable_suffix(name: &str) -> String {
@@ -141,19 +158,25 @@ fn register(
     let ids = server_ids(raw.keys().cloned());
     let mut roster = registry.mcp_servers.write().unwrap();
     for (id, name) in ids {
+        if roster.contains_key(&id) {
+            continue;
+        }
         let config = serde_json::from_value::<Config>(raw[&name].clone()).ok();
-        let enabled = overrides
+        let pending_review = raw[&name]["pending_review"] == true;
+        let enabled = !pending_review && overrides
             .get(&id)
             .copied()
             .or_else(|| config.as_ref().and_then(|c| c.enabled))
             .or_else(|| raw[&name]["enabled"].as_bool())
             .unwrap_or(true);
         let server = Arc::new(Server {
+            raw_config: raw[&name].clone(),
             name,
             config,
             operation: Default::default(),
             state: Mutex::new(State {
                 enabled,
+                pending_review,
                 connecting: enabled,
                 diagnostics: Arc::new(Diagnostics::default()),
             }),
@@ -183,6 +206,7 @@ pub(crate) async fn set_enabled(
 ) -> Result<Value> {
     let server = server(registry, id)?;
     let _operation = server.operation.lock().await;
+    ensure!(!enabled || !server.state.lock().unwrap().pending_review, "请先在导入中心审核此 MCP 服务");
     if persist {
         let _transition = registry.transition.lock().unwrap();
         let mut config = super::settings()?;
@@ -208,6 +232,42 @@ pub(crate) async fn set_enabled(
         unmount(runtime, registry, id)?;
     }
     Ok(registry.catalog())
+}
+
+pub(crate) async fn approve_import(
+    runtime: &PluginRuntime,
+    registry: &Registry,
+    name: &str,
+    expected: &Value,
+    persist_review: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let (id, server) = registry.mcp_servers.read().unwrap().iter()
+        .find(|(_, server)| server.name == name)
+        .map(|(id, server)| (id.clone(), server.clone()))
+        .context("MCP 服务未加载")?;
+    let _operation = server.operation.lock().await;
+    ensure!(
+        server.state.lock().unwrap().pending_review && &server.raw_config == expected,
+        "MCP 服务配置已更改，请重新加载后审核"
+    );
+    // Keep the on-disk review gate closed until the connection and the settings
+    // update succeed. Startup therefore ignores any earlier enable override.
+    connect(runtime, registry, &server, &id).await?;
+    let persisted = (|| {
+        let _transition = registry.transition.lock().unwrap();
+        let mut settings = super::settings()?;
+        settings.enabled.insert(id.clone(), true);
+        super::save_settings(&settings)?;
+        persist_review()
+    })();
+    if let Err(err) = persisted {
+        unmount(runtime, registry, &id)?;
+        return Err(err);
+    }
+    let mut state = server.state.lock().unwrap();
+    state.pending_review = false;
+    state.enabled = true;
+    Ok(())
 }
 
 pub(crate) async fn reconnect(

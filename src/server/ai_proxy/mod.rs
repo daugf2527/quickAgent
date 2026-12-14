@@ -142,8 +142,11 @@ impl AgentServices {
             crate::server::skill_packages::bind_root(agent_state.tool_catalog.as_ref().unwrap());
             let mcp_runtime = runtime.clone();
             let mcp_registry = agent_state.tool_catalog.as_ref().unwrap().packages.clone();
+            let mcp_path = crate::server::skill_packages::mcp_packages::config_path(
+                config_path.parent().unwrap_or_else(|| Path::new(".")),
+            );
             tokio::spawn(async move {
-                if let Err(error) = crate::server::skill_packages::mcp_packages::restore(mcp_runtime, mcp_registry).await {
+                if let Err(error) = crate::server::skill_packages::mcp_packages::reload_from_disk(&mcp_runtime, &mcp_registry, &mcp_path).await {
                     tracing::warn!(%error, "MCP configuration could not be restored");
                 }
             });

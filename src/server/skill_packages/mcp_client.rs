@@ -31,6 +31,7 @@ pub(super) struct Config {
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    cwd: Option<String>,
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
@@ -49,10 +50,10 @@ impl Config {
     }
 }
 
-pub(super) fn config_path() -> Option<PathBuf> {
+pub(super) fn config_path(grow_config_dir: &Path) -> PathBuf {
     std::env::var_os("QUICKAGENT_MCP_CONFIG")
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".config/grow/mcp-servers.json")))
+        .unwrap_or_else(|| grow_config_dir.join("mcp-servers.json"))
 }
 
 // Keep entries independent so a malformed server does not shadow valid siblings.
@@ -299,6 +300,9 @@ struct StdioWire {
 impl StdioWire {
     fn open(config: &Config, diagnostics: Arc<Diagnostics>) -> Result<Self> {
         let mut command = Command::new(env_expand(config.command.as_deref().unwrap())?);
+        if let Some(cwd) = &config.cwd {
+            command.current_dir(env_expand(cwd)?);
+        }
         for arg in &config.args {
             command.arg(env_expand(arg)?);
         }
