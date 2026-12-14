@@ -217,7 +217,7 @@ if ($IncludeSmartSearch) {
       }
     }
   } else {
-    Write-Host "[WARN] Standalone smart-search-engine.exe not found at $ResolvedEngineBin; skipped bundling." -ForegroundColor Yellow
+    throw "Standalone smart-search-engine.exe not found at $ResolvedEngineBin."
   }
 }
 
@@ -230,8 +230,7 @@ Write-Host "Portable ZIP ready: $ZipPath" -ForegroundColor Green
 if (-not $SkipInstaller) {
   $Iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
   if (-not $Iscc) {
-    Write-Host "[WARN] Inno Setup 6 (iscc.exe) not found; skipped Setup .exe generation." -ForegroundColor Yellow
-    Write-Host "       Install Inno Setup 6 via: winget install -e --id JRSoftware.InnoSetup" -ForegroundColor Yellow
+    throw "Inno Setup 6 (iscc.exe) not found. Install it with winget install -e --id JRSoftware.InnoSetup."
   } else {
     Write-Step "Building Windows Setup installer (.exe) via Inno Setup 6"
     $IssFile  = Join-Path $BuildRepo "scripts\quickagent-iced.iss"

@@ -8,6 +8,8 @@
 
 <h1 align="center">QuickAgent</h1>
 
+桌面端安装包的构建入口和系统依赖见 [桌面端打包说明](docs/desktop-packaging.md)。
+
 <p align="center">
   <strong>把繁琐步骤写成代码，让 AI 把脑力留给理解、判断与创造。</strong>
 </p>

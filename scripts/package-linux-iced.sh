@@ -30,6 +30,10 @@ esac
 
 SMART_SEARCH_ENGINE_BIN="${SMART_SEARCH_ENGINE_BIN:-$REPO_ROOT/engines/smart_search/bin/smart-search-engine}"
 SMART_SEARCH_SEED_DIR="${SMART_SEARCH_SEED_DIR:-$REPO_ROOT/engines/smart_search/brain}"
+if [[ "$ENABLE_SMART_SEARCH" == "1" && ! -f "$SMART_SEARCH_ENGINE_BIN" ]]; then
+  echo "ERROR: Smart Search engine not found: $SMART_SEARCH_ENGINE_BIN" >&2
+  exit 1
+fi
 
 step() {
   printf '\n==> %s\n' "$1"
@@ -55,7 +59,7 @@ cargo build --release --manifest-path "$REPO_ROOT/office/Cargo.toml" \
   --bin ppt-server \
   --bin ppt-font-server
 
-MAIN_BIN="$REPO_ROOT/desktop-iced/target/release/quickagent-iced"
+MAIN_BIN="${CARGO_TARGET_DIR:-$REPO_ROOT/desktop-iced/target}/release/quickagent-iced"
 if [[ ! -f "$MAIN_BIN" ]]; then
   echo "ERROR: Expected binary not found: $MAIN_BIN" >&2
   exit 1
@@ -99,7 +103,7 @@ if [[ -d "$REPO_ROOT/bundled_plugins" ]]; then
   for entry in "${PLUGIN_BINS[@]}"; do
     plugin="${entry%%:*}"
     bin_name="${entry#*:}"
-    src_bin="$REPO_ROOT/office/target/release/$bin_name"
+    src_bin="${CARGO_TARGET_DIR:-$REPO_ROOT/office/target}/release/$bin_name"
     if [[ ! -f "$src_bin" ]]; then
       echo "ERROR: Expected plugin service binary not found: $src_bin" >&2
       exit 1
