@@ -11,6 +11,7 @@ mod update_db_diagnosis;
 mod update_editor;
 mod update_excel;
 mod update_git_daily;
+mod update_import;
 mod update_markdown;
 mod update_pdf;
 mod update_plugins;
@@ -198,6 +199,7 @@ impl QuickAgentApp {
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
         crate::gpu_guard::note_update_pumped(desktop_data_dir);
         match msg {
+            Message::Import(message) => self.update_import(message),
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
             Message::Word(message) => self.update_word(message),

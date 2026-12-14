@@ -359,6 +359,7 @@ impl QuickAgentApp {
             lightbox: None,
             memory_diag,
             usage_stats: UsageStatsState::default(),
+            import_ui: ImportUiState::default(),
         };
 
         let text_cache = MacTextCache::new(tone, scale_factor);

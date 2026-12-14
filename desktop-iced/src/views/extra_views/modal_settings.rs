@@ -94,6 +94,12 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             false,
                         ),
                         nav_item(
+                            SettingsTab::Import,
+                            "导入",
+                            settings_icon(SettingsIcon::Import, 18.0),
+                            app.import_ui.pending_count > 0,
+                        ),
+                        nav_item(
                             SettingsTab::Diagnostics,
                             "内存诊断",
                             settings_icon(SettingsIcon::Diagnostics, 18.0),
@@ -1168,6 +1174,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                     }
                     paper_scroll(pcol, p).height(Length::Fill).into()
                 }
+                SettingsTab::Import => super::modal_import::view_import_tab(app, p),
                 SettingsTab::Diagnostics => {
                     super::diagnostics_view::view_memory_diagnostics_tab(app, p)
                 }

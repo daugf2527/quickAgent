@@ -342,6 +342,7 @@ pub struct AppRuntime {
     pub lightbox: Option<LightboxState>,
     pub memory_diag: MemoryDiagnosticsState,
     pub usage_stats: UsageStatsState,
+    pub import_ui: ImportUiState,
     pub download_dir: String,
     pub data_dir_draft: String,
     pub pending_data_dir_restart: Option<String>,

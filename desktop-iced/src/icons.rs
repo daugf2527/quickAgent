@@ -58,6 +58,7 @@ pub enum SettingsIcon {
     SpecialModels,
     Usage,
     Plugins,
+    Import,
     Diagnostics,
 }
 
@@ -369,11 +370,32 @@ pub fn settings_icon<'a, M: 'a>(kind: SettingsIcon, size: f32) -> Element<'a, M>
             .height(Length::Fixed(size))
             .into();
     }
+    if kind == SettingsIcon::Import {
+        let dst_px = ((size.round() as u32).saturating_mul(2)).clamp(24, 96);
+        static IMPORT_HANDLE: OnceLock<(u32, iced::widget::image::Handle)> = OnceLock::new();
+        let (_, handle) = IMPORT_HANDLE.get_or_init(|| {
+            let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <rect x="2" y="2" width="20" height="20" rx="6" fill="#1D9E75"/>
+  <path d="M12 6.5v7.5m0 0-3.2-3.2M12 14l3.2-3.2M7.2 16.5h9.6" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>"##;
+            let h = match rasterize_material_svg_straight_rgba(svg.as_bytes(), dst_px) {
+                Some(rgba) => iced::widget::image::Handle::from_rgba(dst_px, dst_px, rgba),
+                None => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+            };
+            (dst_px, h)
+        });
+        return iced::widget::image(handle.clone())
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .filter_method(iced::widget::image::FilterMethod::Linear)
+            .into();
+    }
     let png_bytes = match kind {
         SettingsIcon::General => SETTINGS_GENERAL_PNG,
         SettingsIcon::Models => SETTINGS_MODELS_PNG,
         SettingsIcon::SpecialModels => SETTINGS_SPECIAL_MODELS_PNG,
         SettingsIcon::Plugins => DOCK_PLUGINS_PNG,
+        SettingsIcon::Import => unreachable!(),
         SettingsIcon::Diagnostics => SETTINGS_DIAGNOSTICS_PNG,
         SettingsIcon::Usage => unreachable!(),
     };

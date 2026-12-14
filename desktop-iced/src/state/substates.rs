@@ -612,3 +612,21 @@ pub enum ResizeSide {
     /// Plugins MCP servers vs builtin runtime plugins split
     PluginsSplit,
 }
+
+#[derive(Debug, Clone, Default)]
+pub struct ImportUiState {
+    pub loading: bool,
+    pub sources: Vec<crate::kernel::ImportSourceSummary>,
+    pub pending_reviews: Vec<crate::kernel::PendingReviewItem>,
+    pub pending_count: usize,
+    pub preview: Option<crate::kernel::ImportPreview>,
+    pub preview_loading: Option<crate::kernel::ImportSourceId>,
+    pub applying: bool,
+    pub selected_mcp: HashSet<String>,
+    pub selected_projects: HashSet<String>,
+    pub selected_sessions: HashSet<String>,
+    pub selected_rules: HashSet<String>,
+    pub selected_skills: HashSet<String>,
+    pub selected_hooks: HashSet<String>,
+    pub error: Option<String>,
+}

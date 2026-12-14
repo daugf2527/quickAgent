@@ -799,6 +799,7 @@ impl QuickAgentApp {
                                 },
                                 Message::ShellStatusLoaded,
                             ),
+                            self.update(Message::Import(ImportMessage::LoadSources)),
                         ];
                         if self.state.settings_tab == SettingsTab::Usage {
                             tasks.push(self.update(Message::RefreshUsageStats));

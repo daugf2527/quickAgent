@@ -30,6 +30,9 @@ impl QuickAgentApp {
                 if t == SettingsTab::Usage {
                     return self.update(Message::RefreshUsageStats);
                 }
+                if t == SettingsTab::Import {
+                    return self.update(Message::Import(ImportMessage::LoadSources));
+                }
                 Task::none()
             }
             Message::OpenMemoryDiagnostics => {

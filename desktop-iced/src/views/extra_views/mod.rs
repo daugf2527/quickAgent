@@ -6,6 +6,7 @@
 
 mod diagnostics_view;
 mod modal_dialogs;
+mod modal_import;
 mod modal_settings;
 mod settings_model_directory;
 mod settings_special_models;

@@ -619,6 +619,29 @@ pub enum Message {
     OpenDirInOs(std::path::PathBuf),
     DownloadAsset(crate::kernel::DownloadAssetSource),
     AssetDownloadFinished(Result<crate::kernel::DownloadedAsset, String>),
+
+    // External AI app import & review center
+    Import(ImportMessage),
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportMessage {
+    LoadSources,
+    SourcesLoaded(Result<crate::kernel::ImportSourcesResponse, String>),
+    OpenPreview(crate::kernel::ImportSourceId),
+    PreviewLoaded(Result<crate::kernel::ImportPreview, String>),
+    ClosePreview,
+    ToggleMcp(String),
+    ToggleProject(String),
+    ToggleSession(String),
+    ToggleRule(String),
+    ToggleSkill(String),
+    ToggleHook(String),
+    SelectAllInPreview(bool),
+    ApplySelected,
+    Applied(Result<crate::kernel::ImportApplyResponse, String>),
+    ReviewItem { review_id: String, approve: bool },
+    ReviewDone(Result<crate::kernel::ImportReviewResponse, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

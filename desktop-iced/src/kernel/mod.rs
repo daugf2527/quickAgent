@@ -13,6 +13,7 @@ mod extractors;
 mod git;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux_clipboard;
+mod import;
 mod links_and_diff;
 mod memory;
 mod os_and_paths;
@@ -28,6 +29,7 @@ pub(crate) use db_diagnostics::{DbHttpError, ensure_db_diagnostics_dir};
 pub use downloads::*;
 pub use extractors::*;
 pub use git::*;
+pub use import::*;
 pub use links_and_diff::*;
 pub use memory::*;
 pub use os_and_paths::*;
