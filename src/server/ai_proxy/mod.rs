@@ -37,6 +37,7 @@ use serde_json::Value;
 #[allow(unused_imports)]
 use serde_json::json;
 use settings_api::*;
+pub(crate) use settings_api::guard_settings_origin;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -493,6 +494,11 @@ impl AgentServices {
             .merge(diagnostics_routes)
             .layer(CorsLayer::permissive());
 
+        let import_routes = crate::server::external_import::router(
+            self.proxy.runtime.clone(),
+            agent_state.workspace.clone(),
+            self.proxy.config_path.clone(),
+        );
         #[allow(unused_mut)]
         let mut app = if addr.ip().is_loopback() {
             app.merge(crate::server::builtin_plugins::ssh::routes::router())
@@ -500,6 +506,7 @@ impl AgentServices {
                 .merge(crate::server::builtin_plugins::blueprint::routes::observer_router(
                     agent_state.clone(),
                 ))
+                .merge(import_routes)
         } else {
             app
         };

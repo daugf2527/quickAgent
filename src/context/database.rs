@@ -77,6 +77,13 @@ pub(crate) fn open_initialized(
     Ok(conn)
 }
 
+pub(crate) fn open_read_only(root: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
+        root.join(".codex-workspace-mcp").join("codex_state.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+}
+
 /// Called with the schema transaction held; all identifiers are internal constants.
 pub(crate) fn add_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<bool> {
     let exists: bool = conn.query_row(

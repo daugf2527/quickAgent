@@ -55,6 +55,16 @@ pub(super) fn trusted_settings_request(headers: &HeaderMap) -> bool {
     })
 }
 
+pub(crate) async fn guard_settings_origin(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !trusted_settings_request(request.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
 // The desktop server is a privileged local API; a web page from another
 // origin must not be able to use its permissive web-mode CORS configuration.
 pub(super) async fn desktop_origin_guard(

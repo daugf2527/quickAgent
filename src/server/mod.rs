@@ -6,6 +6,7 @@ pub(crate) mod ai_proxy;
 mod external_models;
 pub(crate) mod builtin_plugins;
 pub(crate) mod composer_catalog;
+pub(crate) mod external_import;
 pub(crate) mod file_stream;
 mod local_api_proxy;
 pub(crate) mod mcp;
