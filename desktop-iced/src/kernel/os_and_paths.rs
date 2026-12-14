@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::process::Command;
 use std::{
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 /// Persisted desktop UI preferences stored in `desktop_data_dir()/iced-prefs.json`.
