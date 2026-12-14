@@ -108,13 +108,17 @@ pub fn system_message(project: &FsPath) -> Option<Value> {
     )
 }
 
-fn render(name: &str, description: &str, body: &str) -> String {
+pub(crate) fn render(name: &str, description: &str, body: &str) -> String {
     let description = description.replace(['\n', '\r'], " ");
     format!(
         "---\nname: {name}\ndescription: {}\n---\n\n{}\n",
         description.trim(),
         body.trim()
     )
+}
+
+pub(crate) fn imported_root(config_path: Option<&FsPath>) -> Option<PathBuf> {
+    Some(config_path?.parent()?.join("imported-assets"))
 }
 
 #[derive(Clone, Deserialize)]

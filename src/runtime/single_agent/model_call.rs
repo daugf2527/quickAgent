@@ -405,6 +405,12 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
         role @ (SessionRole::Virtual | SessionRole::Blueprint | SessionRole::Standard) => {
             let is_blueprint = matches!(role, SessionRole::Blueprint);
             let mut text = String::from(V2_SYSTEM_PROMPT);
+            if matches!(role, SessionRole::Standard)
+                && let Some(rules) = crate::context::project_notes::imported_global_rules(s.state.config_path.as_deref())
+            {
+                text.push_str("\n\n=== USER-IMPORTED INSTRUCTIONS ===");
+                text.push_str(&rules);
+            }
             if is_blueprint {
                 if let Some(skill_body) = s
                     .state

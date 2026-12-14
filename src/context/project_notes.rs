@@ -15,6 +15,19 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "AGENTS.md";
+
+pub(crate) fn imported_global_rules(config_path: Option<&Path>) -> Option<String> {
+    let dir = config_path?.parent()?.join("imported-rules");
+    let mut rules = String::new();
+    for (name, source) in [("claude-code-global.md", "Claude Code"), ("codex-global.md", "Codex")] {
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else { continue };
+        if !text.trim().is_empty() {
+            let body: String = text.chars().take(8000).collect();
+            rules.push_str(&format!("\n\n## {source}\n\n{body}"));
+        }
+    }
+    (!rules.is_empty()).then_some(rules)
+}
 #[cfg(test)]
 const MAX_CHARS: usize = 16_000;
 const HEADER: &str = "# 项目备注\n\n写给 AI 的长期说明，每次对话都会带上。\n\n";

@@ -345,6 +345,15 @@ fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
         .into_iter()
         .map(|sk| json!({"name": sk.name, "description": sk.description}))
         .collect();
+    if s.plugin.is_none()
+        && let Some(root) = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())
+    {
+        for skill in crate::runtime::flow_skills::list(&root) {
+            if !items.iter().any(|item| item["name"] == skill.name) {
+                items.push(json!({"name": skill.name, "description": skill.description}));
+            }
+        }
+    }
     for (name, desc) in crate::runtime::flow_libraries::list_libraries(s) {
         if !items.iter().any(|it| it["name"] == name) {
             items.push(json!({"name": name, "description": desc, "library": true}));
@@ -359,7 +368,14 @@ fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
         .ok()
         .flatten()
         .unwrap_or_else(|| s.state.workspace.root().to_path_buf());
-    match crate::runtime::flow_skills::read(&project, name) {
+    let skill = crate::runtime::flow_skills::read(&project, name).or_else(|| {
+        if s.plugin.is_some() {
+            return None;
+        }
+        let root = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())?;
+        crate::runtime::flow_skills::read(&root, name)
+    });
+    match skill {
         Some(Ok(val)) => (val, false),
         Some(Err(err)) => (json!({"error": format!("{err:#}")}), true),
         None => (json!({"error": format!("skill '{name}' not found")}), true),
