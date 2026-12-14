@@ -152,6 +152,26 @@ impl Bridge {
         }
     }
 
+    pub fn create_session(&self, workspace: Option<&str>, kind: &str) -> Result<String> {
+        match &self.driver {
+            Driver::Embedded { kernel, runtime } => runtime.block_on(kernel.create_session(
+                workspace.filter(|s| !s.trim().is_empty()).map(str::to_owned),
+                kind.to_owned(),
+            )),
+            Driver::RemoteHttp => {
+                let mut payload = serde_json::json!({ "kind": kind });
+                if let Some(ws) = workspace.filter(|s| !s.trim().is_empty()) {
+                    payload["workspace"] = serde_json::json!(ws);
+                }
+                let res: Value = self.send_json(Method::POST, "/agent/sessions", &payload, false)?;
+                res["task_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("missing task_id"))
+            }
+        }
+    }
+
     pub fn send_message(&self, task_id: &str, payload: Value) -> Result<Value> {
         match &self.driver {
             Driver::Embedded { kernel, runtime } => runtime.block_on(kernel.send_message(task_id, payload)),

@@ -295,10 +295,17 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ChatScrolled { distance_from_bottom } => {
-                self.state.chat_scrolled_away = distance_from_bottom > 72.0;
+                if distance_from_bottom > 24.0 {
+                    self.state.chat_scrolled_away = true;
+                } else if distance_from_bottom <= 8.0 {
+                    self.state.chat_scrolled_away = false;
+                }
                 Task::none()
             }
-            Message::ChatScrollUp { near_top } => {
+            Message::ChatScrollUp { near_top, away } => {
+                if away {
+                    self.state.chat_scrolled_away = true;
+                }
                 // Freeze the loaded window when the user begins reading back, never on a redraw.
                 self.state.chat_history_start = Some(self.state.chat_history_start());
                 if near_top {

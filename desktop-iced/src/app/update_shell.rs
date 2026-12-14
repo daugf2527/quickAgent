@@ -65,6 +65,11 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            Message::SettingsSummaryRefreshed(Some(settings)) => {
+                self.state.settings_summary = Some(settings);
+                Task::none()
+            }
+            Message::SettingsSummaryRefreshed(None) => Task::none(),
             Message::StartupCommands(commands) => {
                 self.state.slash_commands = commands;
                 Task::none()

@@ -169,9 +169,10 @@ impl QuickAgentApp {
 
     pub(super) fn notify_toast(&mut self, msg: impl Into<String>, is_error: bool) -> Task<Message> {
         let id = self.state.push_toast(msg, is_error);
+        let ttl_ms = if is_error { 8500 } else { 3200 };
         Task::perform(
             async move {
-                tokio::time::sleep(Duration::from_millis(3200)).await;
+                tokio::time::sleep(Duration::from_millis(ttl_ms)).await;
                 id
             },
             Message::DismissToast,
@@ -208,6 +209,7 @@ impl QuickAgentApp {
                 | Message::StartupSidebar(..)
                 | Message::StartupInfo(..)
                 | Message::StartupSettings(..)
+                | Message::SettingsSummaryRefreshed(..)
                 | Message::StartupCommands(..)
                 | Message::StartupPlugins(..)
                 | Message::ApplyStartupPreset
@@ -311,6 +313,7 @@ impl QuickAgentApp {
                 | Message::QueuePrompt
                 | Message::SendStarterPrompt(..)
                 | Message::SendPrompt
+                | Message::DismissSendError
                 | Message::ResumeInterruptedTask
                 | Message::QueueAction(..)
                 | Message::ComposerSent { .. }

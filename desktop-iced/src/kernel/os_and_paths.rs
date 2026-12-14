@@ -4,6 +4,8 @@ use super::*;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(not(windows))]
+use std::process::Command;
 use std::{
     path::PathBuf,
     process::Stdio,

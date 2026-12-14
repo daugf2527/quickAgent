@@ -675,7 +675,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             .spacing(4)
                             .width(Length::Fill),
                             button(
-                                text("AI 调研计费")
+                                text("AI 调研计费/能力")
                                     .size(11.5)
                                     .font(semibold_font())
                                     .wrapping(text::Wrapping::None)
@@ -831,7 +831,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                         p,
                                     ),
                                     button(
-                                        text("调研计费")
+                                        text("调研计费/能力")
                                             .size(11.0)
                                             .font(semibold_font())
                                             .shaping(text::Shaping::Advanced)
@@ -932,7 +932,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                         );
                                     } else if total_saved > 0 {
                                         card_col = card_col.push(
-                                            text("暂无计费参考 · 点击右上角「调研计费」让 AI 自动统计价格并写入应用")
+                                            text("暂无计费参考 · 点击右上角「调研计费/能力」让 AI 自动统计价格与思考等级并写入应用")
                                                 .size(10.5)
                                                 .shaping(text::Shaping::Advanced)
                                                 .color(ink3),

@@ -189,6 +189,7 @@ impl QuickAgentApp {
         let state = AppRuntime {
             client: None,
             connect_error: None,
+            send_error: None,
             server_info: None,
             settings_summary: None,
             full_settings: None,

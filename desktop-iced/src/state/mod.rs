@@ -184,6 +184,7 @@ impl PendingUserMessage {
 pub struct AppRuntime {
     pub client: Option<Arc<KernelClient>>,
     pub connect_error: Option<String>,
+    pub send_error: Option<String>,
     pub server_info: Option<ServerInfo>,
     pub settings_summary: Option<SettingsSummary>,
     pub full_settings: Option<FullSettingsData>,

@@ -320,6 +320,9 @@ pub(in crate::views) fn view_chat_transcript<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill),
             app.chat_disclosure_revision,
+            app.chat_history_start(),
+            app.chat_scrolled_away,
+            app.active_task_id.clone(),
         );
     }
 
@@ -336,6 +339,7 @@ pub(in crate::views) fn view_chat_transcript<'a>(
             .width(Length::Fill)
             .height(Length::Fill),
         side.disclosure_revision,
+        side.history_start(),
         session.clone(),
     );
     let mut body = column![scroll].spacing(8).width(Length::Fill).height(Length::Fill);

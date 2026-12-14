@@ -102,6 +102,10 @@ impl QuickAgentApp {
                 self.update(Message::SendPrompt)
             }
             Message::SendPrompt => self.send_composer(PermissionTarget::Main),
+            Message::DismissSendError => {
+                self.state.send_error = None;
+                Task::none()
+            }
             Message::ResumeInterruptedTask => {
                 if self.state.draft.trim().is_empty() && self.state.composer_attachments.is_empty() {
                     self.state.set_draft("继续完成剩余步骤");
@@ -139,8 +143,13 @@ impl QuickAgentApp {
                 let still_selected = self.state.permission_task(target) == session.as_deref()
                     && !self.state.pending_user_messages.iter().any(|p| p.request_id == request_id && p.detached);
                 let receipt = match result {
-                    Ok(receipt) => receipt,
+                    Ok(receipt) => {
+                        self.state.send_error = None;
+                        receipt
+                    }
                     Err(error) => {
+                        record_send_error(&error);
+                        self.state.send_error = Some(error.clone());
                         self.state.pending_user_messages.retain(|p| p.request_id != request_id);
                         if let Some(index) = queue_index {
                             let queue = self.state.prompt_queue_mut(target, session.as_deref());
@@ -340,6 +349,7 @@ impl QuickAgentApp {
         &mut self, target: PermissionTarget, client: Arc<KernelClient>, session: Option<String>,
         item: QueuedPrompt, queue_index: Option<usize>, interject: bool,
     ) -> Task<Message> {
+        self.state.send_error = None;
         let sidebar_mode = match target {
             PermissionTarget::Main => {
                 self.state.sending = true;
@@ -411,4 +421,23 @@ fn append_unique_files(existing: &mut Vec<String>, files: Vec<String>) -> usize 
         if !existing.contains(&path) { existing.push(path); }
     }
     existing.len() - before
+}
+
+fn record_send_error(error: &str) {
+    let log_path = desktop_data_dir().join("iced-errors.log");
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "[unix={ts}] send_error: {error}");
+    }
 }

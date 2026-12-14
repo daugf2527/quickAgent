@@ -293,17 +293,9 @@ impl KernelClient {
         Ok(())
     }
 
-    /// Connect to `GET /agent/tasks/{id}/stream?since={since}` SSE stream (1:1 with `api.follow`).
+    /// Create a draft chat/code session (in-process via EmbeddedKernel when embedded).
     pub fn create_session(&self, workspace: Option<&str>, kind: &str) -> Result<String> {
-        let mut payload = json!({ "kind": kind });
-        if let Some(ws) = workspace.filter(|s| !s.trim().is_empty()) {
-            payload["workspace"] = json!(ws);
-        }
-        let res: Value = self.send_json(reqwest::Method::POST, "/agent/sessions", &payload, false)?;
-        res["task_id"]
-            .as_str()
-            .map(str::to_owned)
-            .context("missing task_id")
+        self.bridge.create_session(workspace, kind)
     }
 
     pub fn upload_attachment_binary(

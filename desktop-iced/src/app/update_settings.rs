@@ -130,6 +130,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::FullSettingsLoaded(Ok(fs)) => {
+                self.state.settings_summary = Some(parse_settings_summary(&fs.raw));
                 let draft = &mut self.state.settings_draft;
                 if self.state.full_settings.is_none() || (!draft.saving && !draft.dirty) {
                     let editing = draft.editing_provider_idx;
@@ -1240,11 +1241,13 @@ pub(super) fn build_pricing_research_prompt(
             .join("\n")
     };
     format!(
-        "请帮我调研并更新模型 API 计费参考：\n\n{scope_desc}\n\n\
+        "请帮我调研并更新模型 API 计费参考与模型能力参数（含思考等级）：\n\n{scope_desc}\n\n\
          执行步骤：\n\
-         1. 先调用 `pricing.list()` 确认当前已注册的供应商与模型 ID。\n\
-         2. 联网查询各模型最新的官方 API 定价（每 1M tokens 的输入 input、输出 output、缓存读取 cache_read、缓存写入 cache_write，币种 USD 或 CNY，以及长上下文倍率或峰谷折扣规则）。\n\
-         3. 核实价格后，直接调用 `pricing.update({{ provider, models: [...] }})` 写入配置并立即热生效（请附上 `source` 参考链接）。\n\
-         4. 最后用简洁的 Markdown 表格列出每个模型写入后的单价与数据来源；如果我使用的是中转站或自定义折扣，请提醒我直接回复汇率/折扣即可再次更新。"
+         1. 先调用 `pricing.list()` 确认当前已注册的供应商、模型 ID、现有单价，以及各模型缺失的 `reasoning_efforts`（思考等级）、`context_window`、`max_output_tokens`。\n\
+         2. 联网查询各模型最新的官方 API 参数与定价：\n\
+            - 计费：每 1M tokens 的输入 `input`、输出 `output`、缓存读取 `cache_read`、缓存写入 `cache_write`，币种 `USD` 或 `CNY`，以及长上下文倍率或峰谷折扣规则；\n\
+            - 思考等级与规格：支持的思考等级 `reasoning_efforts`（从 `none` / `low` / `medium` / `high` / `xhigh` / `max` 中按模型实际支持填写，不支持思考的留空 `[]`）、推荐默认思考等级 `default_effort`、上下文窗口 `context_window`、最大输出 `max_output_tokens`。\n\
+         3. 核实后，直接调用 `pricing.update({{ provider, models: [...] }})` 一并写入价格与思考等级/窗口规格并立即热生效（请附上 `source` 参考链接）。\n\
+         4. 最后用简洁的 Markdown 表格列出每个模型写入后的单价、思考等级、上下文规格与数据来源；如果我使用的是中转站或自定义折扣，请提醒我直接回复汇率/折扣即可再次更新。"
     )
 }

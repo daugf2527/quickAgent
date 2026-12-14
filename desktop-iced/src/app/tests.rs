@@ -1286,8 +1286,71 @@ mod architecture_guard_tests {
         assert!(app.state.active_modal.is_none());
         assert_eq!(app.state.active_dock, ActiveDock::Home);
         assert!(app.state.draft.contains("pricing.update"));
+        assert!(app.state.draft.contains("reasoning_efforts"));
         assert!(app.state.draft.contains("gpt-6.2-sol"));
         assert!(app.state.draft.contains("gpt-5.4-mini"));
+    }
+
+    #[test]
+    fn failed_send_persists_dismissible_send_error_and_recalls_prompt() {
+        use crate::QuickAgentApp;
+        use crate::state::{Message, PermissionTarget, QueuedPrompt};
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.hero_mode = false;
+        let _ = app.update(Message::ComposerSent {
+            target: PermissionTarget::Main,
+            session: None,
+            task_id: String::new(),
+            request_id: "req-1".into(),
+            item: QueuedPrompt {
+                text: "ciallo".into(),
+                attachments: Vec::new(),
+                context: None,
+            },
+            queue_index: None,
+            result: Err("创建会话失败: database is locked".into()),
+        });
+        assert!(app.state.hero_mode);
+        assert_eq!(app.state.draft, "ciallo");
+        assert_eq!(
+            app.state.send_error.as_deref(),
+            Some("创建会话失败: database is locked")
+        );
+        let _ = app.update(Message::DismissSendError);
+        assert!(app.state.send_error.is_none());
+    }
+
+    #[test]
+    fn manual_scroll_up_disables_auto_scroll_until_returned_to_bottom() {
+        use crate::QuickAgentApp;
+        use crate::state::Message;
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        assert!(!app.state.chat_scrolled_away);
+
+        // Even a small upward scroll (< 72px) immediately pauses auto-follow.
+        let _ = app.update(Message::ChatScrolled { distance_from_bottom: 18.0 });
+        let _ = app.update(Message::ChatScrollUp { near_top: false, away: true });
+        assert!(app.state.chat_scrolled_away);
+
+        // Staying in the hysteresis band (8..=24px) keeps auto-follow paused.
+        let _ = app.update(Message::ChatScrolled { distance_from_bottom: 16.0 });
+        assert!(app.state.chat_scrolled_away);
+
+        // Scrolling all the way back down to bottom re-enables auto-follow.
+        let _ = app.update(Message::ChatScrolled { distance_from_bottom: 4.0 });
+        assert!(!app.state.chat_scrolled_away);
+
+        // Dragging scrollbar up (> 24px) also pauses auto-follow even without ChatScrollUp.
+        let _ = app.update(Message::ChatScrolled { distance_from_bottom: 30.0 });
+        assert!(app.state.chat_scrolled_away);
+
+        // Explicit jump-to-bottom button re-enables auto-follow.
+        let _ = app.update(Message::ScrollChatToBottom);
+        assert!(!app.state.chat_scrolled_away);
     }
 
     #[test]

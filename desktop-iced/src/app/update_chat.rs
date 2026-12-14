@@ -149,7 +149,18 @@ impl QuickAgentApp {
                     target: Some(target),
                     focused_model: initial_focus,
                 };
-                Task::none()
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || client.get_settings().ok())
+                            .await
+                            .ok()
+                            .flatten()
+                    },
+                    Message::SettingsSummaryRefreshed,
+                )
             }
             Message::CloseModelPicker => {
                 self.state.model_picker.target = None;

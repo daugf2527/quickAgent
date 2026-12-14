@@ -255,6 +255,42 @@ pub(in crate::views) fn view_target_composer<'a>(
         );
     }
 
+    if let Some(err) = &app.send_error {
+        stack_col = stack_col.push(
+            container(
+                row![
+                    leaf_dot(6.0, coral),
+                    text(err.clone())
+                        .size(11.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(coral)
+                        .width(Length::Fill),
+                    button(
+                        text("×")
+                            .size(13.0)
+                            .font(semibold_font())
+                            .color(coral),
+                    )
+                    .padding([1, 6])
+                    .style(flat_button(
+                        Color::TRANSPARENT,
+                        p.bg_tint_hover,
+                        coral,
+                        999.0.into(),
+                    ))
+                    .on_press(Message::DismissSendError),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([7, 11])
+            .style(move |_| flat_surface(p.coral_soft, 12.0.into())),
+        );
+    }
+
     if let Some(context) = context {
         stack_col = stack_col.push(context);
     }
