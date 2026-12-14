@@ -16,26 +16,31 @@ use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, Path, Stroke};
 use iced::widget::{button, container, image, row, text};
 use iced::{
-    Alignment, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
-    Vector, mouse,
+    Alignment, Color, Element, Event, Length, Padding, Point, Radians, Rectangle, Renderer, Size,
+    Theme, Vector, mouse,
 };
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
-const FLAKE_COUNT: usize = 84;
-const DRIFT_BUCKETS: usize = 96;
-const MAX_DRIFT_HEIGHT: f32 = 9.8;
+const FLAKE_COUNT: usize = 88;
+const DRIFT_BUCKETS: usize = 128;
+const MAX_DRIFT_HEIGHT: f32 = 16.5;
 
 #[derive(Clone, Debug)]
 struct SnowFlake {
     x: f32,
     y: f32,
-    radius: f32,
+    size: f32,
     speed_y: f32,
+    wind_factor: f32,
     sway_amp: f32,
     sway_freq: f32,
     phase: f32,
+    rot: f32,
+    rot_speed: f32,
+    twinkle_freq: f32,
     alpha: f32,
+    sprite_idx: u8,
     layer: u8,
 }
 
@@ -60,45 +65,82 @@ impl Default for SnowState {
 
 impl SnowState {
     pub fn new(enabled: bool) -> Self {
-        let mut rng = Lcg::new(0x5A0B_2026_u64);
+        let mut rng = Lcg::new(0x0B41_2026_u64);
         let mut flakes = Vec::with_capacity(FLAKE_COUNT);
         for i in 0..FLAKE_COUNT {
-            let layer = if i < 34 {
+            // 4 Ori Baur's Reach depth layers:
+            // 0: far mist powder (30), 1: mid drifting tufts (30),
+            // 2: near goose-feather flakes & star blossoms (22),
+            // 3: foreground out-of-focus bokeh snow tufts (6).
+            let layer = if i < 30 {
                 0
-            } else if i < 66 {
+            } else if i < 60 {
                 1
-            } else {
+            } else if i < 82 {
                 2
+            } else {
+                3
             };
-            let (radius, speed_y, sway_amp, alpha) = match layer {
+            let (size, speed_y, wind_factor, sway_amp, alpha, sprite_idx, rot_speed) = match layer {
                 0 => (
-                    rng.range(1.0, 1.55),
-                    rng.range(0.018, 0.030),
+                    rng.range(3.2, 5.4),
+                    rng.range(0.016, 0.028),
+                    rng.range(0.45, 0.75),
                     rng.range(0.006, 0.014),
-                    rng.range(0.28, 0.44),
+                    rng.range(0.32, 0.54),
+                    3, // soft irregular powder mote
+                    rng.range(-0.6, 0.6),
                 ),
-                1 => (
-                    rng.range(1.65, 2.35),
-                    rng.range(0.030, 0.048),
-                    rng.range(0.012, 0.022),
-                    rng.range(0.46, 0.68),
-                ),
+                1 => {
+                    let sp = if i % 4 == 0 { 2 } else if i % 2 == 0 { 0 } else { 1 };
+                    (
+                        rng.range(6.0, 9.6),
+                        rng.range(0.026, 0.044),
+                        rng.range(0.75, 1.15),
+                        rng.range(0.012, 0.024),
+                        rng.range(0.50, 0.74),
+                        sp,
+                        rng.range(-0.95, 0.95),
+                    )
+                }
+                2 => {
+                    // Rich tumbling goose-feather snow clumps + occasional Ori star-blossoms.
+                    let sp = if i % 5 == 0 { 2 } else if i % 2 == 0 { 0 } else { 1 };
+                    (
+                        rng.range(10.0, 15.8),
+                        rng.range(0.040, 0.062),
+                        rng.range(1.05, 1.45),
+                        rng.range(0.018, 0.032),
+                        rng.range(0.64, 0.88),
+                        sp,
+                        rng.range(-1.15, 1.15),
+                    )
+                }
                 _ => (
-                    rng.range(2.45, 3.35),
-                    rng.range(0.046, 0.068),
-                    rng.range(0.018, 0.030),
-                    rng.range(0.60, 0.84),
+                    // Ori signature defocused foreground bokeh goose-feather tufts.
+                    rng.range(20.0, 30.0),
+                    rng.range(0.056, 0.082),
+                    rng.range(1.35, 1.85),
+                    rng.range(0.022, 0.038),
+                    rng.range(0.14, 0.24),
+                    4, // wide soft bokeh tuft
+                    rng.range(-0.45, 0.45),
                 ),
             };
             flakes.push(SnowFlake {
                 x: rng.next_f32(),
                 y: rng.next_f32(),
-                radius,
+                size,
                 speed_y,
+                wind_factor,
                 sway_amp,
-                sway_freq: rng.range(0.65, 1.85),
+                sway_freq: rng.range(0.55, 1.65),
                 phase: rng.range(0.0, TAU),
+                rot: rng.range(0.0, TAU),
+                rot_speed,
+                twinkle_freq: rng.range(0.9, 2.4),
                 alpha,
+                sprite_idx,
                 layer,
             });
         }
@@ -210,46 +252,53 @@ impl SnowState {
         }
 
         let mut deposited = false;
-        let wind = 0.0065 * (self.elapsed * 0.35).sin();
+        // Ori Baur's Reach gentle valley breeze: subtle persistent drift + slow billowing gusts.
+        let wind = 0.011 + 0.009 * (self.elapsed * 0.28).sin() + 0.005 * (self.elapsed * 0.73).cos();
 
         for (idx, f) in self.flakes.iter_mut().enumerate() {
             f.y += f.speed_y * dt;
-            let sway = (self.elapsed * f.sway_freq + f.phase).cos() * f.sway_amp * 0.55;
-            f.x = (f.x + (wind + sway) * dt).rem_euclid(1.0);
+            let sway = (self.elapsed * f.sway_freq + f.phase).cos() * f.sway_amp * 0.65;
+            f.x = (f.x + (wind * f.wind_factor + sway) * dt).rem_euclid(1.0);
+            f.rot = (f.rot + f.rot_speed * dt).rem_euclid(TAU);
 
             if f.y >= 1.0 {
                 f.y -= 1.0;
-                // Deposit snow onto the composer top-edge heightfield.
-                let composer_u = ((f.x - 0.08) / 0.84).clamp(0.0, 0.9999);
-                let bucket = (composer_u * DRIFT_BUCKETS as f32) as usize;
-                let mass = 0.24 + f.radius * 0.14;
-                self.drift[bucket] = (self.drift[bucket] + mass).min(MAX_DRIFT_HEIGHT);
-                if bucket > 0 {
-                    self.drift[bucket - 1] =
-                        (self.drift[bucket - 1] + mass * 0.55).min(MAX_DRIFT_HEIGHT);
+                // Deposit snow onto the composer top-edge heightfield (skip pure foreground bokeh).
+                if f.layer < 3 {
+                    let composer_u = ((f.x - 0.06) / 0.88).clamp(0.0, 0.9999);
+                    let bucket = (composer_u * DRIFT_BUCKETS as f32) as usize;
+                    let mass = 0.34 + (f.size * 0.085);
+                    self.drift[bucket] = (self.drift[bucket] + mass).min(MAX_DRIFT_HEIGHT);
+                    for offset in 1..=2usize {
+                        let falloff = if offset == 1 { 0.68 } else { 0.34 };
+                        if bucket >= offset {
+                            self.drift[bucket - offset] =
+                                (self.drift[bucket - offset] + mass * falloff).min(MAX_DRIFT_HEIGHT);
+                        }
+                        if bucket + offset < DRIFT_BUCKETS {
+                            self.drift[bucket + offset] =
+                                (self.drift[bucket + offset] + mass * falloff).min(MAX_DRIFT_HEIGHT);
+                        }
+                    }
+                    deposited = true;
                 }
-                if bucket + 1 < DRIFT_BUCKETS {
-                    self.drift[bucket + 1] =
-                        (self.drift[bucket + 1] + mass * 0.55).min(MAX_DRIFT_HEIGHT);
-                }
-                deposited = true;
                 // Gently re-scatter x so flakes never form repeating vertical streaks.
                 f.x = (f.x + 0.173 + (idx as f32) * 0.0117).rem_euclid(1.0);
             }
         }
 
-        // Gentle baseline organic wave + sandpile relaxation so the ridge stays soft and natural.
+        // Gentle sandpile relaxation so accumulated mounds remain sculpted & billowing.
         if deposited {
             let mut next = self.drift;
             for i in 0..DRIFT_BUCKETS {
-                let left = if i > 0 { self.drift[i - 1] } else { self.drift[i] * 0.7 };
+                let left = if i > 0 { self.drift[i - 1] } else { self.drift[i] * 0.65 };
                 let right = if i + 1 < DRIFT_BUCKETS {
                     self.drift[i + 1]
                 } else {
-                    self.drift[i] * 0.7
+                    self.drift[i] * 0.65
                 };
-                let avg = left * 0.23 + self.drift[i] * 0.54 + right * 0.23;
-                next[i] = (avg * 0.9994).min(MAX_DRIFT_HEIGHT);
+                let avg = left * 0.22 + self.drift[i] * 0.56 + right * 0.22;
+                next[i] = (avg * 0.9995).min(MAX_DRIFT_HEIGHT);
             }
             self.drift = next;
         }
@@ -335,8 +384,224 @@ impl Lcg {
 }
 
 // =========================================================================
-// 1. FALLING SNOWFLAKES OVERLAY (100% mouse pass-through)
+// 1. ORI BAUR'S REACH GOOSE-FEATHER SNOWFLAKES OVERLAY (100% mouse pass-through)
 // =========================================================================
+
+struct OriSnowSprites {
+    handles: [image::Handle; 5],
+}
+
+fn value_noise_2d(x: f32, y: f32, seed: u32) -> f32 {
+    let hash = |ix: i32, iy: i32| -> f32 {
+        let mut h = (ix as u32)
+            .wrapping_mul(374761393)
+            .wrapping_add((iy as u32).wrapping_mul(668265263))
+            .wrapping_add(seed.wrapping_mul(1442695041));
+        h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+        ((h ^ (h >> 16)) & 0xFFFF) as f32 / 65535.0
+    };
+    let ix = x.floor() as i32;
+    let iy = y.floor() as i32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hash(ix, iy);
+    let b = hash(ix + 1, iy);
+    let c = hash(ix, iy + 1);
+    let d = hash(ix + 1, iy + 1);
+    (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+}
+
+fn rasterize_fluffy_clump(
+    dim: u32,
+    lobes: &[(f32, f32, f32, f32)],
+    noise_seed: u32,
+    softness: f32,
+    dark: bool,
+) -> image::Handle {
+    let w = dim as usize;
+    let mut buf = vec![0u8; w * w * 4];
+    for y in 0..w {
+        let ny = ((y as f32 + 0.5) / (w as f32)) * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = ((x as f32 + 0.5) / (w as f32)) * 2.0 - 1.0;
+            let mut field = 0.0_f32;
+            for &(cx, cy, rx, ry) in lobes {
+                let dx = (nx - cx) / rx;
+                let dy = (ny - cy) / ry;
+                let d2 = dx * dx + dy * dy;
+                // Smooth Gaussian puff accumulation so lobes fuse like real fluffy cotton/goose-feather snow.
+                field += (-d2 * softness).exp();
+            }
+            // Organic wispy perimeter modulation via 2-octave fBm noise (eliminates geometric circle look).
+            let n1 = value_noise_2d(nx * 4.2 + 3.1, ny * 4.2 + 1.7, noise_seed);
+            let n2 = value_noise_2d(nx * 8.5 + 7.4, ny * 8.5 + 5.2, noise_seed + 17);
+            let fbm = n1 * 0.65 + n2 * 0.35;
+            let edge_r = nx.hypot(ny);
+            let radial_guard = ((1.0 - edge_r) / 0.18).clamp(0.0, 1.0);
+            let density = ((field * (0.68 + 0.56 * fbm) - 0.36) / 0.92).clamp(0.0, 1.0)
+                * radial_guard;
+            if density <= 0.005 {
+                continue;
+            }
+            let soft = density * density * (3.0 - 2.0 * density);
+            let (r, g, b, a) = if dark {
+                // Ori Baur's Reach moonlight snow tuft: luminous warm-cool white core, ice-cyan halo.
+                let core = soft.powf(0.70);
+                let r = 0.72 + (0.98 - 0.72) * core;
+                let g = 0.88 + (0.99 - 0.88) * core;
+                let b = 1.00;
+                (r, g, b, soft * 0.94)
+            } else {
+                // Crisp alpine glacier-blue tuft on white paper with airy bright powdery center.
+                let core = ((soft - 0.45) / 0.55).clamp(0.0, 1.0);
+                let r = 0.50 + (0.82 - 0.50) * core;
+                let g = 0.72 + (0.91 - 0.72) * core;
+                let b = 0.94 + (0.99 - 0.94) * core;
+                (r, g, b, soft * 0.86)
+            };
+            let idx = (y * w + x) * 4;
+            buf[idx] = (r * 255.0).round() as u8;
+            buf[idx + 1] = (g * 255.0).round() as u8;
+            buf[idx + 2] = (b * 255.0).round() as u8;
+            buf[idx + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    image::Handle::from_rgba(dim, dim, buf)
+}
+
+fn rasterize_ori_crystal_blossom(dim: u32, dark: bool) -> image::Handle {
+    let w = dim as usize;
+    let mut buf = vec![0u8; w * w * 4];
+    for y in 0..w {
+        let ny = ((y as f32 + 0.5) / (w as f32)) * 2.0 - 1.0;
+        for x in 0..w {
+            let nx = ((x as f32 + 0.5) / (w as f32)) * 2.0 - 1.0;
+            let r = nx.hypot(ny);
+            if r >= 0.98 {
+                continue;
+            }
+            // Fold into 6-fold snow-crystal symmetry sector (-PI/6 .. +PI/6).
+            let theta = ny.atan2(nx);
+            let sector = (theta.rem_euclid(PI / 3.0) - PI / 6.0).abs();
+            let px = r * sector.cos();
+            let py = r * sector.sin();
+
+            // Main feathered crystal arm along +X + 2 pairs of diagonal side plumes.
+            let arm_d = py.abs() / (0.11 * (1.0 - px * 0.45).max(0.25));
+            let arm = (-arm_d * arm_d * 2.6).exp() * ((0.86 - px) / 0.22).clamp(0.0, 1.0);
+
+            // Side feather barb at px = 0.34 and px = 0.58 (angled 52 deg).
+            let barb = |origin_x: f32, len: f32| -> f32 {
+                let lx = px - origin_x;
+                let ly = py;
+                let ca = 0.62_f32;
+                let sa = 0.78_f32;
+                let along = lx * ca + ly * sa;
+                let perp = (-lx * sa + ly * ca).abs();
+                if along < -0.05 || along > len + 0.1 {
+                    return 0.0;
+                }
+                let t = (along / len).clamp(0.0, 1.0);
+                let width = 0.085 * (1.0 - t * 0.55);
+                let along_mask = ((along + 0.04) / 0.06).clamp(0.0, 1.0)
+                    * ((len + 0.06 - along) / 0.08).clamp(0.0, 1.0);
+                (-(perp / width).powi(2) * 2.2).exp() * along_mask
+            };
+
+            let core_glow = (-r * r * 5.2).exp() * 0.72;
+            let outer_aura = (-r * r * 2.4).exp() * 0.22;
+            let crystal = (arm + barb(0.30, 0.30) * 0.78 + barb(0.54, 0.22) * 0.64)
+                .clamp(0.0, 1.0);
+            let density = (crystal * 0.88 + core_glow + outer_aura).clamp(0.0, 1.0)
+                * ((0.96 - r) / 0.16).clamp(0.0, 1.0);
+            if density <= 0.008 {
+                continue;
+            }
+            let (cr, cg, cb, ca) = if dark {
+                let hi = density.powf(0.68);
+                (0.70 + 0.29 * hi, 0.89 + 0.11 * hi, 1.00, density * 0.92)
+            } else {
+                let hi = ((density - 0.5) / 0.5).clamp(0.0, 1.0);
+                (0.46 + 0.38 * hi, 0.69 + 0.24 * hi, 0.93 + 0.06 * hi, density * 0.84)
+            };
+            let idx = (y * w + x) * 4;
+            buf[idx] = (cr * 255.0).round() as u8;
+            buf[idx + 1] = (cg * 255.0).round() as u8;
+            buf[idx + 2] = (cb * 255.0).round() as u8;
+            buf[idx + 3] = (ca * 255.0).round() as u8;
+        }
+    }
+    image::Handle::from_rgba(dim, dim, buf)
+}
+
+fn ori_snow_sprites(dark: bool) -> &'static OriSnowSprites {
+    static LIGHT: OnceLock<OriSnowSprites> = OnceLock::new();
+    static DARK: OnceLock<OriSnowSprites> = OnceLock::new();
+    let slot = if dark { &DARK } else { &LIGHT };
+    slot.get_or_init(|| {
+        // 0: Fluffy irregular goose-feather snow clump A
+        let clump_a = rasterize_fluffy_clump(
+            40,
+            &[
+                (-0.18, -0.06, 0.42, 0.34),
+                (0.22, -0.10, 0.38, 0.30),
+                (0.04, 0.18, 0.40, 0.32),
+                (-0.32, 0.16, 0.28, 0.26),
+                (0.36, 0.12, 0.26, 0.24),
+                (0.02, -0.26, 0.28, 0.22),
+            ],
+            101,
+            2.15,
+            dark,
+        );
+        // 1: Elongated wind-swept goose-feather tuft B
+        let clump_b = rasterize_fluffy_clump(
+            40,
+            &[
+                (-0.34, 0.08, 0.36, 0.24),
+                (-0.04, -0.06, 0.42, 0.28),
+                (0.28, -0.10, 0.36, 0.24),
+                (0.14, 0.18, 0.30, 0.22),
+                (-0.18, -0.22, 0.24, 0.20),
+            ],
+            211,
+            2.25,
+            dark,
+        );
+        // 2: Soft Ori glowing 6-fold snow blossom
+        let blossom = rasterize_ori_crystal_blossom(44, dark);
+        // 3: Irregular small powder snow mote (far mist layer)
+        let mote = rasterize_fluffy_clump(
+            28,
+            &[
+                (-0.14, -0.08, 0.42, 0.36),
+                (0.20, 0.10, 0.38, 0.34),
+                (-0.06, 0.22, 0.32, 0.28),
+            ],
+            307,
+            2.35,
+            dark,
+        );
+        // 4: Wide out-of-focus foreground Baur's Reach bokeh snow tuft
+        let bokeh = rasterize_fluffy_clump(
+            56,
+            &[
+                (-0.20, -0.06, 0.52, 0.42),
+                (0.22, 0.06, 0.50, 0.40),
+                (0.02, 0.18, 0.46, 0.38),
+                (-0.08, -0.20, 0.40, 0.34),
+            ],
+            409,
+            1.45,
+            dark,
+        );
+        OriSnowSprites {
+            handles: [clump_a, clump_b, blossom, mote, bokeh],
+        }
+    })
+}
 
 struct SnowfallProgram<'a> {
     snow: &'a SnowState,
@@ -357,45 +622,36 @@ impl<'a> canvas::Program<Message> for SnowfallProgram<'a> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width.max(1.0);
         let h = bounds.height.max(1.0);
-
-        // Soft winter ice-blue on light paper, luminous frost-white on dark ink.
-        let (cr, cg, cb) = if self.dark {
-            (0.80_f32, 0.90_f32, 1.00_f32)
-        } else {
-            (0.45_f32, 0.69_f32, 0.93_f32)
-        };
-        let (hr, hg, hb) = if self.dark {
-            (0.95_f32, 0.98_f32, 1.00_f32)
-        } else {
-            (0.68_f32, 0.84_f32, 0.98_f32)
-        };
+        let sprites = ori_snow_sprites(self.dark);
 
         for f in &self.snow.flakes {
-            let sway_px = (self.snow.elapsed * f.sway_freq + f.phase).sin() * (f.sway_amp * w * 0.45);
+            let sway_px =
+                (self.snow.elapsed * f.sway_freq + f.phase).sin() * (f.sway_amp * w * 0.42);
             let x = (f.x * w + sway_px).rem_euclid(w);
             let y = f.y * h;
 
             // Fade smoothly near top and bottom edges so flakes never pop abruptly.
-            let edge_fade = (y / 28.0).min(1.0) * ((h - y) / 36.0).clamp(0.0, 1.0);
-            let a = f.alpha * edge_fade;
+            let edge_fade = (y / 30.0).min(1.0) * ((h - y) / 40.0).clamp(0.0, 1.0);
+            // Subtle Ori moonlight luminescence breathing shimmer.
+            let shimmer = 0.86 + 0.14 * (self.snow.elapsed * f.twinkle_freq + f.phase).sin();
+            let a = (f.alpha * edge_fade * shimmer).clamp(0.0, 1.0);
             if a <= 0.02 {
                 continue;
             }
 
-            if f.layer == 2 {
-                let halo = Path::circle(Point::new(x, y), f.radius * 1.85);
-                frame.fill(&halo, Color::from_rgba(hr, hg, hb, a * 0.24));
-            }
-            let dot = Path::circle(Point::new(x, y), f.radius);
-            frame.fill(&dot, Color::from_rgba(cr, cg, cb, a));
-
-            if f.radius >= 2.0 {
-                let core = Path::circle(
-                    Point::new(x - f.radius * 0.22, y - f.radius * 0.22),
-                    f.radius * 0.42,
-                );
-                frame.fill(&core, Color::from_rgba(1.0, 1.0, 1.0, a * 0.55));
-            }
+            let handle = &sprites.handles[(f.sprite_idx as usize).min(4)];
+            let sz = f.size;
+            let rect = Rectangle::new(Point::new(x - sz * 0.5, y - sz * 0.5), Size::new(sz, sz));
+            frame.draw_image(
+                rect,
+                canvas::Image {
+                    handle: handle.clone(),
+                    filter_method: image::FilterMethod::Linear,
+                    rotation: Radians(f.rot),
+                    opacity: a,
+                    ..canvas::Image::new(handle.clone())
+                },
+            );
         }
 
         vec![frame.into_geometry()]
@@ -410,7 +666,7 @@ pub fn view_snowfall_overlay<'a>(snow: &'a SnowState, dark: bool) -> Element<'a,
 }
 
 // =========================================================================
-// 2. COMPOSER TOP-EDGE ACCUMULATING SNOWDRIFT RIDGE
+// 2. SCULPTED FLUFFY COMPOSER TOP-EDGE SNOWBANK (MULTI-OCTAVE + REAL DRIFT)
 // =========================================================================
 
 struct SnowdriftProgram<'a> {
@@ -432,12 +688,12 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width;
         let h = bounds.height;
-        if w < 48.0 || h < 2.0 {
+        if w < 48.0 || h < 4.0 {
             return vec![frame.into_geometry()];
         }
 
-        // Inset horizontally to sit cleanly atop the composer's 20px rounded corners.
-        let inset = 14.0_f32.min(w * 0.08);
+        // Hug the composer's 16px rounded top corners smoothly.
+        let inset = 11.0_f32.min(w * 0.06);
         let span = (w - inset * 2.0).max(1.0);
         let n = DRIFT_BUCKETS;
         let mut pts = Vec::with_capacity(n + 2);
@@ -446,70 +702,94 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
         for i in 0..n {
             let t = i as f32 / (n - 1) as f32;
             let x = inset + t * span;
-            // Smooth cosine taper at both ends so the snowbank hugs the rounded border organically.
+            // Smooth rounded-shoulder snowbank taper over outer 4.5% of width.
             let edge_taper = {
                 let d = t.min(1.0 - t);
-                let ramp = (d / 0.065).clamp(0.0, 1.0);
-                0.5 - 0.5 * (ramp * PI).cos()
+                let ramp = (d / 0.048).clamp(0.0, 1.0);
+                let s = ramp * ramp * (3.0 - 2.0 * ramp);
+                s.powf(0.75)
             };
-            // Gentle natural mound contour blended with real accumulated snow buckets.
-            let organic = 3.8
-                + 1.85 * (t * PI * 3.0 + 0.5).sin().abs()
-                + 1.15 * (t * PI * 7.0 + 1.3).cos().abs()
-                + 0.65 * (t * PI * 13.0 + 0.2).sin().abs();
-            let raw_h = ((self.snow.drift[i] * 0.7 + organic * 0.58) * edge_taper).min(h - 1.2);
+            // Multi-octave non-periodic alpine snow hills + fine powder crinkles (never a flat bar).
+            let macro_hills = 8.4
+                + 2.8 * (t * PI * 2.1 + 0.35).sin()
+                + 2.1 * (t * PI * 4.7 + 1.85).cos()
+                + 1.55 * (t * PI * 8.9 + 0.90).sin()
+                + 1.05 * (t * PI * 15.3 + 2.40).cos()
+                + 0.65 * (t * PI * 27.1 + 0.50).sin()
+                + 0.42 * (t * PI * 43.0 + 1.20).cos();
+            let acc = self.snow.drift[i] * 0.42;
+            let raw_h = ((macro_hills * 0.78 + acc) * edge_taper).clamp(0.0, h - 2.2);
             pts.push(Point::new(x, h - raw_h));
         }
         pts.push(Point::new(w - inset, h));
 
-        // Build smooth closed snowbank polygon using quadratic curve midpoints.
-        let snow_fill = Path::new(|b| {
-            b.move_to(Point::new(inset, h));
-            if pts.len() >= 3 {
-                b.line_to(pts[1]);
-                for i in 1..(pts.len() - 2) {
-                    let mid = Point::new(
-                        (pts[i].x + pts[i + 1].x) * 0.5,
-                        (pts[i].y + pts[i + 1].y) * 0.5,
+        let build_ridge_poly = |y_offset: f32, extra_inset: f32| -> Path {
+            Path::new(|b| {
+                let left_x = inset + extra_inset;
+                let right_x = w - inset - extra_inset;
+                b.move_to(Point::new(left_x, h));
+                if pts.len() >= 3 {
+                    let first = Point::new(pts[1].x.max(left_x), (pts[1].y + y_offset).min(h));
+                    b.line_to(first);
+                    for i in 1..(pts.len() - 2) {
+                        let p0 = Point::new(pts[i].x.clamp(left_x, right_x), (pts[i].y + y_offset).min(h));
+                        let p1 = Point::new(
+                            pts[i + 1].x.clamp(left_x, right_x),
+                            (pts[i + 1].y + y_offset).min(h),
+                        );
+                        let mid = Point::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
+                        b.quadratic_curve_to(p0, mid);
+                    }
+                    let last = Point::new(
+                        pts[pts.len() - 2].x.min(right_x),
+                        (pts[pts.len() - 2].y + y_offset).min(h),
                     );
-                    b.quadratic_curve_to(pts[i], mid);
+                    b.line_to(last);
                 }
-                b.line_to(pts[pts.len() - 2]);
-            }
-            b.line_to(Point::new(w - inset, h));
-            b.close();
-        });
-
-        let body_color = if self.dark {
-            Color::from_rgba(0.68, 0.83, 0.99, 0.30)
-        } else {
-            Color::from_rgba(0.58, 0.76, 0.95, 0.44)
+                b.line_to(Point::new(right_x, h));
+                b.close();
+            })
         };
-        frame.fill(&snow_fill, body_color);
 
-        // Soft luminous inner snow highlight band.
-        let crest_fill = Path::new(|b| {
-            b.move_to(Point::new(inset + 4.0, h));
-            for i in 1..(pts.len() - 2) {
-                let p0 = Point::new(pts[i].x, (pts[i].y + 1.5).min(h));
-                let p1 = Point::new(pts[i + 1].x, (pts[i + 1].y + 1.5).min(h));
-                let mid = Point::new((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
-                if i == 1 {
-                    b.line_to(p0);
-                }
-                b.quadratic_curve_to(p0, mid);
-            }
-            b.line_to(Point::new(w - inset - 4.0, h));
-            b.close();
-        });
-        let highlight_color = if self.dark {
-            Color::from_rgba(0.86, 0.93, 1.0, 0.24)
+        // Pass 1: Whisper-soft powder mist halo just above the snow ridge for fluffy airiness.
+        let powder_halo = build_ridge_poly(-1.8, 0.0);
+        frame.fill(
+            &powder_halo,
+            if self.dark {
+                Color::from_rgba(0.76, 0.90, 1.0, 0.14)
+            } else {
+                Color::from_rgba(0.74, 0.87, 0.99, 0.24)
+            },
+        );
+
+        // Pass 2: Main sculpted snowbank with true vertical powdery volume gradient.
+        let snow_fill = build_ridge_poly(0.0, 0.0);
+        let grad = if self.dark {
+            canvas::gradient::Linear::new(Point::new(0.0, 2.0), Point::new(0.0, h))
+                .add_stop(0.00, Color::from_rgba(0.90, 0.96, 1.00, 0.82))
+                .add_stop(0.32, Color::from_rgba(0.72, 0.85, 0.98, 0.66))
+                .add_stop(0.76, Color::from_rgba(0.46, 0.64, 0.84, 0.48))
+                .add_stop(1.00, Color::from_rgba(0.30, 0.47, 0.68, 0.36))
         } else {
-            Color::from_rgba(0.88, 0.94, 1.0, 0.68)
+            canvas::gradient::Linear::new(Point::new(0.0, 2.0), Point::new(0.0, h))
+                .add_stop(0.00, Color::from_rgba(0.68, 0.81, 0.95, 0.78))
+                .add_stop(0.34, Color::from_rgba(0.84, 0.91, 0.99, 0.88))
+                .add_stop(0.78, Color::from_rgba(0.72, 0.84, 0.97, 0.76))
+                .add_stop(1.00, Color::from_rgba(0.58, 0.75, 0.93, 0.68))
         };
-        frame.fill(&crest_fill, highlight_color);
+        frame.fill(&snow_fill, grad);
 
-        // Crisp upper contour stroke along the snow crest.
+        // Pass 3: Soft sunlit upper snow-crest belly + delicate top powder highlight contour.
+        let inner_crest = build_ridge_poly(2.2, 5.0);
+        frame.fill(
+            &inner_crest,
+            if self.dark {
+                Color::from_rgba(0.92, 0.97, 1.0, 0.16)
+            } else {
+                Color::from_rgba(0.96, 0.985, 1.0, 0.56)
+            },
+        );
+
         let crest_line = Path::new(|b| {
             if pts.len() >= 3 {
                 b.move_to(pts[0]);
@@ -525,16 +805,15 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
                 b.line_to(pts[pts.len() - 1]);
             }
         });
-        let rim_color = if self.dark {
-            Color::from_rgba(0.76, 0.89, 1.0, 0.52)
-        } else {
-            Color::from_rgba(0.49, 0.69, 0.91, 0.58)
-        };
         frame.stroke(
             &crest_line,
             Stroke::default()
-                .with_width(1.15)
-                .with_color(rim_color)
+                .with_width(1.05)
+                .with_color(if self.dark {
+                    Color::from_rgba(0.92, 0.97, 1.0, 0.58)
+                } else {
+                    Color::from_rgba(0.56, 0.73, 0.92, 0.56)
+                })
                 .with_line_cap(LineCap::Round),
         );
 
@@ -545,7 +824,7 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
 pub fn view_composer_snowdrift<'a>(snow: &'a SnowState, dark: bool) -> Element<'a, Message> {
     Canvas::new(SnowdriftProgram { snow, dark })
         .width(Length::Fill)
-        .height(Length::Fixed(12.0))
+        .height(Length::Fixed(22.0))
         .into()
 }
 
