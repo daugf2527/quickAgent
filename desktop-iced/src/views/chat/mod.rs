@@ -142,7 +142,7 @@ pub fn view_chat_area<'a>(
         let dark = app.tone.is_dark();
         let top_pad = if is_hero { 16.0 } else { 54.0 };
         (
-            crate::views::snow_effect::view_snowfall_overlay(&app.snow, dark),
+            crate::views::snow_effect::view_snowfall_overlay(&app.snow, dark, app.scale_factor),
             container(crate::views::snow_effect::view_snow_hide_pill(p, dark))
                 .width(Length::Fill)
                 .height(Length::Fill)

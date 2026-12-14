@@ -362,6 +362,7 @@ impl QuickAgentApp {
             Message::WindowRescaled(scale) => {
                 if (self.state.scale_factor - scale).abs() > 0.02 {
                     self.state.scale_factor = scale;
+                    self.state.snow.clear_cache(self.state.tone.is_dark());
                     self.text_cache.sync_display(self.state.tone, scale);
                 }
                 Task::none()

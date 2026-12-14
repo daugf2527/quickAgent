@@ -644,6 +644,7 @@ pub(in crate::views) fn view_target_composer<'a>(
 
     if target == PermissionTarget::Main && app.snow.enabled {
         let dark = app.tone.is_dark();
+        let scale = app.scale_factor;
         // Auto-hide interior frost crystals while the composer has text/attachments so typing
         // stays 100% distraction-free; when empty, layer frost BEHIND `card_inner` so `+`,
         // `↑`, and labels remain razor sharp on top without ever dropping `text_editor` focus.
@@ -651,17 +652,44 @@ pub(in crate::views) fn view_target_composer<'a>(
             .padding(card_pad)
             .width(Length::Fill)
             .into();
-        let frost_layer =
-            crate::views::snow_effect::view_composer_frost_overlay(&app.snow, dark, 16.0);
+        let frost_layer = crate::views::snow_effect::view_composer_frost_overlay(
+            &app.snow, dark, 16.0, scale,
+        );
+        let frost_alpha = if !has_content {
+            let p = app.snow.frost_progress.clamp(0.0, 1.0);
+            p * p * (3.0 - 2.0 * p)
+        } else {
+            0.0
+        };
+        let frost_border = if frost_alpha > 0.01 {
+            Border {
+                color: if dark {
+                    Color::from_rgba(0.74, 0.89, 1.00, 0.34 * frost_alpha)
+                } else {
+                    Color::from_rgba(0.46, 0.69, 0.92, 0.46 * frost_alpha)
+                },
+                width: 1.0,
+                radius: composer_radius(),
+            }
+        } else {
+            Border {
+                radius: composer_radius(),
+                ..Default::default()
+            }
+        };
         let composer_card = container(crate::views::snow_effect::frost_backdrop(
-            !has_content && app.snow.frost_progress > 0.01,
+            frost_alpha > 0.01,
             frost_layer,
             fg_controls,
         ))
         .width(Length::Fill)
-        .style(move |_| flat_surface(card_bg, composer_radius()));
+        .style(move |_| container::Style {
+            background: Some(Background::Color(card_bg)),
+            border: frost_border,
+            ..Default::default()
+        });
         let snow_capped = column![
-            crate::views::snow_effect::view_composer_snowdrift(&app.snow, dark),
+            crate::views::snow_effect::view_composer_snowdrift(&app.snow, dark, scale),
             composer_card,
         ]
         .spacing(0)
