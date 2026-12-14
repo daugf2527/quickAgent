@@ -9,7 +9,7 @@ use crate::views::{mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
 use iced::widget::{
-    Id, button, column, container, row, space, text,
+    Id, button, column, container, row, space, stack, text,
     tooltip,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
@@ -131,10 +131,47 @@ pub fn view_chat_area<'a>(
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
-    if (app.hero_mode || app.active_task_id.is_none()) && app.visible_pending(PermissionTarget::Main).next().is_none() {
-        return view_hero_poster(app, p, cache);
-    }
-    view_conversation(app, p, cache)
+    let is_hero = (app.hero_mode || app.active_task_id.is_none())
+        && app.visible_pending(PermissionTarget::Main).next().is_none();
+    let base: Element<'a, Message> = if is_hero {
+        view_hero_poster(app, p, cache)
+    } else {
+        view_conversation(app, p, cache)
+    };
+    let (snow_layer, hide_slot): (Element<'a, Message>, Element<'a, Message>) = if app.snow.enabled {
+        let dark = app.tone.is_dark();
+        let top_pad = if is_hero { 16.0 } else { 54.0 };
+        (
+            crate::views::snow_effect::view_snowfall_overlay(&app.snow, dark),
+            container(crate::views::snow_effect::view_snow_hide_pill(p, dark))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding(Padding {
+                    top: top_pad,
+                    right: 18.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into(),
+        )
+    } else {
+        (
+            container(space())
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into(),
+            container(space())
+                .width(Length::Fixed(0.0))
+                .height(Length::Fixed(0.0))
+                .into(),
+        )
+    };
+    stack![base, snow_layer, hide_slot]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 // =========================================================================

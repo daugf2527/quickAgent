@@ -88,7 +88,16 @@ impl KernelClient {
     pub async fn connect(remote_url: Option<String>) -> Result<Self> {
         let workspace = desktop_data_dir().join("workspace");
         let config_path = Some(desktop_config_dir().join("providers.yml"));
-        let bridge = quickagent_bridge::Bridge::connect_with_config(workspace, config_path, remote_url).await?;
+        let is_embedded = remote_url.is_none();
+        let bridge = quickagent_bridge::Bridge::connect_with_config(
+            workspace.clone(),
+            config_path,
+            remote_url,
+        )
+        .await?;
+        if is_embedded {
+            write_runtime_port_file(&bridge.base_url, &workspace);
+        }
         Ok(Self { bridge })
     }
 }

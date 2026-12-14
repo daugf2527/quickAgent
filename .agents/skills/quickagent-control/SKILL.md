@@ -1,0 +1,58 @@
+---
+name: quickagent-control
+description: >-
+  Delegate coding, research, PPT/Design/Office Studio, DB, or SSH tasks to the user's
+  locally running QuickAgent desktop app via the `quickagent` MCP server, using any AI
+  model configured inside QuickAgent while streaming live progress in QuickAgent's UI.
+---
+
+# QuickAgent Control Workflow
+
+Use the `quickagent` MCP server tools whenever the user asks Antigravity to delegate work
+to **QuickAgent** (or to a model configured inside QuickAgent such as `gpt-6.3-astra`,
+`gpt-6.2-sol`, `deepseek-flash`, etc., or to QuickAgent's built-in Office/PPT/Design/DB/SSH
+studios).
+
+## Available MCP Tools
+
+- `qa_status` — Verify the local QuickAgent desktop app is running and see its default model,
+  registered workspaces, and recent tasks.
+- `qa_list_models` — List all providers, models, supported `reasoning_efforts`, and default
+  model currently configured in QuickAgent.
+- `qa_start_task` — Create a new session in QuickAgent (`kind`: `"code"` or `"chat"`) in the
+  target `workspace` and send the task `prompt`. Supports `provider`, `model`,
+  `reasoning_effort`, `permission_mode` (`"read_only"`, `"ask"`, `"workspace_write"`,
+  `"full_access"`), and optional `wait=true`.
+- `qa_get_task` — Poll or long-poll (`wait_seconds` up to 300) a task for status, plan,
+  recent tool calls, `pending_approvals`, `pending_question`, `latest_reply`, and file
+  `changes`.
+- `qa_followup` — Continue an existing idle QuickAgent session with a follow-up turn.
+- `qa_interject` — Steer a currently running QuickAgent task mid-turn without cancelling it.
+- `qa_approve` — Approve (`"allow"` / `"allow_project"`) or `"deny"` a pending tool call
+  identified by `call_id`.
+- `qa_cancel` — Stop a currently running QuickAgent task.
+
+## Standard Delegation Procedure
+
+1. **Confirm connectivity & model choice**:
+   - Call `qa_list_models` when the user refers to a model informally (e.g. "用 Astra 深度思考"
+     or "用我 QuickAgent 里选的模型") so you pass exact `provider` / `model` /
+     `reasoning_effort` values — or omit them to use QuickAgent's active default model.
+2. **Choose workspace & permission mode carefully**:
+   - Always pass the exact absolute `workspace` path for coding tasks (`kind="code"`).
+   - Default to `permission_mode="workspace_write"` for normal coding tasks, `"read_only"`
+     for review/analysis, and only use `"full_access"` when the user explicitly requests it.
+3. **Avoid concurrent edit conflicts**:
+   - While QuickAgent is running a write task in a workspace, do **not** edit the same files
+     from Antigravity until QuickAgent finishes or is cancelled.
+4. **Wait & handle approvals cleanly**:
+   - For short tasks, pass `wait=true` (`timeout_seconds=120`) on `qa_start_task`, or launch
+     with `wait=false` and follow with `qa_get_task(task_id=..., wait_seconds=90)`.
+   - If `effective_state == "awaiting_approval"`, inspect `pending_approvals` carefully:
+     approve safe workspace operations if the user already authorized the task, or ask the
+     user before approving destructive or out-of-workspace actions.
+   - If `pending_question` is present, surface the question to the user (or answer it via
+     `qa_followup` if the user already specified the preference).
+5. **Review & report results**:
+   - Summarize QuickAgent's `latest_reply`, `changes` (modified files), and `task_id` so the
+     user can inspect the full transcript/flowchart directly in their QuickAgent window.

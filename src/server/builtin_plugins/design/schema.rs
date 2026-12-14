@@ -1,0 +1,526 @@
+//! JSON tool schemas for the built-in `design` (Vector / SVG / UI / Tiled Raster) plugin.
+
+use serde_json::{Value, json};
+
+pub(super) fn tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "design__inspect",
+            "description": "查看工作区内 .svg 或 .qdesign 设计稿的画板尺寸、背景色、完整图层树（id/名称/类型/位置尺寸/可见性/混合模式/文本或路径点数）及可选 SVG 源码。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区相对路径或绝对路径（.svg / .qdesign）" },
+                    "include_svg": { "type": "boolean", "description": "是否附带导出后的标准 SVG 源码（默认 false）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__create_document",
+            "description": "新建 .svg 或 .qdesign 设计稿，可选内置模板（vector_leaf_icon / ui_dashboard_card / mobile_app_screen / blank_svg_512）或自定义画板尺寸与底色，并立即同步打开到绘图工作台。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标路径（以 .svg 或 .qdesign 结尾）" },
+                    "template": {
+                        "type": "string",
+                        "enum": ["vector_leaf_icon", "ui_dashboard_card", "mobile_app_screen", "blank_svg_512"],
+                        "description": "内置起步模板（默认 blank_svg_512）"
+                    },
+                    "name": { "type": "string", "description": "可选画板名称" },
+                    "width": { "type": "number", "description": "可选画板宽度（像素）" },
+                    "height": { "type": "number", "description": "可选画板高度（像素）" },
+                    "background": { "type": "string", "description": "可选画板底色 Hex（如 #FFFFFF / #0F172A）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__compose_svg",
+            "description": "以标准 SVG（含 viewBox、线性渐变、圆角矩形、三次贝塞尔路径、文本与 data-qa-name 图层名）直接生成、覆盖或追加原生可编辑设计稿，落盘后实时刷新绘图工作台画布。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .svg 或 .qdesign 文件路径" },
+                    "svg": { "type": "string", "description": "完整 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 W H\">...</svg> 源码" },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["create", "append"],
+                        "description": "create=新建或整幅替换（默认）；append=把 SVG 解析出的图层追加到现有画稿顶层"
+                    },
+                    "name": { "type": "string", "description": "可选画板名称" }
+                },
+                "required": ["path", "svg"]
+            }
+        }),
+        json!({
+            "name": "design__add_layer",
+            "description": "向设计稿新增单个原生可编辑图层（矩形/圆角卡片、椭圆、直线、三次贝塞尔路径、文本或 Krita 风格 64x64 分块位图图层），实时同步至绘图画布。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .svg 或 .qdesign 文件路径" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["rect", "ellipse", "line", "path", "text", "raster"],
+                        "description": "图层类型"
+                    },
+                    "name": { "type": "string", "description": "图层名称（如 主按钮、图标曲线）" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" },
+                    "radius": { "type": "number", "description": "rect 圆角半径（px）" },
+                    "x1": { "type": "number", "description": "line 起点 X" },
+                    "y1": { "type": "number", "description": "line 起点 Y" },
+                    "x2": { "type": "number", "description": "line 终点 X" },
+                    "y2": { "type": "number", "description": "line 终点 Y" },
+                    "d": { "type": "string", "description": "path 的 SVG d 路径指令（如 M 40 40 C ... Z）" },
+                    "closed": { "type": "boolean", "description": "path 是否闭合" },
+                    "content": { "type": "string", "description": "text 文本内容" },
+                    "font_size": { "type": "number", "description": "text 字号（默认 20）" },
+                    "bold": { "type": "boolean", "description": "text 是否粗体" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "fill": { "type": "string", "description": "填充色 Hex（或 \"none\"）" },
+                    "gradient": {
+                        "type": "object",
+                        "description": "线性渐变填充（优先于 fill）",
+                        "properties": {
+                            "from": { "type": "string" },
+                            "to": { "type": "string" },
+                            "start": { "type": "array", "items": { "type": "number" } },
+                            "end": { "type": "array", "items": { "type": "number" } }
+                        },
+                        "required": ["from", "to"]
+                    },
+                    "stroke": { "type": "string", "description": "描边色 Hex（或 \"none\"）" },
+                    "stroke_width": { "type": "number", "description": "描边线宽（px）" },
+                    "dashed": { "type": "boolean", "description": "是否虚线描边" },
+                    "opacity": { "type": "number", "description": "不透明度 0.0..1.0" },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "insert_index": { "type": "integer", "minimum": 0, "description": "可选插入层级索引（默认追加到最顶层）" }
+                },
+                "required": ["path", "kind"]
+            }
+        }),
+        json!({
+            "name": "design__update_layer",
+            "description": "按 layer_id 或 layer_name 精确修改指定图层的位置、尺寸、填充/渐变、描边、圆角、文本、贝塞尔路径、透明度、混合模式、可见性或锁定状态。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string", "description": "目标图层 ID（优先匹配）" },
+                    "layer_name": { "type": "string", "description": "目标图层名称（当未提供 layer_id 时按名称匹配）" },
+                    "name": { "type": "string", "description": "重命名图层" },
+                    "dx": { "type": "number", "description": "水平位移增量" },
+                    "dy": { "type": "number", "description": "垂直位移增量" },
+                    "x": { "type": "number", "description": "设置左上角 X" },
+                    "y": { "type": "number", "description": "设置左上角 Y" },
+                    "width": { "type": "number", "description": "设置宽度" },
+                    "height": { "type": "number", "description": "设置高度" },
+                    "radius": { "type": "number", "description": "设置矩形圆角" },
+                    "d": { "type": "string", "description": "替换贝塞尔路径 d 字符串" },
+                    "content": { "type": "string", "description": "修改文本内容" },
+                    "font_size": { "type": "number", "description": "修改字号" },
+                    "bold": { "type": "boolean", "description": "修改粗体" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "fill": { "type": "string", "description": "填充色 Hex 或 \"none\"" },
+                    "gradient": {
+                        "type": "object",
+                        "properties": {
+                            "from": { "type": "string" },
+                            "to": { "type": "string" },
+                            "start": { "type": "array", "items": { "type": "number" } },
+                            "end": { "type": "array", "items": { "type": "number" } }
+                        },
+                        "required": ["from", "to"]
+                    },
+                    "stroke": { "type": "string", "description": "描边色 Hex 或 \"none\"" },
+                    "stroke_width": { "type": "number" },
+                    "dashed": { "type": "boolean" },
+                    "opacity": { "type": "number" },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "visible": { "type": "boolean" },
+                    "locked": { "type": "boolean" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__delete_layer",
+            "description": "按 layer_id 或 layer_name 删除设计稿中的一个或多个图层。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "layer_name": { "type": "string" },
+                    "layer_ids": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__reorder_layer",
+            "description": "调整图层前后叠放顺序（置顶/置底/上移/下移或指定索引）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "layer_name": { "type": "string" },
+                    "position": { "type": "string", "enum": ["top", "bottom", "up", "down"] },
+                    "index": { "type": "integer", "minimum": 0, "description": "直接移动到指定 0-based 索引（0=最底层）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__align_layers",
+            "description": "将指定图层相对画板一键对齐（left/center_h/right/top/center_v/bottom/center）或将多个图层水平/垂直等距分布（distribute_h/distribute_v）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_ids": { "type": "array", "items": { "type": "string" }, "description": "目标图层 ID 列表（省略时作用于最后一个图层）" },
+                    "align": {
+                        "type": "string",
+                        "enum": ["left", "center_h", "right", "top", "center_v", "bottom", "center", "distribute_h", "distribute_v"]
+                    }
+                },
+                "required": ["path", "align"]
+            }
+        }),
+        json!({
+            "name": "design__paint_stroke",
+            "description": "在 Krita 风格 64x64 稀疏分块位图图层上执行多段画笔/橡皮笔触绘制（若未指定位图图层则自动复用或新建一个位图图层），并实时刷新绘图画布。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string", "description": "可选目标位图图层 ID" },
+                    "layer_name": { "type": "string", "description": "可选新建/匹配位图图层名" },
+                    "strokes": {
+                        "type": "array",
+                        "description": "笔触数组",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "points": {
+                                    "type": "array",
+                                    "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                    "minItems": 1
+                                },
+                                "preset": {
+                                    "type": "string",
+                                    "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "marker_chisel", "watercolor", "calligraphy", "sparkle_scatter", "soft_eraser"],
+                                    "description": "Krita 风格笔刷预设（可选，默认 ink_pen）"
+                                },
+                                "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
+                                "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
+                                "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },
+                                "opacity": { "type": "number", "description": "笔刷流量/不透明度 0.05..1.0（可选）" },
+                                "erase": { "type": "boolean", "description": "是否为橡皮擦（默认 false）" }
+                            },
+                            "required": ["points"]
+                        },
+                        "minItems": 1
+                    }
+                },
+                "required": ["path", "strokes"]
+            }
+        }),
+        json!({
+            "name": "design__export_png",
+            "description": "使用纯 Rust tiny-skia 将 .svg 或 .qdesign 设计稿高清渲染导出为 PNG 图片，便于交付或交给视觉工具核验构图。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "源 .svg 或 .qdesign 路径" },
+                    "output_path": { "type": "string", "description": "可选输出 .png 路径（默认同目录同名 .png）" },
+                    "scale": { "type": "number", "description": "缩放倍率 0.5..4.0（默认 2.0，即 @2x 高清）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__focus_view",
+            "description": "像人操作一样实时操控桌面端「矢量绘图与 UI 设计」工作台界面：自动切换至绘图页、打开指定画稿、选中某图层、切换工具（select/direct_select/pen/pencil/rect/ellipse/line/text/brush/eraser/hand）、缩放或切换属性/SVG 源码栏。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "要打开/聚焦的 .svg 或 .qdesign 文件路径" },
+                    "layer_id": { "type": "string", "description": "可选要选中的图层 ID" },
+                    "layer_name": { "type": "string", "description": "可选要选中的图层名称" },
+                    "tool": {
+                        "type": "string",
+                        "enum": ["select", "direct_select", "pen", "pencil", "rect", "ellipse", "line", "text", "brush", "eraser", "hand"]
+                    },
+                    "zoom": { "type": "number", "description": "画布缩放倍率 0.25..4.0" },
+                    "inspector_tab": { "type": "string", "enum": ["properties", "brushes", "svg"] },
+                    "show_left_panel": { "type": "boolean" },
+                    "show_inspector": { "type": "boolean" },
+                    "message": { "type": "string", "description": "可选在界面右下角弹出的状态提示文案" }
+                }
+            }
+        }),
+        json!({
+            "name": "design__import_image",
+            "description": "将本地/工作区照片（JPG/PNG/WebP）作为原生照片图层导入 .qdesign / .svg 文档，默认按照片尺寸适配画板，实时显示在绘图工作台画布中。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 或 .svg 工程路径" },
+                    "image_path": { "type": "string", "description": "源照片文件路径" },
+                    "name": { "type": "string", "description": "图层名（默认 原始照片）" },
+                    "fit_artboard": { "type": "boolean", "description": "是否按照片尺寸重置画板（默认 true）" },
+                    "overwrite": { "type": "boolean", "description": "若工程已存在是否覆盖新建（默认 false）" },
+                    "max_edge": { "type": "integer", "description": "可选最大边长缩放上限（如 1024）以加速多轮精修" }
+                },
+                "required": ["path", "image_path"]
+            }
+        }),
+        json!({
+            "name": "design__crop_artboard",
+            "description": "无损二次构图裁切：按自定义框 (x,y,width,height) 或目标比例 (1:1 / 4:3 / 3:4 / 16:9) + 中心点裁切画板及所有照片/矢量图层。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" },
+                    "aspect": { "type": "string", "enum": ["1:1", "4:3", "3:4", "16:9", "9:16"] },
+                    "scale": { "type": "number", "description": "按比例裁切时的画幅缩放系数 0.15..1.0（默认 1.0）" },
+                    "center_x": { "type": "number", "description": "构图焦点 X（像素）" },
+                    "center_y": { "type": "number", "description": "构图焦点 Y（像素）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__build_mask",
+            "description": "纯 Rust GrabCut + 导向滤波（Guided Filter）主体毛发抠图：根据主体框 fg_rect 与可选前景/背景修正笔触生成连续软边 Alpha 遮罩，可输出红底快速蒙版预览图供 Agent 视觉自检循环精修。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "fg_rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x, y, w, h] 主体大致外框" },
+                    "fg_polygons": { "type": "array", "items": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } }, "description": "可选精确前景多边形" },
+                    "fg_strokes": { "type": "array", "items": { "type": "object", "properties": { "points": { "type": "array" }, "radius": { "type": "number" } } }, "description": "前景补笔（强制保留毛发/耳朵/爪子）" },
+                    "bg_strokes": { "type": "array", "items": { "type": "object", "properties": { "points": { "type": "array" }, "radius": { "type": "number" } } }, "description": "背景补笔（强制剔除背景杂物）" },
+                    "refine_radius": { "type": "integer", "description": "导向滤波毛发羽化半径（默认 10）" },
+                    "iterations": { "type": "integer", "description": "GrabCut 迭代轮数（默认 4）" },
+                    "preview_path": { "type": "string", "description": "可选输出红底快速蒙版叠加预览 PNG 路径，供视觉检查" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__inpaint_remove",
+            "description": "纯 Rust 确定性内容识别填充（Criminisi 优先级结构延续 + 泊松边缘融合）：无损消除照片中指定多边形/笔触/矩形区域的杂物（如逗猫棒、绳子、墙贴、桌腿），支持 search_region 精确限定纹理采样来源。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                    "polygons": { "type": "array", "items": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } } },
+                    "strokes": { "type": "array", "items": { "type": "object", "properties": { "points": { "type": "array" }, "radius": { "type": "number" } } } },
+                    "patch_radius": { "type": "integer", "description": "纹理块半径 3..14（默认 6）" },
+                    "search_region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "可选 [x, y, w, h] 限制只从干净区域取样纹理" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__clone_stamp",
+            "description": "Photoshop 仿制图章 + 泊松无缝修复画笔（Healing Brush）：从干净坐标 source [sx,sy] 精确拷贝纹理到目标区域 dest [dx,dy] 并自动匹配光影渐变。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "source": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "dest": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                    "polygons": { "type": "array", "items": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } } },
+                    "strokes": { "type": "array", "items": { "type": "object", "properties": { "points": { "type": "array" }, "radius": { "type": "number" } } } },
+                    "seamless": { "type": "boolean", "description": "是否启用泊松梯度无缝光影融合（默认 true）" }
+                },
+                "required": ["path", "source", "dest"]
+            }
+        }),
+        json!({
+            "name": "design__apply_lens_blur",
+            "description": "纯 Rust 防前景溢色大光圈镜头虚化（Bokeh Lens Blur）：基于主体遮罩保护锐利主体，仅对背景按纵深梯度（focal_y 焦平面到 far_y 远景）施加自然圆盘散景模糊。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "radius": { "type": "number", "description": "最大虚化半径 px（默认 14，建议 8..24）" },
+                    "focal_y": { "type": "number", "description": "清晰焦平面纵向比例 0..1（默认 0.88，脚底地砖保持清晰）" },
+                    "far_y": { "type": "number", "description": "最远景纵向比例 0..1（默认 0.16，顶部远景虚化最强）" },
+                    "min_bg_fraction": { "type": "number", "description": "焦平面附近最小背景虚化比例 0..1（默认 0.12）" },
+                    "highlight_boost": { "type": "number", "description": "散景高光柔和增强 0..0.8（默认 0.18）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__adjust_photo",
+            "description": "纯 Rust Camera Raw 级专业调色与细节增强：调节曝光、对比度、高光/阴影、色温、色调、饱和度、清晰度、毛发微锐化与暗角，支持作用于整图（all）、仅主体（subject）或仅背景（background）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "exposure": { "type": "number", "description": "曝光 EV (-2.0..2.0)" },
+                    "contrast": { "type": "number", "description": "对比度 (-1.0..1.0)" },
+                    "highlights": { "type": "number", "description": "高光 (-1.0..1.0)" },
+                    "shadows": { "type": "number", "description": "阴影提亮/压暗 (-1.0..1.0)" },
+                    "temperature": { "type": "number", "description": "色温：正值暖金、负值冷蓝 (-1.0..1.0)" },
+                    "tint": { "type": "number", "description": "色调 (-1.0..1.0)" },
+                    "saturation": { "type": "number", "description": "饱和度 (-1.0..1.0)" },
+                    "clarity": { "type": "number", "description": "局部清晰度 (0.0..1.0)" },
+                    "sharpen": { "type": "number", "description": "微锐化/毛发细节 (0.0..1.5)" },
+                    "vignette": { "type": "number", "description": "四周暗角 (0.0..1.0)" },
+                    "scope": { "type": "string", "enum": ["all", "subject", "background"], "description": "作用范围（默认 all；subject/background 基于已建主体遮罩）" },
+                    "bake": { "type": "boolean", "description": "是否直接烘焙进像素（默认 scope!=all 时为 true，否则保存非破坏性参数）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__extract_subject",
+            "description": "将带主体遮罩的照片层拆分为独立的透明前景主体层（100% 保留原始主体像素 + 边缘去溢色）并保留底层背景层，相当于 Photoshop 的选区复制图层（Ctrl+J）。拆分后可在底层背景上自由进行 AI 创成式填充、换背景或大光圈虚化，而主体始终清晰锁死在最上层。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": ".qdesign 文件路径" },
+                    "layer_id": { "type": "string", "description": "带 subject mask 的照片图层 ID（省略则选首个照片层）" },
+                    "subject_name": { "type": "string", "description": "新生成的前景主体图层名称（可选）" },
+                    "decontaminate_fringe": { "type": "boolean", "description": "是否对毛发/半透明边缘做背景色溢色净化（默认 true）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__generative_fill",
+            "description": "Photoshop 创成式填充（Generative Fill）：对照片上任意选区调用宿主配置的 AI 生图编辑模型（/images/edits）进行语义级结构补全（如无缝延续墙面、踢脚线、缺失家具或复杂背景），但由纯 Rust 内核强制锁死像素边界：只将选区内补全像素经羽化与泊松梯度融合无缝贴回原图，选区外及主体遮罩内 100% 零改动。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": ".qdesign 文件路径" },
+                    "layer_id": { "type": "string", "description": "目标照片/背景图层 ID（省略则选首个照片层）" },
+                    "prompt": { "type": "string", "description": "描述选区内应如何无缝补全（例如：无缝延续右侧米色墙面、深棕色木质踢脚线与自然室内柔光）" },
+                    "rect": { "type": "array", "items": { "type": "number" }, "description": "单个矩形选区 [x, y, w, h]" },
+                    "rects": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "多个矩形选区 [[x, y, w, h], ...]" },
+                    "polygons": { "type": "array", "items": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } }, "description": "多边形选区列表" },
+                    "strokes": { "type": "array", "items": { "type": "object", "properties": { "points": { "type": "array" }, "radius": { "type": "number" } } }, "description": "画笔涂抹选区列表" },
+                    "selection_mode": { "type": "string", "enum": ["subject_footprint", "background"], "description": "快捷选区：subject_footprint=补全背景层上被主体遮住的缺失区域（需先提取主体层）；background=补全主体外全部背景" },
+                    "protect_subject": { "type": "boolean", "description": "自动扣除主体遮罩并在回贴时强制锁死原始主体像素（默认 true；selection_mode=subject_footprint 时默认 false）" },
+                    "crop_roi": { "type": "boolean", "description": "仅裁取选区及周边上下文送入 AI 以保留最高清晰度（默认 true）" },
+                    "roi_padding": { "type": "integer", "description": "ROI 上下文留白像素（默认 96，范围 16..512）" },
+                    "feather_px": { "type": "integer", "description": "选区内边缘羽化像素（默认 6，范围 0..24）" },
+                    "poisson_blend": { "type": "boolean", "description": "是否使用泊松梯度域无缝融合消除光照/色温接缝（默认 true）" },
+                    "model": { "type": "string", "description": "可选覆盖默认生图模型名" },
+                    "quality": { "type": "string", "enum": ["low", "medium", "high", "auto"], "description": "生图质量（默认 auto）" },
+                    "patch_image_path": { "type": "string", "description": "可选：若已在本地准备好补全图，则直接跳过远程生图并执行纯 Rust 选区泊松回贴" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__liquify",
+            "description": "纯 Rust Photoshop 液化引擎（Liquify）：支持向前变形（push 瘦脸/收轮廓）、褶皱收缩（pucker）、膨胀放大（bloat 大眼/蓬松）、旋转扭曲（twirl），并支持冻结蒙版（freeze_background / freeze_rect / freeze_polygons）防止拉歪背景墙面或五官，自动同步变形主体遮罩。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": ".qdesign 文件路径" },
+                    "layer_id": { "type": "string" },
+                    "ops": {
+                        "type": "array",
+                        "description": "按顺序执行的液化操作列表：push({mode:'push', points:[[x0,y0],[x1,y1]], radius, strength}) / pucker({mode:'pucker', center:[x,y], radius, strength}) / bloat({mode:'bloat', center:[x,y], radius, strength}) / twirl({mode:'twirl', center:[x,y], radius, angle_deg})",
+                        "items": { "type": "object" }
+                    },
+                    "freeze_background": { "type": "boolean", "description": "利用已有 subject mask 自动冻结背景，防止瘦脸/塑形时拉歪背景门框与线条（默认 false）" },
+                    "freeze_rect": { "type": "array", "items": { "type": "number" }, "description": "冻结保护矩形 [x, y, w, h]" },
+                    "freeze_rects": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } },
+                    "freeze_polygons": { "type": "array" },
+                    "freeze_strokes": { "type": "array" }
+                },
+                "required": ["path", "ops"]
+            }
+        }),
+        json!({
+            "name": "design__color_grade_pro",
+            "description": "纯 Rust Photoshop 专业曲线与 8 通道 HSL 分色调色：支持 RGB/R/G/B 单调三次样条曲线（零反相过冲）、红/橙/黄/绿/青/蓝/紫/洋红 8 通道独立色相/饱和度/明度调节，内置摄影预设（film_warm / teal_orange / japanese_fresh / portrait_skin），支持按主体/背景分区调色。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "preset": { "type": "string", "enum": ["film_warm", "teal_orange", "japanese_fresh", "portrait_skin"], "description": "可选摄影风格预设，可与自定义 curves/hsl 叠加覆盖" },
+                    "curves": {
+                        "type": "object",
+                        "description": "样条控制点（0..255 或 0..1 均自动识别）：{ rgb?: [[x,y]...], red?: [...], green?: [...], blue?: [...] }"
+                    },
+                    "hsl": {
+                        "type": "object",
+                        "description": "8 通道 HSL 分色：{ red|orange|yellow|green|aqua|blue|purple|magenta: { hue?: -60..60, saturation?: -1..1, luminance?: -1..1 } }"
+                    },
+                    "scope": { "type": "string", "enum": ["all", "subject", "background"], "description": "作用范围（默认 all）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__frequency_separation",
+            "description": "纯 Rust 商业人像磨皮频率分离（Frequency Separation）：基于边缘保持导向滤波将照片拆分为低频光影色块与高频毛孔纹理，平滑斑驳肤色暗沉与痘印尖峰的同时 100% 保留真实毛孔、睫毛与发丝质感，避免假面塑料感；支持 YCbCr 自动肤色限定或指定选区。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "radius": { "type": "integer", "description": "频率分离半径 px（默认 9，范围 2..28）" },
+                    "smooth_strength": { "type": "number", "description": "低频肤色均匀化强度 0..1（默认 0.65）" },
+                    "texture_preserve": { "type": "number", "description": "高频真实毛孔质感保留比例 0..1.25（默认 0.85）" },
+                    "blemish_soften": { "type": "number", "description": "高频痘印/瑕疵尖峰柔和抑制 0..1（默认 0.35）" },
+                    "auto_skin_mask": { "type": "boolean", "description": "自动识别肤色区域以避开眼睛/眉毛/头发/背景（默认 true）" },
+                    "scope": { "type": "string", "enum": ["all", "subject"], "description": "可选限定在主体遮罩内" },
+                    "rect": { "type": "array", "items": { "type": "number" } },
+                    "polygons": { "type": "array" },
+                    "strokes": { "type": "array" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__perspective_warp",
+            "description": "纯 Rust 精确 3×3 单应性透视变形与建筑矫正（Perspective Warp）：支持 keystone 模式（垂直/水平梯形矫正 + 水平线微调 + 自动内接去黑边）与 quad 模式（任意四角 src_quad -> dst_quad 精准拉正文档/墙面或将画面贴进透视屏幕），Catmull-Rom 双三次重采样并同步变换主体遮罩。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["keystone", "quad"], "description": "keystone=建筑/梯形一键矫正；quad=四角自由单应性透视" },
+                    "vertical": { "type": "number", "description": "keystone 垂直透视矫正 -0.45..0.45（正值拉直仰拍向内倾倒的建筑）" },
+                    "horizontal": { "type": "number", "description": "keystone 水平透视矫正 -0.45..0.45" },
+                    "rotate_deg": { "type": "number", "description": "keystone 水平线旋转角度 -30..30" },
+                    "auto_crop": { "type": "boolean", "description": "keystone 自动放大裁切透明边角（默认 true）" },
+                    "src_quad": { "type": "array", "description": "quad 源四角 [[tl],[tr],[br],[bl]]（省略则默认整图四角）" },
+                    "dst_quad": { "type": "array", "description": "quad 目标四角 [[tl],[tr],[br],[bl]]" },
+                    "output_size": { "type": "array", "description": "quad 可选输出尺寸 [w, h]" },
+                    "transparent_outside": { "type": "boolean", "description": "quad 外部是否透明（默认 true）" }
+                },
+                "required": ["path"]
+            }
+        }),
+    ]
+}

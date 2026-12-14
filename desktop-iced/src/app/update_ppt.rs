@@ -1142,7 +1142,7 @@ impl QuickAgentApp {
                     .map(|s| format!("（当前选中元素文案：「{}」）", s.text.trim()))
                     .unwrap_or_default();
                 let prompt = format!(
-                    "请使用 ppt 工具对演示文稿（{target}）第 {slide_num} 页进行「{goal}」{extra}：直接更新对应页面与元素以实时同步到画布。"
+                    "请使用 ppt 工具对演示文稿（{target}）第 {slide_num} 页进行「{goal}」{extra}：先读取该页内容；若做整页排版/视觉重构，优先用 1280x720 SVG 设计并调用 `ppt.compose_svg({{ path, mode: \"replace\", slide: {slide_num}, svg }})` 转为原生可编辑元素；若只微调单个文案/样式则用 `ppt.update_shape`，修改后会自动实时同步到画布。"
                 );
                 self.state.code_chat.open = true;
                 self.state.code_chat.draft = prompt.clone();

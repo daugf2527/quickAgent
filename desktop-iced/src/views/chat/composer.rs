@@ -8,7 +8,7 @@ use crate::views::ui::view_model_trigger;
 use crate::views::{semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use iced::keyboard::{Key, key::Named};
-use iced::widget::{Id, button, column, container, row, space, text, text_editor, tooltip};
+use iced::widget::{Id, button, column, container, row, space, stack, text, text_editor, tooltip};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 pub(super) use super::composer_attachments::attachment_type_label;
@@ -647,6 +647,23 @@ pub(in crate::views) fn view_target_composer<'a>(
             composer_radius(),
         ));
 
-    stack_col = stack_col.push(composer_card);
+    if target == PermissionTarget::Main && app.snow.enabled {
+        let dark = app.tone.is_dark();
+        let frosted_card: Element<'a, Message> = stack![
+            composer_card,
+            crate::views::snow_effect::view_composer_frost_overlay(&app.snow, dark, 16.0),
+        ]
+        .width(Length::Fill)
+        .into();
+        let snow_capped = column![
+            crate::views::snow_effect::view_composer_snowdrift(&app.snow, dark),
+            frosted_card,
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+        stack_col = stack_col.push(snow_capped);
+    } else {
+        stack_col = stack_col.push(composer_card);
+    }
     stack_col.into()
 }

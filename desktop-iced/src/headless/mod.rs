@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 
 pub const BUILTIN_PRESETS: &[&str] = &[
     "hero",
+    "winter_snow",
     "composer_multiline",
     "search",
     "chat_mode",
@@ -458,7 +459,8 @@ pub(super) fn parse_dock(raw: &str) -> Result<ActiveDock> {
         "excel" | "xlsx" => Ok(ActiveDock::Excel),
         "pdf" => Ok(ActiveDock::Pdf),
         "ppt" | "pptx" => Ok(ActiveDock::Ppt),
-        other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins)"),
+        "design" | "svg" | "vector" => Ok(ActiveDock::Design),
+        other => bail!("unknown dock `{other}` (expected home|workbench|git|ssh|office|plugins|design)"),
     }
 }
 

@@ -1,0 +1,458 @@
+//! `rust_design`: Pure-Rust Vector (Illustrator/SVG) + UI Artboard + Krita-inspired
+//! sparse-tiled raster painting engine for QuickAgent Office Hub.
+
+pub mod bezier;
+pub mod brush;
+pub mod model;
+pub mod photo;
+pub mod raster;
+pub mod render;
+pub mod svg_io;
+
+pub use bezier::{format_svg_path_d, parse_svg_path_d, path_bounds, smooth_freehand_to_bezier};
+pub use brush::{BrushPresetId, BrushSettings};
+pub use model::{
+    Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode, DesignTemplate,
+    NodeKind, Paint, Rgba8, StrokeStyle, TextAlign, default_swatches,
+};
+pub use photo::{
+    PhotoAdjustments, RgbaImageBuf,
+    bokeh::{LensBlurParams, apply_lens_blur},
+    color_pro::{HslBandAdjust, HslMixer, ProColorGrade, ToneCurves, apply_pro_color_grade, build_curve_lut},
+    crop_document,
+    genfill::{
+        GenFillPrepared, composite_generative_fill, extract_subject_cutout,
+        prepare_generative_fill, split_subject_layer_in_doc,
+    },
+    grade::apply_photo_adjustments,
+    inpaint::{clone_stamp, inpaint_exemplar, poisson_seamless_blend},
+    liquify::{LiquifyOp, apply_liquify},
+    matte::{SubjectMaskParams, build_subject_mask, render_mask_overlay},
+    perspective::{PerspectiveParams, apply_perspective_warp},
+    rasterize_regions_mask,
+    retouch::{FrequencySeparationParams, apply_frequency_separation},
+};
+pub use raster::{TILE_SIZE, TiledBitmap};
+pub use render::{export_png, render_document_pixmap};
+pub use svg_io::{export_svg, import_svg, load_qdesign, save_qdesign};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_roundtrip_preserves_artboard_gradients_and_bezier_paths() {
+        let doc = DesignDocument::from_template(DesignTemplate::VectorLeafIcon);
+        let svg = export_svg(&doc);
+        assert!(svg.contains("<linearGradient"));
+        assert!(svg.contains("<path d="));
+        assert!(svg.contains(r#"viewBox="0 0 512 512""#));
+
+        let imported = import_svg(&svg).expect("re-import exported SVG");
+        assert_eq!(imported.artboard.width, 512.0);
+        assert_eq!(imported.artboard.height, 512.0);
+        assert!(
+            imported.layers.len() >= 4,
+            "expected vector layers to survive round-trip, got {}",
+            imported.layers.len()
+        );
+        assert!(imported
+            .layers
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Path { closed: true, .. })));
+    }
+
+    #[test]
+    fn pencil_smoothing_reduces_dense_freehand_points_to_cubic_bezier() {
+        let raw: Vec<[f32; 2]> = (0..40)
+            .map(|i| {
+                let x = i as f32 * 5.0;
+                let y = 100.0 + (i as f32 * 0.25).sin() * 32.0;
+                [x, y]
+            })
+            .collect();
+        let smoothed = smooth_freehand_to_bezier(&raw, 2.5);
+        assert!(smoothed.len() < raw.len());
+        assert!(smoothed.len() >= 3);
+        let d = format_svg_path_d(&smoothed, false);
+        assert!(d.starts_with("M 0 100"));
+        assert!(d.contains(" C "));
+        let (parsed, closed) = parse_svg_path_d(&d);
+        assert!(!closed);
+        assert_eq!(parsed.len(), smoothed.len());
+    }
+
+    #[test]
+    fn sparse_tiled_raster_allocates_only_touched_tiles_and_erases_cleanly() {
+        let mut bm = TiledBitmap::new();
+        assert!(bm.is_empty());
+
+        bm.stroke_segment([20.0, 20.0], [30.0, 24.0], 8.0, 0.7, Rgba8::rgb(29, 158, 117), false);
+        assert_eq!(bm.tiles.len(), 1, "single small stroke stays inside 1 64x64 tile");
+        assert!(bm.bounds().is_some());
+
+        // Erase over the same area with hardness 1.0 and alpha 255 -> tile pruned to 0!
+        bm.stroke_segment([20.0, 20.0], [30.0, 24.0], 24.0, 1.0, Rgba8::WHITE, true);
+        assert!(bm.is_empty(), "fully erased tiles must be pruned to reclaim memory");
+    }
+
+    #[test]
+    fn png_export_produces_valid_png_signature() {
+        let mut doc = DesignDocument::from_template(DesignTemplate::VectorLeafIcon);
+        if let Some(DesignNode {
+            kind: NodeKind::Raster { bitmap },
+            ..
+        }) = doc.layers.last_mut()
+        {
+            bitmap.stroke_segment(
+                [140.0, 240.0],
+                [360.0, 260.0],
+                10.0,
+                0.5,
+                Rgba8::rgb(236, 72, 153),
+                false,
+            );
+        }
+        let png_bytes = export_png(&doc, 1.0).expect("export PNG");
+        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert!(png_bytes.len() > 2000);
+    }
+
+    #[test]
+    fn qdesign_json_roundtrip_preserves_tiled_raster_and_vectors() {
+        let mut doc = DesignDocument::from_template(DesignTemplate::UiDashboardCard);
+        let mut bm = TiledBitmap::new();
+        bm.stroke_segment([10.0, 10.0], [40.0, 20.0], 6.0, 0.8, Rgba8::rgb(59, 130, 246), false);
+        doc.layers.push(DesignNode::new("手绘标注", NodeKind::Raster { bitmap: bm }));
+        let json = save_qdesign(&doc).unwrap();
+        let loaded = load_qdesign(&json).unwrap();
+        assert_eq!(doc, loaded);
+    }
+
+    #[test]
+    fn krita_brush_presets_render_distinct_strokes() {
+        for preset in [
+            BrushPresetId::InkPen,
+            BrushPresetId::SoftAirbrush,
+            BrushPresetId::CharcoalPencil,
+            BrushPresetId::Calligraphy,
+            BrushPresetId::SparkleScatter,
+        ] {
+            let mut bm = TiledBitmap::new();
+            let brush = preset.default_settings();
+            bm.stroke_path_with_brush(
+                &[[20.0, 30.0], [60.0, 45.0], [110.0, 32.0]],
+                &brush,
+                Rgba8::rgb(29, 158, 117),
+                false,
+            );
+            assert!(
+                !bm.is_empty(),
+                "brush preset {:?} should paint non-empty tiles",
+                preset
+            );
+        }
+    }
+
+    #[test]
+    fn pure_rust_ps_photo_pipeline_crop_matte_bokeh_inpaint_and_grade() {
+        // Synthesize a 160x160 photo: warm wall background, distinct dark brown center subject,
+        // plus a bright red clutter stripe on the left to remove.
+        let mut buf = RgbaImageBuf::new(160, 160);
+        for y in 0..160u32 {
+            for x in 0..160u32 {
+                let bg = [225u8, 215, 200, 255];
+                let in_subject = x >= 55 && x <= 105 && y >= 45 && y <= 130;
+                let in_clutter = x >= 12 && x <= 26 && y >= 20 && y <= 100;
+                let px = if in_subject {
+                    [110, 75, 45, 255]
+                } else if in_clutter {
+                    [220, 30, 30, 255]
+                } else {
+                    bg
+                };
+                buf.set_pixel(x, y, px);
+            }
+        }
+
+        // 1. Exemplar inpainting removes the red clutter stripe cleanly back to warm wall color
+        let hole = rasterize_regions_mask(160, 160, &[], &[], &[[10.0, 18.0, 18.0, 84.0]]);
+        let cleaned = inpaint_exemplar(&buf, &hole, 4, None);
+        let removed_px = cleaned.pixel(18, 60);
+        assert!(
+            removed_px[0] > 180 && removed_px[1] > 170 && removed_px[2] > 150,
+            "red clutter should be replaced by wall color, got {removed_px:?}"
+        );
+
+        // 2. Subject matting separates center dark subject from light wall
+        let mask = build_subject_mask(
+            &cleaned,
+            &SubjectMaskParams {
+                fg_rect: Some([48.0, 38.0, 64.0, 98.0]),
+                ..Default::default()
+            },
+        );
+        assert!(mask[80 * 160 + 80] > 200, "subject center should be high alpha");
+        assert!(mask[10 * 160 + 10] < 40, "far background should be near-zero alpha");
+
+        // 3. Bleed-free lens bokeh & Camera Raw grading run cleanly
+        let bokeh = apply_lens_blur(&cleaned, &mask, &LensBlurParams::default());
+        let graded = apply_photo_adjustments(
+            &bokeh,
+            &PhotoAdjustments {
+                exposure: 0.15,
+                contrast: 0.2,
+                temperature: 0.25,
+                sharpen: 0.4,
+                vignette: 0.25,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(graded.width, 160);
+        assert_eq!(graded.height, 160);
+    }
+
+    #[test]
+    fn subject_extraction_and_generative_fill_strictly_preserve_outside_and_subject_pixels() {
+        let mut base = RgbaImageBuf::new(120, 120);
+        for y in 0..120u32 {
+            for x in 0..120u32 {
+                // Warm beige wall background + distinct orange subject block in center
+                let px = if (40..80).contains(&x) && (40..80).contains(&y) {
+                    [210, 120, 45, 255]
+                } else {
+                    [225, 215, 195, 255]
+                };
+                base.set_pixel(x, y, px);
+            }
+        }
+        let mut subject_mask = vec![0u8; 120 * 120];
+        for y in 40..80 {
+            for x in 40..80 {
+                subject_mask[y * 120 + x] = 255;
+            }
+        }
+
+        // 1. Split photo layer into independent transparent foreground layer + background layer
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.artboard.width = 120.0;
+        doc.artboard.height = 120.0;
+        let photo_node = DesignNode::new(
+            "猫照片",
+            NodeKind::Image {
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 120.0,
+                png_base64: base.to_png_base64().unwrap(),
+                img_width: 120,
+                img_height: 120,
+                mask_png_base64: Some(
+                    RgbaImageBuf::mask_to_png_base64(120, 120, &subject_mask).unwrap(),
+                ),
+                adjustments: PhotoAdjustments::default(),
+            },
+        );
+        let bg_id = photo_node.id.clone();
+        doc.layers.push(photo_node);
+        let (fg_id, kept_bg_id) =
+            split_subject_layer_in_doc(&mut doc, &bg_id, Some("猫咪主体"), true).unwrap();
+        assert_eq!(kept_bg_id, bg_id);
+        assert_ne!(fg_id, bg_id);
+        assert_eq!(doc.layers.len(), 2);
+        if let NodeKind::Image { png_base64, .. } = &doc.layers[1].kind {
+            let fg_img = RgbaImageBuf::from_png_base64(png_base64).unwrap();
+            assert_eq!(fg_img.pixel(60, 60), [210, 120, 45, 255]);
+            assert_eq!(fg_img.pixel(5, 5)[3], 0, "background must be transparent in cutout");
+        } else {
+            panic!("expected extracted foreground image node");
+        }
+
+        // 2. Generative fill selection overlapping part of subject + wall on left
+        let fill_sel = rasterize_regions_mask(120, 120, &[], &[], &[[10.0, 20.0, 50.0, 60.0]]);
+        let prepared = prepare_generative_fill(
+            &base,
+            &fill_sel,
+            Some(&subject_mask),
+            true,
+            true,
+            16,
+        )
+        .unwrap();
+        // Verify OpenAI mask PNG has alpha=0 inside editable selection and alpha=255 outside
+        let mask_img = RgbaImageBuf::from_encoded_bytes(&prepared.mask_png).unwrap();
+        let inner_rx = 20 - prepared.roi_x;
+        let inner_ry = 30 - prepared.roi_y;
+        assert_eq!(mask_img.pixel(inner_rx, inner_ry)[3], 0);
+        assert_eq!(mask_img.pixel(0, 0)[3], 255);
+
+        // Simulate an AI model returning a completely blue image (trying to overwrite everything!)
+        let mut fake_ai = RgbaImageBuf::new(prepared.roi_w, prepared.roi_h);
+        for y in 0..prepared.roi_h {
+            for x in 0..prepared.roi_w {
+                fake_ai.set_pixel(x, y, [40, 90, 220, 255]);
+            }
+        }
+        let result = composite_generative_fill(
+            &base,
+            &fake_ai.to_png_bytes().unwrap(),
+            &prepared,
+            2,
+            false,
+            Some(&subject_mask),
+        )
+        .unwrap();
+
+        // Inside selection (outside subject): updated to AI blue fill
+        assert_eq!(result.pixel(22, 40), [40, 90, 220, 255]);
+        // Inside overlapping subject region: 100% original orange pixel preserved!
+        assert_eq!(result.pixel(45, 50), [210, 120, 45, 255]);
+        // Outside selection: 100% original beige wall pixel preserved!
+        assert_eq!(result.pixel(105, 105), [225, 215, 195, 255]);
+    }
+
+    #[test]
+    fn liquify_curves_hsl_frequency_separation_and_perspective_warp_work() {
+        // 1. Liquify push with freeze mask protection
+        let mut img = RgbaImageBuf::new(100, 100);
+        for y in 0..100u32 {
+            for x in 0..100u32 {
+                let is_dot = ((x as i32 - 40).pow(2) + (y as i32 - 50).pow(2)) <= 36;
+                let is_frozen_bar = (75..85).contains(&x);
+                let px = if is_dot {
+                    [240, 60, 60, 255]
+                } else if is_frozen_bar {
+                    [30, 180, 90, 255]
+                } else {
+                    [230, 230, 230, 255]
+                };
+                img.set_pixel(x, y, px);
+            }
+        }
+        let mut freeze = vec![0u8; 100 * 100];
+        for y in 0..100 {
+            for x in 72..90 {
+                freeze[y * 100 + x] = 255;
+            }
+        }
+        let (warped, _) = apply_liquify(
+            &img,
+            &[LiquifyOp::Push {
+                points: vec![[40.0, 50.0], [54.0, 50.0]],
+                radius: 26.0,
+                strength: 0.9,
+            }],
+            Some(&freeze),
+            None,
+        );
+        // Red dot shifted right toward x=50, while frozen green bar at x=80 stayed intact
+        assert!(warped.pixel(48, 50)[0] > 180, "pushed red dot should advance rightward");
+        assert_eq!(warped.pixel(80, 50), [30, 180, 90, 255], "frozen region must not move");
+
+        // 2. Tone Curves + 8-band HSL selective color grading
+        let lut = build_curve_lut(&[[0.0, 16.0], [128.0, 148.0], [255.0, 250.0]]);
+        assert_eq!(lut[0], 16);
+        assert_eq!(lut[128], 148);
+        assert_eq!(lut[255], 250);
+        assert!(lut.windows(2).all(|w| w[0] <= w[1]), "curve LUT must stay monotonic");
+
+        let mut color_img = RgbaImageBuf::new(64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let px = if x < 32 {
+                    [235, 130, 45, 255] // Orange
+                } else {
+                    [45, 110, 230, 255] // Blue
+                };
+                color_img.set_pixel(x, y, px);
+            }
+        }
+        let hsl_only = ProColorGrade {
+            curves: ToneCurves::default(),
+            hsl: HslMixer {
+                orange: HslBandAdjust {
+                    hue: 0.0,
+                    saturation: -0.9,
+                    luminance: 0.25,
+                },
+                ..Default::default()
+            },
+        };
+        let graded = apply_pro_color_grade(&color_img, &hsl_only, None);
+        let orange_px = graded.pixel(16, 32);
+        let blue_px = graded.pixel(48, 32);
+        assert!(
+            (orange_px[0] as i32 - orange_px[2] as i32).abs() < 40,
+            "orange saturation should drop sharply, got {orange_px:?}"
+        );
+        assert!(
+            blue_px[2] > 210 && blue_px[0] < 65,
+            "blue pixels must remain untouched by orange band, got {blue_px:?}"
+        );
+        assert!(ProColorGrade::preset("teal_orange").is_some());
+
+        // 3. Frequency Separation skin smoothing (evens low-freq blotch while keeping fine detail)
+        let mut skin = RgbaImageBuf::new(80, 80);
+        for y in 0..80u32 {
+            for x in 0..80u32 {
+                // Warm skin base with a dark shadow blotch + subtle 1px pore grain
+                let blotch = if ((x as i32 - 40).pow(2) + (y as i32 - 40).pow(2)) < 144 {
+                    -24i32
+                } else {
+                    0
+                };
+                let pore = if (x + y) % 2 == 0 { 3i32 } else { -3 };
+                let r = (218 + blotch + pore).clamp(0, 255) as u8;
+                let g = (172 + blotch + pore).clamp(0, 255) as u8;
+                let b = (146 + blotch + pore).clamp(0, 255) as u8;
+                skin.set_pixel(x, y, [r, g, b, 255]);
+            }
+        }
+        let smoothed = apply_frequency_separation(
+            &skin,
+            &FrequencySeparationParams {
+                radius: 10,
+                smooth_strength: 0.85,
+                texture_preserve: 0.9,
+                blemish_soften: 0.3,
+                auto_skin_mask: true,
+            },
+            None,
+        );
+        // Blotch center becomes noticeably brighter/evener compared to original dark blotch
+        assert!(
+            smoothed.pixel(40, 40)[0] > skin.pixel(40, 40)[0] + 4,
+            "frequency separation should even out dark skin blotch"
+        );
+
+        // 4. Perspective Warp: keystone auto-crop produces full opaque frame + quad homography works
+        let (upright, _) = apply_perspective_warp(
+            &color_img,
+            &PerspectiveParams::Keystone {
+                vertical: 0.18,
+                horizontal: -0.08,
+                rotate_deg: 2.5,
+                auto_crop: true,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(upright.pixel(0, 0)[3], 255, "auto_crop must leave zero transparent corner");
+        assert_eq!(upright.pixel(63, 63)[3], 255, "auto_crop must leave zero transparent corner");
+
+        let (quad_warped, _) = apply_perspective_warp(
+            &color_img,
+            &PerspectiveParams::Quad {
+                src_quad: None,
+                dst_quad: [[6.0, 4.0], [58.0, 8.0], [62.0, 60.0], [2.0, 56.0]],
+                output_size: Some([64, 64]),
+                transparent_outside: true,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(quad_warped.pixel(0, 0)[3], 0, "outside quad should be transparent");
+        assert_eq!(quad_warped.pixel(32, 32)[3], 255, "inside quad should be opaque");
+    }
+}

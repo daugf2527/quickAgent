@@ -1,0 +1,477 @@
+//! Krita-inspired Brush Presets Docker with live S-curve stroke previews,
+//! HSV color selector, and smooth dynamics sliders.
+
+use super::color_picker::view_hsv_color_picker;
+use crate::state::{DesignMessage, DesignStudioState, Message};
+use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
+use crate::views::{bold_font, mono_font, semibold_font, ui_font};
+use iced::widget::{button, canvas, column, container, row, slider, space, text};
+use iced::{Alignment, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
+use rust_design::{BrushPresetId, BrushSettings, Rgba8};
+
+struct BrushStrokePreview {
+    settings: BrushSettings,
+    color: Rgba8,
+    dark: bool,
+    compact: bool,
+}
+
+impl canvas::Program<Message> for BrushStrokePreview {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let is_eraser = self.settings.preset == BrushPresetId::SoftEraser;
+
+        // Subtle studio preview backdrop (checkerboard for eraser)
+        if is_eraser {
+            let cell = 6.0;
+            let c1 = if self.dark {
+                Color::from_rgb8(0x28, 0x2F, 0x38)
+            } else {
+                Color::from_rgb8(0xE2, 0xE8, 0xF0)
+            };
+            let c2 = if self.dark {
+                Color::from_rgb8(0x1E, 0x24, 0x2B)
+            } else {
+                Color::from_rgb8(0xF8, 0xFA, 0xFC)
+            };
+            let cols = (bounds.width / cell).ceil() as usize;
+            let rows = (bounds.height / cell).ceil() as usize;
+            for r in 0..rows {
+                for c in 0..cols {
+                    frame.fill_rectangle(
+                        Point::new(c as f32 * cell, r as f32 * cell),
+                        Size::new(cell, cell),
+                        if (r + c) % 2 == 0 { c1 } else { c2 },
+                    );
+                }
+            }
+        } else {
+            let bg = if self.dark {
+                Color::from_rgb8(0x18, 0x1D, 0x22)
+            } else {
+                Color::from_rgb8(0xFA, 0xFC, 0xFB)
+            };
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
+        }
+
+        // Draw authentic S-curve brush dabs matching the preset's nib/grain/scatter/taper
+        let pad_x = if self.compact { 10.0 } else { 18.0 };
+        let w = (bounds.width - pad_x * 2.0).max(16.0);
+        let mid_y = bounds.height * 0.52;
+        let amp = (bounds.height * 0.24).clamp(4.0, 14.0);
+        let base_r = if self.compact {
+            (self.settings.radius * 0.34).clamp(2.0, 8.5)
+        } else {
+            (self.settings.radius * 0.55).clamp(2.5, 16.0)
+        };
+        let steps = if self.settings.scatter > 0.8 { 18 } else { 52 };
+        let draw_col = if is_eraser {
+            Color::from_rgba8(255, 255, 255, 0.92)
+        } else {
+            Color::from_rgb8(self.color.r, self.color.g, self.color.b)
+        };
+        let ang = self.settings.angle_deg.to_radians();
+        let cos_a = ang.cos();
+        let sin_a = ang.sin();
+        let round = self.settings.roundness.clamp(0.18, 1.0);
+
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let mut x = pad_x + t * w;
+            let mut y = mid_y - (t * std::f32::consts::TAU).sin() * amp;
+            let taper_mul = if self.settings.taper {
+                (t.min(1.0 - t) / 0.18).clamp(0.24, 1.0)
+            } else {
+                1.0
+            };
+            let mut r = base_r * taper_mul;
+            if self.settings.scatter > 0.05 {
+                let h1 = ((i as u32).wrapping_mul(2654435761) ^ 0x5A17) as f32 / u32::MAX as f32;
+                let h2 = ((i as u32).wrapping_mul(1597334677) ^ 0x3C6E) as f32 / u32::MAX as f32;
+                let spread = (self.settings.scatter * 4.5).min(bounds.height * 0.34);
+                x += (h1 * 2.0 - 1.0) * spread;
+                y += (h2 * 2.0 - 1.0) * spread;
+                if self.settings.scatter > 0.8 {
+                    r *= 0.45 + 0.8 * h1;
+                }
+            }
+            let dab_alpha = (self.settings.opacity * if self.settings.hardness < 0.35 { 0.32 } else { 0.72 })
+                .clamp(0.12, 0.95);
+
+            // Soft outer halo for airbrush / watercolor
+            if self.settings.hardness < 0.55 {
+                let halo_r = r * 1.45;
+                frame.fill(
+                    &canvas::Path::circle(Point::new(x, y), halo_r),
+                    draw_col.scale_alpha(dab_alpha * 0.28),
+                );
+            }
+            if round < 0.85 {
+                // Rotated elliptical / calligraphic chisel dab
+                let dab_path = canvas::Path::new(|p| {
+                    let segs = 12;
+                    for k in 0..segs {
+                        let a = k as f32 * std::f32::consts::TAU / segs as f32;
+                        let lx = a.cos() * r;
+                        let ly = a.sin() * r * round;
+                        let px = x + lx * cos_a - ly * sin_a;
+                        let py = y + lx * sin_a + ly * cos_a;
+                        if k == 0 {
+                            p.move_to(Point::new(px, py));
+                        } else {
+                            p.line_to(Point::new(px, py));
+                        }
+                    }
+                    p.close();
+                });
+                frame.fill(&dab_path, draw_col.scale_alpha(dab_alpha));
+            } else {
+                frame.fill(
+                    &canvas::Path::circle(Point::new(x, y), r.max(1.2)),
+                    draw_col.scale_alpha(dab_alpha),
+                );
+            }
+            // Paper grain speckles for charcoal / watercolor
+            if self.settings.grain > 0.25 && i % 2 == 0 {
+                let gx = x + (((i * 37) % 11) as f32 - 5.0) * 0.7;
+                let gy = y + (((i * 53) % 11) as f32 - 5.0) * 0.7;
+                frame.fill(
+                    &canvas::Path::circle(Point::new(gx, gy), (r * 0.25).max(0.8)),
+                    draw_col.scale_alpha(0.35),
+                );
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn slider_row<'a>(
+    label: &'static str,
+    val_text: String,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    step: f32,
+    p: Palette,
+    on_change: impl Fn(f32) -> Message + 'a,
+) -> Element<'a, Message> {
+    let ink2 = rgba(p.ink_2);
+    let ink1 = rgba(p.ink_1);
+    let brand = rgba(p.brand);
+    let rail_bg = rgba(p.ink_4).scale_alpha(0.35);
+
+    column![
+        row![
+            text(label)
+                .size(11.0)
+                .font(ui_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            space::horizontal(),
+            text(val_text).size(10.5).font(mono_font()).color(ink1),
+        ]
+        .align_y(Alignment::Center),
+        slider(range, value, on_change)
+            .step(step)
+            .width(Length::Fill)
+            .height(16.0)
+            .style(move |_, _| slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (brand.into(), rail_bg.into()),
+                    width: 4.0,
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Border::default()
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 6.0 },
+                    background: Color::WHITE.into(),
+                    border_width: 1.8,
+                    border_color: brand,
+                },
+            }),
+    ]
+    .spacing(2)
+    .width(Length::Fill)
+    .into()
+}
+
+pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
+    let dark = p.bg_paper.r < 0.5;
+    let border_c = rgba(p.ink_4).scale_alpha(0.32);
+
+    // 1. Live Large Stroke Preview Banner
+    let live_preview = container(
+        column![
+            row![
+                text(st.brush.preset.label())
+                    .size(12.0)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                text(format!(
+                    "{:.0}px · {:.0}%",
+                    st.brush_radius,
+                    st.brush.opacity * 100.0
+                ))
+                .size(10.5)
+                .font(mono_font())
+                .color(brand_deep),
+            ]
+            .align_y(Alignment::Center),
+            container(
+                canvas::Canvas::new(BrushStrokePreview {
+                    settings: st.brush,
+                    color: st.brush_color,
+                    dark,
+                    compact: false,
+                })
+                .width(Length::Fill)
+                .height(Length::Fixed(52.0)),
+            )
+            .style(move |_| {
+                flat_surface(p.bg_paper, 8.0.into()).border(Border {
+                    color: border_c,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+            })
+            .clip(true),
+        ]
+        .spacing(6),
+    )
+    .padding(8)
+    .style(move |_| flat_surface(p.bg_tint_panel, 10.0.into()));
+
+    // 2. Krita 8-Preset Brush Grid (2 columns x 4 rows)
+    let mut preset_grid = column![].spacing(6).width(Length::Fill);
+    for pair in BrushPresetId::ALL.chunks(2) {
+        let mut r = row![].spacing(6).width(Length::Fill);
+        for &preset in pair {
+            let active = st.brush.preset == preset;
+            let p_settings = preset.default_settings();
+            let card_border = if active { brand } else { border_c };
+            let card_bg = if active { p.brand_mist } else { p.bg_paper };
+            let card = button(
+                column![
+                    container(
+                        canvas::Canvas::new(BrushStrokePreview {
+                            settings: p_settings,
+                            color: if active { st.brush_color } else { Rgba8::rgb(29, 158, 117) },
+                            dark,
+                            compact: true,
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fixed(28.0)),
+                    )
+                    .clip(true),
+                    text(preset.label())
+                        .size(11.0)
+                        .font(if active { bold_font() } else { semibold_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { brand_deep } else { ink1 }),
+                    text(preset.subtitle())
+                        .size(9.5)
+                        .font(ui_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([6, 7])
+            .style(move |_, status| {
+                let hovered = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(if hovered && !active { p.bg_tint_hover } else { card_bg }.into()),
+                    text_color: ink1,
+                    border: Border {
+                        color: if hovered { brand } else { card_border },
+                        width: if active { 1.6 } else { 1.0 },
+                        radius: 8.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .on_press(Message::Design(DesignMessage::SelectBrushPreset(preset)));
+            r = r.push(card);
+        }
+        preset_grid = preset_grid.push(r);
+    }
+
+    // 3. Smooth Krita Brush Dynamics Sliders
+    let taper_btn = button(
+        text(if st.brush.taper { "压感收尖：开" } else { "压感收尖：关" })
+            .size(10.5)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(if st.brush.taper { brand_deep } else { ink2 }),
+    )
+    .padding([4, 9])
+    .style(flat_button(
+        if st.brush.taper { p.brand_soft } else { p.bg_tint_solid },
+        p.bg_tint_hover,
+        ink1,
+        6.0.into(),
+    ))
+    .on_press(Message::Design(DesignMessage::ToggleBrushTaper));
+
+    let dynamics = column![
+        row![
+            text("笔刷动力学")
+                .size(11.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+            taper_btn,
+        ]
+        .align_y(Alignment::Center),
+        slider_row(
+            "笔刷大小",
+            format!("{:.1} px", st.brush_radius),
+            1.0..=96.0,
+            st.brush_radius,
+            0.5,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushRadius(v)),
+        ),
+        slider_row(
+            "流量 / 不透明度",
+            format!("{:.0}%", st.brush.opacity * 100.0),
+            0.05..=1.0,
+            st.brush.opacity,
+            0.01,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushOpacity(v)),
+        ),
+        slider_row(
+            "边缘硬度",
+            format!("{:.0}%", st.brush_hardness * 100.0),
+            0.0..=1.0,
+            st.brush_hardness,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushHardness(v)),
+        ),
+        slider_row(
+            "笔尖扁平度",
+            format!("{:.0}%", st.brush.roundness * 100.0),
+            0.15..=1.0,
+            st.brush.roundness,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushRoundness(v)),
+        ),
+        slider_row(
+            "笔尖角度",
+            format!("{:.0}°", st.brush.angle_deg),
+            -90.0..=90.0,
+            st.brush.angle_deg,
+            1.0,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushAngle(v)),
+        ),
+        slider_row(
+            "纸纹颗粒",
+            format!("{:.0}%", st.brush.grain * 100.0),
+            0.0..=1.0,
+            st.brush.grain,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushGrain(v)),
+        ),
+        slider_row(
+            "散点散布",
+            format!("{:.0}%", st.brush.scatter * 100.0),
+            0.0..=2.5,
+            st.brush.scatter,
+            0.05,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushScatter(v)),
+        ),
+        slider_row(
+            "笔触间距",
+            format!("{:.0}%", st.brush.spacing * 100.0),
+            0.08..=2.0,
+            st.brush.spacing,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushSpacing(v)),
+        ),
+    ]
+    .spacing(7);
+
+    // 4. Krita HSV Color Selector + active swatch readout
+    let cur_c = Color::from_rgb8(st.brush_color.r, st.brush_color.g, st.brush_color.b);
+    let color_section = column![
+        row![
+            text("HSV 调色盘")
+                .size(11.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+            container(space::horizontal())
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(14.0))
+                .style(move |_| {
+                    flat_surface(cur_c, 4.0.into()).border(Border {
+                        color: border_c,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    })
+                }),
+            text(st.brush_color.to_hex())
+                .size(10.5)
+                .font(mono_font())
+                .color(ink1),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        view_hsv_color_picker(st.hsv, p, 128.0),
+    ]
+    .spacing(6);
+
+    paper_scroll(
+        column![
+            live_preview,
+            text("Krita 笔刷预设（8 款）")
+                .size(11.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            preset_grid,
+            color_section,
+            dynamics,
+        ]
+        .spacing(10)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 4.0,
+            bottom: 24.0,
+            left: 0.0,
+        })
+        .width(Length::Fill),
+        p,
+    )
+    .height(Length::Fill)
+    .into()
+}

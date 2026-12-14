@@ -592,7 +592,7 @@ fn ppt_context(ppt: &PptStudioState) -> StudioContextTag {
     } else {
         "未载入幻灯片".into()
     };
-    let mut prompt = "当前处于 PPT 工作台（支持 ppt__* 工具实时操控：按版式插页、添加/编辑图形与箭头、嵌入本地图片、建表改单元格、切换主题、页脚页码、全稿查找替换及定位）。".to_owned();
+    let mut prompt = "当前处于 PPT 工作台（支持 ppt.* 工具实时操控：优先用 ppt.compose_svg 以 1280x720 SVG 设计语言直接生成/重排原生可编辑幻灯片，也支持局部编辑元素、表格、插图、主题、查找替换与画布定位）。".to_owned();
     add(
         &mut prompt,
         "文件：",
@@ -638,6 +638,73 @@ fn ppt_context(ppt: &PptStudioState) -> StudioContextTag {
         object_id("ppt", &[if path.is_empty() { &name } else { &path }]),
         "PPT",
         &format!("{} · {position}", excerpt(&name, 100)),
+        prompt,
+    )
+}
+
+fn design_context(design: &super::DesignStudioState) -> StudioContextTag {
+    let path = file_path(design.current_path.as_deref());
+    let name = file_name(&path, &design.doc.artboard.name);
+    let art = &design.doc.artboard;
+    let mut prompt = "当前处于矢量绘图与 UI 设计工作台（支持 design.* 实时操控矢量 SVG、位图画笔、纯 Rust PS 精修与局部 AI 创成式填充，含裁切/抠层/消除/液化/曲线HSL/频率分离磨皮/透视/景深/调色）。".to_owned();
+    add(
+        &mut prompt,
+        "文件：",
+        if path.is_empty() { &name } else { &path },
+        104,
+    );
+    add(
+        &mut prompt,
+        "画板：",
+        &format!(
+            "{} ({:.0}×{:.0}) · 共 {} 图层 · 当前工具 {}",
+            art.name,
+            art.width,
+            art.height,
+            design.doc.layers.len(),
+            design.tool.label()
+        ),
+        96,
+    );
+    if let Some(node) = design.selected_node() {
+        let [x, y, w, h] = node.bounds();
+        let kind_label = match &node.kind {
+            rust_design::NodeKind::Rect { .. } => "矩形",
+            rust_design::NodeKind::Ellipse { .. } => "椭圆",
+            rust_design::NodeKind::Line { .. } => "直线",
+            rust_design::NodeKind::Path { .. } => "贝塞尔路径",
+            rust_design::NodeKind::Text { .. } => "文本",
+            rust_design::NodeKind::Raster { .. } => "位图图层",
+            rust_design::NodeKind::Image { .. } => "照片图层",
+        };
+        add(
+            &mut prompt,
+            "选中图层：",
+            &format!(
+                "{}（{}，位置 {:.0},{:.0} 尺寸 {:.0}×{:.0}）",
+                node.name,
+                kind_label,
+                x,
+                y,
+                w,
+                h
+            ),
+            96,
+        );
+    }
+    if !design.svg_source_draft.is_empty() {
+        add(&mut prompt, "SVG 源码摘录：", &design.svg_source_draft, 260);
+    }
+    tag(
+        object_id("design", &[if path.is_empty() { &name } else { &path }]),
+        "绘图",
+        &format!(
+            "{} · {:.0}×{:.0} ({} 图层)",
+            excerpt(&name, 64),
+            art.width,
+            art.height,
+            design.doc.layers.len()
+        ),
         prompt,
     )
 }
@@ -826,6 +893,7 @@ pub(super) fn derive_active_studio_context(app: &AppRuntime) -> Option<StudioCon
         ActiveDock::Pdf => pdf_context(&app.pdf_studio),
         ActiveDock::Ppt => ppt_context(&app.ppt_studio),
         ActiveDock::Markdown => markdown_context(&app.markdown_studio),
+        ActiveDock::Design => design_context(&app.design_studio),
         _ => return None,
     };
 

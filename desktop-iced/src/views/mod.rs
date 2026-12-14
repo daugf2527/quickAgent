@@ -8,6 +8,7 @@ pub(crate) mod horizontal_viewport;
 pub mod right_panel;
 pub(crate) mod preview_editor;
 pub mod sidebar;
+pub mod snow_effect;
 pub mod ssh;
 pub mod typography;
 pub mod ui;

@@ -34,6 +34,8 @@ pub struct UiPrefs {
     pub notifications_enabled: bool,
     #[serde(default)]
     pub download_dir: Option<String>,
+    #[serde(default)]
+    pub snow_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -61,6 +63,7 @@ impl Default for UiPrefs {
             office_recent_local: Vec::new(),
             notifications_enabled: true,
             download_dir: None,
+            snow_enabled: false,
         }
     }
 }

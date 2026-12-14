@@ -3,6 +3,7 @@
 mod compact_text;
 mod db;
 mod db_diagnosis;
+mod design_studio;
 mod editor;
 mod event_index;
 mod excel_studio;
@@ -21,6 +22,7 @@ mod word_studio;
 pub use compact_text::CompactText;
 pub use db::*;
 pub use db_diagnosis::*;
+pub use design_studio::*;
 pub use editor::*;
 pub use event_index::EventIndex;
 pub use excel_studio::*;
@@ -201,6 +203,7 @@ pub struct AppRuntime {
     pub excel_studio: ExcelStudioState,
     pub pdf_studio: PdfStudioState,
     pub ppt_studio: PptStudioState,
+    pub design_studio: DesignStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -219,6 +222,7 @@ pub struct AppRuntime {
     pub art_intensity: ArtIntensity,
     pub stamp_layout: StampLayout,
     pub veined_logo: bool,
+    pub snow: crate::views::snow_effect::SnowState,
 
     // Navigation & overlays
     pub active_dock: ActiveDock,
@@ -474,6 +478,7 @@ impl AppRuntime {
                 | ActiveDock::Excel
                 | ActiveDock::Pdf
                 | ActiveDock::Ppt
+                | ActiveDock::Design
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }

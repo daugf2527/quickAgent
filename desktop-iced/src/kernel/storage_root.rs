@@ -19,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 const POINTER_FILE_NAME: &str = "storage-root.json";
+const RUNTIME_PORT_FILE_NAME: &str = "runtime-port.json";
 const ENV_DATA_DIR: &str = "QUICKAGENT_DATA_DIR";
 const ENV_CONFIG_DIR: &str = "GROW_CONFIG_DIR";
 
@@ -28,6 +29,17 @@ static ACTIVE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 struct StoragePointerFile {
     #[serde(default)]
     data_dir: Option<String>,
+}
+
+/// Discovery metadata written by a running embedded QuickAgent desktop instance
+/// so local MCP bridges and CLI helpers can find its ephemeral loopback port.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimePortFile {
+    pub pid: u32,
+    pub port: u16,
+    pub base_url: String,
+    pub workspace: String,
+    pub started_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +243,98 @@ pub fn init_process_storage_env() {
 /// Clean display string for a path (strips Windows `\\?\` prefix).
 pub fn display_storage_path(path: &Path) -> String {
     strip_verbatim_prefix(&path.to_string_lossy())
+}
+
+fn extract_port_from_base_url(base_url: &str) -> Option<u16> {
+    let without_scheme = base_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| base_url.trim().strip_prefix("https://"))
+        .unwrap_or(base_url.trim());
+    let authority = without_scheme.split('/').next()?;
+    let port_str = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once("]:")?.1
+    } else {
+        authority.rsplit_once(':')?.1
+    };
+    port_str.parse::<u16>().ok().filter(|p| *p > 0)
+}
+
+fn write_runtime_port_to_path(path: &Path, info: &RuntimePortFile) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建运行端口目录失败: {}", parent.display()))?;
+    }
+    let body = serde_json::to_string_pretty(info)?;
+    let tmp = path.with_extension(format!("json.{}.tmp", info.pid));
+    std::fs::write(&tmp, body)
+        .with_context(|| format!("写入运行端口文件失败: {}", tmp.display()))?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path)
+            .with_context(|| format!("保存运行端口文件失败: {err}"))?;
+    }
+    Ok(())
+}
+
+fn remove_runtime_port_at_path_if_owned(path: &Path, owner_pid: u32) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<RuntimePortFile>(&raw) else {
+        return;
+    };
+    if parsed.pid == owner_pid {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Publish the running embedded kernel's loopback URL to `runtime-port.json`
+/// so local MCP servers (e.g. Antigravity's `quickagent` bridge) can auto-discover it.
+pub fn write_runtime_port_file(base_url: &str, workspace: &Path) {
+    let Some(port) = extract_port_from_base_url(base_url) else {
+        return;
+    };
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let info = RuntimePortFile {
+        pid: std::process::id(),
+        port,
+        base_url: base_url.trim_end_matches('/').to_owned(),
+        workspace: display_storage_path(workspace),
+        started_at,
+    };
+    let active = desktop_data_dir();
+    let _ = write_runtime_port_to_path(&active.join(RUNTIME_PORT_FILE_NAME), &info);
+    // Keep a mirror in the default OS data dir when the user migrated to a custom root
+    // (skip when QUICKAGENT_DATA_DIR is explicitly overridden for isolated test instances).
+    if std::env::var_os(ENV_DATA_DIR)
+        .filter(|v| !v.is_empty())
+        .is_none()
+    {
+        let default_dir = default_desktop_data_dir();
+        if !paths_equivalent(&active, &default_dir) {
+            let _ = write_runtime_port_to_path(&default_dir.join(RUNTIME_PORT_FILE_NAME), &info);
+        }
+    }
+}
+
+/// Remove `runtime-port.json` on clean exit if it still belongs to this process.
+pub fn remove_runtime_port_file_if_owned() {
+    let pid = std::process::id();
+    let active = desktop_data_dir();
+    remove_runtime_port_at_path_if_owned(&active.join(RUNTIME_PORT_FILE_NAME), pid);
+    if std::env::var_os(ENV_DATA_DIR)
+        .filter(|v| !v.is_empty())
+        .is_none()
+    {
+        let default_dir = default_desktop_data_dir();
+        if !paths_equivalent(&active, &default_dir) {
+            remove_runtime_port_at_path_if_owned(&default_dir.join(RUNTIME_PORT_FILE_NAME), pid);
+        }
+    }
 }
 
 fn canonical_key(path: &Path) -> String {
@@ -576,5 +680,40 @@ mod tests {
         )
         .unwrap_err();
         assert!(nested_err.to_string().contains("嵌套"));
+    }
+
+    #[test]
+    fn extract_port_from_base_url_parses_loopback_urls() {
+        assert_eq!(extract_port_from_base_url("http://127.0.0.1:41235"), Some(41235));
+        assert_eq!(extract_port_from_base_url("http://localhost:8080/"), Some(8080));
+        assert_eq!(extract_port_from_base_url("http://[::1]:55123/agent"), Some(55123));
+        assert_eq!(extract_port_from_base_url("http://127.0.0.1:0"), None);
+        assert_eq!(extract_port_from_base_url("invalid"), None);
+    }
+
+    #[test]
+    fn runtime_port_file_write_and_owned_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(RUNTIME_PORT_FILE_NAME);
+        let info = RuntimePortFile {
+            pid: 4242,
+            port: 39123,
+            base_url: "http://127.0.0.1:39123".to_owned(),
+            workspace: display_storage_path(Path::new(r"\\?\C:\QuickAgent\workspace")),
+            started_at: 1_797_000_000,
+        };
+        write_runtime_port_to_path(&path, &info).unwrap();
+        let loaded: RuntimePortFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded, info);
+        assert_eq!(loaded.workspace, r"C:\QuickAgent\workspace");
+
+        // Another PID must not delete our port file.
+        remove_runtime_port_at_path_if_owned(&path, 9999);
+        assert!(path.exists());
+
+        // Our own PID cleans it up.
+        remove_runtime_port_at_path_if_owned(&path, 4242);
+        assert!(!path.exists());
     }
 }

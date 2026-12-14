@@ -1,0 +1,1310 @@
+//! Built-in `design` plugin: gives the AI full, human-equivalent real-time control
+//! over QuickAgent's native Rust Vector / SVG / UI / Krita-style Tiled Raster Studio.
+
+mod photo_pro_tools;
+pub(crate) mod photo_tools;
+mod schema;
+
+use crate::{
+    server::{
+        builtin_plugins::ToolHandler,
+        plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
+        skill_packages::Package,
+    },
+    tools::{
+        Workspace,
+        file_edit::{display_path, strip_verbatim_prefix, workspace_path},
+    },
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use rust_design::{
+    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, NodeKind, Paint, Rgba8,
+    StrokeStyle, TextAlign, TiledBitmap, export_png, export_svg, import_svg, load_qdesign,
+    parse_svg_path_d, save_qdesign,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub fn package() -> Result<Package> {
+    let handler: ToolHandler = Arc::new(|workspace, name, args| {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || dispatch(&workspace, &name, &args))
+                .await
+                .context("design tool worker panicked")?
+        })
+    });
+
+    let mut tools = BTreeMap::new();
+    for definition in schema::tool_definitions() {
+        let name = definition["name"]
+            .as_str()
+            .ok_or_else(|| anyhow!("design tool schema missing name"))?
+            .to_owned();
+        let permission = match name.as_str() {
+            "design__inspect" | "design__focus_view" => ToolPermission::ReadOnly,
+            _ => ToolPermission::WorkspaceWrite,
+        };
+        tools.insert(
+            name,
+            NativeTool {
+                definition,
+                handler: handler.clone(),
+                permission,
+            },
+        );
+    }
+
+    let contributions = Arc::new(NativeContributions {
+        tools,
+        frontend_entries: Vec::new(),
+        on_unmount: None,
+    });
+    let root = crate::resources::root();
+    crate::server::skill_packages::load_builtin(
+        &root.join("src/server/builtin_plugins/design"),
+        contributions,
+    )
+}
+
+fn dispatch(workspace: &Workspace, name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "design__inspect" => handle_inspect(workspace, args),
+        "design__create_document" => handle_create_document(workspace, args),
+        "design__compose_svg" => handle_compose_svg(workspace, args),
+        "design__add_layer" => handle_add_layer(workspace, args),
+        "design__update_layer" => handle_update_layer(workspace, args),
+        "design__delete_layer" => handle_delete_layer(workspace, args),
+        "design__reorder_layer" => handle_reorder_layer(workspace, args),
+        "design__align_layers" => handle_align_layers(workspace, args),
+        "design__paint_stroke" => handle_paint_stroke(workspace, args),
+        "design__import_image" => photo_tools::handle_import_image(workspace, args),
+        "design__crop_artboard" => photo_tools::handle_crop_artboard(workspace, args),
+        "design__build_mask" => photo_tools::handle_build_mask(workspace, args),
+        "design__extract_subject" => photo_tools::handle_extract_subject(workspace, args),
+        "design__inpaint_remove" => photo_tools::handle_inpaint_remove(workspace, args),
+        "design__clone_stamp" => photo_tools::handle_clone_stamp(workspace, args),
+        "design__generative_fill" => photo_tools::handle_generative_fill_local(workspace, args),
+        "design__apply_lens_blur" => photo_tools::handle_apply_lens_blur(workspace, args),
+        "design__adjust_photo" => photo_tools::handle_adjust_photo(workspace, args),
+        "design__liquify" => photo_pro_tools::handle_liquify(workspace, args),
+        "design__color_grade_pro" => photo_pro_tools::handle_color_grade_pro(workspace, args),
+        "design__frequency_separation" => photo_pro_tools::handle_frequency_separation(workspace, args),
+        "design__perspective_warp" => photo_pro_tools::handle_perspective_warp(workspace, args),
+        "design__export_png" => handle_export_png(workspace, args),
+        "design__focus_view" => handle_focus_view(workspace, args),
+        other => bail!("unknown design tool: {other}"),
+    }
+}
+
+pub(super) fn resolve_design_path(workspace: &Workspace, raw: &str, require_ext: bool) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "path must not be empty");
+    let root = args_workspace_root(workspace);
+    let candidate = Path::new(trimmed);
+    let resolved = if candidate.is_absolute() {
+        let cleaned = strip_verbatim_prefix(candidate);
+        // Ensure absolute paths without parent traversal are normalized consistently.
+        ensure!(
+            !cleaned
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "parent traversal (`..`) is not allowed in design path"
+        );
+        cleaned
+    } else {
+        workspace_path(&root, trimmed)?
+    };
+    if require_ext {
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        ensure!(
+            matches!(ext.as_str(), "svg" | "qdesign"),
+            "design file must end with .svg or .qdesign (got `{}`)",
+            display_path(&resolved)
+        );
+    }
+    Ok(resolved)
+}
+
+fn args_workspace_root(workspace: &Workspace) -> PathBuf {
+    strip_verbatim_prefix(workspace.root())
+}
+
+fn is_qdesign(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("qdesign"))
+}
+
+pub(super) fn read_doc(path: &Path) -> Result<DesignDocument> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", display_path(path)))?;
+    if is_qdesign(path) {
+        load_qdesign(&raw)
+    } else {
+        import_svg(&raw)
+    }
+}
+
+pub(super) fn write_doc(path: &Path, doc: &DesignDocument) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
+    }
+    let content = if is_qdesign(path) {
+        save_qdesign(doc)?
+    } else {
+        export_svg(doc)
+    };
+    fs::write(path, content).with_context(|| format!("failed to write {}", display_path(path)))
+}
+
+pub(super) fn relative_or_display(workspace: &Workspace, path: &Path) -> String {
+    let clean_path = strip_verbatim_prefix(path);
+    let clean_root = strip_verbatim_prefix(workspace.root());
+    if let Ok(rel) = clean_path.strip_prefix(&clean_root) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    display_path(&clean_path).replace('\\', "/")
+}
+
+fn node_summary(index: usize, node: &DesignNode) -> Value {
+    let [x, y, w, h] = node.bounds();
+    let mut obj = json!({
+        "index": index,
+        "id": node.id,
+        "name": node.name,
+        "kind": match &node.kind {
+            NodeKind::Rect { .. } => "rect",
+            NodeKind::Ellipse { .. } => "ellipse",
+            NodeKind::Line { .. } => "line",
+            NodeKind::Path { .. } => "path",
+            NodeKind::Text { .. } => "text",
+            NodeKind::Raster { .. } => "raster",
+            NodeKind::Image { .. } => "image",
+        },
+        "kind_label": node.kind_badge(),
+        "visible": node.visible,
+        "locked": node.locked,
+        "opacity": node.opacity,
+        "blend_mode": node.blend_mode.svg_css(),
+        "bounds": [x, y, w, h],
+    });
+    if let Some(map) = obj.as_object_mut() {
+        match &node.kind {
+            NodeKind::Rect { radius, fill, stroke, .. } => {
+                map.insert("radius".into(), json!(radius));
+                map.insert("fill".into(), paint_summary(fill));
+                if let Some(st) = stroke {
+                    map.insert("stroke".into(), stroke_summary(st));
+                }
+            }
+            NodeKind::Ellipse { fill, stroke, .. } => {
+                map.insert("fill".into(), paint_summary(fill));
+                if let Some(st) = stroke {
+                    map.insert("stroke".into(), stroke_summary(st));
+                }
+            }
+            NodeKind::Line { x1, y1, x2, y2, stroke } => {
+                map.insert("line".into(), json!([x1, y1, x2, y2]));
+                map.insert("stroke".into(), stroke_summary(stroke));
+            }
+            NodeKind::Path { points, closed, fill, stroke } => {
+                map.insert("points_count".into(), json!(points.len()));
+                map.insert("closed".into(), json!(closed));
+                map.insert("fill".into(), paint_summary(fill));
+                if let Some(st) = stroke {
+                    map.insert("stroke".into(), stroke_summary(st));
+                }
+            }
+            NodeKind::Text { content, font_size, bold, color, align, .. } => {
+                map.insert("content".into(), json!(content));
+                map.insert("font_size".into(), json!(font_size));
+                map.insert("bold".into(), json!(bold));
+                map.insert("color".into(), json!(color.to_hex()));
+                map.insert("align".into(), json!(match align {
+                    TextAlign::Left => "left",
+                    TextAlign::Center => "center",
+                    TextAlign::Right => "right",
+                }));
+            }
+            NodeKind::Raster { bitmap } => {
+                map.insert("tiles_count".into(), json!(bitmap.tiles.len()));
+            }
+            NodeKind::Image { img_width, img_height, mask_png_base64, adjustments, .. } => {
+                map.insert("image_size".into(), json!([img_width, img_height]));
+                map.insert("has_mask".into(), json!(mask_png_base64.is_some()));
+                map.insert("adjustments".into(), json!(adjustments));
+            }
+        }
+    }
+    obj
+}
+
+fn paint_summary(paint: &Paint) -> Value {
+    match paint {
+        Paint::None => json!("none"),
+        Paint::Solid { color } => json!(color.to_hex()),
+        Paint::LinearGradient { start, end, from, to } => json!({
+            "type": "linear_gradient",
+            "from": from.to_hex(),
+            "to": to.to_hex(),
+            "start": start,
+            "end": end,
+        }),
+    }
+}
+
+fn stroke_summary(st: &StrokeStyle) -> Value {
+    json!({
+        "color": st.color.to_hex(),
+        "width": st.width,
+        "dashed": st.dashed,
+    })
+}
+
+fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" => Ok(BlendMode::Normal),
+        "multiply" => Ok(BlendMode::Multiply),
+        "screen" => Ok(BlendMode::Screen),
+        "overlay" => Ok(BlendMode::Overlay),
+        other => bail!("unsupported blend_mode `{other}` (expected normal|multiply|screen|overlay)"),
+    }
+}
+
+fn parse_text_align(raw: &str) -> Result<TextAlign> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "left" | "start" => Ok(TextAlign::Left),
+        "center" | "middle" => Ok(TextAlign::Center),
+        "right" | "end" => Ok(TextAlign::Right),
+        other => bail!("unsupported align `{other}` (expected left|center|right)"),
+    }
+}
+
+fn parse_paint_from_args(args: &Value) -> Result<Option<Paint>> {
+    if let Some(grad) = args.get("gradient").and_then(Value::as_object) {
+        let from_s = grad
+            .get("from")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("gradient.from must be a hex color string"))?;
+        let to_s = grad
+            .get("to")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("gradient.to must be a hex color string"))?;
+        let from = Rgba8::from_hex(from_s)
+            .ok_or_else(|| anyhow!("invalid gradient.from color `{from_s}`"))?;
+        let to = Rgba8::from_hex(to_s)
+            .ok_or_else(|| anyhow!("invalid gradient.to color `{to_s}`"))?;
+        let start = parse_vec2(grad.get("start")).unwrap_or([0.0, 0.0]);
+        let end = parse_vec2(grad.get("end")).unwrap_or([1.0, 1.0]);
+        return Ok(Some(Paint::LinearGradient { start, end, from, to }));
+    }
+    if let Some(fill_s) = args.get("fill").and_then(Value::as_str) {
+        if fill_s.trim().eq_ignore_ascii_case("none") || fill_s.trim().is_empty() {
+            return Ok(Some(Paint::None));
+        }
+        let c = Rgba8::from_hex(fill_s)
+            .ok_or_else(|| anyhow!("invalid fill hex color `{fill_s}`"))?;
+        return Ok(Some(Paint::solid(c)));
+    }
+    Ok(None)
+}
+
+fn parse_stroke_from_args(args: &Value, existing: Option<&StrokeStyle>) -> Result<Option<Option<StrokeStyle>>> {
+    let has_stroke = args.get("stroke").is_some();
+    let has_width = args.get("stroke_width").is_some();
+    let has_dashed = args.get("dashed").is_some();
+    if !has_stroke && !has_width && !has_dashed {
+        return Ok(None);
+    }
+    if let Some(s) = args.get("stroke").and_then(Value::as_str)
+        && (s.trim().eq_ignore_ascii_case("none") || s.trim().is_empty())
+    {
+        return Ok(Some(None));
+    }
+    let color = if let Some(s) = args.get("stroke").and_then(Value::as_str) {
+        Rgba8::from_hex(s).ok_or_else(|| anyhow!("invalid stroke hex color `{s}`"))?
+    } else if let Some(ex) = existing {
+        ex.color
+    } else {
+        Rgba8::rgb(15, 118, 110)
+    };
+    let width = args
+        .get("stroke_width")
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.25, 64.0))
+        .or_else(|| existing.map(|e| e.width))
+        .unwrap_or(2.0);
+    let dashed = args
+        .get("dashed")
+        .and_then(Value::as_bool)
+        .or_else(|| existing.map(|e| e.dashed))
+        .unwrap_or(false);
+    Ok(Some(Some(StrokeStyle { color, width, dashed })))
+}
+
+fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
+    let arr = val?.as_array()?;
+    if arr.len() < 2 {
+        return None;
+    }
+    Some([arr[0].as_f64()? as f32, arr[1].as_f64()? as f32])
+}
+
+pub(super) fn find_layer_index(doc: &DesignDocument, args: &Value) -> Result<usize> {
+    if let Some(id) = args.get("layer_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        if let Some(idx) = doc.layers.iter().position(|n| n.id == id) {
+            return Ok(idx);
+        }
+        bail!("layer_id `{id}` not found");
+    }
+    if let Some(name) = args
+        .get("layer_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        if let Some(idx) = doc.layers.iter().rposition(|n| n.name == name) {
+            return Ok(idx);
+        }
+        bail!("layer_name `{name}` not found");
+    }
+    bail!("either layer_id or layer_name is required")
+}
+
+fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let doc = read_doc(&path)?;
+    let include_svg = args["include_svg"].as_bool().unwrap_or(false);
+    let layers: Vec<Value> = doc
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| node_summary(i, n))
+        .collect();
+    let mut out = json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "artboard": {
+            "name": doc.artboard.name,
+            "width": doc.artboard.width,
+            "height": doc.artboard.height,
+            "background": doc.artboard.background.to_hex(),
+        },
+        "layer_count": doc.layers.len(),
+        "layers": layers,
+        "swatches": doc.swatches.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
+    });
+    if include_svg && let Some(obj) = out.as_object_mut() {
+        obj.insert("svg".into(), json!(export_svg(&doc)));
+    }
+    Ok(out)
+}
+
+fn handle_create_document(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let tpl = match args["template"].as_str().unwrap_or("blank_svg_512") {
+        "vector_leaf_icon" => DesignTemplate::VectorLeafIcon,
+        "ui_dashboard_card" => DesignTemplate::UiDashboardCard,
+        "mobile_app_screen" => DesignTemplate::MobileAppScreen,
+        _ => DesignTemplate::BlankSvg512,
+    };
+    let mut doc = DesignDocument::from_template(tpl);
+    if let Some(name) = args["name"].as_str().filter(|s| !s.trim().is_empty()) {
+        doc.artboard.name = name.trim().to_owned();
+    }
+    if let Some(w) = args["width"].as_f64() {
+        doc.artboard.width = (w as f32).clamp(32.0, 8192.0);
+    }
+    if let Some(h) = args["height"].as_f64() {
+        doc.artboard.height = (h as f32).clamp(32.0, 8192.0);
+    }
+    if let Some(bg) = args["background"].as_str() {
+        doc.artboard.background = Rgba8::from_hex(bg)
+            .ok_or_else(|| anyhow!("invalid background color `{bg}`"))?;
+    }
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "created": true,
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "artboard": {
+            "name": doc.artboard.name,
+            "width": doc.artboard.width,
+            "height": doc.artboard.height,
+            "background": doc.artboard.background.to_hex(),
+        },
+        "layer_count": doc.layers.len(),
+        "layer_id": doc.layers.last().map(|n| n.id.clone()),
+    }))
+}
+
+fn handle_compose_svg(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let svg_raw = args["svg"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow!("svg must be a non-empty SVG document string"))?;
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let mode = args["mode"].as_str().unwrap_or("create");
+    let parsed = import_svg(svg_raw).context("failed to parse SVG markup")?;
+    let existed = path.is_file();
+
+    let mut doc = if mode == "append" && existed {
+        let mut cur = read_doc(&path)?;
+        cur.layers.extend(parsed.layers);
+        cur
+    } else {
+        parsed
+    };
+    if let Some(name) = args["name"].as_str().filter(|s| !s.trim().is_empty()) {
+        doc.artboard.name = name.trim().to_owned();
+    }
+    write_doc(&path, &doc)?;
+    let layers: Vec<Value> = doc
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| node_summary(i, n))
+        .collect();
+    Ok(json!({
+        "created": !existed || mode == "create",
+        "mode": mode,
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "artboard": {
+            "name": doc.artboard.name,
+            "width": doc.artboard.width,
+            "height": doc.artboard.height,
+        },
+        "layer_count": doc.layers.len(),
+        "layer_id": doc.layers.last().map(|n| n.id.clone()),
+        "layers": layers,
+    }))
+}
+
+fn handle_add_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let existed = path.is_file();
+    let mut doc = if existed {
+        read_doc(&path)?
+    } else {
+        DesignDocument::from_template(DesignTemplate::BlankSvg512)
+    };
+
+    let kind_str = args["kind"]
+        .as_str()
+        .ok_or_else(|| anyhow!("kind is required"))?;
+    let x = args["x"].as_f64().unwrap_or(64.0) as f32;
+    let y = args["y"].as_f64().unwrap_or(64.0) as f32;
+    let width = args["width"].as_f64().unwrap_or(180.0).max(4.0) as f32;
+    let height = args["height"].as_f64().unwrap_or(110.0).max(4.0) as f32;
+    let fill = parse_paint_from_args(args)?.unwrap_or_else(|| Paint::solid(Rgba8::rgb(29, 158, 117)));
+    let stroke = parse_stroke_from_args(args, None)?.unwrap_or(None);
+
+    let (default_name, kind) = match kind_str {
+        "rect" => (
+            "矩形图层",
+            NodeKind::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius: args["radius"].as_f64().unwrap_or(12.0).max(0.0) as f32,
+                fill,
+                stroke,
+            },
+        ),
+        "ellipse" => (
+            "椭圆图层",
+            NodeKind::Ellipse {
+                x,
+                y,
+                width,
+                height,
+                fill,
+                stroke,
+            },
+        ),
+        "line" => {
+            let x1 = args["x1"].as_f64().unwrap_or(x as f64) as f32;
+            let y1 = args["y1"].as_f64().unwrap_or(y as f64) as f32;
+            let x2 = args["x2"].as_f64().unwrap_or((x + width) as f64) as f32;
+            let y2 = args["y2"].as_f64().unwrap_or((y + height) as f64) as f32;
+            (
+                "直线图层",
+                NodeKind::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    stroke: stroke.unwrap_or_else(|| StrokeStyle::new(Rgba8::rgb(15, 118, 110), 3.0)),
+                },
+            )
+        }
+        "path" => {
+            let d = args["d"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| anyhow!("path layer requires SVG `d` string"))?;
+            let (points, parsed_closed) = parse_svg_path_d(d);
+            ensure!(!points.is_empty(), "SVG path `d` produced zero anchor points");
+            let closed = args["closed"].as_bool().unwrap_or(parsed_closed);
+            (
+                "贝塞尔路径",
+                NodeKind::Path {
+                    points,
+                    closed,
+                    fill: if closed { fill } else { parse_paint_from_args(args)?.unwrap_or(Paint::None) },
+                    stroke: stroke.or_else(|| {
+                        (!closed).then(|| StrokeStyle::new(Rgba8::rgb(15, 118, 110), 3.0))
+                    }),
+                },
+            )
+        }
+        "text" => {
+            let content = args["content"].as_str().unwrap_or("新建文本").to_owned();
+            let font_size = args["font_size"].as_f64().unwrap_or(22.0).clamp(6.0, 240.0) as f32;
+            let bold = args["bold"].as_bool().unwrap_or(false);
+            let align = args["align"]
+                .as_str()
+                .map(parse_text_align)
+                .transpose()?
+                .unwrap_or(TextAlign::Left);
+            let color = fill.solid_color().unwrap_or(Rgba8::BLACK);
+            (
+                "文本图层",
+                NodeKind::Text {
+                    x,
+                    y,
+                    width,
+                    height: args["height"].as_f64().map(|v| v as f32).unwrap_or(font_size * 1.5),
+                    content,
+                    font_size,
+                    bold,
+                    color,
+                    align,
+                },
+            )
+        }
+        "raster" => ("手绘位图层", NodeKind::Raster { bitmap: TiledBitmap::new() }),
+        other => bail!("unsupported layer kind `{other}`"),
+    };
+
+    let name = args["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_name);
+    let mut node = DesignNode::new(name, kind);
+    if let Some(op) = args["opacity"].as_f64() {
+        node.opacity = (op as f32).clamp(0.0, 1.0);
+    }
+    if let Some(bm) = args["blend_mode"].as_str() {
+        node.blend_mode = parse_blend_mode(bm)?;
+    }
+    let layer_id = node.id.clone();
+    let idx = if let Some(ins) = args["insert_index"].as_u64() {
+        let pos = (ins as usize).min(doc.layers.len());
+        doc.layers.insert(pos, node);
+        pos
+    } else {
+        doc.layers.push(node);
+        doc.layers.len() - 1
+    };
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "created": !existed,
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "layer_id": layer_id,
+        "layer": node_summary(idx, &doc.layers[idx]),
+        "layer_count": doc.layers.len(),
+    }))
+}
+
+fn handle_update_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let mut doc = read_doc(&path)?;
+    let idx = find_layer_index(&doc, args)?;
+    let new_paint = parse_paint_from_args(args)?;
+
+    let node = &mut doc.layers[idx];
+    if let Some(name) = args["name"].as_str().filter(|s| !s.trim().is_empty()) {
+        node.name = name.trim().to_owned();
+    }
+    if let Some(v) = args["visible"].as_bool() {
+        node.visible = v;
+    }
+    if let Some(l) = args["locked"].as_bool() {
+        node.locked = l;
+    }
+    if let Some(op) = args["opacity"].as_f64() {
+        node.opacity = (op as f32).clamp(0.0, 1.0);
+    }
+    if let Some(bm) = args["blend_mode"].as_str() {
+        node.blend_mode = parse_blend_mode(bm)?;
+    }
+
+    let dx = args["dx"].as_f64().unwrap_or(0.0) as f32;
+    let dy = args["dy"].as_f64().unwrap_or(0.0) as f32;
+    if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+        node.translate(dx, dy);
+    }
+    if args.get("x").is_some()
+        || args.get("y").is_some()
+        || args.get("width").is_some()
+        || args.get("height").is_some()
+    {
+        let [bx, by, bw, bh] = node.bounds();
+        let nx = args["x"].as_f64().map(|v| v as f32).unwrap_or(bx);
+        let ny = args["y"].as_f64().map(|v| v as f32).unwrap_or(by);
+        let nw = args["width"].as_f64().map(|v| v as f32).unwrap_or(bw);
+        let nh = args["height"].as_f64().map(|v| v as f32).unwrap_or(bh);
+        node.set_bounds(nx, ny, nw, nh);
+    }
+
+    match &mut node.kind {
+        NodeKind::Rect { radius, fill, stroke, .. } => {
+            if let Some(r) = args["radius"].as_f64() {
+                *radius = (r as f32).max(0.0);
+            }
+            if let Some(p) = new_paint {
+                *fill = p;
+            }
+            if let Some(st) = parse_stroke_from_args(args, stroke.as_ref())? {
+                *stroke = st;
+            }
+        }
+        NodeKind::Ellipse { fill, stroke, .. } => {
+            if let Some(p) = new_paint {
+                *fill = p;
+            }
+            if let Some(st) = parse_stroke_from_args(args, stroke.as_ref())? {
+                *stroke = st;
+            }
+        }
+        NodeKind::Path { points, closed, fill, stroke } => {
+            if let Some(d) = args["d"].as_str().filter(|s| !s.trim().is_empty()) {
+                let (pts, cl) = parse_svg_path_d(d);
+                ensure!(!pts.is_empty(), "SVG path `d` produced zero anchor points");
+                *points = pts;
+                *closed = args["closed"].as_bool().unwrap_or(cl);
+            } else if let Some(cl) = args["closed"].as_bool() {
+                *closed = cl;
+            }
+            if let Some(p) = new_paint {
+                *fill = p;
+            }
+            if let Some(st) = parse_stroke_from_args(args, stroke.as_ref())? {
+                *stroke = st;
+            }
+        }
+        NodeKind::Line { stroke, .. } => {
+            if let Some(Some(st)) = parse_stroke_from_args(args, Some(stroke))? {
+                *stroke = st;
+            }
+        }
+        NodeKind::Text { content, font_size, bold, color, align, .. } => {
+            if let Some(c) = args["content"].as_str() {
+                *content = c.to_owned();
+            }
+            if let Some(fsz) = args["font_size"].as_f64() {
+                *font_size = (fsz as f32).clamp(6.0, 240.0);
+            }
+            if let Some(b) = args["bold"].as_bool() {
+                *bold = b;
+            }
+            if let Some(al) = args["align"].as_str() {
+                *align = parse_text_align(al)?;
+            }
+            if let Some(Paint::Solid { color: c }) = new_paint {
+                *color = c;
+            }
+        }
+        NodeKind::Raster { .. } | NodeKind::Image { .. } => {}
+    }
+
+    let layer_id = doc.layers[idx].id.clone();
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "layer_id": layer_id,
+        "layer": node_summary(idx, &doc.layers[idx]),
+    }))
+}
+
+fn handle_delete_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let mut doc = read_doc(&path)?;
+    let mut removed = Vec::new();
+    if let Some(ids) = args["layer_ids"].as_array() {
+        let targets: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+        doc.layers.retain(|n| {
+            if targets.contains(&n.id.as_str()) {
+                removed.push(n.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+    } else {
+        let idx = find_layer_index(&doc, args)?;
+        removed.push(doc.layers.remove(idx).id);
+    }
+    ensure!(!removed.is_empty(), "no matching layers deleted");
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "deleted_ids": removed,
+        "layer_count": doc.layers.len(),
+    }))
+}
+
+fn handle_reorder_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let mut doc = read_doc(&path)?;
+    let idx = find_layer_index(&doc, args)?;
+    let last = doc.layers.len().saturating_sub(1);
+    let target_idx = if let Some(explicit) = args["index"].as_u64() {
+        (explicit as usize).min(last)
+    } else {
+        match args["position"].as_str().unwrap_or("top") {
+            "top" => last,
+            "bottom" => 0,
+            "up" => (idx + 1).min(last),
+            "down" => idx.saturating_sub(1),
+            other => bail!("unsupported position `{other}` (expected top|bottom|up|down)"),
+        }
+    };
+    let node = doc.layers.remove(idx);
+    let layer_id = node.id.clone();
+    doc.layers.insert(target_idx, node);
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "layer_id": layer_id,
+        "new_index": target_idx,
+    }))
+}
+
+fn handle_align_layers(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let mut doc = read_doc(&path)?;
+    let align = args["align"]
+        .as_str()
+        .ok_or_else(|| anyhow!("align is required"))?;
+    let indices: Vec<usize> = if let Some(ids) = args["layer_ids"].as_array() {
+        ids.iter()
+            .filter_map(Value::as_str)
+            .filter_map(|id| doc.layers.iter().position(|n| n.id == id))
+            .collect()
+    } else if !doc.layers.is_empty() {
+        vec![doc.layers.len() - 1]
+    } else {
+        Vec::new()
+    };
+    ensure!(!indices.is_empty(), "no matching layers to align");
+
+    let aw = doc.artboard.width;
+    let ah = doc.artboard.height;
+    match align {
+        "distribute_h" | "distribute_v" if indices.len() >= 3 => {
+            let horiz = align == "distribute_h";
+            let mut sorted: Vec<(usize, [f32; 4])> =
+                indices.iter().map(|&i| (i, doc.layers[i].bounds())).collect();
+            sorted.sort_by(|a, b| {
+                let ka = if horiz { a.1[0] } else { a.1[1] };
+                let kb = if horiz { b.1[0] } else { b.1[1] };
+                ka.total_cmp(&kb)
+            });
+            let first = sorted.first().unwrap().1;
+            let last = sorted.last().unwrap().1;
+            let total_span = if horiz {
+                (last[0] + last[2]) - first[0]
+            } else {
+                (last[1] + last[3]) - first[1]
+            };
+            let occupied: f32 = sorted
+                .iter()
+                .map(|(_, b)| if horiz { b[2] } else { b[3] })
+                .sum();
+            let gap = (total_span - occupied) / (sorted.len() - 1) as f32;
+            let mut cursor = if horiz { first[0] } else { first[1] };
+            for (idx, b) in sorted {
+                if horiz {
+                    doc.layers[idx].translate(cursor - b[0], 0.0);
+                    cursor += b[2] + gap;
+                } else {
+                    doc.layers[idx].translate(0.0, cursor - b[1]);
+                    cursor += b[3] + gap;
+                }
+            }
+        }
+        _ => {
+            for &idx in &indices {
+                let [x, y, w, h] = doc.layers[idx].bounds();
+                let (dx, dy) = match align {
+                    "left" => (-x, 0.0),
+                    "center_h" => ((aw - w) * 0.5 - x, 0.0),
+                    "right" => (aw - w - x, 0.0),
+                    "top" => (0.0, -y),
+                    "center_v" => (0.0, (ah - h) * 0.5 - y),
+                    "bottom" => (0.0, ah - h - y),
+                    "center" => ((aw - w) * 0.5 - x, (ah - h) * 0.5 - y),
+                    other => bail!("unsupported align `{other}`"),
+                };
+                doc.layers[idx].translate(dx, dy);
+            }
+        }
+    }
+
+    let first_id = doc.layers[indices[0]].id.clone();
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "aligned_count": indices.len(),
+        "layer_id": first_id,
+    }))
+}
+
+fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let existed = path.is_file();
+    let mut doc = if existed {
+        read_doc(&path)?
+    } else {
+        DesignDocument::from_template(DesignTemplate::BlankSvg512)
+    };
+    let strokes = args["strokes"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| anyhow!("strokes must be a non-empty array"))?;
+
+    // Find target raster layer or create a fresh one on top
+    let raster_idx = if let Some(id) = args["layer_id"].as_str().filter(|s| !s.trim().is_empty()) {
+        doc.layers
+            .iter()
+            .position(|n| n.id == id && n.is_raster())
+            .ok_or_else(|| anyhow!("raster layer `{id}` not found"))?
+    } else if let Some(name) = args["layer_name"].as_str().filter(|s| !s.trim().is_empty()) {
+        if let Some(idx) = doc.layers.iter().rposition(|n| n.name == name && n.is_raster()) {
+            idx
+        } else {
+            doc.layers
+                .push(DesignNode::new(name, NodeKind::Raster { bitmap: TiledBitmap::new() }));
+            doc.layers.len() - 1
+        }
+    } else if let Some(idx) = doc.layers.iter().rposition(|n| n.is_raster()) {
+        idx
+    } else {
+        doc.layers.push(DesignNode::new(
+            "AI 手绘位图层",
+            NodeKind::Raster { bitmap: TiledBitmap::new() },
+        ));
+        doc.layers.len() - 1
+    };
+
+    let mut total_segments = 0usize;
+    if let NodeKind::Raster { bitmap } = &mut doc.layers[raster_idx].kind {
+        for stroke in strokes {
+            let color = stroke["color"]
+                .as_str()
+                .and_then(Rgba8::from_hex)
+                .unwrap_or_else(|| Rgba8::rgb(29, 158, 117));
+            let preset = stroke["preset"]
+                .as_str()
+                .and_then(BrushPresetId::from_name)
+                .unwrap_or(BrushPresetId::InkPen);
+            let mut settings = preset.default_settings();
+            if let Some(r) = stroke["radius"].as_f64() {
+                settings.radius = (r as f32).clamp(1.0, 128.0);
+            }
+            if let Some(h) = stroke["hardness"].as_f64() {
+                settings.hardness = (h as f32).clamp(0.0, 1.0);
+            }
+            if let Some(o) = stroke["opacity"].as_f64() {
+                settings.opacity = (o as f32).clamp(0.05, 1.0);
+            }
+            let erase = stroke["erase"].as_bool().unwrap_or(preset == BrushPresetId::SoftEraser);
+            let pts: Vec<[f32; 2]> = stroke["points"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| parse_vec2(Some(v))).collect())
+                .unwrap_or_default();
+            if !pts.is_empty() {
+                bitmap.stroke_path_with_brush(&pts, &settings, color, erase);
+                total_segments += pts.len().saturating_sub(1).max(1);
+            }
+        }
+        bitmap.prune_empty_tiles();
+    }
+
+    let tiles_count = match &doc.layers[raster_idx].kind {
+        NodeKind::Raster { bitmap } => bitmap.tiles.len(),
+        _ => 0,
+    };
+    let layer_id = doc.layers[raster_idx].id.clone();
+    write_doc(&path, &doc)?;
+    Ok(json!({
+        "created": !existed,
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "layer_id": layer_id,
+        "segments_painted": total_segments,
+        "tiles_allocated": tiles_count,
+    }))
+}
+
+fn handle_export_png(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let src = resolve_design_path(workspace, raw_path, true)?;
+    let doc = read_doc(&src)?;
+    let scale = args["scale"].as_f64().unwrap_or(2.0).clamp(0.5, 4.0) as f32;
+    let out_path = if let Some(out_raw) = args["output_path"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        resolve_design_path(workspace, out_raw, false)?
+    } else {
+        src.with_extension("png")
+    };
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = export_png(&doc, scale)?;
+    fs::write(&out_path, &bytes)
+        .with_context(|| format!("failed to write PNG {}", display_path(&out_path)))?;
+    Ok(json!({
+        "source_path": relative_or_display(workspace, &src),
+        "output_path": relative_or_display(workspace, &out_path),
+        "abs_output_path": display_path(&out_path).replace('\\', "/"),
+        "scale": scale,
+        "pixel_width": (doc.artboard.width * scale).round() as u32,
+        "pixel_height": (doc.artboard.height * scale).round() as u32,
+        "bytes": bytes.len(),
+    }))
+}
+
+fn handle_focus_view(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let mut resolved_path = None;
+    let mut resolved_layer_id = args["layer_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    if let Some(raw_path) = args["path"].as_str().filter(|s| !s.trim().is_empty()) {
+        let p = resolve_design_path(workspace, raw_path, true)?;
+        if resolved_layer_id.is_none()
+            && let Some(lname) = args["layer_name"].as_str().filter(|s| !s.trim().is_empty())
+            && let Ok(doc) = read_doc(&p)
+        {
+            resolved_layer_id = doc
+                .layers
+                .iter()
+                .rposition(|n| n.name == lname)
+                .map(|i| doc.layers[i].id.clone());
+        }
+        resolved_path = Some(display_path(&p).replace('\\', "/"));
+    }
+    Ok(json!({
+        "focused": true,
+        "path": resolved_path,
+        "layer_id": resolved_layer_id,
+        "tool": args["tool"],
+        "zoom": args["zoom"],
+        "inspector_tab": args["inspector_tab"],
+        "show_left_panel": args["show_left_panel"],
+        "show_inspector": args["show_inspector"],
+        "message": args["message"],
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn design_plugin_manifest_and_handlers_validate() {
+        let pkg = package().expect("design builtin plugin must load cleanly");
+        assert_eq!(pkg.manifest.id, "design");
+        assert_eq!(pkg.manifest.library.as_deref(), Some("design"));
+        assert!(pkg.manifest.tools.contains(&"design__compose_svg".to_owned()));
+        assert!(pkg.manifest.tools.contains(&"design__paint_stroke".to_owned()));
+        assert!(pkg.manifest.tools.contains(&"design__focus_view".to_owned()));
+    }
+
+    #[test]
+    fn ai_can_compose_edit_align_paint_and_export_design_end_to_end() {
+        let dir = tempdir().expect("temp workspace");
+        let ws = Workspace::new(dir.path().to_path_buf()).expect("workspace");
+
+        // 1. Compose full SVG artwork
+        let composed = dispatch(
+            &ws,
+            "design__compose_svg",
+            &json!({
+                "path": "designs/ai-badge.qdesign",
+                "mode": "create",
+                "name": "AI 徽标原型",
+                "svg": r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
+                    <rect x="20" y="20" width="360" height="260" rx="24" fill="#0F766E" data-qa-name="底卡"/>
+                    <text x="48" y="96" font-size="28" font-weight="700" fill="#FFFFFF" data-qa-name="主标题">AI 驱动绘图</text>
+                </svg>"##
+            }),
+        )
+        .expect("compose_svg");
+        assert_eq!(composed["layer_count"], 2);
+
+        // 2. Add a Bezier curve layer + update its fill & align center
+        let added = dispatch(
+            &ws,
+            "design__add_layer",
+            &json!({
+                "path": "designs/ai-badge.qdesign",
+                "kind": "path",
+                "name": "装饰波浪",
+                "d": "M 40 200 C 120 140 280 260 360 190",
+                "stroke": "#FDE68A",
+                "stroke_width": 6.0
+            }),
+        )
+        .expect("add_layer");
+        let wave_id = added["layer_id"].as_str().unwrap().to_owned();
+
+        let updated = dispatch(
+            &ws,
+            "design__update_layer",
+            &json!({
+                "path": "designs/ai-badge.qdesign",
+                "layer_id": wave_id,
+                "opacity": 0.9,
+                "blend_mode": "screen"
+            }),
+        )
+        .expect("update_layer");
+        assert_eq!(updated["layer"]["blend_mode"], "screen");
+
+        let aligned = dispatch(
+            &ws,
+            "design__align_layers",
+            &json!({
+                "path": "designs/ai-badge.qdesign",
+                "layer_ids": [wave_id],
+                "align": "center_h"
+            }),
+        )
+        .expect("align_layers");
+        assert_eq!(aligned["aligned_count"], 1);
+
+        // 3. Paint Krita-style tiled raster highlight
+        let painted = dispatch(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "designs/ai-badge.qdesign",
+                "strokes": [{
+                    "points": [[80.0, 120.0], [160.0, 150.0], [260.0, 130.0]],
+                    "color": "#38BDF8",
+                    "radius": 14.0,
+                    "hardness": 0.5
+                }]
+            }),
+        )
+        .expect("paint_stroke");
+        assert!(painted["tiles_allocated"].as_u64().unwrap() >= 1);
+
+        // 4. Inspect & export @2x PNG
+        let inspected = dispatch(
+            &ws,
+            "design__inspect",
+            &json!({ "path": "designs/ai-badge.qdesign", "include_svg": true }),
+        )
+        .expect("inspect");
+        assert_eq!(inspected["layer_count"], 4);
+        assert!(inspected["svg"].as_str().unwrap().contains("<svg"));
+
+        let png = dispatch(
+            &ws,
+            "design__export_png",
+            &json!({ "path": "designs/ai-badge.qdesign", "scale": 2.0 }),
+        )
+        .expect("export_png");
+        assert_eq!(png["pixel_width"], 800);
+        assert_eq!(png["pixel_height"], 600);
+        assert!(dir.path().join("designs/ai-badge.png").is_file());
+    }
+
+    #[tokio::test]
+    async fn design_plugin_mounts_in_agent_library_and_pushes_live_studio_actions() {
+        use crate::server::plugin_runtime::{Plugin, PluginContext, PluginRuntime, ROOT};
+        struct Services(Arc<crate::server::builtin_plugins::ToolCatalog>);
+        impl Plugin for Services {
+            fn id(&self) -> &str {
+                "test-design-services"
+            }
+            fn start(&self, ctx: &PluginContext<'_>) -> anyhow::Result<()> {
+                ctx.provide("tools", self.0.clone())?;
+                ctx.provide("skill-packages", self.0.packages.clone())
+            }
+        }
+        let runtime = PluginRuntime::new();
+        let tools = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
+        let scope = runtime.mount(ROOT, Services(tools.clone())).unwrap();
+        runtime
+            .mount(
+                scope,
+                crate::server::skill_packages::PackagePlugin(package().unwrap()),
+            )
+            .unwrap();
+
+        let defs = tools.packages.tools(&tools.packages.enabled());
+        let libraries =
+            crate::runtime::agent_program::libraries::catalog(&defs, &tools.packages.catalog());
+        assert_eq!(libraries["design"]["compose_svg"], "design__compose_svg");
+        assert_eq!(libraries["design"]["paint_stroke"], "design__paint_stroke");
+        assert_eq!(libraries["design"]["focus_view"], "design__focus_view");
+        assert!(tools.packages.allows(
+            "design__inspect",
+            crate::server::agent_service::PermissionMode::ReadOnly,
+            false
+        ));
+        assert!(!tools.packages.allows(
+            "design__compose_svg",
+            crate::server::agent_service::PermissionMode::ReadOnly,
+            false
+        ));
+        assert!(tools.packages.allows(
+            "design__compose_svg",
+            crate::server::agent_service::PermissionMode::WorkspaceWrite,
+            false
+        ));
+
+        let dir = tempdir().unwrap();
+        let ws = Arc::new(Workspace::new(dir.path().to_path_buf()).unwrap());
+        let (base_seq, _) = crate::server::ai_proxy::poll_studio_actions("design", 0);
+        tools
+            .execute(
+                ws.clone(),
+                "design__create_document",
+                json!({ "path": "live/logo.svg", "template": "vector_leaf_icon" }),
+            )
+            .await
+            .unwrap();
+        tools
+            .execute(
+                ws,
+                "design__focus_view",
+                json!({ "path": "live/logo.svg", "tool": "pen", "message": "AI 聚焦" }),
+            )
+            .await
+            .unwrap();
+
+        let (latest, actions) = crate::server::ai_proxy::poll_studio_actions("design", base_seq);
+        assert!(latest > base_seq);
+        assert!(actions.iter().any(|a| a["action"] == "doc_updated"));
+        assert!(actions
+            .iter()
+            .any(|a| a["action"] == "focus_view" && a["params"]["tool"] == "pen"));
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn pro_photo_tools_liquify_curves_hsl_retouch_and_perspective_work_end_to_end() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
+        let mut raw = rust_design::RgbaImageBuf::new(96, 96);
+        for y in 0..96u32 {
+            for x in 0..96u32 {
+                let px = if (28..68).contains(&x) && (24..72).contains(&y) {
+                    [215, 168, 138, 255]
+                } else {
+                    [220, 224, 232, 255]
+                };
+                raw.set_pixel(x, y, px);
+            }
+        }
+        std::fs::write(dir.path().join("portrait.png"), raw.to_png_bytes().unwrap()).unwrap();
+
+        dispatch(
+            &ws,
+            "design__import_image",
+            &json!({ "path": "edit.qdesign", "image_path": "portrait.png" }),
+        )
+        .unwrap();
+        dispatch(
+            &ws,
+            "design__build_mask",
+            &json!({ "path": "edit.qdesign", "fg_rect": [28.0, 24.0, 40.0, 48.0] }),
+        )
+        .unwrap();
+        let split = dispatch(
+            &ws,
+            "design__extract_subject",
+            &json!({ "path": "edit.qdesign", "subject_name": "人像主体" }),
+        )
+        .unwrap();
+        assert_eq!(split["total_layers"], 2);
+
+        let liq = dispatch(
+            &ws,
+            "design__liquify",
+            &json!({
+                "path": "edit.qdesign",
+                "ops": [{ "mode": "push", "points": [[40.0, 50.0], [46.0, 50.0]], "radius": 18.0, "strength": 0.6 }],
+                "freeze_background": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(liq["ops_applied"], 1);
+
+        let retouch = dispatch(
+            &ws,
+            "design__frequency_separation",
+            &json!({ "path": "edit.qdesign", "radius": 8, "smooth_strength": 0.7, "texture_preserve": 0.9 }),
+        )
+        .unwrap();
+        assert_eq!(retouch["auto_skin_mask"], true);
+
+        let grade = dispatch(
+            &ws,
+            "design__color_grade_pro",
+            &json!({
+                "path": "edit.qdesign",
+                "preset": "film_warm",
+                "hsl": { "orange": { "luminance": 0.15 } },
+                "scope": "subject"
+            }),
+        )
+        .unwrap();
+        assert_eq!(grade["applied_curves"], true);
+        assert_eq!(grade["applied_hsl"], true);
+
+        let persp = dispatch(
+            &ws,
+            "design__perspective_warp",
+            &json!({ "path": "edit.qdesign", "mode": "keystone", "vertical": 0.15, "auto_crop": true }),
+        )
+        .unwrap();
+        assert_eq!(persp["width"], 96);
+        assert_eq!(persp["height"], 96);
+    }
+}

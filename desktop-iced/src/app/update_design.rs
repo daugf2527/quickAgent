@@ -1,0 +1,1730 @@
+//! Elm update handler & file I/O for the embedded Design Studio (`.svg` / `.qdesign`).
+
+use crate::QuickAgentApp;
+use crate::kernel::{
+    pick_local_files_dialog, strip_verbatim_prefix, unique_destination_path, workspace_basename,
+};
+use crate::state::{
+    ActiveDock, BezierHandleKind, DesignFileEntry, DesignInspectorTab, DesignLeftTab,
+    DesignMessage, DesignStudioState, DesignTool, Message, PhotoAdjField,
+};
+use iced::Task;
+use rust_design::{
+    BezierPoint, DesignDocument, DesignNode, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign,
+    TiledBitmap, export_png, export_svg, import_svg, load_qdesign, save_qdesign,
+};
+use std::path::{Path, PathBuf};
+
+fn scan_design_files(root: String) -> Vec<DesignFileEntry> {
+    let root_path = PathBuf::from(strip_verbatim_prefix(&root));
+    if !root_path.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut walker = ignore::WalkBuilder::new(&root_path);
+    walker
+        .max_depth(Some(6))
+        .hidden(true)
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some("node_modules" | "target" | ".git" | "dist" | ".venv" | "__pycache__")
+            )
+        });
+    for entry in walker.build().flatten() {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "svg" | "qdesign") {
+            continue;
+        }
+        let clean = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
+        let rel = path
+            .strip_prefix(&root_path)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| workspace_basename(&clean));
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        out.push(DesignFileEntry {
+            name: workspace_basename(&clean),
+            path: clean,
+            rel_path: rel,
+            ext,
+            size_bytes,
+        });
+        if out.len() >= 160 {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    out
+}
+
+fn load_design_file(path: String) -> Result<(String, DesignDocument), String> {
+    let clean = strip_verbatim_prefix(&path).replace('\\', "/");
+    let raw = std::fs::read_to_string(&clean).map_err(|e| format!("读取文件失败：{e}"))?;
+    let ext = Path::new(&clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let doc = if ext == "qdesign" {
+        load_qdesign(&raw).map_err(|e| format!("解析 .qdesign 失败：{e}"))?
+    } else {
+        import_svg(&raw).map_err(|e| format!("解析 SVG 失败：{e}"))?
+    };
+    Ok((clean, doc))
+}
+
+fn save_design_file(path: String, doc: DesignDocument) -> Result<String, String> {
+    let clean = strip_verbatim_prefix(&path);
+    let target = PathBuf::from(&clean);
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let content = if ext == "qdesign" {
+        save_qdesign(&doc).map_err(|e| format!("序列化 .qdesign 失败：{e}"))?
+    } else {
+        export_svg(&doc)
+    };
+    std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(clean.replace('\\', "/"))
+}
+
+fn normalize_design_relpath(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err("请输入文件名（如 logo.svg 或 ui.qdesign）".into());
+    }
+    if trimmed.contains("..") || trimmed.starts_with('/') {
+        return Err("新建文件请使用工作区内的相对路径".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".svg") || lower.ends_with(".qdesign") {
+        Ok(trimmed)
+    } else {
+        Ok(format!("{trimmed}.svg"))
+    }
+}
+
+impl QuickAgentApp {
+    fn scan_design_files_task(&self) -> Task<Message> {
+        let root = self.state.active_workspace();
+        if root.trim().is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || scan_design_files(root))
+                    .await
+                    .unwrap_or_default()
+            },
+            |files| Message::Design(DesignMessage::FilesScanned(files)),
+        )
+    }
+
+    pub(super) fn update_design(&mut self, msg: DesignMessage) -> Task<Message> {
+        use DesignMessage::*;
+        match msg {
+            Enter(maybe_path) => {
+                self.state.active_dock = ActiveDock::Design;
+                self.state.design_studio.error = None;
+                let scan = self.scan_design_files_task();
+                if let Some(path) = maybe_path.filter(|p| !p.trim().is_empty()) {
+                    let open = self.update_design(OpenFile(path));
+                    return Task::batch([scan, open]);
+                }
+                scan
+            }
+            Exit => {
+                self.state.active_dock = ActiveDock::Office;
+                Task::none()
+            }
+            RefreshFiles => self.scan_design_files_task(),
+            FilesScanned(files) => {
+                self.state.design_studio.files = files;
+                Task::none()
+            }
+            FilterChanged(v) => {
+                self.state.design_studio.filter = v;
+                Task::none()
+            }
+            SetLeftTab(tab) => {
+                self.state.design_studio.left_tab = tab;
+                Task::none()
+            }
+            ToggleLeftPanel => {
+                self.state.design_studio.show_left_panel =
+                    !self.state.design_studio.show_left_panel;
+                Task::none()
+            }
+            ToggleInspector => {
+                self.state.design_studio.show_inspector = !self.state.design_studio.show_inspector;
+                Task::none()
+            }
+            SetInspectorTab(tab) => {
+                self.state.design_studio.inspector_tab = tab;
+                Task::none()
+            }
+            OpenFile(path) => {
+                self.state.design_studio.loading = true;
+                self.state.design_studio.error = None;
+                self.state.design_studio.notice = None;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || load_design_file(path))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("加载线程异常：{e}")))
+                    },
+                    |res| Message::Design(Loaded(res)),
+                )
+            }
+            Loaded(res) => {
+                self.state.design_studio.loading = false;
+                match res {
+                    Ok((path, doc)) => {
+                        let name = workspace_basename(&path);
+                        self.state.design_studio.apply_document(Some(path), doc);
+                        self.state.design_studio.left_tab = DesignLeftTab::Layers;
+                        self.state.design_studio.notice = Some(format!("已打开 {name}"));
+                    }
+                    Err(e) => {
+                        self.state.design_studio.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            LoadTemplate(tpl) => {
+                let doc = DesignDocument::from_template(tpl);
+                self.state.design_studio.apply_document(None, doc);
+                self.state.design_studio.notice = Some(format!("已载入模板：{}", tpl.label()));
+                Task::none()
+            }
+            NewFilePathChanged(v) => {
+                self.state.design_studio.new_file_path = v;
+                Task::none()
+            }
+            CreateNewFile => {
+                let rel = match normalize_design_relpath(&self.state.design_studio.new_file_path) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.state.design_studio.error = Some(e);
+                        return Task::none();
+                    }
+                };
+                let ws = self.state.active_workspace();
+                if ws.trim().is_empty() {
+                    self.state.design_studio.error = Some("请先选择一个工作区再新建文件".into());
+                    return Task::none();
+                }
+                let full = PathBuf::from(strip_verbatim_prefix(&ws)).join(&rel);
+                let full_str = strip_verbatim_prefix(&full.to_string_lossy()).replace('\\', "/");
+                let doc = self.state.design_studio.doc.clone();
+                self.state.design_studio.saving = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || save_design_file(full_str, doc))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("保存线程异常：{e}")))
+                    },
+                    |res| Message::Design(Saved(res)),
+                )
+            }
+            Save => {
+                let target = if let Some(p) = self.state.design_studio.current_path.clone() {
+                    p
+                } else {
+                    return self.update_design(CreateNewFile);
+                };
+                let doc = self.state.design_studio.doc.clone();
+                self.state.design_studio.saving = true;
+                self.state.design_studio.error = None;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || save_design_file(target, doc))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("保存线程异常：{e}")))
+                    },
+                    |res| Message::Design(Saved(res)),
+                )
+            }
+            Saved(res) => {
+                self.state.design_studio.saving = false;
+                match res {
+                    Ok(path) => {
+                        let name = workspace_basename(&path);
+                        self.state.design_studio.current_path = Some(path);
+                        self.state.design_studio.dirty = false;
+                        self.state.design_studio.notice = Some(format!("已保存 {name}"));
+                        return self.scan_design_files_task();
+                    }
+                    Err(e) => {
+                        self.state.design_studio.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            ExportPng(scale) => {
+                let doc = self.state.design_studio.doc.clone();
+                let base_name = self
+                    .state
+                    .design_studio
+                    .display_title()
+                    .trim_end_matches(".svg")
+                    .trim_end_matches(".qdesign")
+                    .to_owned();
+                let filename = if scale >= 1.9 {
+                    format!("{base_name}@2x.png")
+                } else {
+                    format!("{base_name}.png")
+                };
+                let target_dir = self.state.effective_download_dir();
+                let write_res = export_png(&doc, scale).and_then(|bytes| {
+                    std::fs::create_dir_all(&target_dir)?;
+                    let dst = unique_destination_path(&target_dir, &filename);
+                    std::fs::write(&dst, &bytes)?;
+                    Ok(dst)
+                });
+                match write_res {
+                    Ok(saved) => {
+                        let clean = strip_verbatim_prefix(&saved.to_string_lossy());
+                        let name = workspace_basename(&clean);
+                        let dir_label = workspace_basename(&target_dir.to_string_lossy());
+                        self.state.design_studio.notice =
+                            Some(format!("已导出 PNG 至 {dir_label}/{name}"));
+                        self.notify_toast_with_dir(
+                            format!("已导出到 {dir_label}/{name}"),
+                            target_dir,
+                        )
+                    }
+                    Err(e) => {
+                        self.state.design_studio.error = Some(format!("导出 PNG 失败：{e:#}"));
+                        Task::none()
+                    }
+                }
+            }
+            ExportSvgDownload => {
+                let svg = export_svg(&self.state.design_studio.doc);
+                let base_name = self
+                    .state
+                    .design_studio
+                    .display_title()
+                    .trim_end_matches(".svg")
+                    .trim_end_matches(".qdesign")
+                    .to_owned();
+                let filename = format!("{base_name}.svg");
+                let target_dir = self.state.effective_download_dir();
+                let write_res: Result<std::path::PathBuf, std::io::Error> = (|| {
+                    std::fs::create_dir_all(&target_dir)?;
+                    let dst = unique_destination_path(&target_dir, &filename);
+                    std::fs::write(&dst, svg.as_bytes())?;
+                    Ok(dst)
+                })();
+                match write_res {
+                    Ok(saved) => {
+                        let clean = strip_verbatim_prefix(&saved.to_string_lossy());
+                        let name = workspace_basename(&clean);
+                        let dir_label = workspace_basename(&target_dir.to_string_lossy());
+                        self.state.design_studio.notice =
+                            Some(format!("已下载 SVG 至 {dir_label}/{name}"));
+                        self.notify_toast_with_dir(
+                            format!("已下载到 {dir_label}/{name}"),
+                            target_dir,
+                        )
+                    }
+                    Err(e) => {
+                        self.state.design_studio.error = Some(format!("下载 SVG 失败：{e}"));
+                        Task::none()
+                    }
+                }
+            }
+            SvgSourceChanged(v) => {
+                self.state.design_studio.svg_source_draft = v;
+                Task::none()
+            }
+            ApplySvgSource => {
+                let raw = self.state.design_studio.svg_source_draft.clone();
+                match import_svg(&raw) {
+                    Ok(parsed) => {
+                        self.state.design_studio.push_undo();
+                        self.state.design_studio.doc = parsed;
+                        self.state.design_studio.ensure_valid_selection();
+                        self.state.design_studio.mark_changed(true);
+                        self.state.design_studio.notice = Some("已从 SVG 源码更新画布".into());
+                    }
+                    Err(e) => {
+                        self.state.design_studio.error = Some(format!("SVG 解析失败：{e:#}"));
+                    }
+                }
+                Task::none()
+            }
+            CopySvgSource => {
+                let svg = crate::views::office::format_pretty_svg(&export_svg(
+                    &self.state.design_studio.doc,
+                ));
+                self.update(Message::CopyToClipboard(svg, "已复制格式化 SVG 源码".into()))
+            }
+
+            // Viewport & Tools
+            SelectTool(tool) => {
+                if self.state.design_studio.tool == DesignTool::Pen
+                    && tool != DesignTool::Pen
+                    && self.state.design_studio.pen_draft.len() >= 2
+                {
+                    let _ = self.update_design(PenFinish { closed: false });
+                }
+                self.state.design_studio.tool = tool;
+                if matches!(tool, DesignTool::Brush | DesignTool::Eraser) {
+                    self.state.design_studio.ensure_active_raster_layer();
+                    self.state.design_studio.inspector_tab = DesignInspectorTab::Brushes;
+                    self.state.design_studio.show_inspector = true;
+                }
+                Task::none()
+            }
+            ZoomIn => {
+                self.state.design_studio.zoom = (self.state.design_studio.zoom * 1.25).clamp(0.15, 8.0);
+                Task::none()
+            }
+            ZoomOut => {
+                self.state.design_studio.zoom = (self.state.design_studio.zoom / 1.25).clamp(0.15, 8.0);
+                Task::none()
+            }
+            ZoomReset => {
+                self.state.design_studio.zoom = 1.0;
+                self.state.design_studio.pan = [0.0, 0.0];
+                Task::none()
+            }
+            PanDelta(dx, dy) => {
+                self.state.design_studio.pan[0] += dx;
+                self.state.design_studio.pan[1] += dy;
+                Task::none()
+            }
+            SetArtboardPreset(preset) => {
+                self.state.design_studio.push_undo();
+                let (w, h) = preset.size();
+                self.state.design_studio.doc.artboard.width = w;
+                self.state.design_studio.doc.artboard.height = h;
+                self.state.design_studio.doc.artboard.name = preset.label().to_owned();
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            ArtboardBgHexChanged(v) => {
+                self.state.design_studio.artboard_bg_input = v.clone();
+                if let Some(color) = Rgba8::from_hex(&v) {
+                    self.state.design_studio.push_undo();
+                    self.state.design_studio.doc.artboard.background = color;
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ApplyArtboardBg(color) => {
+                self.state.design_studio.push_undo();
+                self.state.design_studio.doc.artboard.background = color;
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+
+            // Layer operations
+            SelectNode(id) => {
+                self.state.design_studio.selected_id = id;
+                self.state.design_studio.sync_inspector_inputs();
+                Task::none()
+            }
+            AddRect => {
+                self.state.design_studio.push_undo();
+                let aw = self.state.design_studio.doc.artboard.width;
+                let ah = self.state.design_studio.doc.artboard.height;
+                let n = self.state.design_studio.doc.layers.len() + 1;
+                let node = DesignNode::new(
+                    format!("矩形卡片 {n}"),
+                    NodeKind::Rect {
+                        x: (aw - 180.0) * 0.5,
+                        y: (ah - 120.0) * 0.5,
+                        width: 180.0,
+                        height: 120.0,
+                        radius: 16.0,
+                        fill: Paint::solid(self.state.design_studio.active_fill),
+                        stroke: Some(StrokeStyle::new(
+                            self.state.design_studio.active_stroke,
+                            self.state.design_studio.active_stroke_width,
+                        )),
+                    },
+                );
+                let id = node.id.clone();
+                self.state.design_studio.doc.layers.push(node);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            AddEllipse => {
+                self.state.design_studio.push_undo();
+                let aw = self.state.design_studio.doc.artboard.width;
+                let ah = self.state.design_studio.doc.artboard.height;
+                let n = self.state.design_studio.doc.layers.len() + 1;
+                let node = DesignNode::new(
+                    format!("椭圆 {n}"),
+                    NodeKind::Ellipse {
+                        x: (aw - 140.0) * 0.5,
+                        y: (ah - 140.0) * 0.5,
+                        width: 140.0,
+                        height: 140.0,
+                        fill: Paint::solid(self.state.design_studio.active_fill),
+                        stroke: None,
+                    },
+                );
+                let id = node.id.clone();
+                self.state.design_studio.doc.layers.push(node);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            AddText => {
+                self.state.design_studio.push_undo();
+                let aw = self.state.design_studio.doc.artboard.width;
+                let ah = self.state.design_studio.doc.artboard.height;
+                let n = self.state.design_studio.doc.layers.len() + 1;
+                let node = DesignNode::new(
+                    format!("文本 {n}"),
+                    NodeKind::Text {
+                        x: (aw - 200.0) * 0.5,
+                        y: (ah - 32.0) * 0.5,
+                        width: 200.0,
+                        height: 36.0,
+                        content: "双击或右侧编辑文本".into(),
+                        font_size: 20.0,
+                        bold: true,
+                        color: Rgba8::BLACK,
+                        align: TextAlign::Left,
+                    },
+                );
+                let id = node.id.clone();
+                self.state.design_studio.doc.layers.push(node);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            AddRasterLayer => {
+                self.state.design_studio.push_undo();
+                let count = self
+                    .state
+                    .design_studio
+                    .doc
+                    .layers
+                    .iter()
+                    .filter(|n| n.is_raster())
+                    .count()
+                    + 1;
+                let node = DesignNode::new(
+                    format!("位图图层 {count}"),
+                    NodeKind::Raster {
+                        bitmap: TiledBitmap::new(),
+                    },
+                );
+                let id = node.id.clone();
+                self.state.design_studio.doc.layers.push(node);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.tool = DesignTool::Brush;
+                self.state.design_studio.mark_changed(true);
+                Task::none()
+            }
+            DuplicateSelected => {
+                let Some(mut cloned) = self.state.design_studio.selected_node().cloned() else {
+                    return Task::none();
+                };
+                self.state.design_studio.push_undo();
+                cloned.id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+                cloned.name = format!("{} 副本", cloned.name);
+                cloned.translate(18.0, 18.0);
+                let id = cloned.id.clone();
+                self.state.design_studio.doc.layers.push(cloned);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.mark_changed(true);
+                Task::none()
+            }
+            DeleteSelected => {
+                let Some(id) = self.state.design_studio.selected_id.clone() else {
+                    return Task::none();
+                };
+                self.state.design_studio.push_undo();
+                self.state.design_studio.doc.layers.retain(|n| n.id != id);
+                self.state.design_studio.ensure_valid_selection();
+                self.state.design_studio.mark_changed(true);
+                Task::none()
+            }
+            MoveLayerUp(id) => {
+                if let Some(pos) = self
+                    .state
+                    .design_studio
+                    .doc
+                    .layers
+                    .iter()
+                    .position(|n| n.id == id)
+                    && pos + 1 < self.state.design_studio.doc.layers.len()
+                {
+                    self.state.design_studio.push_undo();
+                    self.state.design_studio.doc.layers.swap(pos, pos + 1);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            MoveLayerDown(id) => {
+                if let Some(pos) = self
+                    .state
+                    .design_studio
+                    .doc
+                    .layers
+                    .iter()
+                    .position(|n| n.id == id)
+                    && pos > 0
+                {
+                    self.state.design_studio.push_undo();
+                    self.state.design_studio.doc.layers.swap(pos, pos - 1);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ToggleVisible(id) => {
+                self.state.design_studio.push_undo();
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&id) {
+                    node.visible = !node.visible;
+                }
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            ToggleLocked(id) => {
+                self.state.design_studio.push_undo();
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&id) {
+                    node.locked = !node.locked;
+                }
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            RenameSelected(name) => {
+                if let Some(node) = self.state.design_studio.selected_node_mut() {
+                    node.name = name;
+                    self.state.design_studio.dirty = true;
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+
+            // Canvas interactions
+            CreateShapeFromDrag { tool, start, end } => {
+                let x = start[0].min(end[0]);
+                let y = start[1].min(end[1]);
+                let w = (end[0] - start[0]).abs();
+                let h = (end[1] - start[1]).abs();
+                let (w, h) = if w < 6.0 && h < 6.0 {
+                    (140.0, 96.0)
+                } else {
+                    (w.max(8.0), h.max(8.0))
+                };
+                self.state.design_studio.push_undo();
+                let n = self.state.design_studio.doc.layers.len() + 1;
+                let fill = Paint::solid(self.state.design_studio.active_fill);
+                let stroke = Some(StrokeStyle::new(
+                    self.state.design_studio.active_stroke,
+                    self.state.design_studio.active_stroke_width,
+                ));
+                let node = match tool {
+                    DesignTool::Rect => DesignNode::new(
+                        format!("矩形 {n}"),
+                        NodeKind::Rect { x, y, width: w, height: h, radius: 12.0, fill, stroke },
+                    ),
+                    DesignTool::Ellipse => DesignNode::new(
+                        format!("椭圆 {n}"),
+                        NodeKind::Ellipse { x, y, width: w, height: h, fill, stroke },
+                    ),
+                    DesignTool::Line => DesignNode::new(
+                        format!("直线 {n}"),
+                        NodeKind::Line {
+                            x1: start[0],
+                            y1: start[1],
+                            x2: if (end[0] - start[0]).hypot(end[1] - start[1]) < 4.0 {
+                                start[0] + 120.0
+                            } else {
+                                end[0]
+                            },
+                            y2: end[1],
+                            stroke: StrokeStyle::new(
+                                self.state.design_studio.active_stroke,
+                                self.state.design_studio.active_stroke_width.max(2.0),
+                            ),
+                        },
+                    ),
+                    DesignTool::Text => DesignNode::new(
+                        format!("文本 {n}"),
+                        NodeKind::Text {
+                            x: start[0],
+                            y: start[1],
+                            width: w.max(140.0),
+                            height: 36.0,
+                            content: "新文本".into(),
+                            font_size: 20.0,
+                            bold: false,
+                            color: Rgba8::BLACK,
+                            align: TextAlign::Left,
+                        },
+                    ),
+                    _ => return Task::none(),
+                };
+                let id = node.id.clone();
+                self.state.design_studio.doc.layers.push(node);
+                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.tool = DesignTool::Select;
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            MoveNode { id, dx, dy, commit_undo } => {
+                if commit_undo {
+                    self.state.design_studio.push_undo();
+                }
+                let mut is_raster = false;
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                    && !node.locked
+                {
+                    is_raster = node.is_raster();
+                    node.translate(dx, dy);
+                }
+                self.state.design_studio.dirty = true;
+                self.state.design_studio.mark_changed(is_raster);
+                Task::none()
+            }
+            ResizeNode { id, bounds, commit_undo } => {
+                if commit_undo {
+                    self.state.design_studio.push_undo();
+                }
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                    && !node.locked
+                {
+                    node.set_bounds(bounds[0], bounds[1], bounds[2], bounds[3]);
+                }
+                self.state.design_studio.dirty = true;
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            UpdateBezierPoint { id, index, handle, pos, commit_undo } => {
+                if commit_undo {
+                    self.state.design_studio.push_undo();
+                }
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                    && !node.locked
+                    && let NodeKind::Path { points, .. } = &mut node.kind
+                    && let Some(pt) = points.get_mut(index)
+                {
+                    match handle {
+                        BezierHandleKind::Anchor => {
+                            let dx = pos[0] - pt.anchor[0];
+                            let dy = pos[1] - pt.anchor[1];
+                            pt.anchor = pos;
+                            if let Some(h) = &mut pt.handle_in {
+                                h[0] += dx;
+                                h[1] += dy;
+                            }
+                            if let Some(h) = &mut pt.handle_out {
+                                h[0] += dx;
+                                h[1] += dy;
+                            }
+                        }
+                        BezierHandleKind::In => {
+                            pt.handle_in = Some(pos);
+                        }
+                        BezierHandleKind::Out => {
+                            pt.handle_out = Some(pos);
+                        }
+                    }
+                }
+                self.state.design_studio.dirty = true;
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+            PenAddPoint { anchor, handle_out } => {
+                let handle_in = handle_out.map(|ho| [2.0 * anchor[0] - ho[0], 2.0 * anchor[1] - ho[1]]);
+                self.state.design_studio.pen_draft.push(BezierPoint {
+                    anchor,
+                    handle_in,
+                    handle_out,
+                });
+                self.state.design_studio.canvas_revision =
+                    self.state.design_studio.canvas_revision.wrapping_add(1);
+                Task::none()
+            }
+            PenFinish { closed } => {
+                let points = std::mem::take(&mut self.state.design_studio.pen_draft);
+                if points.len() >= 2 {
+                    self.state.design_studio.push_undo();
+                    let n = self.state.design_studio.doc.layers.len() + 1;
+                    let fill = if closed {
+                        Paint::solid(self.state.design_studio.active_fill)
+                    } else {
+                        Paint::None
+                    };
+                    let node = DesignNode::new(
+                        format!("钢笔路径 {n}"),
+                        NodeKind::Path {
+                            points,
+                            closed,
+                            fill,
+                            stroke: Some(StrokeStyle::new(
+                                self.state.design_studio.active_stroke,
+                                self.state.design_studio.active_stroke_width.max(2.0),
+                            )),
+                        },
+                    );
+                    let id = node.id.clone();
+                    self.state.design_studio.doc.layers.push(node);
+                    self.state.design_studio.selected_id = Some(id);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            PenCancel => {
+                self.state.design_studio.pen_draft.clear();
+                self.state.design_studio.canvas_revision =
+                    self.state.design_studio.canvas_revision.wrapping_add(1);
+                Task::none()
+            }
+            CommitPencilStroke(raw) => {
+                self.state.design_studio.commit_pencil_points(&raw);
+                Task::none()
+            }
+            CommitRasterStroke { points, erase } => {
+                if points.is_empty() {
+                    return Task::none();
+                }
+                self.state.design_studio.push_undo();
+                let layer_id = self.state.design_studio.ensure_active_raster_layer();
+                let mut brush = self.state.design_studio.brush;
+                brush.radius = self.state.design_studio.brush_radius;
+                brush.hardness = self.state.design_studio.brush_hardness;
+                let color = self.state.design_studio.brush_color;
+                if let Some(node) = self.state.design_studio.doc.find_node_mut(&layer_id)
+                    && let NodeKind::Raster { bitmap } = &mut node.kind
+                {
+                    bitmap.stroke_path_with_brush(&points, &brush, color, erase);
+                }
+                self.state.design_studio.rebuild_single_raster_texture(&layer_id);
+                self.state.design_studio.mark_changed(false);
+                Task::none()
+            }
+
+            // Inspector properties
+            SetFillColor(color) => {
+                self.state.design_studio.active_fill = color;
+                self.state.design_studio.brush_color = color;
+                self.state.design_studio.hsv = crate::state::rgb_to_hsv(color);
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { fill, .. }
+                            | NodeKind::Ellipse { fill, .. }
+                            | NodeKind::Path { fill, .. } => *fill = Paint::solid(color),
+                            NodeKind::Text { color: c, .. } => *c = color,
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetFillNone => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { fill, .. }
+                            | NodeKind::Ellipse { fill, .. }
+                            | NodeKind::Path { fill, .. } => *fill = Paint::None,
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ToggleLinearGradient => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    let base = self.state.design_studio.active_fill;
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { fill, .. }
+                            | NodeKind::Ellipse { fill, .. }
+                            | NodeKind::Path { fill, .. } => {
+                                *fill = match fill {
+                                    Paint::LinearGradient { from, .. } => Paint::solid(*from),
+                                    _ => Paint::LinearGradient {
+                                        start: [0.0, 0.0],
+                                        end: [1.0, 1.0],
+                                        from: base,
+                                        to: Rgba8::rgb(
+                                            base.r.saturating_sub(40),
+                                            base.g.saturating_sub(50),
+                                            base.b.saturating_add(45),
+                                        ),
+                                    },
+                                };
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            FillHexChanged(v) => {
+                self.state.design_studio.fill_hex_input = v;
+                Task::none()
+            }
+            ApplyFillHex => {
+                let raw = self.state.design_studio.fill_hex_input.clone();
+                if let Some(color) = Rgba8::from_hex(&raw) {
+                    return self.update_design(SetFillColor(color));
+                }
+                Task::none()
+            }
+            SetStrokeColor(color) => {
+                self.state.design_studio.active_stroke = color;
+                let width = self.state.design_studio.active_stroke_width.max(1.5);
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { stroke, .. }
+                            | NodeKind::Ellipse { stroke, .. }
+                            | NodeKind::Path { stroke, .. } => {
+                                if let Some(st) = stroke {
+                                    st.color = color;
+                                } else {
+                                    *stroke = Some(StrokeStyle::new(color, width));
+                                }
+                            }
+                            NodeKind::Line { stroke, .. } => stroke.color = color,
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetStrokeNone => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { stroke, .. }
+                            | NodeKind::Ellipse { stroke, .. }
+                            | NodeKind::Path { stroke, .. } => *stroke = None,
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            StrokeHexChanged(v) => {
+                self.state.design_studio.stroke_hex_input = v;
+                Task::none()
+            }
+            ApplyStrokeHex => {
+                let raw = self.state.design_studio.stroke_hex_input.clone();
+                if let Some(color) = Rgba8::from_hex(&raw) {
+                    return self.update_design(SetStrokeColor(color));
+                }
+                Task::none()
+            }
+            AdjustStrokeWidth(delta) => {
+                self.state.design_studio.active_stroke_width =
+                    (self.state.design_studio.active_stroke_width + delta).clamp(0.5, 40.0);
+                let fallback_color = self.state.design_studio.active_stroke;
+                let fallback_w = self.state.design_studio.active_stroke_width;
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { stroke, .. }
+                            | NodeKind::Ellipse { stroke, .. }
+                            | NodeKind::Path { stroke, .. } => {
+                                if let Some(st) = stroke {
+                                    st.width = (st.width + delta).clamp(0.5, 40.0);
+                                } else {
+                                    *stroke = Some(StrokeStyle::new(fallback_color, fallback_w));
+                                }
+                            }
+                            NodeKind::Line { stroke, .. } => {
+                                stroke.width = (stroke.width + delta).clamp(0.5, 40.0);
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ToggleStrokeDashed => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { stroke: Some(st), .. }
+                            | NodeKind::Ellipse { stroke: Some(st), .. }
+                            | NodeKind::Path { stroke: Some(st), .. }
+                            | NodeKind::Line { stroke: st, .. } => {
+                                st.dashed = !st.dashed;
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            AdjustCornerRadius(delta) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut()
+                        && let NodeKind::Rect { radius, .. } = &mut node.kind
+                    {
+                        *radius = (*radius + delta).clamp(0.0, 200.0);
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            AdjustOpacity(delta) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        node.opacity = (node.opacity + delta).clamp(0.05, 1.0);
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetBlendMode(mode) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        node.blend_mode = mode;
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetTextContent(text) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut()
+                        && let NodeKind::Text { content, .. } = &mut node.kind
+                    {
+                        *content = text;
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            AdjustFontSize(delta) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut()
+                        && let NodeKind::Text { font_size, .. } = &mut node.kind
+                    {
+                        *font_size = (*font_size + delta).clamp(8.0, 144.0);
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ToggleTextBold => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut()
+                        && let NodeKind::Text { bold, .. } = &mut node.kind
+                    {
+                        *bold = !*bold;
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetTextAlign(a) => {
+                if self.state.design_studio.selected_node().is_some() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.selected_node_mut()
+                        && let NodeKind::Text { align, .. } = &mut node.kind
+                    {
+                        *align = a;
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            AlignSelected(align) => {
+                self.state.design_studio.align_selected_to_artboard(align);
+                Task::none()
+            }
+
+            // Brush controls & Krita brush presets
+            SelectBrushPreset(preset) => {
+                self.state.design_studio.apply_brush_preset(preset);
+                self.state.design_studio.ensure_active_raster_layer();
+                self.state.design_studio.notice =
+                    Some(format!("已切换笔刷：{}（{}）", preset.label(), preset.subtitle()));
+                Task::none()
+            }
+            SetBrushColor(color) => {
+                self.state.design_studio.brush_color = color;
+                self.state.design_studio.active_fill = color;
+                self.state.design_studio.hsv = crate::state::rgb_to_hsv(color);
+                Task::none()
+            }
+            SetBrushRadius(r) => {
+                let clamped = r.clamp(1.0, 96.0);
+                self.state.design_studio.brush_radius = clamped;
+                self.state.design_studio.brush.radius = clamped;
+                Task::none()
+            }
+            SetBrushHardness(h) => {
+                let clamped = h.clamp(0.0, 1.0);
+                self.state.design_studio.brush_hardness = clamped;
+                self.state.design_studio.brush.hardness = clamped;
+                Task::none()
+            }
+            SetBrushOpacity(op) => {
+                self.state.design_studio.brush.opacity = op.clamp(0.05, 1.0);
+                Task::none()
+            }
+            SetBrushSpacing(sp) => {
+                self.state.design_studio.brush.spacing = sp.clamp(0.08, 2.5);
+                Task::none()
+            }
+            SetBrushRoundness(rn) => {
+                self.state.design_studio.brush.roundness = rn.clamp(0.15, 1.0);
+                Task::none()
+            }
+            SetBrushAngle(ang) => {
+                self.state.design_studio.brush.angle_deg = ang.clamp(-90.0, 90.0);
+                Task::none()
+            }
+            SetBrushGrain(gr) => {
+                self.state.design_studio.brush.grain = gr.clamp(0.0, 1.0);
+                Task::none()
+            }
+            SetBrushScatter(sc) => {
+                self.state.design_studio.brush.scatter = sc.clamp(0.0, 2.5);
+                Task::none()
+            }
+            ToggleBrushTaper => {
+                self.state.design_studio.brush.taper = !self.state.design_studio.brush.taper;
+                Task::none()
+            }
+            AdjustBrushRadius(delta) => {
+                let clamped = (self.state.design_studio.brush_radius + delta).clamp(1.0, 96.0);
+                self.state.design_studio.brush_radius = clamped;
+                self.state.design_studio.brush.radius = clamped;
+                Task::none()
+            }
+            AdjustBrushHardness(delta) => {
+                let clamped = (self.state.design_studio.brush_hardness + delta).clamp(0.0, 1.0);
+                self.state.design_studio.brush_hardness = clamped;
+                self.state.design_studio.brush.hardness = clamped;
+                Task::none()
+            }
+            SetHsv { h, s, v } => {
+                let color = crate::state::hsv_to_rgb(h, s, v);
+                self.state.design_studio.hsv = [h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0)];
+                self.state.design_studio.brush_color = color;
+                self.state.design_studio.active_fill = color;
+                if !matches!(self.state.design_studio.tool, DesignTool::Brush | DesignTool::Eraser)
+                    && self.state.design_studio.selected_node().is_some()
+                {
+                    if let Some(node) = self.state.design_studio.selected_node_mut() {
+                        match &mut node.kind {
+                            NodeKind::Rect { fill, .. }
+                            | NodeKind::Ellipse { fill, .. }
+                            | NodeKind::Path { fill, .. } => *fill = Paint::solid(color),
+                            NodeKind::Text { color: c, .. } => *c = color,
+                            _ => {}
+                        }
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SwapFillStroke => {
+                std::mem::swap(
+                    &mut self.state.design_studio.active_fill,
+                    &mut self.state.design_studio.active_stroke,
+                );
+                let fill_c = self.state.design_studio.active_fill;
+                self.state.design_studio.brush_color = fill_c;
+                self.state.design_studio.hsv = crate::state::rgb_to_hsv(fill_c);
+                Task::none()
+            }
+            SetOpacity(op) => {
+                if let Some(node) = self.state.design_studio.selected_node_mut() {
+                    node.opacity = op.clamp(0.05, 1.0);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetStrokeWidth(w) => {
+                let clamped = w.clamp(0.5, 48.0);
+                self.state.design_studio.active_stroke_width = clamped;
+                if let Some(node) = self.state.design_studio.selected_node_mut() {
+                    match &mut node.kind {
+                        NodeKind::Rect { stroke: Some(st), .. }
+                        | NodeKind::Ellipse { stroke: Some(st), .. }
+                        | NodeKind::Path { stroke: Some(st), .. }
+                        | NodeKind::Line { stroke: st, .. } => st.width = clamped,
+                        _ => {}
+                    }
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            SetCornerRadius(rad) => {
+                if let Some(node) = self.state.design_studio.selected_node_mut()
+                    && let NodeKind::Rect { radius, .. } = &mut node.kind
+                {
+                    *radius = rad.clamp(0.0, 200.0);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ToggleRulers => {
+                self.state.design_studio.show_rulers = !self.state.design_studio.show_rulers;
+                Task::none()
+            }
+            ToggleGrid => {
+                self.state.design_studio.show_grid = !self.state.design_studio.show_grid;
+                Task::none()
+            }
+            ToggleSnap => {
+                self.state.design_studio.snap_enabled = !self.state.design_studio.snap_enabled;
+                Task::none()
+            }
+            PickPhotoFile => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(pick_local_files_dialog)
+                        .await
+                        .unwrap_or_default()
+                },
+                |paths| Message::Design(DesignMessage::PhotoFilesPicked(paths)),
+            ),
+            PhotoFilesPicked(paths) => {
+                if let Some(first) = paths.into_iter().next() {
+                    let clean = strip_verbatim_prefix(&first);
+                    match std::fs::read(&clean)
+                        .map_err(|e| format!("读取照片失败：{e}"))
+                        .and_then(|b| {
+                            rust_design::RgbaImageBuf::from_encoded_bytes(&b)
+                                .map_err(|e| format!("解码照片失败：{e:#}"))
+                        }) {
+                        Ok(raw) => {
+                            let buf = raw.resize_max_edge(1600);
+                            if let Ok(b64) = buf.to_png_base64() {
+                                self.state.design_studio.push_undo();
+                                let w = buf.width as f32;
+                                let h = buf.height as f32;
+                                self.state.design_studio.doc.artboard.width = w;
+                                self.state.design_studio.doc.artboard.height = h;
+                                self.state.design_studio.doc.artboard.name =
+                                    workspace_basename(&clean);
+                                let node = DesignNode::new(
+                                    workspace_basename(&clean),
+                                    NodeKind::Image {
+                                        x: 0.0,
+                                        y: 0.0,
+                                        width: w,
+                                        height: h,
+                                        png_base64: b64,
+                                        img_width: buf.width,
+                                        img_height: buf.height,
+                                        mask_png_base64: None,
+                                        adjustments: rust_design::PhotoAdjustments::default(),
+                                    },
+                                );
+                                let id = node.id.clone();
+                                self.state.design_studio.doc.layers.push(node);
+                                self.state.design_studio.selected_id = Some(id.clone());
+                                self.state.design_studio.rebuild_single_raster_texture(&id);
+                                self.state.design_studio.mark_changed(true);
+                                self.state.design_studio.notice =
+                                    Some(format!("已导入照片：{}", workspace_basename(&clean)));
+                            }
+                        }
+                        Err(e) => {
+                            self.state.design_studio.error = Some(e);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            CropAspect(aspect) => {
+                let ratio = match aspect {
+                    "1:1" => 1.0f32,
+                    "4:3" => 4.0 / 3.0,
+                    "3:4" => 3.0 / 4.0,
+                    "16:9" => 16.0 / 9.0,
+                    _ => 1.0,
+                };
+                let aw = self.state.design_studio.doc.artboard.width;
+                let ah = self.state.design_studio.doc.artboard.height;
+                let (cw, ch) = if aw / ah > ratio {
+                    ((ah * ratio).round(), ah)
+                } else {
+                    (aw, (aw / ratio).round())
+                };
+                let cx = ((aw - cw) * 0.5).max(0.0);
+                let cy = ((ah - ch) * 0.5).max(0.0);
+                self.state.design_studio.push_undo();
+                if let Err(e) = rust_design::crop_document(&mut self.state.design_studio.doc, cx, cy, cw, ch) {
+                    self.state.design_studio.error = Some(format!("裁切失败：{e:#}"));
+                } else {
+                    self.state.design_studio.rebuild_raster_textures();
+                    self.state.design_studio.mark_changed(true);
+                    self.state.design_studio.notice =
+                        Some(format!("已按 {aspect} 裁切为 {:.0}×{:.0}", cw, ch));
+                }
+                Task::none()
+            }
+            SetPhotoAdjustment(field, val) => {
+                if let Some(id) = self.state.design_studio.selected_id.clone() {
+                    if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                        && let NodeKind::Image { adjustments, .. } = &mut node.kind
+                    {
+                        match field {
+                            PhotoAdjField::Exposure => adjustments.exposure = val.clamp(-2.0, 2.0),
+                            PhotoAdjField::Contrast => adjustments.contrast = val.clamp(-1.0, 1.0),
+                            PhotoAdjField::Highlights => adjustments.highlights = val.clamp(-1.0, 1.0),
+                            PhotoAdjField::Shadows => adjustments.shadows = val.clamp(-1.0, 1.0),
+                            PhotoAdjField::Temperature => adjustments.temperature = val.clamp(-1.0, 1.0),
+                            PhotoAdjField::Saturation => adjustments.saturation = val.clamp(-1.0, 1.0),
+                            PhotoAdjField::Clarity => adjustments.clarity = val.clamp(0.0, 1.0),
+                            PhotoAdjField::Sharpen => adjustments.sharpen = val.clamp(0.0, 1.5),
+                            PhotoAdjField::Vignette => adjustments.vignette = val.clamp(0.0, 1.0),
+                        }
+                    }
+                    self.state.design_studio.rebuild_single_raster_texture(&id);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ResetPhotoAdjustments => {
+                if let Some(id) = self.state.design_studio.selected_id.clone() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                        && let NodeKind::Image { adjustments, .. } = &mut node.kind
+                    {
+                        *adjustments = rust_design::PhotoAdjustments::default();
+                    }
+                    self.state.design_studio.rebuild_single_raster_texture(&id);
+                    self.state.design_studio.mark_changed(false);
+                }
+                Task::none()
+            }
+            ExtractSubjectLayer => {
+                if let Some(id) = self.state.design_studio.selected_id.clone() {
+                    self.state.design_studio.push_undo();
+                    match rust_design::split_subject_layer_in_doc(
+                        &mut self.state.design_studio.doc,
+                        &id,
+                        None,
+                        true,
+                    ) {
+                        Ok((fg_id, _bg_id)) => {
+                            self.state.design_studio.selected_id = Some(fg_id);
+                            self.state.design_studio.mark_changed(true);
+                            self.state.design_studio.notice =
+                                Some("已提取独立透明主体层，可放心编辑底层背景".to_owned());
+                        }
+                        Err(err) => {
+                            self.state.design_studio.notice =
+                                Some(format!("提取主体层失败：{err}"));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            ApplyColorGradePreset(preset) => {
+                if let Some(id) = self.state.design_studio.selected_id.clone()
+                    && let Some(grade) = rust_design::ProColorGrade::preset(preset)
+                {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                        && let NodeKind::Image { png_base64, .. } = &mut node.kind
+                        && let Ok(buf) = rust_design::RgbaImageBuf::from_png_base64(png_base64)
+                    {
+                        let out = rust_design::apply_pro_color_grade(&buf, &grade, None);
+                        if let Ok(b64) = out.to_png_base64() {
+                            *png_base64 = b64;
+                        }
+                    }
+                    self.state.design_studio.rebuild_single_raster_texture(&id);
+                    self.state.design_studio.mark_changed(false);
+                    self.state.design_studio.notice =
+                        Some(format!("已应用曲线/HSL 预设：{preset}"));
+                }
+                Task::none()
+            }
+            ApplyFrequencySeparation { radius, strength } => {
+                if let Some(id) = self.state.design_studio.selected_id.clone() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                        && let NodeKind::Image { png_base64, .. } = &mut node.kind
+                        && let Ok(buf) = rust_design::RgbaImageBuf::from_png_base64(png_base64)
+                    {
+                        let params = rust_design::FrequencySeparationParams {
+                            radius,
+                            smooth_strength: strength,
+                            ..Default::default()
+                        };
+                        let out = rust_design::apply_frequency_separation(&buf, &params, None);
+                        if let Ok(b64) = out.to_png_base64() {
+                            *png_base64 = b64;
+                        }
+                    }
+                    self.state.design_studio.rebuild_single_raster_texture(&id);
+                    self.state.design_studio.mark_changed(false);
+                    self.state.design_studio.notice =
+                        Some("已完成频率分离质感磨皮（可 Ctrl+Z 撤销）".to_owned());
+                }
+                Task::none()
+            }
+            ApplyKeystoneStep { vertical, horizontal } => {
+                if let Some(id) = self.state.design_studio.selected_id.clone() {
+                    self.state.design_studio.push_undo();
+                    if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+                        && let NodeKind::Image {
+                            png_base64,
+                            mask_png_base64,
+                            ..
+                        } = &mut node.kind
+                        && let Ok(buf) = rust_design::RgbaImageBuf::from_png_base64(png_base64)
+                    {
+                        let subj = mask_png_base64
+                            .as_deref()
+                            .and_then(|b| rust_design::RgbaImageBuf::mask_from_png_base64(b).ok())
+                            .map(|(_, _, m)| m);
+                        let params = rust_design::PerspectiveParams::Keystone {
+                            vertical,
+                            horizontal,
+                            rotate_deg: 0.0,
+                            auto_crop: true,
+                        };
+                        if let Ok((warped, wmask)) =
+                            rust_design::apply_perspective_warp(&buf, &params, subj.as_deref())
+                            && let Ok(b64) = warped.to_png_base64()
+                        {
+                            *png_base64 = b64;
+                            if let Some(wm) = wmask
+                                && let Ok(mb64) = rust_design::RgbaImageBuf::mask_to_png_base64(
+                                    warped.width,
+                                    warped.height,
+                                    &wm,
+                                )
+                            {
+                                *mask_png_base64 = Some(mb64);
+                            }
+                        }
+                    }
+                    self.state.design_studio.rebuild_single_raster_texture(&id);
+                    self.state.design_studio.mark_changed(false);
+                    self.state.design_studio.notice =
+                        Some("已应用透视矫正并自动去黑边（可 Ctrl+Z 撤销）".to_owned());
+                }
+                Task::none()
+            }
+
+            // History & status
+            Undo => {
+                self.state.design_studio.undo();
+                Task::none()
+            }
+            Redo => {
+                self.state.design_studio.redo();
+                Task::none()
+            }
+            DismissNotice => {
+                self.state.design_studio.notice = None;
+                self.state.design_studio.error = None;
+                Task::none()
+            }
+            ActionPoll(res) => {
+                self.state.design_studio.action_polling = false;
+                let Ok(val) = res else {
+                    return Task::none();
+                };
+                if let Some(latest) = val["latest_seq"].as_u64() {
+                    self.state.design_studio.action_seq =
+                        self.state.design_studio.action_seq.max(latest);
+                }
+                let Some(actions) = val["actions"].as_array() else {
+                    return Task::none();
+                };
+                if actions.is_empty() {
+                    return Task::none();
+                }
+                let ws = self.state.active_workspace();
+                let mut tasks: Vec<Task<Message>> = Vec::new();
+                for act in actions {
+                    let kind = act["action"].as_str().unwrap_or("");
+                    let params = &act["params"];
+                    match kind {
+                        "doc_updated" => {
+                            let Some(raw_path) =
+                                params["path"].as_str().filter(|s| !s.trim().is_empty())
+                            else {
+                                continue;
+                            };
+                            let resolved = resolve_design_file_path(&ws, raw_path);
+                            let display = strip_verbatim_prefix(&resolved.to_string_lossy())
+                                .replace('\\', "/");
+                            let created = params["created"].as_bool().unwrap_or(false);
+                            if created {
+                                tasks.push(self.scan_design_files_task());
+                            }
+                            let same_open = self
+                                .state
+                                .design_studio
+                                .current_path
+                                .as_deref()
+                                .is_some_and(|cur| {
+                                    let a = cur.replace('\\', "/");
+                                    if cfg!(windows) {
+                                        a.eq_ignore_ascii_case(&display)
+                                    } else {
+                                        a == display
+                                    }
+                                });
+                            let auto_open_created = created
+                                && self.state.active_dock == ActiveDock::Design
+                                && self.state.design_studio.current_path.is_none();
+                            if same_open || auto_open_created {
+                                let layer_id = params["layer_id"].as_str().map(str::to_owned);
+                                let source_tool =
+                                    params["tool"].as_str().unwrap_or("design").to_owned();
+                                tasks.push(spawn_ai_design_reload(
+                                    resolved,
+                                    display,
+                                    layer_id,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    source_tool,
+                                    None,
+                                ));
+                            }
+                        }
+                        "focus_view" => {
+                            self.state.active_dock = ActiveDock::Design;
+                            let layer_id = params["layer_id"].as_str().map(str::to_owned);
+                            let tool = params["tool"].as_str().and_then(parse_design_tool);
+                            let zoom = params["zoom"].as_f64().map(|v| (v as f32).clamp(0.25, 4.0));
+                            let inspector_tab = params["inspector_tab"]
+                                .as_str()
+                                .and_then(parse_inspector_tab);
+                            let show_left_panel = params["show_left_panel"].as_bool();
+                            let show_inspector = params["show_inspector"].as_bool();
+                            let message = params["message"].as_str().map(str::to_owned);
+
+                            if let Some(raw_path) =
+                                params["path"].as_str().filter(|s| !s.trim().is_empty())
+                            {
+                                let resolved = resolve_design_file_path(&ws, raw_path);
+                                let display = strip_verbatim_prefix(&resolved.to_string_lossy())
+                                    .replace('\\', "/");
+                                tasks.push(spawn_ai_design_reload(
+                                    resolved,
+                                    display,
+                                    layer_id,
+                                    tool,
+                                    zoom,
+                                    inspector_tab,
+                                    show_left_panel,
+                                    show_inspector,
+                                    "design__focus_view".into(),
+                                    message,
+                                ));
+                            } else {
+                                apply_design_focus_options(
+                                    &mut self.state.design_studio,
+                                    layer_id,
+                                    tool,
+                                    zoom,
+                                    inspector_tab,
+                                    show_left_panel,
+                                    show_inspector,
+                                );
+                                if let Some(msg) = message {
+                                    self.state.design_studio.notice = Some(msg.clone());
+                                    tasks.push(self.notify_toast(msg, false));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Task::batch(tasks)
+            }
+            AiSyncedReload {
+                path,
+                doc,
+                layer_id,
+                tool,
+                zoom,
+                inspector_tab,
+                show_left_panel,
+                show_inspector,
+                source_tool,
+                message,
+            } => {
+                // Keep undo history so the user can Ctrl+Z any AI canvas change.
+                self.state.design_studio.push_undo();
+                self.state.design_studio.current_path = Some(path.clone());
+                self.state.design_studio.doc = doc;
+                self.state.design_studio.dirty = false;
+                self.state.design_studio.error = None;
+                self.state.design_studio.pen_draft.clear();
+                self.state.design_studio.rebuild_raster_textures();
+                apply_design_focus_options(
+                    &mut self.state.design_studio,
+                    layer_id,
+                    tool,
+                    zoom,
+                    inspector_tab,
+                    show_left_panel,
+                    show_inspector,
+                );
+                self.state.design_studio.ensure_valid_selection();
+                self.state.design_studio.mark_changed(true);
+                let name = workspace_basename(&path);
+                let note = message.unwrap_or_else(|| format!("AI 已同步更新画布：{name} ({source_tool})"));
+                self.state.design_studio.notice = Some(note.clone());
+                self.notify_toast(note, false)
+            }
+        }
+    }
+}
+
+fn resolve_design_file_path(ws: &str, raw: &str) -> PathBuf {
+    let clean = strip_verbatim_prefix(raw);
+    let p = Path::new(&clean);
+    if p.is_absolute() || ws.trim().is_empty() {
+        p.to_path_buf()
+    } else {
+        Path::new(ws).join(p)
+    }
+}
+
+fn parse_design_tool(raw: &str) -> Option<DesignTool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "select" => Some(DesignTool::Select),
+        "direct_select" | "anchor" => Some(DesignTool::DirectSelect),
+        "pen" => Some(DesignTool::Pen),
+        "pencil" => Some(DesignTool::Pencil),
+        "rect" => Some(DesignTool::Rect),
+        "ellipse" => Some(DesignTool::Ellipse),
+        "line" => Some(DesignTool::Line),
+        "text" => Some(DesignTool::Text),
+        "brush" => Some(DesignTool::Brush),
+        "eraser" => Some(DesignTool::Eraser),
+        "hand" => Some(DesignTool::Hand),
+        _ => None,
+    }
+}
+
+fn parse_inspector_tab(raw: &str) -> Option<DesignInspectorTab> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "properties" | "props" => Some(DesignInspectorTab::Properties),
+        "brushes" | "brush" => Some(DesignInspectorTab::Brushes),
+        "svg" | "source" => Some(DesignInspectorTab::SvgSource),
+        _ => None,
+    }
+}
+
+fn apply_design_focus_options(
+    st: &mut DesignStudioState,
+    layer_id: Option<String>,
+    tool: Option<DesignTool>,
+    zoom: Option<f32>,
+    inspector_tab: Option<DesignInspectorTab>,
+    show_left_panel: Option<bool>,
+    show_inspector: Option<bool>,
+) {
+    if let Some(id) = layer_id
+        && st.doc.find_node(&id).is_some()
+    {
+        st.selected_id = Some(id);
+        st.sync_inspector_inputs();
+    }
+    if let Some(t) = tool {
+        st.tool = t;
+    }
+    if let Some(z) = zoom {
+        st.zoom = z.clamp(0.25, 4.0);
+    }
+    if let Some(tab) = inspector_tab {
+        st.inspector_tab = tab;
+    }
+    if let Some(v) = show_left_panel {
+        st.show_left_panel = v;
+    }
+    if let Some(v) = show_inspector {
+        st.show_inspector = v;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_ai_design_reload(
+    resolved: PathBuf,
+    display: String,
+    layer_id: Option<String>,
+    tool: Option<DesignTool>,
+    zoom: Option<f32>,
+    inspector_tab: Option<DesignInspectorTab>,
+    show_left_panel: Option<bool>,
+    show_inspector: Option<bool>,
+    source_tool: String,
+    message: Option<String>,
+) -> Task<Message> {
+    Task::future(async move {
+        let path_str = resolved.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || load_design_file(path_str).ok().map(|(_, doc)| doc))
+            .await
+            .ok()
+            .flatten()
+    })
+    .then(move |loaded| match loaded {
+        Some(doc) => Task::done(Message::Design(DesignMessage::AiSyncedReload {
+            path: display.clone(),
+            doc,
+            layer_id: layer_id.clone(),
+            tool,
+            zoom,
+            inspector_tab,
+            show_left_panel,
+            show_inspector,
+            source_tool: source_tool.clone(),
+            message: message.clone(),
+        })),
+        None => Task::none(),
+    })
+}

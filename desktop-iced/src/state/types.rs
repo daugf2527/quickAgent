@@ -15,6 +15,7 @@ pub enum ActiveDock {
     Excel,
     Pdf,
     Ppt,
+    Design,
 }
 
 impl ActiveDock {
@@ -28,6 +29,7 @@ impl ActiveDock {
                 | Self::Excel
                 | Self::Pdf
                 | Self::Ppt
+                | Self::Design
         )
     }
 }

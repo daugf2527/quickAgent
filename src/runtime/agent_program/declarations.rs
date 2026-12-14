@@ -549,6 +549,7 @@ pub fn directory(libraries: &Libraries) -> String {
             ("excel", "Inspect, read, edit, format, search, create `.xlsx` spreadsheets, and highlight/select whole columns, rows, cells, or ranges in Excel Studio (`excel.focus_view`); discover full schemas on demand with `host.contracts({ libraries: [\"excel\"] })`."),
             ("word", "Inspect outlines, read, edit, replace, and create `.docx` documents; discover full schemas on demand with `host.contracts({ libraries: [\"word\"] })`."),
             ("pdf", "Inspect, read, search, merge, split, annotate, and render PDF pages; discover full schemas on demand with `host.contracts({ libraries: [\"pdf\"] })`."),
+            ("ppt", "Design slides using SVG (`ppt.compose_svg`, compiling 1280x720 SVG directly into native editable `.pptx` shapes/text + high-DPI vector graphics with live PPT Studio canvas sync) or surgically inspect/edit/table/theme/focus existing `.pptx` decks; discover full schemas on demand with `host.contracts({ libraries: [\"ppt\"] })`."),
             ("daily_report", "Read/update daily-report guides, inspect today's activity, list past reports, and prepare or submit drafts; discover full schemas on demand with `host.contracts({ libraries: [\"daily_report\"] })`."),
         ]),
         ("Conversation and saved material", &[

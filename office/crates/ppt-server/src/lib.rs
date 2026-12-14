@@ -3,6 +3,7 @@
 pub mod model;
 pub mod ops;
 pub mod package;
+pub mod svg_import;
 pub mod tool_rpc;
 pub mod write;
 

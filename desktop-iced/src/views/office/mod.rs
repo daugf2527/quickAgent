@@ -1,5 +1,6 @@
 //! Unified in-window Office Studios & 3x2 Office Hub (`views/office/`).
 
+mod design;
 mod excel;
 mod hub;
 mod markdown;
@@ -8,6 +9,8 @@ mod pdf;
 mod ppt;
 mod word;
 
+pub use design::view_design_studio;
+pub(crate) use design::svg_code::format_pretty_svg;
 pub use excel::view_excel_studio;
 pub use hub::view_office_hub;
 pub use markdown::view_markdown_studio;

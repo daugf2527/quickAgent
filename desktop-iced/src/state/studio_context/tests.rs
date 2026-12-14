@@ -267,6 +267,9 @@ fn document_contexts_follow_current_view_with_bounded_excerpts() {
         + "# 不要出现";
     app.markdown_studio.headings =
         crate::state::extract_markdown_headings(&app.markdown_studio.raw_text);
+    app.design_studio.current_path = Some("assets/brand-logo.svg".into());
+    app.design_studio.selected_id = app.design_studio.doc.layers.first().map(|n| n.id.clone());
+    app.design_studio.svg_source_draft = rust_design::export_svg(&app.design_studio.doc);
     for (dock, badge, expected) in [
         (
             ActiveDock::Excel,
@@ -292,6 +295,11 @@ fn document_contexts_follow_current_view_with_bounded_excerpts() {
             ActiveDock::Markdown,
             "Markdown",
             ["PLAN.md", "预览", "9 行", "标题大纲"],
+        ),
+        (
+            ActiveDock::Design,
+            "绘图",
+            ["assets/brand-logo.svg", "SVG", "选中图层", "图层"],
         ),
     ] {
         app.active_dock = dock;

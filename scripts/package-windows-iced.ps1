@@ -188,6 +188,22 @@ if (Test-Path $BundledSrc) {
   }
 }
 
+# Stage Antigravity / MCP control bridge so portable users can connect out of the box
+$McpBridgeSrc = Join-Path $BuildRepo "scripts\quickagent_mcp.py"
+if (Test-Path $McpBridgeSrc) {
+  $McpDst = Join-Path $StageDir "mcp"
+  New-Item -ItemType Directory -Force -Path $McpDst | Out-Null
+  Copy-Item -LiteralPath $McpBridgeSrc -Destination (Join-Path $McpDst "quickagent_mcp.py") -Force
+  $McpSkillSrc = Join-Path $BuildRepo ".agents\skills\quickagent-control\SKILL.md"
+  if (Test-Path $McpSkillSrc) {
+    Copy-Item -LiteralPath $McpSkillSrc -Destination (Join-Path $McpDst "SKILL.md") -Force
+  }
+  $McpReadmeSrc = Join-Path $BuildRepo "scripts\quickagent_mcp_README.md"
+  if (Test-Path $McpReadmeSrc) {
+    Copy-Item -LiteralPath $McpReadmeSrc -Destination (Join-Path $McpDst "README.md") -Force
+  }
+}
+
 # Stage standalone 3x6 Smart Search model executable + pretrained weights only when -IncludeSmartSearch is passed
 if ($IncludeSmartSearch) {
   $ResolvedEngineBin = if (Test-Path $SmartSearchEngineBin) {

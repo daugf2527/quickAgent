@@ -8,6 +8,7 @@ mod update_chat_send;
 mod update_chat_stream;
 mod update_db;
 mod update_db_diagnosis;
+mod update_design;
 mod update_editor;
 mod update_excel;
 mod update_git_daily;
@@ -52,6 +53,7 @@ impl QuickAgentApp {
         prefs.active_workspace = self.state.selected_workspace.clone();
         let dl = self.state.download_dir.trim();
         prefs.download_dir = (!dl.is_empty()).then(|| strip_verbatim_prefix(dl));
+        prefs.snow_enabled = self.state.snow.enabled;
         save_ui_prefs(&prefs);
     }
 
@@ -206,6 +208,7 @@ impl QuickAgentApp {
             Message::Excel(message) => self.update_excel(message),
             Message::Pdf(message) => self.update_pdf(message),
             Message::Ppt(message) => self.update_ppt(message),
+            Message::Design(message) => self.update_design(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)
@@ -227,6 +230,8 @@ impl QuickAgentApp {
                 | Message::ResetPanelWidth(..)
                 | Message::ToggleTheme
                 | Message::SetTone(..)
+                | Message::ToggleSnowEffect
+                | Message::SnowTick
                 | Message::ToggleSidebarCollapsed
                 | Message::ToggleSidebarSearch
                 | Message::SetSidebarMode(..)

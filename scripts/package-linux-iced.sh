@@ -125,6 +125,18 @@ if [[ "$ENABLE_SMART_SEARCH" == "1" && -f "$SMART_SEARCH_ENGINE_BIN" ]]; then
   done
 fi
 
+# Stage Antigravity / MCP control bridge so portable users can connect out of the box
+if [[ -f "$REPO_ROOT/scripts/quickagent_mcp.py" ]]; then
+  mkdir -p "$APP_DIR/mcp"
+  install -m 0755 "$REPO_ROOT/scripts/quickagent_mcp.py" "$APP_DIR/mcp/quickagent_mcp.py"
+  if [[ -f "$REPO_ROOT/.agents/skills/quickagent-control/SKILL.md" ]]; then
+    install -m 0644 "$REPO_ROOT/.agents/skills/quickagent-control/SKILL.md" "$APP_DIR/mcp/SKILL.md"
+  fi
+  if [[ -f "$REPO_ROOT/scripts/quickagent_mcp_README.md" ]]; then
+    install -m 0644 "$REPO_ROOT/scripts/quickagent_mcp_README.md" "$APP_DIR/mcp/README.md"
+  fi
+fi
+
 # Copy desktop icon if available
 if [[ -f "$REPO_ROOT/desktop-iced/assets/icons/icon.png" ]]; then
   cp -p "$REPO_ROOT/desktop-iced/assets/icons/icon.png" "$APP_DIR/quickagent.png"

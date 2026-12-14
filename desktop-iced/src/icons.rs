@@ -1453,6 +1453,53 @@ fn material_icon_widget<'a, M: 'a>(svg_bytes: &'static [u8], size: f32) -> Eleme
         .into()
 }
 
+/// Renders a crisp `viewBox="0 0 24 24"` SVG icon tinted with `color`, rasterized
+/// to straight-RGBA at 2x resolution and cached by `(id, px, rgba)` to avoid GPU fringe.
+pub(crate) fn tinted_svg_icon<'a, M: 'a>(
+    id: &'static str,
+    inner_xml: &str,
+    size: f32,
+    color: Color,
+) -> Element<'a, M> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    let dst_px = ((size.round() as u32).saturating_mul(2)).clamp(24, 96);
+    let r = (color.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (color.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (color.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (color.a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let key = (id.as_ptr() as usize, dst_px, r, g, b, a);
+
+    static CACHE: OnceLock<Mutex<HashMap<(usize, u32, u8, u8, u8, u8), iced::widget::image::Handle>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let handle = if let Ok(guard) = cache.lock()
+        && let Some(h) = guard.get(&key)
+    {
+        h.clone()
+    } else {
+        let hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
+        let opacity = format!("{:.3}", a as f32 / 255.0);
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="{hex}" stroke-opacity="{opacity}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" color="{hex}">{inner_xml}</svg>"##
+        );
+        let h = match rasterize_material_svg_straight_rgba(svg.as_bytes(), dst_px) {
+            Some(rgba) => iced::widget::image::Handle::from_rgba(dst_px, dst_px, rgba),
+            None => iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]),
+        };
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, h.clone());
+        }
+        h
+    };
+    iced::widget::image(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .filter_method(iced::widget::image::FilterMethod::Linear)
+        .into()
+}
+
 /// Renders the classic full-color Material Icon Theme icon (crisp straight-alpha supersampled).
 pub fn material_file_icon<'a, M: 'a>(path_or_name: &str, size: f32) -> Element<'a, M> {
     material_icon_widget(material_file_icon_bytes(path_or_name), size)
@@ -1482,8 +1529,19 @@ fn studio_png_bytes(slot_id: &str) -> Option<&'static [u8]> {
     }
 }
 
+const STUDIO_DESIGN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="4" y="4" width="40" height="40" rx="12" fill="#0F766E"/>
+  <path d="M12 33 C14 21, 24 14, 35 13" fill="none" stroke="#99F6E4" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="12" cy="33" r="3" fill="#FDE68A" stroke="#0F766E" stroke-width="1.2"/>
+  <circle cx="35" cy="13" r="3" fill="#FDE68A" stroke="#0F766E" stroke-width="1.2"/>
+  <path d="M22 25 L34 15 L36 17 L26 29 L20 31 Z" fill="#FFFFFF"/>
+  <circle cx="26.5" cy="24.5" r="1.7" fill="#0F766E"/>
+  <circle cx="16" cy="16" r="2.6" fill="#F97316"/>
+  <circle cx="32" cy="32" r="3.1" fill="#38BDF8"/>
+</svg>"##;
+
 /// Renders the HD flat-clay transparent PNG icon for an Office Studio slot
-/// (`ppt`, `word`, `markdown`, `excel`, `pdf`, `db`/`database`), with Material SVG fallback for custom slots.
+/// (`ppt`, `word`, `markdown`, `excel`, `pdf`, `db`/`database`, `design`), with Material SVG fallback for custom slots.
 pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, M> {
     if let Some(png_bytes) = studio_png_bytes(slot_id) {
         let handle = cached_dock_png_handle(png_bytes, size);
@@ -1492,6 +1550,10 @@ pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, 
             .height(Length::Fixed(size))
             .filter_method(iced::widget::image::FilterMethod::Linear)
             .into();
+    }
+    let lower = slot_id.trim().to_ascii_lowercase();
+    if lower == "design" || lower == "svg" || lower == "vector" {
+        return material_icon_widget(STUDIO_DESIGN_SVG, size);
     }
     material_icon_widget(MAT_DOCUMENT, size)
 }

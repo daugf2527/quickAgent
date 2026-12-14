@@ -21,6 +21,7 @@ rust-docx = { path = "../office/crates/word-server" }
 excel-editor-engine = { path = "../office/crates/excel-server" }
 rust-pdf = { path = "../office/crates/pdf-server" }
 rust-pptx = { path = "../office/crates/ppt-server" }
+rust-design = { path = "../office/crates/design-server" }
 roxmltree = "0.20"
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 tempfile = "3"

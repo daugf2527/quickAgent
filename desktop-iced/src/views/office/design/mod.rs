@@ -1,0 +1,633 @@
+//! Embedded Pro Vector + UI + Krita-Style Tiled-Raster Design Studio (`.svg` / `.qdesign`).
+
+mod brushes;
+mod canvas;
+mod color_picker;
+mod inspector;
+mod layers;
+pub(crate) mod svg_code;
+mod tool_icons;
+
+use crate::icons::material_studio_icon;
+use crate::state::{
+    ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool, Message,
+};
+use crate::theme::{Palette, flat_button, flat_surface, rgba};
+use crate::views::{bold_font, mono_font, semibold_font, ui_font};
+use canvas::DesignCanvas;
+use iced::widget::{button, canvas as canvas_widget, column, container, row, slider, space, text, tooltip};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
+use rust_design::{BrushPresetId, DesignTemplate};
+use tool_icons::{StudioChromeIcon, chrome_icon, design_tool_icon};
+
+fn top_btn<'a>(label: &'a str, accent: bool, p: Palette, msg: Message) -> Element<'a, Message> {
+    let bg = if accent { p.brand_soft } else { p.bg_tint_solid };
+    let fg = if accent { rgba(p.brand_deep) } else { rgba(p.ink_1) };
+    button(
+        text(label)
+            .size(11.5)
+            .font(if accent { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(fg),
+    )
+    .padding([5, 9])
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
+    .on_press(msg)
+    .into()
+}
+
+fn icon_btn<'a>(
+    icon: StudioChromeIcon,
+    tip: &'static str,
+    active: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let bg = if active { p.brand_soft } else { Color::TRANSPARENT };
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    let ink1 = rgba(p.ink_1);
+    tooltip(
+        button(
+            container(chrome_icon(icon, 15.0, fg))
+                .width(Length::Fixed(26.0))
+                .height(Length::Fixed(26.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .padding(0)
+        .style(flat_button(bg, p.bg_tint_hover, ink1, 6.0.into()))
+        .on_press(msg),
+        container(
+            text(tip)
+                .size(11.0)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+        )
+        .padding([4, 8])
+        .style(move |_| {
+            flat_surface(p.bg_paper, 6.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.35),
+                width: 1.0,
+                radius: 6.0.into(),
+            })
+        }),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+fn compact_slider<'a>(
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    step: f32,
+    width: f32,
+    p: Palette,
+    on_change: impl Fn(f32) -> Message + 'a,
+) -> Element<'a, Message> {
+    let brand = rgba(p.brand);
+    let rail_bg = rgba(p.ink_4).scale_alpha(0.35);
+    slider(range, value, on_change)
+        .step(step)
+        .width(Length::Fixed(width))
+        .height(14.0)
+        .style(move |_, _| slider::Style {
+            rail: slider::Rail {
+                backgrounds: (brand.into(), rail_bg.into()),
+                width: 3.5,
+                border: Border {
+                    radius: 2.0.into(),
+                    ..Border::default()
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 5.5 },
+                background: Color::WHITE.into(),
+                border_width: 1.6,
+                border_color: brand,
+            },
+        })
+        .into()
+}
+
+fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
+    match tool {
+        DesignTool::Select => "选择 (V)：拖拽移动、四角缩放，支持画板中线与边缘智能吸附".into(),
+        DesignTool::DirectSelect => "锚点 (A)：拖拽矢量锚点与贝塞尔切线手柄精调曲线".into(),
+        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击加折点、拖拽拉贝塞尔曲线、点起点闭合、右键结束".into(),
+        DesignTool::Pen => "钢笔 (P)：单击或拖拽绘制 Illustrator 风格三次贝塞尔路径".into(),
+        DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
+        DesignTool::Rect => "矩形 (R)：拖拽创建圆角 UI 卡片或矩形".into(),
+        DesignTool::Ellipse => "椭圆 (O)：拖拽创建正圆或椭圆".into(),
+        DesignTool::Line => "直线 (L)：拖拽绘制矢量直线".into(),
+        DesignTool::Text => "文字 (T)：点击画板放置可编辑排版文字".into(),
+        DesignTool::Brush => format!("画笔 (B) · {brush_label}：Krita 64×64 稀疏分块绘制，按需分配内存"),
+        DesignTool::Eraser => "橡皮 (E)：柔和擦除位图图层像素，空白分块自动回收内存".into(),
+        DesignTool::Hand => "抓手 (H)：拖拽平移画布，滚轮缩放视口".into(),
+    }
+}
+
+pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
+    if app.active_dock != ActiveDock::Design {
+        return space::horizontal().into();
+    }
+    let st = &app.design_studio;
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let divider_c = rgba(p.ink_4).scale_alpha(0.24);
+
+    // 1. Top Studio Header
+    let dirty_mark = if st.dirty { " · 未保存" } else { "" };
+    let title_str = format!("{}{}", st.display_title(), dirty_mark);
+    let header = container(
+        row![
+            top_btn("← 创作台", false, p, Message::Design(DesignMessage::Exit)),
+            material_studio_icon("design", 18.0),
+            text(title_str)
+                .size(13.0)
+                .font(bold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink1),
+            space::horizontal(),
+            top_btn(
+                "SVG 徽标",
+                false,
+                p,
+                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::VectorLeafIcon)),
+            ),
+            top_btn(
+                "UI 卡片",
+                false,
+                p,
+                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::UiDashboardCard)),
+            ),
+            top_btn(
+                "移动端",
+                false,
+                p,
+                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::MobileAppScreen)),
+            ),
+            container(space::horizontal())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(18.0))
+                .style(move |_| flat_surface(divider_c, 0.0.into())),
+            icon_btn(
+                StudioChromeIcon::Undo,
+                "撤销 (Ctrl+Z)",
+                !st.undo_stack.is_empty(),
+                p,
+                Message::Design(DesignMessage::Undo),
+            ),
+            icon_btn(
+                StudioChromeIcon::Redo,
+                "重做 (Ctrl+Shift+Z)",
+                !st.redo_stack.is_empty(),
+                p,
+                Message::Design(DesignMessage::Redo),
+            ),
+            top_btn("-", false, p, Message::Design(DesignMessage::ZoomOut)),
+            button(
+                text(format!("{:.0}%", st.zoom * 100.0))
+                    .size(11.0)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .padding([5, 7])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 7.0.into()))
+            .on_press(Message::Design(DesignMessage::ZoomReset)),
+            top_btn("+", false, p, Message::Design(DesignMessage::ZoomIn)),
+            top_btn("保存", st.dirty, p, Message::Design(DesignMessage::Save)),
+            top_btn("下载 SVG", false, p, Message::Design(DesignMessage::ExportSvgDownload)),
+            top_btn("导出 PNG", true, p, Message::Design(DesignMessage::ExportPng(2.0))),
+            top_btn(
+                if st.show_left_panel { "左栏" } else { "展开左栏" },
+                st.show_left_panel,
+                p,
+                Message::Design(DesignMessage::ToggleLeftPanel),
+            ),
+            top_btn(
+                if st.show_inspector { "右栏" } else { "展开右栏" },
+                st.show_inspector,
+                p,
+                Message::Design(DesignMessage::ToggleInspector),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .height(Length::Fixed(42.0))
+    .width(Length::Fill)
+    .padding(Padding::from([0, 12]))
+    .align_y(Alignment::Center)
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+
+    // 2. Context Tool Options Bar (Krita / Illustrator Top Control Strip)
+    let is_brush_mode = matches!(st.tool, DesignTool::Brush | DesignTool::Eraser);
+    let mut ctx_row = row![
+        container(
+            row![
+                design_tool_icon(st.tool, 14.0, brand_deep),
+                text(format!("{} ({})", st.tool.label(), st.tool.shortcut()))
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(move |_| flat_surface(p.brand_soft, 6.0.into())),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if is_brush_mode {
+        // Quick Krita brush preset pills + live Size / Opacity / Hardness sliders!
+        for preset in [
+            BrushPresetId::InkPen,
+            BrushPresetId::SoftAirbrush,
+            BrushPresetId::CharcoalPencil,
+            BrushPresetId::Watercolor,
+            BrushPresetId::Calligraphy,
+            BrushPresetId::SparkleScatter,
+        ] {
+            let active = st.brush.preset == preset;
+            ctx_row = ctx_row.push(
+                button(
+                    text(preset.label())
+                        .size(10.5)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { brand_deep } else { ink2 }),
+                )
+                .padding([3, 7])
+                .style(flat_button(
+                    if active { p.brand_soft } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    6.0.into(),
+                ))
+                .on_press(Message::Design(DesignMessage::SelectBrushPreset(preset))),
+            );
+        }
+        ctx_row = ctx_row
+            .push(
+                text(format!("大小 {:.0}px", st.brush_radius))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(1.0..=96.0, st.brush_radius, 0.5, 84.0, p, |v| {
+                Message::Design(DesignMessage::SetBrushRadius(v))
+            }))
+            .push(
+                text(format!("流量 {:.0}%", st.brush.opacity * 100.0))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(0.05..=1.0, st.brush.opacity, 0.02, 74.0, p, |v| {
+                Message::Design(DesignMessage::SetBrushOpacity(v))
+            }));
+    } else {
+        // Illustrator-style quick alignment icons + brush drawer shortcut + stroke readout
+        ctx_row = ctx_row
+            .push(icon_btn(
+                StudioChromeIcon::AlignLeft,
+                "左对齐画板",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::Left)),
+            ))
+            .push(icon_btn(
+                StudioChromeIcon::AlignCenterH,
+                "水平居中",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::CenterH)),
+            ))
+            .push(icon_btn(
+                StudioChromeIcon::AlignRight,
+                "右对齐画板",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::Right)),
+            ))
+            .push(icon_btn(
+                StudioChromeIcon::AlignTop,
+                "顶对齐画板",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::Top)),
+            ))
+            .push(icon_btn(
+                StudioChromeIcon::AlignCenterV,
+                "垂直居中",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::CenterV)),
+            ))
+            .push(icon_btn(
+                StudioChromeIcon::AlignBottom,
+                "底对齐画板",
+                false,
+                p,
+                Message::Design(DesignMessage::AlignSelected(DesignAlign::Bottom)),
+            ))
+            .push(
+                container(space::horizontal())
+                    .width(Length::Fixed(1.0))
+                    .height(Length::Fixed(16.0))
+                    .style(move |_| flat_surface(divider_c, 0.0.into())),
+            )
+            .push(
+                button(
+                    row![
+                        chrome_icon(StudioChromeIcon::BrushSmall, 13.0, brand_deep),
+                        text(format!("画笔库 · {}", st.brush.preset.label()))
+                            .size(10.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.brand_mist, p.brand_soft, ink1, 6.0.into()))
+                .on_press(Message::Design(DesignMessage::SetInspectorTab(
+                    DesignInspectorTab::Brushes,
+                ))),
+            );
+    }
+
+    ctx_row = ctx_row
+        .push(space::horizontal())
+        .push(icon_btn(
+            StudioChromeIcon::Ruler,
+            "显示/隐藏像素标尺",
+            st.show_rulers,
+            p,
+            Message::Design(DesignMessage::ToggleRulers),
+        ))
+        .push(icon_btn(
+            StudioChromeIcon::Grid,
+            "显示/隐藏画板网格",
+            st.show_grid,
+            p,
+            Message::Design(DesignMessage::ToggleGrid),
+        ))
+        .push(icon_btn(
+            StudioChromeIcon::Magnet,
+            "智能吸附参考线",
+            st.snap_enabled,
+            p,
+            Message::Design(DesignMessage::ToggleSnap),
+        ));
+
+    let options_bar = container(ctx_row)
+        .height(Length::Fixed(34.0))
+        .width(Length::Fill)
+        .padding(Padding::from([0, 12]))
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+
+    // 3. Vertical Left Tool Rail with Crisp Vector Icons + Illustrator Fill/Stroke Wells
+    let mut tool_rail = column![].spacing(3).align_x(Alignment::Center);
+    let groups: [&[DesignTool]; 4] = [
+        &[DesignTool::Select, DesignTool::DirectSelect],
+        &[
+            DesignTool::Pen,
+            DesignTool::Pencil,
+            DesignTool::Rect,
+            DesignTool::Ellipse,
+            DesignTool::Line,
+            DesignTool::Text,
+        ],
+        &[DesignTool::Brush, DesignTool::Eraser],
+        &[DesignTool::Hand],
+    ];
+    for (gi, grp) in groups.iter().enumerate() {
+        if gi > 0 {
+            tool_rail = tool_rail.push(
+                container(space::horizontal())
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(1.0))
+                    .style(move |_| flat_surface(divider_c, 0.0.into())),
+            );
+        }
+        for &tool in *grp {
+            let active = st.tool == tool;
+            let bg = if active { p.brand_soft } else { Color::TRANSPARENT };
+            let fg = if active { brand_deep } else { ink2 };
+            let tip = format!("{} ({})", tool.label(), tool.shortcut());
+            tool_rail = tool_rail.push(
+                tooltip(
+                    button(
+                        container(design_tool_icon(tool, 18.0, fg))
+                            .width(Length::Fixed(34.0))
+                            .height(Length::Fixed(32.0))
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center),
+                    )
+                    .padding(0)
+                    .style(flat_button(bg, p.bg_tint_hover, ink1, 8.0.into()))
+                    .on_press(Message::Design(DesignMessage::SelectTool(tool))),
+                    container(
+                        text(tip)
+                            .size(11.0)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                    )
+                    .padding([4, 8])
+                    .style(move |_| {
+                        flat_surface(p.bg_paper, 6.0.into()).border(Border {
+                            color: rgba(p.ink_4).scale_alpha(0.35),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        })
+                    }),
+                    tooltip::Position::Right,
+                ),
+            );
+        }
+    }
+
+    // Illustrator-style Foreground (Fill/Brush) & Stroke color wells + Swap button
+    let fill_c = Color::from_rgb8(st.active_fill.r, st.active_fill.g, st.active_fill.b);
+    let stroke_c = Color::from_rgb8(st.active_stroke.r, st.active_stroke.g, st.active_stroke.b);
+    let well_border = rgba(p.ink_4).scale_alpha(0.55);
+    let color_wells = column![
+        tooltip(
+            button(space::horizontal())
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .style(move |_, _| button::Style {
+                    background: Some(fill_c.into()),
+                    border: Border {
+                        color: well_border,
+                        width: 1.5,
+                        radius: 6.0.into(),
+                    },
+                    ..button::Style::default()
+                })
+                .on_press(Message::Design(DesignMessage::SetInspectorTab(
+                    if is_brush_mode {
+                        DesignInspectorTab::Brushes
+                    } else {
+                        DesignInspectorTab::Properties
+                    },
+                ))),
+            container(
+                text(format!("前景色 / 填充 {}", st.active_fill.to_hex()))
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([4, 8])
+            .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
+            tooltip::Position::Right,
+        ),
+        tooltip(
+            button(
+                container(space::horizontal())
+                    .width(Length::Fixed(10.0))
+                    .height(Length::Fixed(10.0))
+                    .style(move |_| flat_surface(p.bg_paper, 2.0.into())),
+            )
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(5)
+            .style(move |_, _| button::Style {
+                background: Some(stroke_c.into()),
+                border: Border {
+                    color: well_border,
+                    width: 1.2,
+                    radius: 6.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .on_press(Message::Design(DesignMessage::SwapFillStroke)),
+            container(
+                text(format!("描边色 {}（点击交换填充/描边）", st.active_stroke.to_hex()))
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+            )
+            .padding([4, 8])
+            .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
+            tooltip::Position::Right,
+        ),
+        icon_btn(
+            StudioChromeIcon::Swap,
+            "交换前景色与描边色",
+            false,
+            p,
+            Message::Design(DesignMessage::SwapFillStroke),
+        ),
+    ]
+    .spacing(4)
+    .align_x(Alignment::Center);
+
+    tool_rail = tool_rail.push(space::vertical()).push(color_wells);
+    let tool_rail_box = container(tool_rail)
+        .width(Length::Fixed(48.0))
+        .height(Length::Fill)
+        .padding(Padding::from([8, 4]))
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+
+    // 4. Center Canvas + Bottom Status Bar
+    let stage = canvas_widget(DesignCanvas { state: st, palette: p })
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let mut status_row = row![
+        text(tool_hint(st.tool, st.pen_draft.len(), st.brush.preset.label()))
+            .size(10.8)
+            .shaping(text::Shaping::Advanced)
+            .color(ink3)
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if st.tool == DesignTool::Pen && !st.pen_draft.is_empty() {
+        status_row = status_row
+            .push(top_btn(
+                "闭合路径",
+                true,
+                p,
+                Message::Design(DesignMessage::PenFinish { closed: true }),
+            ))
+            .push(top_btn(
+                "完成开放路径",
+                false,
+                p,
+                Message::Design(DesignMessage::PenFinish { closed: false }),
+            ))
+            .push(top_btn("取消", false, p, Message::Design(DesignMessage::PenCancel)));
+    }
+    if let Some(err) = &st.error {
+        status_row = status_row.push(
+            button(
+                text(format!("错误：{err}"))
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(rgba(p.coral)),
+            )
+            .padding([2, 6])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::Design(DesignMessage::DismissNotice)),
+        );
+    } else if let Some(note) = &st.notice {
+        status_row = status_row.push(
+            button(
+                text(note.as_str())
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([2, 6])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::Design(DesignMessage::DismissNotice)),
+        );
+    }
+
+    let status_bar = container(status_row)
+        .height(Length::Fixed(28.0))
+        .width(Length::Fill)
+        .padding(Padding::from([0, 12]))
+        .align_y(Alignment::Center)
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+
+    let mut body = row![tool_rail_box].spacing(1).height(Length::Fill);
+    if st.show_left_panel {
+        body = body.push(layers::view_left_panel(st, p));
+    }
+    body = body.push(
+        column![stage, status_bar]
+            .spacing(0)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    );
+    if st.show_inspector {
+        body = body.push(inspector::view_inspector(st, p));
+    }
+
+    container(
+        column![header, options_bar, body]
+            .spacing(1)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.22), 0.0.into()))
+    .into()
+}

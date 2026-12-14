@@ -111,6 +111,7 @@ fn main() -> iced::Result {
         .window(win_settings)
         .default_font(ui_font())
         .run();
+    remove_runtime_port_file_if_owned();
     if let Err(ref err) = result {
         gpu_guard::record_run_error(&desktop_data_dir(), err);
     }
@@ -206,6 +207,7 @@ impl QuickAgentApp {
             excel_studio: ExcelStudioState::default(),
             pdf_studio: PdfStudioState::default(),
             ppt_studio: PptStudioState::default(),
+            design_studio: DesignStudioState::default(),
             external_studio_context: None,
             dismissed_external_studio_ctx: None,
 
@@ -227,6 +229,7 @@ impl QuickAgentApp {
             art_intensity: ArtIntensity::Balanced,
             stamp_layout: StampLayout::DiagonalCorners,
             veined_logo: true,
+            snow: views::snow_effect::SnowState::new(prefs.snow_enabled),
 
             active_dock: ActiveDock::Home,
             chat_sub_view: ChatSubView::Transcript,
@@ -398,6 +401,7 @@ impl QuickAgentApp {
         self.state.code_chat.perm_menu_open = false;
         self.state.risk_confirm_target = None;
         self.state.plan_expanded = None;
+        self.state.snow.set_enabled(false);
         self.state.tone = PaperTone::PureWhite;
         self.text_cache
             .sync_display(self.state.tone, self.state.scale_factor);
@@ -448,6 +452,57 @@ impl QuickAgentApp {
             _ => return None,
         };
         Some(Message::Db(message))
+    }
+
+    fn design_key_event(event: &Event, status: event::Status) -> Option<Message> {
+        let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+            return None;
+        };
+        if modifiers.command() {
+            if let Key::Character(c) = key {
+                if c.eq_ignore_ascii_case("z") {
+                    return Some(Message::Design(if modifiers.shift() {
+                        DesignMessage::Redo
+                    } else {
+                        DesignMessage::Undo
+                    }));
+                }
+                if c.eq_ignore_ascii_case("y") {
+                    return Some(Message::Design(DesignMessage::Redo));
+                }
+                if c.eq_ignore_ascii_case("s") {
+                    return Some(Message::Design(DesignMessage::Save));
+                }
+                if c.eq_ignore_ascii_case("d") && status == event::Status::Ignored {
+                    return Some(Message::Design(DesignMessage::DuplicateSelected));
+                }
+            }
+            return None;
+        }
+        if status != event::Status::Ignored {
+            return None;
+        }
+        let msg = match key {
+            Key::Named(Named::Escape) => DesignMessage::PenCancel,
+            Key::Named(Named::Enter) => DesignMessage::PenFinish { closed: false },
+            Key::Named(Named::Delete | Named::Backspace) => DesignMessage::DeleteSelected,
+            Key::Character(c) => match c.to_ascii_lowercase().as_str() {
+                "v" => DesignMessage::SelectTool(DesignTool::Select),
+                "a" => DesignMessage::SelectTool(DesignTool::DirectSelect),
+                "p" => DesignMessage::SelectTool(DesignTool::Pen),
+                "n" => DesignMessage::SelectTool(DesignTool::Pencil),
+                "r" => DesignMessage::SelectTool(DesignTool::Rect),
+                "o" => DesignMessage::SelectTool(DesignTool::Ellipse),
+                "l" => DesignMessage::SelectTool(DesignTool::Line),
+                "t" => DesignMessage::SelectTool(DesignTool::Text),
+                "b" => DesignMessage::SelectTool(DesignTool::Brush),
+                "e" => DesignMessage::SelectTool(DesignTool::Eraser),
+                "h" => DesignMessage::SelectTool(DesignTool::Hand),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Message::Design(msg))
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -523,9 +578,17 @@ impl QuickAgentApp {
                 Self::ppt_present_key_event(&ev)
             }));
         }
+        if self.state.active_dock == ActiveDock::Design {
+            subscriptions.push(event::listen_with(|ev, status, _id| {
+                Self::design_key_event(&ev, status)
+            }));
+        }
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));
             subscriptions.push(drag_sub);
+        }
+        if self.state.snow.enabled && self.state.active_dock == ActiveDock::Home {
+            subscriptions.push(time::every(Duration::from_millis(33)).map(|_| Message::SnowTick));
         }
         Subscription::batch(subscriptions)
     }
@@ -561,6 +624,7 @@ impl QuickAgentApp {
             ActiveDock::Excel => views::office::view_excel_studio(&self.state, p),
             ActiveDock::Pdf => views::office::view_pdf_studio(&self.state, p),
             ActiveDock::Ppt => views::office::view_ppt_studio(&self.state, p),
+            ActiveDock::Design => views::office::view_design_studio(&self.state, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);

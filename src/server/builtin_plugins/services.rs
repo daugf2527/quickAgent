@@ -207,6 +207,11 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 "show_text_drawer",
                 "inspector_tab",
                 "open_inspector",
+                "layer_id",
+                "tool",
+                "zoom",
+                "show_left_panel",
+                "show_inspector",
                 "message",
             ] {
                 if !dst.contains_key(key)
@@ -360,7 +365,8 @@ pub(crate) fn forward_tool_ui_action_with_owner(
     if let Some(ppt_op) = name.strip_prefix("ppt__")
         && matches!(
             ppt_op,
-            "create_pptx"
+            "compose_svg"
+                | "create_pptx"
                 | "add_slide"
                 | "manage_slides"
                 | "add_shape"
@@ -374,6 +380,8 @@ pub(crate) fn forward_tool_ui_action_with_owner(
         if ppt_op == "search_replace" && args["dry_run"].as_bool() == Some(true) {
             return;
         }
+        let created = ppt_op == "create_pptx"
+            || output.get("created").and_then(Value::as_bool) == Some(true);
         crate::server::ai_proxy::push_studio_action(
             "ppt",
             "deck_updated",
@@ -382,7 +390,54 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 "path": args.get("path").cloned().unwrap_or(Value::Null),
                 "slide": output.get("slide").cloned().or_else(|| args.get("slide").cloned()).unwrap_or(Value::Null),
                 "shape_index": output.get("shape_index").cloned().or_else(|| args.get("shape_index").cloned()).unwrap_or(Value::Null),
-                "created": ppt_op == "create_pptx",
+                "created": created,
+            }),
+        );
+        return;
+    }
+
+    if let Some(design_op) = name.strip_prefix("design__")
+        && matches!(
+            design_op,
+            "create_document"
+                | "compose_svg"
+                | "add_layer"
+                | "update_layer"
+                | "delete_layer"
+                | "reorder_layer"
+                | "align_layers"
+                | "paint_stroke"
+                | "import_image"
+                | "crop_artboard"
+                | "build_mask"
+                | "extract_subject"
+                | "inpaint_remove"
+                | "clone_stamp"
+                | "generative_fill"
+                | "apply_lens_blur"
+                | "adjust_photo"
+                | "liquify"
+                | "color_grade_pro"
+                | "frequency_separation"
+                | "perspective_warp"
+        )
+    {
+        let created = design_op == "create_document"
+            || output.get("created").and_then(Value::as_bool) == Some(true);
+        let path_val = output
+            .get("abs_path")
+            .cloned()
+            .or_else(|| output.get("path").cloned())
+            .or_else(|| args.get("path").cloned())
+            .unwrap_or(Value::Null);
+        crate::server::ai_proxy::push_studio_action(
+            "design",
+            "doc_updated",
+            json!({
+                "tool": name,
+                "path": path_val,
+                "layer_id": output.get("layer_id").cloned().or_else(|| args.get("layer_id").cloned()).unwrap_or(Value::Null),
+                "created": created,
             }),
         );
         return;
@@ -580,11 +635,22 @@ mod studio_action_bridge_tests {
         assert!(ppt_dry.is_empty());
 
         forward_tool_ui_action(
+            "ppt__compose_svg",
+            &json!({ "path": "decks/roadmap.pptx", "mode": "replace", "slide": 2 }),
+            &json!({ "path": "decks/roadmap.pptx", "slide": 2, "created": false }),
+        );
+        let (ppt_s2, ppt_a_svg) = crate::server::ai_proxy::poll_studio_actions("ppt", ppt_s1);
+        assert_eq!(ppt_a_svg.len(), 1);
+        assert_eq!(ppt_a_svg[0]["action"], "deck_updated");
+        assert_eq!(ppt_a_svg[0]["params"]["tool"], "ppt__compose_svg");
+        assert_eq!(ppt_a_svg[0]["params"]["slide"], 2);
+
+        forward_tool_ui_action(
             "ppt__focus_view",
             &json!({ "path": "decks/roadmap.pptx", "slide": 5, "shape_index": 2, "show_notes": true }),
             &json!({ "ok": true }),
         );
-        let (_, ppt_a2) = crate::server::ai_proxy::poll_studio_actions("ppt", ppt_s1);
+        let (_, ppt_a2) = crate::server::ai_proxy::poll_studio_actions("ppt", ppt_s2);
         assert_eq!(ppt_a2.len(), 1);
         assert_eq!(ppt_a2[0]["action"], "focus_view");
         assert_eq!(ppt_a2[0]["params"]["slide"], 5);

@@ -172,6 +172,33 @@ pub(super) async fn proxy_rust_tool(
                 Err(err) => (json!({"error": format!("inspect_session task failed: {err}")}), true),
             }
         }
+        "design__generative_fill" => {
+            if s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly {
+                (
+                    json!({"error": "PERMISSION_DENIED: design__generative_fill is not allowed in read-only mode"}),
+                    true,
+                )
+            } else {
+                match crate::server::builtin_plugins::design::photo_tools::handle_generative_fill_with_state(
+                    s.state,
+                    &s.state.workspace,
+                    &args,
+                    s.cancel,
+                )
+                .await
+                {
+                    Ok(val) => {
+                        crate::server::builtin_plugins::forward_tool_ui_action(
+                            "design__generative_fill",
+                            &args,
+                            &val,
+                        );
+                        (val, false)
+                    }
+                    Err(err) => (json!({"error": format!("{err:#}")}), true),
+                }
+            }
+        }
         "list_skills" => handle_list_skills(s),
         "read_skill" => handle_read_skill(s, &args),
         "read_tool_contracts" => handle_read_tool_contracts_with_defs(libs, &args, || {

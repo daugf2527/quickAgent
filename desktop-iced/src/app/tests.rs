@@ -1354,6 +1354,117 @@ mod architecture_guard_tests {
     }
 
     #[test]
+    fn design_studio_vector_raster_undo_and_exports_work_end_to_end() {
+        use crate::QuickAgentApp;
+        use crate::state::{ActiveDock, DesignAlign, DesignMessage, DesignTool, Message};
+        use iced::Size;
+        use rust_design::DesignTemplate;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1440.0, 900.0), 1.0);
+        let dl_dir = tempfile::tempdir().expect("temp download dir");
+        let _ = app.update(Message::SettingsDownloadDirChanged(
+            dl_dir.path().to_string_lossy().into_owned(),
+        ));
+
+        let _ = app.update(Message::Design(DesignMessage::Enter(None)));
+        assert_eq!(app.state.active_dock, ActiveDock::Design);
+        let initial_layers = app.state.design_studio.doc.layers.len();
+        assert!(initial_layers >= 3, "default SVG leaf template should have layers");
+
+        // Switch to UI Dashboard template, add a rectangle, align center, then undo/redo
+        let _ = app.update(Message::Design(DesignMessage::LoadTemplate(
+            DesignTemplate::UiDashboardCard,
+        )));
+        let after_tpl = app.state.design_studio.doc.layers.len();
+        let _ = app.update(Message::Design(DesignMessage::AddRect));
+        assert_eq!(app.state.design_studio.doc.layers.len(), after_tpl + 1);
+        let _ = app.update(Message::Design(DesignMessage::AlignSelected(DesignAlign::CenterH)));
+
+        let _ = app.update(Message::Design(DesignMessage::Undo));
+        let _ = app.update(Message::Design(DesignMessage::Undo));
+        assert_eq!(app.state.design_studio.doc.layers.len(), after_tpl);
+        let _ = app.update(Message::Design(DesignMessage::Redo));
+        assert_eq!(app.state.design_studio.doc.layers.len(), after_tpl + 1);
+
+        // Krita-style sparse tiled raster layer + brush painting
+        let _ = app.update(Message::Design(DesignMessage::AddRasterLayer));
+        let _ = app.update(Message::Design(DesignMessage::SelectTool(DesignTool::Brush)));
+        let _ = app.update(Message::Design(DesignMessage::CommitRasterStroke {
+            points: vec![[40.0, 40.0], [80.0, 65.0], [120.0, 95.0]],
+            erase: false,
+        }));
+        assert!(
+            !app.state.design_studio.raster_textures.is_empty(),
+            "painted raster layer should produce a cached GPU texture"
+        );
+
+        // Export SVG & @2x PNG directly into the configured download folder
+        let _ = app.update(Message::Design(DesignMessage::ExportSvgDownload));
+        let _ = app.update(Message::Design(DesignMessage::ExportPng(2.0)));
+        let exported: Vec<String> = std::fs::read_dir(dl_dir.path())
+            .expect("read download dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(exported.iter().any(|f| f.ends_with(".svg")), "exported files: {exported:?}");
+        assert!(exported.iter().any(|f| f.ends_with("@2x.png")), "exported files: {exported:?}");
+        assert!(app.state.toasts.last().and_then(|t| t.open_dir.as_ref()).is_some());
+
+        // SVG source editing round-trip
+        let sample_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect x="16" y="16" width="120" height="80" rx="12" fill="#0F766E"/></svg>"##;
+        let _ = app.update(Message::Design(DesignMessage::SvgSourceChanged(sample_svg.into())));
+        let _ = app.update(Message::Design(DesignMessage::ApplySvgSource));
+        assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
+        assert_eq!(app.state.design_studio.doc.layers.len(), 1);
+
+        // Live AI studio-action focus_view + AiSyncedReload + Undo AI edit
+        let _ = app.update(Message::SelectDock(ActiveDock::Office));
+        assert_eq!(app.state.active_dock, ActiveDock::Office);
+        let _ = app.update(Message::Design(DesignMessage::ActionPoll(Ok(serde_json::json!({
+            "latest_seq": 7,
+            "actions": [{
+                "seq": 7,
+                "action": "focus_view",
+                "params": {
+                    "tool": "pen",
+                    "zoom": 1.5,
+                    "inspector_tab": "svg",
+                    "message": "AI 已切换到钢笔工具"
+                }
+            }]
+        })))));
+        assert_eq!(app.state.active_dock, ActiveDock::Design);
+        assert_eq!(app.state.design_studio.action_seq, 7);
+        assert_eq!(app.state.design_studio.tool, DesignTool::Pen);
+        assert_eq!(app.state.design_studio.zoom, 1.5);
+        assert_eq!(
+            app.state.design_studio.inspector_tab,
+            crate::state::DesignInspectorTab::SvgSource
+        );
+
+        let ai_doc = rust_design::DesignDocument::from_template(DesignTemplate::MobileAppScreen);
+        let target_layer = ai_doc.layers.first().map(|n| n.id.clone());
+        let _ = app.update(Message::Design(DesignMessage::AiSyncedReload {
+            path: "designs/ai-mobile.svg".into(),
+            doc: ai_doc,
+            layer_id: target_layer.clone(),
+            tool: Some(DesignTool::DirectSelect),
+            zoom: Some(1.0),
+            inspector_tab: Some(crate::state::DesignInspectorTab::Properties),
+            show_left_panel: None,
+            show_inspector: None,
+            source_tool: "design__compose_svg".into(),
+            message: Some("AI 已生成移动端界面".into()),
+        }));
+        assert_eq!(app.state.design_studio.doc.artboard.width, 390.0);
+        assert_eq!(app.state.design_studio.selected_id, target_layer);
+        assert_eq!(app.state.design_studio.tool, DesignTool::DirectSelect);
+        // User can undo the AI edit with Ctrl+Z
+        let _ = app.update(Message::Design(DesignMessage::Undo));
+        assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
+    }
+
+    #[test]
     fn no_desktop_iced_source_exceeds_2000_lines() {
         const MAX_LINES: usize = 2000;
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

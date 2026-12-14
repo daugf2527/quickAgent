@@ -19,7 +19,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const ALLOWED_OFFICE_EXTS: &[&str] = &["md", "markdown", "docx", "xlsx", "pptx", "pdf"];
+const ALLOWED_OFFICE_EXTS: &[&str] = &[
+    "md", "markdown", "docx", "xlsx", "pptx", "pdf", "svg", "qdesign",
+];
 const SKIP_SCAN_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -399,6 +401,8 @@ mod tests {
         assert!(is_allowed_office_extension(Path::new("sheet.xlsx")));
         assert!(is_allowed_office_extension(Path::new("deck.pptx")));
         assert!(is_allowed_office_extension(Path::new("manual.PDF")));
+        assert!(is_allowed_office_extension(Path::new("logo.svg")));
+        assert!(is_allowed_office_extension(Path::new("hero.qdesign")));
         assert!(!is_allowed_office_extension(Path::new("id_rsa")));
         assert!(!is_allowed_office_extension(Path::new(".env")));
         assert!(!is_allowed_office_extension(Path::new("config.yml")));

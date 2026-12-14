@@ -1079,6 +1079,7 @@ dependencies = [
  "rusqlite",
  "russh",
  "russh-sftp",
+ "rust-design",
  "rustpython-parser",
  "serde",
  "serde_json",
@@ -5429,6 +5430,7 @@ dependencies = [
  "resvg",
  "rfd",
  "roxmltree",
+ "rust-design",
  "rust-docx",
  "rust-pdf",
  "rust-pptx",
@@ -6100,6 +6102,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-design"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "image",
+ "png 0.17.16",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "uuid",
+]
+
+[[package]]
 name = "rust-docx"
 version = "0.1.0"
 dependencies = [
@@ -6143,6 +6160,8 @@ name = "rust-pptx"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "resvg",
  "roxmltree",
  "serde",
  "serde_json",

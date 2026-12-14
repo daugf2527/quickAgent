@@ -1431,8 +1431,20 @@ impl KernelClient {
                         slot_id: it["slot_id"]
                             .as_str()
                             .or_else(|| it["slotId"].as_str())
-                            .unwrap_or("")
-                            .to_owned(),
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                match it["ext"].as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+                                    "docx" => "word",
+                                    "xlsx" => "excel",
+                                    "pptx" => "ppt",
+                                    "pdf" => "pdf",
+                                    "md" | "markdown" => "markdown",
+                                    "db" | "sqlite" | "sqlite3" => "database",
+                                    "svg" | "qdesign" => "design",
+                                    _ => "",
+                                }
+                                .to_owned()
+                            }),
                         file_url: it["url"]
                             .as_str()
                             .or_else(|| it["fileUrl"].as_str())

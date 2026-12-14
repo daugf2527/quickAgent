@@ -280,3 +280,88 @@ fn ppt_helpers_align_zorder_and_paths() {
     assert!(normalize_new_ppt_relpath("../escape.pptx").is_err());
     assert!(normalize_new_ppt_relpath(r"C:\abs\deck.pptx").is_err());
 }
+
+#[test]
+fn ppt_compose_svg_create_replace_and_append_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().to_string_lossy().to_string();
+
+    let cover_svg = r##"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <rect width="1280" height="720" fill="#0F172A" />
+  <rect x="80" y="180" width="120" height="8" rx="4" fill="#10B981" />
+  <text x="80" y="270" font-size="52" font-weight="bold" fill="#F8FAFC">2026 年度架构汇报</text>
+  <text x="80" y="330" font-size="22" fill="#94A3B8">SVG 设计语言 → 原生可编辑 PPTX</text>
+  <circle cx="1040" cy="360" r="110" fill="#1E293B" stroke="#10B981" stroke-width="3" />
+  <path d="M1000 360 L1040 310 L1080 360 L1040 410 Z" fill="#10B981" />
+</svg>"##;
+
+    let body_svg = r##"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <rect width="1280" height="720" fill="#F8FAFC" />
+  <text x="64" y="80" font-size="32" font-weight="bold" fill="#0F172A">核心指标</text>
+  <rect x="64" y="140" width="540" height="460" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />
+  <text x="96" y="210" font-size="24" font-weight="bold" fill="#087164">99.95% 可用性</text>
+</svg>"##;
+
+    // 1. Create a 2-slide deck from inline SVGs
+    let created = tool_rpc::call(
+        "ppt__compose_svg",
+        &ws,
+        json!({
+            "path": "decks/svg-brief.pptx",
+            "mode": "create",
+            "slides": [
+                { "svg": cover_svg, "notes": "开场封面备注" },
+                { "svg": body_svg }
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(created["slide_count"], 2);
+    assert_eq!(created["slides_composed"], 2);
+    assert!(created["editable_text_shapes"].as_u64().unwrap() >= 4);
+    assert!(created["rasterized_vectors"].as_u64().unwrap() >= 1);
+
+    // 2. Re-open the written PPTX and verify native editable shapes & background survived round-trip
+    let reopened = PptDeck::open(&dir.path().join("decks/svg-brief.pptx")).unwrap();
+    assert_eq!(reopened.slides.len(), 2);
+    assert_eq!(reopened.slides[0].background, 0x0F172A);
+    assert_eq!(reopened.slides[0].notes, "开场封面备注");
+    assert!(reopened.slides[0].shapes.iter().any(|s| s.text == "2026 年度架构汇报" && s.text_box));
+    assert!(reopened.slides[0].shapes.iter().any(|s| matches!(s.visual, PptVisual::Image { .. })));
+
+    // 3. Replace slide 2 from an .svg file on disk
+    std::fs::create_dir_all(dir.path().join("svgs")).unwrap();
+    let v2_svg = body_svg.replace("99.95% 可用性", "99.99% 极速交付");
+    std::fs::write(dir.path().join("svgs/slide2.svg"), &v2_svg).unwrap();
+    let replaced = tool_rpc::call(
+        "ppt__compose_svg",
+        &ws,
+        json!({
+            "path": "decks/svg-brief.pptx",
+            "mode": "replace",
+            "slide": 2,
+            "svg_path": "svgs/slide2.svg",
+            "notes": "第2页更新后备注"
+        }),
+    )
+    .unwrap();
+    assert_eq!(replaced["slide"], 2);
+    assert_eq!(replaced["slide_count"], 2);
+
+    let read2 = tool_rpc::call(
+        "ppt__read_slide",
+        &ws,
+        json!({ "path": "decks/svg-brief.pptx", "slide": 2 }),
+    )
+    .unwrap();
+    assert_eq!(read2["slides"][0]["notes"], "第2页更新后备注");
+    assert!(
+        read2["slides"][0]["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["text"] == "99.99% 极速交付")
+    );
+}

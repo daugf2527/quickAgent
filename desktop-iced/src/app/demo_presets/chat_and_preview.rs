@@ -29,6 +29,61 @@ impl QuickAgentApp {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;
                     }
+                    Some("winter_snow") => {
+                        self.state.hero_mode = false;
+                        self.state.active_task_id = Some("demo-snow".into());
+                        self.state.tasks = vec![TaskItem {
+                            task_id: "demo-snow".into(),
+                            prompt: "话说这个动态下雪效果如何实现的，iced 能实现出来么？".into(),
+                            model: "gpt-6.2-sol".into(),
+                            provider_name: Some("subapi".into()),
+                            reasoning_effort: Some("high".into()),
+                            status: "completed".into(),
+                            workspace: Some("codex-workspace-mcp".into()),
+                            created_at: 1_797_230_900,
+                            updated_at: 1_797_230_960,
+                            ..TaskItem::default()
+                        }];
+                        self.state.apply_chat_events(vec![
+                            AgentEventItem {
+                                seq: 1,
+                                time: 1_797_230_900,
+                                event_type: "user/message".into(),
+                                data: json!({
+                                    "turn": 1,
+                                    "text": "话说这个动态下雪效果如何实现的，iced 能实现出来么？"
+                                }),
+                            },
+                            AgentEventItem {
+                                seq: 2,
+                                time: 1_797_230_945,
+                                event_type: "assistant/message".into(),
+                                data: json!({
+                                    "turn": 1,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "完全可以实现！整套冬季飘雪由三层轻量矢量画布构成：\n\n1. **三层景深飘雪粒子**：84 颗冰蓝半透明雪花叠加微风正弦摆动，100% 鼠标事件穿透。\n2. **输入框顶部动态积雪**：96 桶一维高度场实时承接落雪并做沙堆平滑，贴合圆角自然起伏。\n3. **四角窗花冰霜结晶**：程序化分形霜枝写入 `canvas::Cache` 零每帧重绘开销，右上角可随时一键隐藏。"
+                                    }
+                                }),
+                            },
+                            AgentEventItem {
+                                seq: 3,
+                                time: 1_797_230_950,
+                                event_type: "turn/end".into(),
+                                data: json!({ "turn": 1, "reason": "completed" }),
+                            },
+                        ]);
+                        self.state.cached_context = Some(ContextUsageSummary {
+                            used: 184_000,
+                            budget: 1_050_000,
+                            percent: 18,
+                            cache_hit_rate: Some(92),
+                            cost_usd: 1.24,
+                            ..ContextUsageSummary::default()
+                        });
+                        self.state.snow.set_enabled(true);
+                        self.state.snow.prewarm(240);
+                    }
                     Some("composer_multiline") => {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;

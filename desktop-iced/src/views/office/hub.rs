@@ -2,8 +2,8 @@
 
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, DbMessage, ExcelMessage, MarkdownMessage, Message, PdfMessage,
-    PptMessage, WordMessage,
+    ActiveDock, AppRuntime, DbMessage, DesignMessage, ExcelMessage, MarkdownMessage, Message,
+    PdfMessage, PptMessage, WordMessage,
 };
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, ghost_button,
@@ -22,7 +22,7 @@ struct HubModuleSpec {
     formats: &'static str,
 }
 
-const HUB_MODULES: [HubModuleSpec; 6] = [
+const HUB_MODULES: [HubModuleSpec; 7] = [
     HubModuleSpec {
         slot_id: "word",
         title: "Word 文档",
@@ -59,6 +59,12 @@ const HUB_MODULES: [HubModuleSpec; 6] = [
         subtitle: "数据表浏览、SQL 查询编辑、结构 DDL 与结果导出",
         formats: ".db / SQL",
     },
+    HubModuleSpec {
+        slot_id: "design",
+        title: "矢量绘图与 UI 设计",
+        subtitle: "贝塞尔钢笔与 SVG 矢量、UI 画板对齐、分块位图画笔与 PNG 导出",
+        formats: ".svg / .qdesign",
+    },
 ];
 
 fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
@@ -69,6 +75,7 @@ fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
         "excel" => Message::Excel(ExcelMessage::Enter(None)),
         "pdf" => Message::Pdf(PdfMessage::Enter(None)),
         "ppt" => Message::Ppt(PptMessage::Enter(None)),
+        "design" => Message::Design(DesignMessage::Enter(None)),
         other => {
             if let Some(card) = app
                 .studio_catalog
@@ -212,12 +219,15 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
     .padding(Padding::from([0, 22]))
     .align_y(Alignment::Center);
 
-    // Strictly 3 cards per row (3x2 grid) for crisp, balanced visual rhythm.
+    // Strictly 3 cards per row; pad incomplete trailing row so every card keeps exact 1/3 width.
     let mut grid = column![].spacing(14).width(Length::Fill);
     for chunk in HUB_MODULES.chunks(3) {
         let mut r = row![].spacing(14).width(Length::Fill);
         for spec in chunk {
             r = r.push(render_module_card(app, spec, p));
+        }
+        for _ in chunk.len()..3 {
+            r = r.push(container(space::horizontal()).width(Length::Fill));
         }
         grid = grid.push(r);
     }
@@ -248,6 +258,7 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
         ("pdf", "PDF"),
         ("markdown", "Markdown"),
         ("database", "数据库"),
+        ("design", "绘图"),
     ] {
         let is_cur = (active_filter.is_empty() && key == "all") || active_filter == key;
         filter_pills = filter_pills.push(

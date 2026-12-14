@@ -351,6 +351,46 @@ struct FocusViewArgs {
     message: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct SvgSlideSpec {
+    #[serde(default)]
+    svg: Option<String>,
+    #[serde(default)]
+    svg_path: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct ComposeSvgArgs {
+    path: String,
+    /// `"create"` (new/overwrite deck), `"append"` (insert into existing deck), or `"replace"` (overwrite 1-based `slide`).
+    /// Defaults to `"create"` when the file does not yet exist, or `"append"` when it does.
+    #[serde(default)]
+    mode: Option<String>,
+    /// 1-based target slide index (required for `"replace"`, optional insertion position for `"append"`).
+    #[serde(default)]
+    slide: Option<usize>,
+    /// Multi-slide SVG definitions.
+    #[serde(default)]
+    slides: Vec<SvgSlideSpec>,
+    /// Shorthand single-slide inline SVG XML.
+    #[serde(default)]
+    svg: Option<String>,
+    /// Shorthand single-slide workspace `.svg` file path.
+    #[serde(default)]
+    svg_path: Option<String>,
+    /// Shorthand single-slide speaker notes.
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default = "default_true")]
+    overwrite: bool,
+}
+
 pub fn call(name: &str, workspace_root: &str, arguments: Value) -> Result<Value> {
     dispatch(Call {
         name: name.to_owned(),
@@ -867,6 +907,157 @@ fn dispatch(req: Call) -> Result<Value> {
                 "modified": modified,
                 "dry_run": a.dry_run,
                 "hits": hit_json,
+            })
+        }
+        "ppt__compose_svg" => {
+            let mut a: ComposeSvgArgs = serde_json::from_value(input)?;
+            if a.slides.is_empty() && (a.svg.is_some() || a.svg_path.is_some()) {
+                a.slides.push(SvgSlideSpec {
+                    svg: a.svg.take(),
+                    svg_path: a.svg_path.take(),
+                    notes: a.notes.take(),
+                });
+            }
+            ensure!(
+                !a.slides.is_empty(),
+                "provide `slides` (array of {{svg|svg_path, notes?}}) or top-level `svg`/`svg_path`"
+            );
+            let (abs, rel) = ws.resolve(&a.path, &["pptx"])?;
+            let mode = a
+                .mode
+                .as_deref()
+                .map(|m| m.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| {
+                    if abs.is_file() {
+                        "append".to_owned()
+                    } else {
+                        "create".to_owned()
+                    }
+                });
+
+            let mut compiled_slides = Vec::with_capacity(a.slides.len());
+            let mut total_shapes = 0usize;
+            let mut editable_text_shapes = 0usize;
+            let mut native_shapes = 0usize;
+            let mut rasterized_vectors = 0usize;
+            let mut embedded_images = 0usize;
+
+            for (idx, spec) in a.slides.iter().enumerate() {
+                let raw_svg = if let Some(inline) = spec
+                    .svg
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    inline.to_owned()
+                } else if let Some(svg_path) = spec
+                    .svg_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (svg_abs, svg_rel) = ws.resolve(svg_path, &["svg"])?;
+                    ensure!(svg_abs.is_file(), "SVG file does not exist: {svg_rel}");
+                    std::fs::read_to_string(&svg_abs)
+                        .with_context(|| format!("read SVG file {svg_rel}"))?
+                } else {
+                    bail!("slide {} requires `svg` or `svg_path`", idx + 1);
+                };
+
+                let (mut slide, stats) = crate::svg_import::parse_svg_slide(&raw_svg, |href| {
+                    let (img_abs, img_rel) =
+                        ws.resolve(href, &["png", "jpg", "jpeg", "webp", "gif", "bmp"])?;
+                    ensure!(img_abs.is_file(), "image file does not exist: {img_rel}");
+                    let meta = std::fs::metadata(&img_abs)?;
+                    ensure!(
+                        meta.len() <= MAX_IMAGE_BYTES,
+                        "image exceeds 16 MiB limit: {img_rel}"
+                    );
+                    let bytes = std::fs::read(&img_abs)?;
+                    let ext = img_abs
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("png")
+                        .to_ascii_lowercase();
+                    Ok((bytes, ext))
+                })
+                .with_context(|| format!("compile SVG for slide {}", idx + 1))?;
+
+                if let Some(notes) = &spec.notes {
+                    slide.notes = notes.clone();
+                }
+                total_shapes += stats.total_shapes;
+                editable_text_shapes += stats.editable_text_shapes;
+                native_shapes += stats.native_shapes;
+                rasterized_vectors += stats.rasterized_vectors;
+                embedded_images += stats.embedded_images;
+                compiled_slides.push(slide);
+            }
+
+            let slides_composed = compiled_slides.len();
+            let focus_slide: usize;
+            let deck = match mode.as_str() {
+                "create" => {
+                    let mut d = PptDeck::new();
+                    d.slides = compiled_slides;
+                    focus_slide = 1;
+                    d
+                }
+                "append" => {
+                    let mut d = if abs.is_file() {
+                        PptDeck::open(&abs)?
+                    } else {
+                        let mut empty = PptDeck::new();
+                        empty.slides.clear();
+                        empty
+                    };
+                    let insert_at = a
+                        .slide
+                        .map(|p| p.saturating_sub(1).min(d.slides.len()))
+                        .unwrap_or(d.slides.len());
+                    focus_slide = insert_at + 1;
+                    for (offset, s) in compiled_slides.into_iter().enumerate() {
+                        d.slides.insert(insert_at + offset, s);
+                    }
+                    d
+                }
+                "replace" => {
+                    ensure!(abs.is_file(), "PPTX file does not exist: {rel}");
+                    let mut d = PptDeck::open(&abs)?;
+                    let start = a.slide.context("`slide` (1-based) is required when mode is 'replace'")?;
+                    ensure!(
+                        start >= 1 && start <= d.slides.len(),
+                        "slide {start} out of range (1..={})",
+                        d.slides.len()
+                    );
+                    focus_slide = start;
+                    let idx0 = start - 1;
+                    let mut iter = compiled_slides.into_iter();
+                    if let Some(first) = iter.next() {
+                        d.slides[idx0] = first;
+                    }
+                    for (offset, extra) in iter.enumerate() {
+                        d.slides.insert(idx0 + 1 + offset, extra);
+                    }
+                    d
+                }
+                other => bail!("unsupported mode '{other}' (expected create | append | replace)"),
+            };
+
+            let overwrite_flag = if mode == "create" { a.overwrite } else { true };
+            deck.export(&abs, overwrite_flag)?;
+            json!({
+                "path": rel,
+                "mode": mode,
+                "slide": focus_slide,
+                "slide_count": deck.slides.len(),
+                "slides_composed": slides_composed,
+                "created": mode == "create",
+                "total_shapes": total_shapes,
+                "editable_text_shapes": editable_text_shapes,
+                "native_shapes": native_shapes,
+                "rasterized_vectors": rasterized_vectors,
+                "embedded_images": embedded_images,
             })
         }
         "ppt__focus_view" => {
