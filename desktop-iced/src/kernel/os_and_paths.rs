@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::process::Command;
 use std::{
     path::PathBuf,
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 /// Persisted desktop UI preferences stored in `desktop_data_dir()/iced-prefs.json`.
@@ -772,6 +772,55 @@ pub fn parse_settings_summary(raw: &Value) -> SettingsSummary {
 }
 
 /// Cross-platform OS file launcher (never flashes a console window on Windows).
+fn project_directory(raw: &str) -> Result<PathBuf> {
+    let clean = if raw.starts_with("file://") || raw.starts_with("FILE://") {
+        let paths = parse_clipboard_file_uri_list(raw);
+        anyhow::ensure!(paths.len() == 1, "项目路径无效");
+        paths[0].clone()
+    } else {
+        strip_verbatim_prefix(raw)
+    };
+    Ok(PathBuf::from(clean))
+}
+
+#[cfg(any(windows, test))]
+fn explorer_directory(raw: &str) -> String {
+    strip_verbatim_prefix(raw).replace('/', "\\")
+}
+
+pub fn reveal_project(raw: &str) -> Result<()> {
+    let path = project_directory(raw)?;
+    anyhow::ensure!(path.is_absolute() && path.is_dir(), "项目目录不存在或无法访问");
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        if path.parent().is_none() {
+            return open_path_in_os(&path);
+        }
+        #[cfg(windows)]
+        let mut cmd = quickagent_bridge::platform::bg_command("explorer.exe");
+        #[cfg(windows)]
+        cmd.arg("/select,").arg(explorer_directory(&path.to_string_lossy()));
+        #[cfg(target_os = "macos")]
+        let mut cmd = Command::new("/usr/bin/open");
+        #[cfg(target_os = "macos")]
+        cmd.arg("-R").arg(&path);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    open_path_in_os(&path)
+}
+
+#[test]
+fn reveal_project_paths() {
+    for raw in [r"\\?\C:\项目 A", "C:/项目 A", "file:///C:/项目%20A"] {
+        let path = project_directory(raw).unwrap();
+        assert_eq!(explorer_directory(&path.to_string_lossy()), r"C:\项目 A");
+    }
+    assert_eq!(explorer_directory("c:/work/demo"), r"c:\work\demo");
+    assert!(reveal_project("relative").is_err());
+}
+
 pub fn open_path_in_os(path: &std::path::Path) -> Result<()> {
     let clean = strip_verbatim_prefix(&path.to_string_lossy());
     #[cfg(windows)]

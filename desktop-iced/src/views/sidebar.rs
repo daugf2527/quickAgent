@@ -966,13 +966,31 @@ pub fn view_sidebar<'a>(
             .spacing(3)
             .width(Length::Fill);
 
-            // Project overflow actions (`重命名` · `移除项目` — NO Notes/Memory!)
             if pmenu_open {
                 let ppath = group.path.clone();
                 let ptitle = group.title.clone();
+                let reveal_label = if cfg!(target_os = "macos") {
+                    "在访达中显示"
+                } else if cfg!(windows) {
+                    "在文件资源管理器中显示"
+                } else {
+                    "在文件管理器中打开"
+                };
                 proj_col = proj_col.push(
                     container(
-                        row![
+                        column![
+                            button(
+                                row![
+                                    ui_icon(UiIcon::Folder, 14.0, ink2),
+                                    text(reveal_label).size(11.0)
+                                        .shaping(text::Shaping::Advanced).color(ink2),
+                                ].spacing(6).align_y(Alignment::Center)
+                            )
+                            .width(Length::Fill)
+                            .padding([5, 8])
+                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+                            .on_press(Message::RevealProject(ppath.clone())),
+                            row![
                             button(
                                 text("重命名")
                                     .size(11.0)
@@ -1013,9 +1031,8 @@ pub fn view_sidebar<'a>(
                                 confirm_label: "移除".into(),
                                 action: ConfirmAction::RemoveProject(ppath),
                             })),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
+                            ].spacing(4).align_y(Alignment::Center),
+                        ].spacing(2),
                     )
                     .width(Length::Fill)
                     .padding([4, 8])

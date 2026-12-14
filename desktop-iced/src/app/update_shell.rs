@@ -552,6 +552,13 @@ impl QuickAgentApp {
                 self.state.open_row_menu = target;
                 Task::none()
             }
+            Message::RevealProject(path) => {
+                self.state.open_row_menu = None;
+                if let Err(error) = reveal_project(&path) {
+                    return self.notify_toast(format!("无法定位项目：{error}"), true);
+                }
+                Task::none()
+            }
             Message::OpenRenameDialog(target, current) => {
                 let title = match target {
                     RenameTarget::Session(_) => "重命名会话",

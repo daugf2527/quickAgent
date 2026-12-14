@@ -76,6 +76,7 @@ pub enum Message {
     HoverSidebarRow(Option<RowMenuTarget>),
     ToggleRowMenu(Option<RowMenuTarget>),
     OpenRenameDialog(RenameTarget, String),
+    RevealProject(String),
     RenameDraftChanged(String),
     SubmitRenameDialog,
     CloseRenameDialog,

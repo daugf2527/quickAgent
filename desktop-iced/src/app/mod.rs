@@ -231,6 +231,7 @@ impl QuickAgentApp {
                 | Message::HoverSidebarRow(..)
                 | Message::ToggleRowMenu(..)
                 | Message::OpenRenameDialog(..)
+                | Message::RevealProject(..)
                 | Message::RenameDraftChanged(..)
                 | Message::CloseRenameDialog
                 | Message::SubmitRenameDialog
