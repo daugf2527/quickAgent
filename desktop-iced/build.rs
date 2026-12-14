@@ -106,18 +106,27 @@ fn find_rc_exe() -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from("rc.exe"));
     }
 
-    let kits_bin = std::path::PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin");
-    let entries = std::fs::read_dir(&kits_bin).ok()?;
-    let mut versions: Vec<std::path::PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    versions.sort();
-    for ver in versions.into_iter().rev() {
-        let candidate = ver.join("x64").join("rc.exe");
-        if candidate.is_file() {
-            return Some(candidate);
+    for kits_root in [
+        r"C:\Program Files (x86)\Windows Kits\10\bin",
+        r"C:\Program Files\Windows Kits\10\bin",
+    ] {
+        let kits_bin = std::path::PathBuf::from(kits_root);
+        let Ok(entries) = std::fs::read_dir(&kits_bin) else {
+            continue;
+        };
+        let mut versions: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        for ver in versions.into_iter().rev() {
+            for arch in ["x64", "arm64", "x86"] {
+                let candidate = ver.join(arch).join("rc.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
         }
     }
     None

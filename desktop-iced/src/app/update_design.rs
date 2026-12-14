@@ -386,6 +386,12 @@ impl QuickAgentApp {
                 {
                     let _ = self.update_design(PenFinish { closed: false });
                 }
+                if self.state.design_studio.tool == DesignTool::Crop && tool != DesignTool::Crop {
+                    self.state.design_studio.crop_rect_draft = None;
+                }
+                if tool == DesignTool::Crop {
+                    return self.design_start_layer_crop();
+                }
                 self.state.design_studio.tool = tool;
                 if matches!(tool, DesignTool::Brush | DesignTool::Eraser) {
                     self.state.design_studio.ensure_active_raster_layer();
@@ -437,10 +443,50 @@ impl QuickAgentApp {
                 Task::none()
             }
 
-            // Layer operations
+            // Layer operations & multi-selection
             SelectNode(id) => {
-                self.state.design_studio.selected_id = id;
-                self.state.design_studio.sync_inspector_inputs();
+                self.state.design_studio.set_single_selection(id);
+                Task::none()
+            }
+            ToggleSelectNode(id) => self.design_toggle_select(id),
+            SetMultiSelection(ids) => self.design_set_multi_selection(ids),
+            SelectAllLayers => self.design_select_all(),
+            CopySelected => self.design_copy_selected(),
+            PasteClipboard => self.design_paste_clipboard(),
+            BringToFront => self.design_reorder_selected("front"),
+            SendToBack => self.design_reorder_selected("back"),
+            BringForward => self.design_reorder_selected("forward"),
+            SendBackward => self.design_reorder_selected("backward"),
+            ToggleClippingMask(id) => self.design_toggle_clipping_mask(id),
+            MoveSelectedNodes { dx, dy, commit_undo } => self.design_move_selected(dx, dy, commit_undo),
+            AltCloneSelectedAndMove { dx, dy } => self.design_alt_clone_and_move(dx, dy),
+            ResizeSelectedGroup { orig_union, new_union, snapshots, commit_undo } => {
+                self.design_resize_selected_group(orig_union, new_union, snapshots, commit_undo)
+            }
+            NudgeSelected { dx, dy } => self.design_move_selected(dx, dy, true),
+            FlipSelectedHorizontal => self.design_flip_selected(true),
+            FlipSelectedVertical => self.design_flip_selected(false),
+            DistributeSelected { horizontal } => self.design_distribute_selected(horizontal),
+            StartLayerCrop => self.design_start_layer_crop(),
+            UpdateCropDraft(rect) => {
+                self.state.design_studio.crop_rect_draft = Some(rect);
+                Task::none()
+            }
+            ApplyCropDraft => self.design_apply_crop_draft(),
+            CancelCropDraft => {
+                if self.state.design_studio.tool == DesignTool::Crop {
+                    self.state.design_studio.crop_rect_draft = None;
+                    self.state.design_studio.tool = DesignTool::Select;
+                } else if !self.state.design_studio.pen_draft.is_empty() {
+                    self.state.design_studio.pen_draft.clear();
+                } else {
+                    self.state.design_studio.set_single_selection(None);
+                }
+                Task::none()
+            }
+            ClearLayerCrop(id) => self.design_clear_layer_crop(id),
+            ToggleLockAspectRatio => {
+                self.state.design_studio.lock_aspect_ratio = !self.state.design_studio.lock_aspect_ratio;
                 Task::none()
             }
             AddRect => {
@@ -465,7 +511,7 @@ impl QuickAgentApp {
                 );
                 let id = node.id.clone();
                 self.state.design_studio.doc.layers.push(node);
-                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.set_single_selection(Some(id));
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
@@ -487,7 +533,7 @@ impl QuickAgentApp {
                 );
                 let id = node.id.clone();
                 self.state.design_studio.doc.layers.push(node);
-                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.set_single_selection(Some(id));
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
@@ -512,7 +558,7 @@ impl QuickAgentApp {
                 );
                 let id = node.id.clone();
                 self.state.design_studio.doc.layers.push(node);
-                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.set_single_selection(Some(id));
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
@@ -535,35 +581,13 @@ impl QuickAgentApp {
                 );
                 let id = node.id.clone();
                 self.state.design_studio.doc.layers.push(node);
-                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.set_single_selection(Some(id));
                 self.state.design_studio.tool = DesignTool::Brush;
                 self.state.design_studio.mark_changed(true);
                 Task::none()
             }
-            DuplicateSelected => {
-                let Some(mut cloned) = self.state.design_studio.selected_node().cloned() else {
-                    return Task::none();
-                };
-                self.state.design_studio.push_undo();
-                cloned.id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
-                cloned.name = format!("{} 副本", cloned.name);
-                cloned.translate(18.0, 18.0);
-                let id = cloned.id.clone();
-                self.state.design_studio.doc.layers.push(cloned);
-                self.state.design_studio.selected_id = Some(id);
-                self.state.design_studio.mark_changed(true);
-                Task::none()
-            }
-            DeleteSelected => {
-                let Some(id) = self.state.design_studio.selected_id.clone() else {
-                    return Task::none();
-                };
-                self.state.design_studio.push_undo();
-                self.state.design_studio.doc.layers.retain(|n| n.id != id);
-                self.state.design_studio.ensure_valid_selection();
-                self.state.design_studio.mark_changed(true);
-                Task::none()
-            }
+            DuplicateSelected => self.design_duplicate_selected_multi(),
+            DeleteSelected => self.design_delete_selected_multi(),
             MoveLayerUp(id) => {
                 if let Some(pos) = self
                     .state
@@ -683,7 +707,7 @@ impl QuickAgentApp {
                 };
                 let id = node.id.clone();
                 self.state.design_studio.doc.layers.push(node);
-                self.state.design_studio.selected_id = Some(id);
+                self.state.design_studio.set_single_selection(Some(id));
                 self.state.design_studio.tool = DesignTool::Select;
                 self.state.design_studio.mark_changed(false);
                 Task::none()
@@ -763,6 +787,11 @@ impl QuickAgentApp {
                 Task::none()
             }
             PenFinish { closed } => {
+                if self.state.design_studio.tool == DesignTool::Crop
+                    && self.state.design_studio.crop_rect_draft.is_some()
+                {
+                    return self.design_apply_crop_draft();
+                }
                 let points = std::mem::take(&mut self.state.design_studio.pen_draft);
                 if points.len() >= 2 {
                     self.state.design_studio.push_undo();
@@ -786,7 +815,7 @@ impl QuickAgentApp {
                     );
                     let id = node.id.clone();
                     self.state.design_studio.doc.layers.push(node);
-                    self.state.design_studio.selected_id = Some(id);
+                    self.state.design_studio.set_single_selection(Some(id));
                     self.state.design_studio.mark_changed(false);
                 }
                 Task::none()
@@ -1073,10 +1102,7 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            AlignSelected(align) => {
-                self.state.design_studio.align_selected_to_artboard(align);
-                Task::none()
-            }
+            AlignSelected(align) => self.design_align_selected_multi(align),
 
             // Brush controls & Krita brush presets
             SelectBrushPreset(preset) => {
@@ -1261,7 +1287,7 @@ impl QuickAgentApp {
                                 );
                                 let id = node.id.clone();
                                 self.state.design_studio.doc.layers.push(node);
-                                self.state.design_studio.selected_id = Some(id.clone());
+                                self.state.design_studio.set_single_selection(Some(id.clone()));
                                 self.state.design_studio.rebuild_single_raster_texture(&id);
                                 self.state.design_studio.mark_changed(true);
                                 self.state.design_studio.notice =
@@ -1348,7 +1374,7 @@ impl QuickAgentApp {
                         true,
                     ) {
                         Ok((fg_id, _bg_id)) => {
-                            self.state.design_studio.selected_id = Some(fg_id);
+                            self.state.design_studio.set_single_selection(Some(fg_id));
                             self.state.design_studio.mark_changed(true);
                             self.state.design_studio.notice =
                                 Some("已提取独立透明主体层，可放心编辑底层背景".to_owned());
@@ -1638,6 +1664,7 @@ fn parse_design_tool(raw: &str) -> Option<DesignTool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "select" => Some(DesignTool::Select),
         "direct_select" | "anchor" => Some(DesignTool::DirectSelect),
+        "crop" => Some(DesignTool::Crop),
         "pen" => Some(DesignTool::Pen),
         "pencil" => Some(DesignTool::Pencil),
         "rect" => Some(DesignTool::Rect),
@@ -1672,8 +1699,7 @@ fn apply_design_focus_options(
     if let Some(id) = layer_id
         && st.doc.find_node(&id).is_some()
     {
-        st.selected_id = Some(id);
-        st.sync_inspector_inputs();
+        st.set_single_selection(Some(id));
     }
     if let Some(t) = tool {
         st.tool = t;

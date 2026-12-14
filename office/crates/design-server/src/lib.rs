@@ -455,4 +455,101 @@ mod tests {
         assert_eq!(quad_warped.pixel(0, 0)[3], 0, "outside quad should be transparent");
         assert_eq!(quad_warped.pixel(32, 32)[3], 255, "inside quad should be opaque");
     }
+
+    #[test]
+    fn layer_crop_clipping_mask_flip_group_scale_and_distribute_work() {
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        let r1 = DesignNode::new(
+            "底层圆角卡",
+            NodeKind::Rect {
+                x: 40.0,
+                y: 40.0,
+                width: 120.0,
+                height: 120.0,
+                radius: 24.0,
+                fill: Paint::solid(Rgba8::rgb(29, 158, 117)),
+                stroke: None,
+            },
+        );
+        let mut r2 = DesignNode::new(
+            "上层色块",
+            NodeKind::Rect {
+                x: 20.0,
+                y: 20.0,
+                width: 200.0,
+                height: 200.0,
+                radius: 0.0,
+                fill: Paint::solid(Rgba8::rgb(239, 68, 68)),
+                stroke: None,
+            },
+        );
+        r2.clip_to_below = true;
+        assert!(r2.crop_to_rect(50.0, 50.0, 80.0, 80.0));
+        assert_eq!(r2.clip_rect, Some([50.0, 50.0, 80.0, 80.0]));
+
+        let r3 = DesignNode::new(
+            "第三块",
+            NodeKind::Rect {
+                x: 340.0,
+                y: 40.0,
+                width: 80.0,
+                height: 80.0,
+                radius: 8.0,
+                fill: Paint::solid(Rgba8::rgb(59, 130, 246)),
+                stroke: None,
+            },
+        );
+        let id1 = r1.id.clone();
+        let id2 = r2.id.clone();
+        let id3 = r3.id.clone();
+        doc.layers.push(r1);
+        doc.layers.push(r2);
+        doc.layers.push(r3);
+
+        // Clipping mask & clip_rect render + SVG export cleanly
+        assert_eq!(doc.clip_base_index(1), Some(0));
+        let svg = export_svg(&doc);
+        assert!(svg.contains("<clipPath id=\"clip_1\">"));
+        assert!(svg.contains("clip-path=\"url(#clip_1)\""));
+        let pm = render_document_pixmap(&doc, 1.0).unwrap();
+        // Pixel (25, 25) is inside r2's raw rect, but OUTSIDE r1's clipping mask -> stays white artboard!
+        let px = pm.pixel(25, 25).unwrap();
+        assert_eq!((px.red(), px.green(), px.blue()), (255, 255, 255));
+
+        // Multi-layer group scaling from snapshot
+        let ids = vec![id1.clone(), id3.clone()];
+        let orig_u = doc.union_bounds(&ids).unwrap();
+        let snaps: Vec<(String, [f32; 4])> = ids
+            .iter()
+            .map(|id| (id.clone(), doc.find_node(id).unwrap().bounds()))
+            .collect();
+        let new_u = [orig_u[0], orig_u[1], orig_u[2] * 0.5, orig_u[3] * 0.5];
+        doc.scale_group_from_snapshot(orig_u, new_u, &snaps);
+        assert!((doc.find_node(&id1).unwrap().bounds()[2] - 60.0).abs() < 0.5);
+        assert!((doc.find_node(&id3).unwrap().bounds()[2] - 40.0).abs() < 0.5);
+
+        // Flip horizontal around center
+        let mut p_node = DesignNode::new(
+            "三角",
+            NodeKind::Path {
+                points: vec![
+                    BezierPoint::corner(10.0, 10.0),
+                    BezierPoint::corner(50.0, 10.0),
+                    BezierPoint::corner(10.0, 50.0),
+                ],
+                closed: true,
+                fill: Paint::solid(Rgba8::BLACK),
+                stroke: None,
+            },
+        );
+        p_node.flip_horizontal(30.0);
+        if let NodeKind::Path { points, .. } = &p_node.kind {
+            assert!((points[0].anchor[0] - 50.0).abs() < 0.1);
+            assert!((points[1].anchor[0] - 10.0).abs() < 0.1);
+        }
+
+        // Distribute 3 layers evenly
+        let all_ids = vec![id1.clone(), id2.clone(), id3.clone()];
+        assert!(doc.distribute_layers(&all_ids, true));
+    }
 }

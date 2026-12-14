@@ -198,8 +198,15 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
 
             let mut list = column![].spacing(4).width(Length::Fill);
             for node in st.doc.layers.iter().rev() {
-                let selected = st.selected_id.as_deref() == Some(node.id.as_str());
-                let bg = if selected { p.brand_mist } else { p.bg_paper };
+                let selected = st.is_selected(&node.id);
+                let is_primary = st.selected_id.as_deref() == Some(node.id.as_str());
+                let bg = if is_primary {
+                    p.brand_soft
+                } else if selected {
+                    p.brand_mist
+                } else {
+                    p.bg_paper
+                };
                 let border_c = if selected {
                     brand.scale_alpha(0.55)
                 } else {
@@ -213,31 +220,79 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
                     ink1
                 };
                 let id_select = node.id.clone();
+                let id_toggle = node.id.clone();
+                let id_clip = node.id.clone();
                 let id_vis = node.id.clone();
                 let id_lock = node.id.clone();
 
-                let sub_meta = if node.is_raster() {
-                    "位图分块层".to_owned()
+                let mut meta_parts = Vec::new();
+                if node.clip_to_below {
+                    meta_parts.push("↳蒙版".to_owned());
+                }
+                if node.clip_rect.is_some() {
+                    meta_parts.push("已裁剪".to_owned());
+                }
+                if node.is_raster() {
+                    meta_parts.push("位图分块".to_owned());
                 } else {
-                    format!(
-                        "{} · {:.0}%",
-                        node.kind_badge(),
-                        node.opacity * 100.0
-                    )
-                };
+                    meta_parts.push(format!("{} · {:.0}%", node.kind_badge(), node.opacity * 100.0));
+                }
+                let sub_meta = meta_parts.join(" · ");
+
+                let multi_chk = button(
+                    text(if selected { "✓" } else { "+" })
+                        .size(9.5)
+                        .font(bold_font())
+                        .color(if selected { Color::WHITE } else { ink3 }),
+                )
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(16.0))
+                .padding(0)
+                .style(flat_button(
+                    if selected { brand } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    4.0.into(),
+                ))
+                .on_press(Message::Design(DesignMessage::ToggleSelectNode(id_toggle)));
+
+                let clip_btn = button(
+                    text("↳")
+                        .size(11.0)
+                        .font(bold_font())
+                        .color(if node.clip_to_below {
+                            brand_deep
+                        } else {
+                            ink3.scale_alpha(0.55)
+                        }),
+                )
+                .width(Length::Fixed(20.0))
+                .height(Length::Fixed(22.0))
+                .padding(0)
+                .style(flat_button(
+                    if node.clip_to_below {
+                        p.brand_soft
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    p.bg_tint_hover,
+                    ink2,
+                    5.0.into(),
+                ))
+                .on_press(Message::Design(DesignMessage::ToggleClippingMask(id_clip)));
 
                 let row_btn = button(
                     row![
                         layer_thumbnail(node, p),
                         column![
-                            text(truncate_display_units(&node.name, 14))
+                            text(truncate_display_units(&node.name, 11))
                                 .size(11.3)
                                 .font(if selected { bold_font() } else { ui_font() })
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
                                 .color(title_color),
                             text(sub_meta)
-                                .size(9.5)
+                                .size(9.3)
                                 .font(ui_font())
                                 .shaping(text::Shaping::Advanced)
                                 .color(ink3),
@@ -245,11 +300,11 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
                         .spacing(1)
                         .width(Length::Fill),
                     ]
-                    .spacing(7)
+                    .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
-                .padding([4, 5])
+                .padding([4, 4])
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
                 .on_press(Message::Design(DesignMessage::SelectNode(Some(id_select))));
 
@@ -293,7 +348,7 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
 
                 list = list.push(
                     container(
-                        row![row_btn, vis_btn, lock_btn]
+                        row![multi_chk, row_btn, clip_btn, vis_btn, lock_btn]
                             .spacing(2)
                             .align_y(Alignment::Center),
                     )

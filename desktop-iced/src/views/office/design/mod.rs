@@ -2,6 +2,7 @@
 
 mod brushes;
 mod canvas;
+mod canvas_draw;
 mod color_picker;
 mod inspector;
 mod layers;
@@ -112,8 +113,9 @@ fn compact_slider<'a>(
 
 fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
     match tool {
-        DesignTool::Select => "选择 (V)：拖拽移动、四角缩放，支持画板中线与边缘智能吸附".into(),
+        DesignTool::Select => "选择 (V)：框选/Shift+点击多选 · Shift 等比缩放/正交移动 · Alt 中心缩放/克隆 · 空格抓手 · 方向键微调".into(),
         DesignTool::DirectSelect => "锚点 (A)：拖拽矢量锚点与贝塞尔切线手柄精调曲线".into(),
+        DesignTool::Crop => "裁剪 (C)：拖拽裁剪框边缘调整（Shift 等比），按 Enter 裁剪选中图层或画板，Esc 取消".into(),
         DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击加折点、拖拽拉贝塞尔曲线、点起点闭合、右键结束".into(),
         DesignTool::Pen => "钢笔 (P)：单击或拖拽绘制 Illustrator 风格三次贝塞尔路径".into(),
         DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
@@ -247,7 +249,32 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    if is_brush_mode {
+    if st.tool == DesignTool::Crop {
+        let crop_dim = st
+            .crop_rect_draft
+            .map(|[_, _, cw, ch]| format!("{:.0} × {:.0} px", cw, ch))
+            .unwrap_or_else(|| "拖拽框选范围".to_owned());
+        let target_lbl = match st.effective_selected_ids().len() {
+            0 => "目标：整张画板".to_owned(),
+            1 => "目标：选中图层".to_owned(),
+            n => format!("目标：{n} 个选中图层"),
+        };
+        ctx_row = ctx_row
+            .push(text(target_lbl).size(11.0).shaping(text::Shaping::Advanced).color(ink2))
+            .push(text(crop_dim).size(11.0).font(mono_font()).color(ink1))
+            .push(top_btn(
+                "确认裁剪 (Enter)",
+                true,
+                p,
+                Message::Design(DesignMessage::ApplyCropDraft),
+            ))
+            .push(top_btn(
+                "取消 (Esc)",
+                false,
+                p,
+                Message::Design(DesignMessage::CancelCropDraft),
+            ));
+    } else if is_brush_mode {
         // Quick Krita brush preset pills + live Size / Opacity / Hardness sliders!
         for preset in [
             BrushPresetId::InkPen,
@@ -346,6 +373,30 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                     .height(Length::Fixed(16.0))
                     .style(move |_| flat_surface(divider_c, 0.0.into())),
             )
+            .push(top_btn(
+                if st.lock_aspect_ratio { "等比:开" } else { "等比(Shift)" },
+                st.lock_aspect_ratio,
+                p,
+                Message::Design(DesignMessage::ToggleLockAspectRatio),
+            ))
+            .push(top_btn(
+                "水平翻转",
+                false,
+                p,
+                Message::Design(DesignMessage::FlipSelectedHorizontal),
+            ))
+            .push(top_btn(
+                "垂直翻转",
+                false,
+                p,
+                Message::Design(DesignMessage::FlipSelectedVertical),
+            ))
+            .push(top_btn(
+                "裁剪层(C)",
+                false,
+                p,
+                Message::Design(DesignMessage::StartLayerCrop),
+            ))
             .push(
                 button(
                     row![
@@ -401,7 +452,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     // 3. Vertical Left Tool Rail with Crisp Vector Icons + Illustrator Fill/Stroke Wells
     let mut tool_rail = column![].spacing(3).align_x(Alignment::Center);
     let groups: [&[DesignTool]; 4] = [
-        &[DesignTool::Select, DesignTool::DirectSelect],
+        &[DesignTool::Select, DesignTool::DirectSelect, DesignTool::Crop],
         &[
             DesignTool::Pen,
             DesignTool::Pencil,

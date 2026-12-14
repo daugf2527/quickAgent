@@ -8,10 +8,19 @@
 use crate::state::Message;
 use crate::theme::{Palette, flat_button, rgba};
 use crate::views::ui_font;
+use iced::advanced::layout::{Layout, Limits, Node};
+use iced::advanced::overlay;
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, LineCap, Path, Stroke};
-use iced::widget::{button, container, row, text};
-use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
+use iced::widget::{button, container, image, row, text};
+use iced::{
+    Alignment, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    Vector, mouse,
+};
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 const FLAKE_COUNT: usize = 84;
 const DRIFT_BUCKETS: usize = 96;
@@ -35,6 +44,9 @@ pub struct SnowState {
     pub enabled: bool,
     pub elapsed: f32,
     pub frost_progress: f32,
+    growth_stage: u8,
+    active_dark: bool,
+    growing_handles: Option<FrostThemeHandles>,
     flakes: Vec<SnowFlake>,
     drift: [f32; DRIFT_BUCKETS],
     frost_cache: canvas::Cache,
@@ -94,6 +106,9 @@ impl SnowState {
             enabled,
             elapsed: 0.0,
             frost_progress: 0.0,
+            growth_stage: 0,
+            active_dark: false,
+            growing_handles: None,
             flakes,
             drift: [0.0; DRIFT_BUCKETS],
             frost_cache: canvas::Cache::default(),
@@ -110,12 +125,48 @@ impl SnowState {
         }
         self.enabled = enabled;
         self.frost_cache.clear();
-        if enabled && self.drift.iter().copied().fold(0.0_f32, f32::max) < 1.5 {
-            self.prewarm(65);
+        if enabled {
+            // Prewarm snowdrift slightly if brand-new, then let frost bloom smoothly from 0 -> 1.
+            if self.drift.iter().copied().fold(0.0_f32, f32::max) < 1.5 {
+                self.prewarm(50);
+            }
+            self.restart_composer_frost();
+        } else {
+            self.growing_handles = None;
         }
     }
 
-    pub fn clear_cache(&self) {
+    /// Reset composer frost to 0 so it blooms outward from the 4 corners after sending a message.
+    pub fn restart_composer_frost(&mut self) {
+        self.frost_progress = 0.0;
+        self.growth_stage = 0;
+        self.growing_handles = None;
+        self.frost_cache.clear();
+    }
+
+    /// Snap directly to a specific growth fraction (`0.0..=1.0`) for deterministic preview/tests.
+    pub fn set_frost_growth_snapshot(&mut self, progress: f32, dark: bool) {
+        let p = progress.clamp(0.0, 1.0);
+        self.frost_progress = p;
+        self.active_dark = dark;
+        let eased = p * p * (3.0 - 2.0 * p);
+        let stage = (eased * 28.0).round().clamp(0.0, 28.0) as u8;
+        self.growth_stage = stage;
+        self.growing_handles = if stage == 0 || stage >= 28 {
+            None
+        } else {
+            build_theme_frost_handles(dark, eased)
+        };
+        self.frost_cache.clear();
+    }
+
+    pub fn clear_cache(&mut self, dark: bool) {
+        if self.active_dark != dark && self.growth_stage > 0 && self.growth_stage < 28 {
+            let p = self.frost_progress.clamp(0.0, 1.0);
+            let eased = p * p * (3.0 - 2.0 * p);
+            self.active_dark = dark;
+            self.growing_handles = build_theme_frost_handles(dark, eased);
+        }
         self.frost_cache.clear();
     }
 
@@ -123,20 +174,39 @@ impl SnowState {
     /// immediately exhibits natural undulating snowdrifts and frosted corners.
     pub fn prewarm(&mut self, ticks: usize) {
         for _ in 0..ticks {
-            self.tick(1.0 / 30.0);
+            self.tick(1.0 / 30.0, false, self.active_dark);
         }
         self.frost_cache.clear();
     }
 
-    pub fn tick(&mut self, dt: f32) {
+    pub fn tick(&mut self, dt: f32, composer_has_content: bool, dark: bool) {
         let dt = dt.clamp(0.005, 0.10);
         self.elapsed += dt;
-        let prev_frost = self.frost_progress;
-        self.frost_progress = (self.frost_progress + dt * 0.14).min(1.0);
-        if (self.frost_progress - prev_frost).abs() > 0.03
-            || (self.frost_progress >= 1.0 && prev_frost < 1.0)
-        {
-            self.frost_cache.clear();
+
+        // Melt composer frost immediately while user has draft/attachments;
+        // bloom organically from 0 -> 1 over ~2.2s once sent or cleared.
+        if composer_has_content {
+            if self.frost_progress > 0.0 || self.growth_stage > 0 {
+                self.frost_progress = 0.0;
+                self.growth_stage = 0;
+                self.growing_handles = None;
+                self.frost_cache.clear();
+            }
+        } else if self.frost_progress < 1.0 || (self.active_dark != dark && self.growth_stage < 28) {
+            self.frost_progress = (self.frost_progress + dt * 0.45).min(1.0);
+            let p = self.frost_progress;
+            let eased = p * p * (3.0 - 2.0 * p);
+            let next_stage = (eased * 28.0).round().clamp(0.0, 28.0) as u8;
+            if next_stage != self.growth_stage || self.active_dark != dark {
+                self.growth_stage = next_stage;
+                self.active_dark = dark;
+                self.growing_handles = if next_stage == 0 || next_stage >= 28 {
+                    None
+                } else {
+                    build_theme_frost_handles(dark, eased)
+                };
+                self.frost_cache.clear();
+            }
         }
 
         let mut deposited = false;
@@ -203,6 +273,39 @@ mod tests {
         assert!(max_h > 0.5, "expected snow accumulation, got {max_h}");
         assert!(max_h <= MAX_DRIFT_HEIGHT + 1e-4);
         assert!(snow.frost_progress > 0.5);
+    }
+
+    #[test]
+    fn frost_corner_masks_decode_and_clip_corners() {
+        let tr = decode_gray_mask(FROST_TR_MASK_PNG).expect("decode frost_tr_mask.png");
+        let bl = decode_gray_mask(FROST_BL_MASK_PNG).expect("decode frost_bl_mask.png");
+        assert!(tr.width >= 300 && tr.height >= 180);
+        assert!(bl.width >= 300 && bl.height >= 180);
+
+        let rgba = build_tinted_corner_rgba(
+            &tr,
+            false,
+            false,
+            FrostCorner::TopRight,
+            true,
+            1.0,
+            46.0,
+            46.0,
+            1.0,
+        );
+        // Extreme outer top-right corner pixel must be fully clipped to alpha=0 by the rounded SDF.
+        let outer_idx = ((tr.width - 1) as usize) * 4 + 3;
+        assert_eq!(rgba[outer_idx], 0, "outer corner must not overhang rounded rect");
+        // Ensure visible crystal pixels exist inside the frost cluster.
+        assert!(rgba.chunks_exact(4).any(|px| px[3] > 180));
+
+        // Verify progressive radial crystal growth increases visible frost pixels monotonically.
+        let early = build_tinted_corner_rgba(&tr, false, false, FrostCorner::TopRight, true, 1.0, 46.0, 46.0, 0.25);
+        let mid = build_tinted_corner_rgba(&tr, false, false, FrostCorner::TopRight, true, 1.0, 46.0, 46.0, 0.60);
+        let early_px = early.chunks_exact(4).filter(|px| px[3] > 20).count();
+        let mid_px = mid.chunks_exact(4).filter(|px| px[3] > 20).count();
+        let full_px = rgba.chunks_exact(4).filter(|px| px[3] > 20).count();
+        assert!(early_px > 0 && early_px < mid_px && mid_px < full_px, "expected monotonic growth: {early_px} < {mid_px} < {full_px}");
     }
 }
 
@@ -447,90 +550,247 @@ pub fn view_composer_snowdrift<'a>(snow: &'a SnowState, dark: bool) -> Element<'
 }
 
 // =========================================================================
-// 3. CACHED FRACTAL FROST CRYSTALS INSIDE COMPOSER CORNERS
+// 3. PHOTOREALISTIC WINDOW-FROST FERN CORNERS (CACHED ALPHA MASK TEXTURES)
 // =========================================================================
+
+const FROST_TR_MASK_PNG: &[u8] = include_bytes!("../../assets/frost_tr_mask.png");
+const FROST_BL_MASK_PNG: &[u8] = include_bytes!("../../assets/frost_bl_mask.png");
+
+struct GrayMask {
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+}
+
+fn decode_gray_mask(bytes: &[u8]) -> Option<GrayMask> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let raw = &buf[..info.buffer_size()];
+    let px_count = (info.width as usize) * (info.height as usize);
+    let data = match info.color_type {
+        png::ColorType::Grayscale => raw[..px_count].to_vec(),
+        png::ColorType::GrayscaleAlpha => raw.chunks_exact(2).map(|c| c[0]).collect(),
+        png::ColorType::Rgb => raw.chunks_exact(3).map(|c| c[0]).collect(),
+        png::ColorType::Rgba => raw.chunks_exact(4).map(|c| c[0]).collect(),
+        _ => return None,
+    };
+    Some(GrayMask {
+        width: info.width,
+        height: info.height,
+        data,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum FrostCorner {
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tinted_corner_rgba(
+    mask: &GrayMask,
+    flip_x: bool,
+    flip_y: bool,
+    corner: FrostCorner,
+    dark: bool,
+    opacity: f32,
+    corner_rx: f32,
+    corner_ry: f32,
+    growth: f32,
+) -> Vec<u8> {
+    let w = mask.width as usize;
+    let h = mask.height as usize;
+    let mut rgba_out = vec![0u8; w * h * 4];
+    let growth = growth.clamp(0.0, 1.0);
+    if growth <= 0.001 {
+        return rgba_out;
+    }
+    let full_grown = growth >= 0.999;
+
+    for y in 0..h {
+        let sy = if flip_y { h - 1 - y } else { y };
+        for x in 0..w {
+            let sx = if flip_x { w - 1 - x } else { x };
+            let m_u8 = mask.data[sy * w + sx];
+            if m_u8 == 0 {
+                continue;
+            }
+
+            // Sub-pixel anti-aliased rounded-corner SDF clipping so zero frost pixels
+            // ever overhang outside the composer's 16px rounded corners.
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let wf = w as f32;
+            let hf = h as f32;
+            let sdf_cov = match corner {
+                FrostCorner::TopRight if fx > wf - corner_rx && fy < corner_ry => {
+                    let dx = (fx - (wf - corner_rx)) / corner_rx;
+                    let dy = (corner_ry - fy) / corner_ry;
+                    let d = dx.hypot(dy);
+                    ((1.0 - d) / 0.045).clamp(0.0, 1.0)
+                }
+                FrostCorner::TopLeft if fx < corner_rx && fy < corner_ry => {
+                    let dx = (corner_rx - fx) / corner_rx;
+                    let dy = (corner_ry - fy) / corner_ry;
+                    let d = dx.hypot(dy);
+                    ((1.0 - d) / 0.045).clamp(0.0, 1.0)
+                }
+                FrostCorner::BottomLeft if fx < corner_rx && fy > hf - corner_ry => {
+                    let dx = (corner_rx - fx) / corner_rx;
+                    let dy = (fy - (hf - corner_ry)) / corner_ry;
+                    let d = dx.hypot(dy);
+                    ((1.0 - d) / 0.045).clamp(0.0, 1.0)
+                }
+                FrostCorner::BottomRight if fx > wf - corner_rx && fy > hf - corner_ry => {
+                    let dx = (fx - (wf - corner_rx)) / corner_rx;
+                    let dy = (fy - (hf - corner_ry)) / corner_ry;
+                    let d = dx.hypot(dy);
+                    ((1.0 - d) / 0.045).clamp(0.0, 1.0)
+                }
+                _ => 1.0,
+            };
+            if sdf_cov <= 0.0 {
+                continue;
+            }
+
+            let m = (m_u8 as f32) / 255.0;
+
+            // Vein-first crystalline nucleation front: bright main fern spines shoot out first
+            // from each outer corner while delicate side needles & icy mist crystallize behind.
+            let (grow_cov, tip_sparkle) = if full_grown {
+                (1.0_f32, 0.0_f32)
+            } else {
+                let (cdx, cdy) = match corner {
+                    FrostCorner::TopRight => ((wf - fx) / wf, fy / hf),
+                    FrostCorner::BottomLeft => (fx / wf, (hf - fy) / hf),
+                    FrostCorner::BottomRight => ((wf - fx) / wf, (hf - fy) / hf),
+                    FrostCorner::TopLeft => (fx / wf, fy / hf),
+                };
+                let d_corner = (cdx * 0.94).hypot(cdy * 0.94);
+                let front = -0.22 + growth * 1.48;
+                let threshold = d_corner - m * 0.22;
+                let raw = ((front - threshold) / 0.14).clamp(0.0, 1.0);
+                let smooth = raw * raw * (3.0 - 2.0 * raw);
+                if smooth <= 0.001 {
+                    continue;
+                }
+                let sparkle = (1.0 - ((raw - 0.5) * 2.0).abs()).clamp(0.0, 1.0)
+                    * (1.0 - growth)
+                    * 0.26;
+                (smooth, sparkle)
+            };
+
+            let (r, g, b, a) = if dark {
+                // Dark night-window look: shimmering pure white fern spines fading into glacier blue.
+                let hi = m.powf(0.76);
+                let r = (0.58 + (0.97 - 0.58) * hi + tip_sparkle).min(1.0);
+                let g = (0.80 + (0.99 - 0.80) * hi + tip_sparkle).min(1.0);
+                let b = 1.00;
+                let a = (m.powf(0.84) * 0.94 * opacity * sdf_cov * grow_cov).clamp(0.0, 1.0);
+                (r, g, b, a)
+            } else {
+                // Crisp winter window frost on pale paper: delicate glacier-blue needles with bright icy cores.
+                let core = ((m - 0.55) / 0.45).clamp(0.0, 1.0);
+                let r = (0.40 + (0.76 - 0.40) * core + tip_sparkle * 0.6).min(1.0);
+                let g = (0.64 + (0.87 - 0.64) * core + tip_sparkle * 0.5).min(1.0);
+                let b = (0.89 + (0.98 - 0.89) * core + tip_sparkle * 0.2).min(1.0);
+                let a = (m.powf(0.86) * 0.82 * opacity * sdf_cov * grow_cov).clamp(0.0, 1.0);
+                (r, g, b, a)
+            };
+
+            let idx = (y * w + x) * 4;
+            rgba_out[idx] = (r * 255.0).round() as u8;
+            rgba_out[idx + 1] = (g * 255.0).round() as u8;
+            rgba_out[idx + 2] = (b * 255.0).round() as u8;
+            rgba_out[idx + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    rgba_out
+}
+
+#[derive(Debug)]
+struct FrostThemeHandles {
+    tr: image::Handle,
+    bl: image::Handle,
+    br: image::Handle,
+    tl: image::Handle,
+}
+
+fn build_theme_frost_handles(dark: bool, growth: f32) -> Option<FrostThemeHandles> {
+    let tr_mask = decode_gray_mask(FROST_TR_MASK_PNG)?;
+    let bl_mask = decode_gray_mask(FROST_BL_MASK_PNG)?;
+
+    // Restrained corner opacities & SDF radii calibrated to the 16px rounded composer corners.
+    let tr_rgba = build_tinted_corner_rgba(
+        &tr_mask,
+        false,
+        false,
+        FrostCorner::TopRight,
+        dark,
+        if dark { 0.84 } else { 0.78 },
+        46.0,
+        46.0,
+        growth,
+    );
+    let bl_rgba = build_tinted_corner_rgba(
+        &bl_mask,
+        false,
+        false,
+        FrostCorner::BottomLeft,
+        dark,
+        if dark { 0.56 } else { 0.58 },
+        56.0,
+        56.0,
+        growth,
+    );
+    let br_rgba = build_tinted_corner_rgba(
+        &bl_mask,
+        true,
+        false,
+        FrostCorner::BottomRight,
+        dark,
+        if dark { 0.50 } else { 0.52 },
+        64.0,
+        64.0,
+        growth,
+    );
+    let tl_rgba = build_tinted_corner_rgba(
+        &tr_mask,
+        true,
+        false,
+        FrostCorner::TopLeft,
+        dark,
+        if dark { 0.34 } else { 0.36 },
+        74.0,
+        74.0,
+        growth,
+    );
+
+    Some(FrostThemeHandles {
+        tr: image::Handle::from_rgba(tr_mask.width, tr_mask.height, tr_rgba),
+        bl: image::Handle::from_rgba(bl_mask.width, bl_mask.height, bl_rgba),
+        br: image::Handle::from_rgba(bl_mask.width, bl_mask.height, br_rgba),
+        tl: image::Handle::from_rgba(tr_mask.width, tr_mask.height, tl_rgba),
+    })
+}
+
+fn frost_handles(dark: bool) -> Option<&'static FrostThemeHandles> {
+    static LIGHT_HANDLES: OnceLock<Option<FrostThemeHandles>> = OnceLock::new();
+    static DARK_HANDLES: OnceLock<Option<FrostThemeHandles>> = OnceLock::new();
+    let slot = if dark { &DARK_HANDLES } else { &LIGHT_HANDLES };
+    slot.get_or_init(|| build_theme_frost_handles(dark, 1.0)).as_ref()
+}
 
 struct ComposerFrostProgram<'a> {
     snow: &'a SnowState,
     dark: bool,
     radius: f32,
-}
-
-fn draw_frost_branch(
-    frame: &mut Frame<Renderer>,
-    origin: Point,
-    angle: f32,
-    length: f32,
-    depth: u8,
-    alpha: f32,
-    color_rgb: (f32, f32, f32),
-    bounds: Size,
-    rng: &mut Lcg,
-) {
-    if depth == 0 || length < 3.0 || alpha < 0.03 {
-        return;
-    }
-    let end = Point::new(
-        (origin.x + angle.cos() * length).clamp(1.5, bounds.width - 1.5),
-        (origin.y + angle.sin() * length).clamp(1.5, bounds.height - 1.5),
-    );
-    let seg = Path::line(origin, end);
-    let width = match depth {
-        3 => 1.05,
-        2 => 0.78,
-        _ => 0.55,
-    };
-    frame.stroke(
-        &seg,
-        Stroke::default()
-            .with_width(width)
-            .with_color(Color::from_rgba(color_rgb.0, color_rgb.1, color_rgb.2, alpha))
-            .with_line_cap(LineCap::Round),
-    );
-
-    // Delicate ice crystal tip spark on fine needles.
-    if depth == 1 && rng.next_f32() > 0.45 {
-        let dot = Path::circle(end, rng.range(0.55, 1.05));
-        frame.fill(
-            &dot,
-            Color::from_rgba(color_rgb.0, color_rgb.1, color_rgb.2, alpha * 0.85),
-        );
-    }
-
-    // Spawn 2..3 feathery dendritic side shoots along the main needle.
-    let twigs = if depth >= 3 { 3 } else { 2 };
-    for i in 0..twigs {
-        let frac = 0.32 + 0.28 * (i as f32) + rng.range(-0.05, 0.05);
-        let pivot = Point::new(
-            origin.x + (end.x - origin.x) * frac,
-            origin.y + (end.y - origin.y) * frac,
-        );
-        let spread = rng.range(0.52, 0.88);
-        let child_len = length * rng.range(0.42, 0.62);
-        let child_alpha = alpha * rng.range(0.62, 0.80);
-        draw_frost_branch(
-            frame,
-            pivot,
-            angle + spread,
-            child_len,
-            depth - 1,
-            child_alpha,
-            color_rgb,
-            bounds,
-            rng,
-        );
-        draw_frost_branch(
-            frame,
-            pivot,
-            angle - spread,
-            child_len,
-            depth - 1,
-            child_alpha,
-            color_rgb,
-            bounds,
-            rng,
-        );
-    }
 }
 
 impl<'a> canvas::Program<Message> for ComposerFrostProgram<'a> {
@@ -544,90 +804,71 @@ impl<'a> canvas::Program<Message> for ComposerFrostProgram<'a> {
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry<Renderer>> {
-        let frost = self.snow.frost_progress.clamp(0.15, 1.0);
+        let frost = self.snow.frost_progress.clamp(0.0, 1.0);
+        let eased = frost * frost * (3.0 - 2.0 * frost);
         let geom = self.snow.frost_cache.draw(renderer, bounds.size(), |frame| {
             let w = bounds.width;
             let h = bounds.height;
-            if w < 64.0 || h < 36.0 {
+            if w < 64.0 || h < 36.0 || eased <= 0.01 {
                 return;
             }
             let r = self.radius.min(h * 0.45).min(w * 0.25);
 
             let (fr, fg, fb) = if self.dark {
-                (0.72_f32, 0.87_f32, 1.00_f32)
+                (0.76_f32, 0.90_f32, 1.00_f32)
             } else {
-                (0.48_f32, 0.70_f32, 0.93_f32)
+                (0.46_f32, 0.68_f32, 0.92_f32)
             };
             let (mr, mg, mb) = if self.dark {
                 (0.64_f32, 0.82_f32, 0.99_f32)
             } else {
-                (0.72_f32, 0.85_f32, 0.98_f32)
+                (0.70_f32, 0.84_f32, 0.98_f32)
             };
 
-            // Helper: point on the inner rounded-rect corner arc so zero strokes ever poke outside.
-            let arc_pt = |cx: f32, cy: f32, ang: f32| -> Point {
-                let rad = (r - 1.5).max(4.0);
-                Point::new(cx + ang.cos() * rad, cy + ang.sin() * rad)
+            // 1. Restrained photorealistic fern window-frost textures crystallizing in place from the 4 corners.
+            let handles = if frost >= 0.999 {
+                frost_handles(self.dark)
+            } else {
+                self.snow
+                    .growing_handles
+                    .as_ref()
+                    .or_else(|| frost_handles(self.dark))
             };
+            if let Some(handles) = handles {
+                // Top-right hero fern cluster (compact, keeps center & bottom controls clear).
+                let tr_h = (h * 0.70).clamp(44.0, 82.0);
+                let tr_w = (tr_h * (380.0 / 220.0)).min(w * 0.21);
+                frame.draw_image(
+                    Rectangle::new(Point::new(w - tr_w, 0.0), Size::new(tr_w, tr_h)),
+                    &handles.tr,
+                );
 
-            // 1. Soft frosty corner mist (kept strictly inside the rounded corners, never muddying center text).
-            let mist_zones: [(Point, f32, f32); 4] = [
-                (Point::new(w - r - 10.0, r + 4.0), 34.0, 1.00),          // top-right (richest)
-                (Point::new(w - r - 10.0, h - r - 4.0), 30.0, 0.85),      // bottom-right
-                (Point::new(r + 10.0, r + 4.0), 26.0, 0.52),              // top-left (subtle)
-                (Point::new(r + 10.0, h - r - 4.0), 28.0, 0.68),          // bottom-left
-            ];
-            for (center, max_r, weight) in mist_zones {
-                for step in [1.0_f32, 0.70, 0.44] {
-                    let rad = max_r * step;
-                    let mist_a = 0.055 * weight * frost * (1.2 - step * 0.35);
-                    let blob = Path::circle(center, rad);
-                    frame.fill(&blob, Color::from_rgba(mr, mg, mb, mist_a));
-                }
-            }
+                // Bottom-left restrained frost wisp tucked neatly behind `+`.
+                let bl_h = (h * 0.54).clamp(36.0, 62.0);
+                let bl_w = (bl_h * (360.0 / 210.0)).min(w * 0.16);
+                frame.draw_image(
+                    Rectangle::new(Point::new(0.0, h - bl_h), Size::new(bl_w, bl_h)),
+                    &handles.bl,
+                );
 
-            // 2. Deterministic dendritic frost fern crystals radiating inward from all 4 corner arcs.
-            let mut rng = Lcg::new(0xF805_7C1E_u64);
-            let tr = (w - r, r);
-            let br = (w - r, h - r);
-            let bl = (r, h - r);
-            let tl = (r, r);
-            let stems: [(Point, f32, f32, u8, f32); 14] = [
-                // Top-right cluster (signature frost corner)
-                (arc_pt(tr.0, tr.1, -PI * 0.25), PI * 0.78, 56.0, 3, 0.46),
-                (arc_pt(tr.0, tr.1, -PI * 0.42), PI * 0.68, 40.0, 3, 0.36),
-                (arc_pt(tr.0, tr.1, -PI * 0.08), PI * 0.90, 46.0, 3, 0.38),
-                (Point::new(w - r - 18.0, 2.0), PI * 0.62, 26.0, 2, 0.26),
-                (Point::new(w - 2.0, r + 16.0), PI * 0.98, 30.0, 2, 0.26),
-                // Bottom-right cluster
-                (arc_pt(br.0, br.1, PI * 0.25), -PI * 0.78, 46.0, 3, 0.38),
-                (arc_pt(br.0, br.1, PI * 0.42), -PI * 0.68, 32.0, 2, 0.30),
-                (arc_pt(br.0, br.1, PI * 0.08), -PI * 0.92, 34.0, 2, 0.30),
-                // Bottom-left cluster
-                (arc_pt(bl.0, bl.1, PI * 0.75), -PI * 0.22, 44.0, 3, 0.36),
-                (arc_pt(bl.0, bl.1, PI * 0.58), -PI * 0.32, 30.0, 2, 0.28),
-                (arc_pt(bl.0, bl.1, PI * 0.92), -PI * 0.08, 32.0, 2, 0.26),
-                // Top-left cluster (lighter so typing cursor stays crisp)
-                (arc_pt(tl.0, tl.1, -PI * 0.75), PI * 0.22, 34.0, 2, 0.28),
-                (arc_pt(tl.0, tl.1, -PI * 0.58), PI * 0.32, 24.0, 2, 0.22),
-                (arc_pt(tl.0, tl.1, -PI * 0.92), PI * 0.08, 24.0, 2, 0.22),
-            ];
-            for (origin, angle, len, depth, alpha) in stems {
-                let scaled_len = len * (0.75 + 0.25 * frost) * (w / 720.0).clamp(0.65, 1.15);
-                draw_frost_branch(
-                    frame,
-                    origin,
-                    angle,
-                    scaled_len,
-                    depth,
-                    alpha * frost,
-                    (fr, fg, fb),
-                    bounds.size(),
-                    &mut rng,
+                // Bottom-right restrained frost wisp tucked neatly behind send button.
+                let br_h = (h * 0.48).clamp(34.0, 56.0);
+                let br_w = (br_h * (360.0 / 210.0)).min(w * 0.14);
+                frame.draw_image(
+                    Rectangle::new(Point::new(w - br_w, h - br_h), Size::new(br_w, br_h)),
+                    &handles.br,
+                );
+
+                // Top-left whisper-light frost accent.
+                let tl_h = (h * 0.42).clamp(30.0, 48.0);
+                let tl_w = (tl_h * (380.0 / 220.0)).min(w * 0.12);
+                frame.draw_image(
+                    Rectangle::new(Point::new(0.0, 0.0), Size::new(tl_w, tl_h)),
+                    &handles.tl,
                 );
             }
 
-            // 3. Delicate frosted glass double rim hugging the rounded composer pill.
+            // 2. Delicate frosted glass double rim settling around the rounded composer pill.
             let inner_rim = Path::rounded_rectangle(
                 Point::new(0.75, 0.75),
                 Size::new((w - 1.5).max(1.0), (h - 1.5).max(1.0)),
@@ -637,7 +878,12 @@ impl<'a> canvas::Program<Message> for ComposerFrostProgram<'a> {
                 &inner_rim,
                 Stroke::default()
                     .with_width(1.2)
-                    .with_color(Color::from_rgba(fr, fg, fb, (if self.dark { 0.36 } else { 0.48 }) * frost)),
+                    .with_color(Color::from_rgba(
+                        fr,
+                        fg,
+                        fb,
+                        (if self.dark { 0.40 } else { 0.48 }) * eased,
+                    )),
             );
             let soft_glow = Path::rounded_rectangle(
                 Point::new(2.0, 2.0),
@@ -648,7 +894,12 @@ impl<'a> canvas::Program<Message> for ComposerFrostProgram<'a> {
                 &soft_glow,
                 Stroke::default()
                     .with_width(2.2)
-                    .with_color(Color::from_rgba(mr, mg, mb, (if self.dark { 0.14 } else { 0.20 }) * frost)),
+                    .with_color(Color::from_rgba(
+                        mr,
+                        mg,
+                        mb,
+                        (if self.dark { 0.16 } else { 0.20 }) * eased,
+                    )),
             );
         });
 
@@ -665,6 +916,177 @@ pub fn view_composer_frost_overlay<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// Paints a decorative frost underlay strictly BEHIND `foreground` while letting `foreground`
+/// determine intrinsic height and keeping widget tree identity stable across `show_frost` flips
+/// (so typing the first character auto-hides the frost without ever dropping `text_editor` focus).
+struct FrostBackdrop<'a> {
+    show_frost: bool,
+    underlay: Element<'a, Message>,
+    foreground: Element<'a, Message>,
+}
+
+impl<'a> Widget<Message, Theme, Renderer> for FrostBackdrop<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.underlay), Tree::new(&self.foreground)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[&self.underlay, &self.foreground]);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.foreground.as_widget().size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        let fg_node = self
+            .foreground
+            .as_widget_mut()
+            .layout(&mut tree.children[1], renderer, limits);
+        let fg_size = fg_node.size();
+        let bg_limits = Limits::new(fg_size, fg_size);
+        let bg_node = self
+            .underlay
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &bg_limits);
+        Node::with_children(fg_size, vec![bg_node, fg_node])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(fg_layout) = layout.children().nth(1) {
+            self.foreground
+                .as_widget_mut()
+                .operate(&mut tree.children[1], fg_layout, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Some(fg_layout) = layout.children().nth(1) {
+            self.foreground.as_widget_mut().update(
+                &mut tree.children[1],
+                event,
+                fg_layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if let Some(fg_layout) = layout.children().nth(1) {
+            self.foreground.as_widget().mouse_interaction(
+                &tree.children[1],
+                fg_layout,
+                cursor,
+                viewport,
+                renderer,
+            )
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let fg_layout = layout.children().nth(1)?;
+        self.foreground.as_widget_mut().overlay(
+            &mut tree.children[1],
+            fg_layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let mut children = layout.children();
+        let bg_layout = children.next();
+        let fg_layout = children.next();
+
+        if self.show_frost
+            && let Some(bg_layout) = bg_layout
+        {
+            self.underlay.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                bg_layout,
+                cursor,
+                viewport,
+            );
+        }
+
+        if let Some(fg_layout) = fg_layout {
+            // Dedicated layer guarantees `+`, `↑`, pills, and text always composite ABOVE the frost textures.
+            renderer.with_layer(layout.bounds(), |renderer| {
+                self.foreground.as_widget().draw(
+                    &tree.children[1],
+                    renderer,
+                    theme,
+                    style,
+                    fg_layout,
+                    cursor,
+                    viewport,
+                );
+            });
+        }
+    }
+}
+
+pub fn frost_backdrop<'a>(
+    show_frost: bool,
+    underlay: Element<'a, Message>,
+    foreground: Element<'a, Message>,
+) -> Element<'a, Message> {
+    Element::new(FrostBackdrop {
+        show_frost,
+        underlay,
+        foreground,
+    })
 }
 
 // =========================================================================

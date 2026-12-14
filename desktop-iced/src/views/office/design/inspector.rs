@@ -201,8 +201,16 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     .style(move |_| flat_surface(p.bg_tint_panel, 7.0.into())),
                 );
 
-                // Crisp SVG Alignment Icons
-                col = col.push(section_title("画板对齐", p));
+                // Crisp SVG Alignment Icons + Distribute, Flip, Z-order & Layer Crop / Clipping Mask
+                let sel_count = st.effective_selected_ids().len();
+                col = col.push(section_title(
+                    if sel_count > 1 {
+                        "多图层对齐与变换"
+                    } else {
+                        "对齐、裁剪与变换"
+                    },
+                    p,
+                ));
                 col = col.push(
                     row![
                         align_icon_btn(StudioChromeIcon::AlignLeft, p, Message::Design(DesignMessage::AlignSelected(DesignAlign::Left))),
@@ -214,6 +222,50 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     ]
                     .spacing(4),
                 );
+                col = col.push(
+                    row![
+                        mini_pill("水平翻转", false, p, Message::Design(DesignMessage::FlipSelectedHorizontal)),
+                        mini_pill("垂直翻转", false, p, Message::Design(DesignMessage::FlipSelectedVertical)),
+                        mini_pill("置顶", false, p, Message::Design(DesignMessage::BringToFront)),
+                        mini_pill("置底", false, p, Message::Design(DesignMessage::SendToBack)),
+                    ]
+                    .spacing(4),
+                );
+                let node_id_clip = node.id.clone();
+                let mut crop_row = row![
+                    mini_pill("裁剪元素(C)", false, p, Message::Design(DesignMessage::StartLayerCrop)),
+                    mini_pill(
+                        if node.clip_to_below { "释放剪切蒙版" } else { "剪切蒙版" },
+                        node.clip_to_below,
+                        p,
+                        Message::Design(DesignMessage::ToggleClippingMask(node_id_clip)),
+                    ),
+                ]
+                .spacing(4);
+                if node.clip_rect.is_some() {
+                    crop_row = crop_row.push(mini_pill(
+                        "还原裁剪",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::ClearLayerCrop(node.id.clone())),
+                    ));
+                }
+                col = col.push(crop_row);
+                if sel_count >= 2 {
+                    col = col.push(
+                        row![
+                            mini_pill("水平分布", false, p, Message::Design(DesignMessage::DistributeSelected { horizontal: true })),
+                            mini_pill("垂直分布", false, p, Message::Design(DesignMessage::DistributeSelected { horizontal: false })),
+                            mini_pill(
+                                if st.lock_aspect_ratio { "等比:开" } else { "等比锁" },
+                                st.lock_aspect_ratio,
+                                p,
+                                Message::Design(DesignMessage::ToggleLockAspectRatio),
+                            ),
+                        ]
+                        .spacing(4),
+                    );
+                }
 
                 // Text controls
                 if let NodeKind::Text { content, font_size, bold, align, .. } = &node.kind {

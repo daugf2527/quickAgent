@@ -1462,6 +1462,53 @@ mod architecture_guard_tests {
         // User can undo the AI edit with Ctrl+Z
         let _ = app.update(Message::Design(DesignMessage::Undo));
         assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
+
+        // Multi-selection + joint group scaling + layer crop + clipping mask + copy/paste
+        let _ = app.update(Message::Design(DesignMessage::LoadTemplate(
+            DesignTemplate::VectorLeafIcon,
+        )));
+        let _ = app.update(Message::Design(DesignMessage::SelectAllLayers));
+        let sel_all = app.state.design_studio.effective_selected_ids();
+        assert!(sel_all.len() >= 3);
+        let orig_u = app.state.design_studio.selection_union_bounds().unwrap();
+        let snaps: Vec<(String, [f32; 4])> = sel_all
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    app.state.design_studio.doc.find_node(id).unwrap().bounds(),
+                )
+            })
+            .collect();
+        let new_u = [orig_u[0], orig_u[1], orig_u[2] * 0.8, orig_u[3] * 0.8];
+        let _ = app.update(Message::Design(DesignMessage::ResizeSelectedGroup {
+            orig_union: orig_u,
+            new_union: new_u,
+            snapshots: snaps,
+            commit_undo: true,
+        }));
+        let scaled_u = app.state.design_studio.selection_union_bounds().unwrap();
+        assert!((scaled_u[2] - new_u[2]).abs() < 4.0);
+
+        // Layer crop on single selected layer
+        let top_id = app.state.design_studio.doc.layers.last().unwrap().id.clone();
+        let _ = app.update(Message::Design(DesignMessage::SelectNode(Some(top_id.clone()))));
+        let _ = app.update(Message::Design(DesignMessage::StartLayerCrop));
+        assert_eq!(app.state.design_studio.tool, DesignTool::Crop);
+        let _ = app.update(Message::Design(DesignMessage::UpdateCropDraft([100.0, 100.0, 200.0, 200.0])));
+        let _ = app.update(Message::Design(DesignMessage::ApplyCropDraft));
+        assert_eq!(
+            app.state.design_studio.doc.find_node(&top_id).unwrap().clip_rect,
+            Some([100.0, 100.0, 200.0, 200.0])
+        );
+
+        // Clipping mask + Copy/Paste
+        let _ = app.update(Message::Design(DesignMessage::ToggleClippingMask(top_id.clone())));
+        assert!(app.state.design_studio.doc.find_node(&top_id).unwrap().clip_to_below);
+        let before_paste = app.state.design_studio.doc.layers.len();
+        let _ = app.update(Message::Design(DesignMessage::CopySelected));
+        let _ = app.update(Message::Design(DesignMessage::PasteClipboard));
+        assert_eq!(app.state.design_studio.doc.layers.len(), before_paste + 1);
     }
 
     #[test]

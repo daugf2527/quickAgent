@@ -336,6 +336,9 @@ impl QuickAgentApp {
         let session = self.state.permission_task(target).map(str::to_owned);
         let running = self.composer_running(target);
         let item = self.state.take_composer(target);
+        if target == PermissionTarget::Main && self.state.snow.enabled {
+            self.state.snow.restart_composer_frost();
+        }
         self.dispatch_composer(target, client, session, item, None, running)
     }
 

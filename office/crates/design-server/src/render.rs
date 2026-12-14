@@ -136,7 +136,61 @@ fn build_bezier_path(points: &[BezierPoint], closed: bool) -> Option<tiny_skia::
     pb.finish()
 }
 
-fn draw_node(pixmap: &mut Pixmap, node: &DesignNode, scale: f32) {
+fn node_clip_path(node: &DesignNode) -> Option<tiny_skia::Path> {
+    match &node.kind {
+        NodeKind::Rect { x, y, width, height, radius, .. } => {
+            build_rounded_rect(*x, *y, *width, *height, *radius)
+        }
+        NodeKind::Ellipse { x, y, width, height, .. } => build_ellipse(*x, *y, *width, *height),
+        NodeKind::Path { points, closed, .. } => build_bezier_path(points, *closed),
+        _ => {
+            let [x, y, w, h] = node.bounds();
+            build_rounded_rect(x, y, w, h, 0.0)
+        }
+    }
+}
+
+fn build_layer_clip_mask(
+    doc: &DesignDocument,
+    layer_idx: usize,
+    pix_w: u32,
+    pix_h: u32,
+    scale: f32,
+) -> Option<tiny_skia::Mask> {
+    let node = doc.layers.get(layer_idx)?;
+    let base_idx = doc.clip_base_index(layer_idx);
+    if node.clip_rect.is_none() && base_idx.is_none() {
+        return None;
+    }
+    let transform = Transform::from_scale(scale, scale);
+    let mut mask = tiny_skia::Mask::new(pix_w, pix_h)?;
+
+    if let Some(bi) = base_idx
+        && let Some(base_node) = doc.layers.get(bi)
+        && let Some(path) = node_clip_path(base_node)
+    {
+        mask.fill_path(&path, FillRule::Winding, true, transform);
+    } else if let Some([cx, cy, cw, ch]) = node.clip_rect
+        && let Some(path) = build_rounded_rect(cx, cy, cw, ch, 0.0)
+    {
+        mask.fill_path(&path, FillRule::Winding, true, transform);
+        return Some(mask);
+    }
+
+    if let Some([cx, cy, cw, ch]) = node.clip_rect
+        && let Some(path) = build_rounded_rect(cx, cy, cw, ch, 0.0)
+    {
+        mask.intersect_path(&path, FillRule::Winding, true, transform);
+    }
+    Some(mask)
+}
+
+fn draw_node(
+    pixmap: &mut Pixmap,
+    node: &DesignNode,
+    scale: f32,
+    clip_mask: Option<&tiny_skia::Mask>,
+) {
     if !node.visible || node.opacity <= 0.001 {
         return;
     }
@@ -146,22 +200,22 @@ fn draw_node(pixmap: &mut Pixmap, node: &DesignNode, scale: f32) {
         NodeKind::Rect { x, y, width, height, radius, fill, stroke } => {
             if let Some(path) = build_rounded_rect(*x, *y, *width, *height, *radius) {
                 if let Some(sp) = fill_paint(fill, bounds, node.opacity, node.blend_mode) {
-                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, None);
+                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
                     let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
-                    pixmap.stroke_path(&path, &sp, &sk, transform, None);
+                    pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
         }
         NodeKind::Ellipse { x, y, width, height, fill, stroke } => {
             if let Some(path) = build_ellipse(*x, *y, *width, *height) {
                 if let Some(sp) = fill_paint(fill, bounds, node.opacity, node.blend_mode) {
-                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, None);
+                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
                     let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
-                    pixmap.stroke_path(&path, &sp, &sk, transform, None);
+                    pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
         }
@@ -171,17 +225,17 @@ fn draw_node(pixmap: &mut Pixmap, node: &DesignNode, scale: f32) {
             pb.line_to(*x2, *y2);
             if let Some(path) = pb.finish() {
                 let (sp, sk) = stroke_paint(stroke, node.opacity, node.blend_mode);
-                pixmap.stroke_path(&path, &sp, &sk, transform, None);
+                pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
             }
         }
         NodeKind::Path { points, closed, fill, stroke } => {
             if let Some(path) = build_bezier_path(points, *closed) {
                 if let Some(sp) = fill_paint(fill, bounds, node.opacity, node.blend_mode) {
-                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, None);
+                    pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
                     let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
-                    pixmap.stroke_path(&path, &sp, &sk, transform, None);
+                    pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
         }
@@ -211,7 +265,7 @@ fn draw_node(pixmap: &mut Pixmap, node: &DesignNode, scale: f32) {
                     paint.opacity = node.opacity.clamp(0.0, 1.0);
                     paint.blend_mode = to_skia_blend(node.blend_mode);
                     paint.quality = tiny_skia::FilterQuality::Bilinear;
-                    pixmap.draw_pixmap(0, 0, img_pm.as_ref(), &paint, img_transform, None);
+                    pixmap.draw_pixmap(0, 0, img_pm.as_ref(), &paint, img_transform, clip_mask);
                 }
             }
         }
@@ -225,8 +279,9 @@ pub fn render_document_pixmap(doc: &DesignDocument, scale: f32) -> Result<Pixmap
     let h = ((doc.artboard.height * scale).round() as u32).clamp(1, 8192);
     let mut pixmap = Pixmap::new(w, h).context("allocate artboard pixmap")?;
     pixmap.fill(skia_color(doc.artboard.background, 1.0));
-    for node in &doc.layers {
-        draw_node(&mut pixmap, node, scale);
+    for (idx, node) in doc.layers.iter().enumerate() {
+        let clip_mask = build_layer_clip_mask(doc, idx, w, h, scale);
+        draw_node(&mut pixmap, node, scale, clip_mask.as_ref());
     }
     Ok(pixmap)
 }

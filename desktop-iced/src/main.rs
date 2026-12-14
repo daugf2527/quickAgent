@@ -89,6 +89,8 @@ fn main() -> iced::Result {
 
     #[cfg(target_os = "linux")]
     icons::ensure_linux_desktop_icon();
+    #[cfg(windows)]
+    icons::set_windows_app_user_model_id();
 
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut win_settings = window::Settings {
@@ -148,7 +150,20 @@ impl QuickAgentApp {
             .and_then(window::size)
             .map(|s| Message::WindowResized(s.width, s.height));
 
-        (app, Task::batch([sync_dpi, sync_size, Self::connect_kernel(remote)]))
+        #[cfg(windows)]
+        let sync_win_icon = window::oldest()
+            .and_then(|id| window::raw_id::<Message>(id))
+            .then(|raw_hwnd| {
+                icons::apply_windows_taskbar_icon(raw_hwnd);
+                Task::none()
+            });
+        #[cfg(not(windows))]
+        let sync_win_icon = Task::none();
+
+        (
+            app,
+            Task::batch([sync_dpi, sync_size, sync_win_icon, Self::connect_kernel(remote)]),
+        )
     }
 
     pub(crate) fn connect_kernel(remote: Option<String>) -> Task<Message> {
@@ -473,8 +488,42 @@ impl QuickAgentApp {
                 if c.eq_ignore_ascii_case("s") {
                     return Some(Message::Design(DesignMessage::Save));
                 }
-                if c.eq_ignore_ascii_case("d") && status == event::Status::Ignored {
-                    return Some(Message::Design(DesignMessage::DuplicateSelected));
+                if status == event::Status::Ignored {
+                    if c.eq_ignore_ascii_case("d") {
+                        return Some(Message::Design(DesignMessage::DuplicateSelected));
+                    }
+                    if c.eq_ignore_ascii_case("a") {
+                        return Some(Message::Design(DesignMessage::SelectAllLayers));
+                    }
+                    if c.eq_ignore_ascii_case("c") {
+                        return Some(Message::Design(DesignMessage::CopySelected));
+                    }
+                    if c.eq_ignore_ascii_case("v") {
+                        return Some(Message::Design(DesignMessage::PasteClipboard));
+                    }
+                    if c.as_str() == "]" {
+                        return Some(Message::Design(if modifiers.shift() {
+                            DesignMessage::BringToFront
+                        } else {
+                            DesignMessage::BringForward
+                        }));
+                    }
+                    if c.as_str() == "[" {
+                        return Some(Message::Design(if modifiers.shift() {
+                            DesignMessage::SendToBack
+                        } else {
+                            DesignMessage::SendBackward
+                        }));
+                    }
+                    if c.as_str() == "0" {
+                        return Some(Message::Design(DesignMessage::ZoomReset));
+                    }
+                    if c.as_str() == "=" || c.as_str() == "+" {
+                        return Some(Message::Design(DesignMessage::ZoomIn));
+                    }
+                    if c.as_str() == "-" {
+                        return Some(Message::Design(DesignMessage::ZoomOut));
+                    }
                 }
             }
             return None;
@@ -482,13 +531,19 @@ impl QuickAgentApp {
         if status != event::Status::Ignored {
             return None;
         }
+        let step = if modifiers.shift() { 10.0 } else { 1.0 };
         let msg = match key {
-            Key::Named(Named::Escape) => DesignMessage::PenCancel,
+            Key::Named(Named::Escape) => DesignMessage::CancelCropDraft,
             Key::Named(Named::Enter) => DesignMessage::PenFinish { closed: false },
             Key::Named(Named::Delete | Named::Backspace) => DesignMessage::DeleteSelected,
+            Key::Named(Named::ArrowLeft) => DesignMessage::NudgeSelected { dx: -step, dy: 0.0 },
+            Key::Named(Named::ArrowRight) => DesignMessage::NudgeSelected { dx: step, dy: 0.0 },
+            Key::Named(Named::ArrowUp) => DesignMessage::NudgeSelected { dx: 0.0, dy: -step },
+            Key::Named(Named::ArrowDown) => DesignMessage::NudgeSelected { dx: 0.0, dy: step },
             Key::Character(c) => match c.to_ascii_lowercase().as_str() {
                 "v" => DesignMessage::SelectTool(DesignTool::Select),
                 "a" => DesignMessage::SelectTool(DesignTool::DirectSelect),
+                "c" => DesignMessage::SelectTool(DesignTool::Crop),
                 "p" => DesignMessage::SelectTool(DesignTool::Pen),
                 "n" => DesignMessage::SelectTool(DesignTool::Pencil),
                 "r" => DesignMessage::SelectTool(DesignTool::Rect),
@@ -498,6 +553,7 @@ impl QuickAgentApp {
                 "b" => DesignMessage::SelectTool(DesignTool::Brush),
                 "e" => DesignMessage::SelectTool(DesignTool::Eraser),
                 "h" => DesignMessage::SelectTool(DesignTool::Hand),
+                "x" => DesignMessage::SwapFillStroke,
                 _ => return None,
             },
             _ => return None,

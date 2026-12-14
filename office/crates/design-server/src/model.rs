@@ -261,6 +261,12 @@ pub struct DesignNode {
     pub opacity: f32,
     #[serde(default)]
     pub blend_mode: BlendMode,
+    /// Optional non-destructive rectangular crop region `[x, y, w, h]` in artboard space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_rect: Option<[f32; 4]>,
+    /// Photoshop Clipping Mask (`剪切蒙版`): clip this layer's rendering to the base layer below it.
+    #[serde(default)]
+    pub clip_to_below: bool,
     pub kind: NodeKind,
 }
 
@@ -281,6 +287,8 @@ impl DesignNode {
             locked: false,
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
+            clip_rect: None,
+            clip_to_below: false,
             kind,
         }
     }
@@ -356,9 +364,14 @@ impl DesignNode {
                 bitmap.offset[1] += dy;
             }
         }
+        if let Some(cr) = &mut self.clip_rect {
+            cr[0] += dx;
+            cr[1] += dy;
+        }
     }
 
     pub fn set_bounds(&mut self, nx: f32, ny: f32, nw: f32, nh: f32) {
+        let [ox_all, oy_all, ow_all, oh_all] = self.bounds();
         let nw = nw.max(4.0);
         let nh = nh.max(4.0);
         match &mut self.kind {
@@ -411,6 +424,215 @@ impl DesignNode {
                 bitmap.offset[0] += nx - ox;
                 bitmap.offset[1] += ny - oy;
             }
+        }
+        if let Some(cr) = &mut self.clip_rect {
+            let sx = if ow_all > 0.001 { nw / ow_all } else { 1.0 };
+            let sy = if oh_all > 0.001 { nh / oh_all } else { 1.0 };
+            cr[0] = nx + (cr[0] - ox_all) * sx;
+            cr[1] = ny + (cr[1] - oy_all) * sy;
+            cr[2] = (cr[2] * sx).max(2.0);
+            cr[3] = (cr[3] * sy).max(2.0);
+        }
+    }
+
+    /// Crop this layer to `[cx, cy, cw, ch]` in artboard space:
+    /// - For `NodeKind::Image`, losslessly crops the underlying image pixels and subject mask;
+    /// - For vector/text/raster layers, applies a non-destructive `clip_rect`.
+    pub fn crop_to_rect(&mut self, cx: f32, cy: f32, cw: f32, ch: f32) -> bool {
+        let cw = cw.max(4.0);
+        let ch = ch.max(4.0);
+        if let NodeKind::Image {
+            x,
+            y,
+            width,
+            height,
+            png_base64,
+            img_width,
+            img_height,
+            mask_png_base64,
+            ..
+        } = &mut self.kind
+        {
+            let ix0 = cx.max(*x);
+            let iy0 = cy.max(*y);
+            let ix1 = (cx + cw).min(*x + *width);
+            let iy1 = (cy + ch).min(*y + *height);
+            if ix1 <= ix0 + 1.0 || iy1 <= iy0 + 1.0 || *width <= 1.0 || *height <= 1.0 {
+                return false;
+            }
+            let sx = *img_width as f32 / *width;
+            let sy = *img_height as f32 / *height;
+            let px0 = ((ix0 - *x) * sx).floor().max(0.0) as u32;
+            let py0 = ((iy0 - *y) * sy).floor().max(0.0) as u32;
+            let pw = ((ix1 - ix0) * sx).round().max(1.0) as u32;
+            let ph = ((iy1 - iy0) * sy).round().max(1.0) as u32;
+            if let Ok(raw) = crate::photo::RgbaImageBuf::from_png_base64(png_base64) {
+                let cropped = raw.crop(px0, py0, pw, ph);
+                if let Ok(b64) = cropped.to_png_base64() {
+                    if let Some(mb64) = mask_png_base64.as_deref()
+                        && let Ok((mw, mh, m)) = crate::photo::RgbaImageBuf::mask_from_png_base64(mb64)
+                        && mw == raw.width
+                        && mh == raw.height
+                    {
+                        let cm = crate::photo::crop_mask(mw, mh, &m, px0, py0, cropped.width, cropped.height);
+                        if let Ok(nb64) =
+                            crate::photo::RgbaImageBuf::mask_to_png_base64(cropped.width, cropped.height, &cm)
+                        {
+                            *mask_png_base64 = Some(nb64);
+                        }
+                    }
+                    *png_base64 = b64;
+                    *img_width = cropped.width;
+                    *img_height = cropped.height;
+                    *x = ix0;
+                    *y = iy0;
+                    *width = ix1 - ix0;
+                    *height = iy1 - iy0;
+                    self.clip_rect = None;
+                    return true;
+                }
+            }
+            return false;
+        }
+        self.clip_rect = Some([cx, cy, cw, ch]);
+        true
+    }
+
+    /// Mirror this layer horizontally around `pivot_x` in artboard space.
+    pub fn flip_horizontal(&mut self, pivot_x: f32) {
+        let mirror = |vx: f32| 2.0 * pivot_x - vx;
+        match &mut self.kind {
+            NodeKind::Rect { x, width, .. }
+            | NodeKind::Ellipse { x, width, .. }
+            | NodeKind::Text { x, width, .. } => {
+                *x = mirror(*x + *width);
+            }
+            NodeKind::Image {
+                x,
+                width,
+                png_base64,
+                mask_png_base64,
+                ..
+            } => {
+                *x = mirror(*x + *width);
+                if let Ok(raw) = crate::photo::RgbaImageBuf::from_png_base64(png_base64) {
+                    let mut flipped = crate::photo::RgbaImageBuf::new(raw.width, raw.height);
+                    for row in 0..raw.height {
+                        for col in 0..raw.width {
+                            flipped.set_pixel(raw.width - 1 - col, row, raw.pixel(col, row));
+                        }
+                    }
+                    if let Ok(b64) = flipped.to_png_base64() {
+                        *png_base64 = b64;
+                    }
+                    if let Some(mb64) = mask_png_base64.as_deref()
+                        && let Ok((mw, mh, m)) = crate::photo::RgbaImageBuf::mask_from_png_base64(mb64)
+                    {
+                        let mut fm = vec![0u8; m.len()];
+                        for row in 0..mh as usize {
+                            for col in 0..mw as usize {
+                                fm[row * mw as usize + (mw as usize - 1 - col)] =
+                                    m[row * mw as usize + col];
+                            }
+                        }
+                        if let Ok(nb64) = crate::photo::RgbaImageBuf::mask_to_png_base64(mw, mh, &fm) {
+                            *mask_png_base64 = Some(nb64);
+                        }
+                    }
+                }
+            }
+            NodeKind::Line { x1, x2, .. } => {
+                *x1 = mirror(*x1);
+                *x2 = mirror(*x2);
+            }
+            NodeKind::Path { points, .. } => {
+                for pt in points.iter_mut() {
+                    pt.anchor[0] = mirror(pt.anchor[0]);
+                    if let Some(h) = &mut pt.handle_in {
+                        h[0] = mirror(h[0]);
+                    }
+                    if let Some(h) = &mut pt.handle_out {
+                        h[0] = mirror(h[0]);
+                    }
+                }
+            }
+            NodeKind::Raster { bitmap } => {
+                if let Some([bx, _, bw, _]) = bitmap.bounds() {
+                    bitmap.offset[0] += mirror(bx + bw) - bx;
+                }
+            }
+        }
+        if let Some(cr) = &mut self.clip_rect {
+            cr[0] = mirror(cr[0] + cr[2]);
+        }
+    }
+
+    /// Mirror this layer vertically around `pivot_y` in artboard space.
+    pub fn flip_vertical(&mut self, pivot_y: f32) {
+        let mirror = |vy: f32| 2.0 * pivot_y - vy;
+        match &mut self.kind {
+            NodeKind::Rect { y, height, .. }
+            | NodeKind::Ellipse { y, height, .. }
+            | NodeKind::Text { y, height, .. } => {
+                *y = mirror(*y + *height);
+            }
+            NodeKind::Image {
+                y,
+                height,
+                png_base64,
+                mask_png_base64,
+                ..
+            } => {
+                *y = mirror(*y + *height);
+                if let Ok(raw) = crate::photo::RgbaImageBuf::from_png_base64(png_base64) {
+                    let mut flipped = crate::photo::RgbaImageBuf::new(raw.width, raw.height);
+                    for row in 0..raw.height {
+                        for col in 0..raw.width {
+                            flipped.set_pixel(col, raw.height - 1 - row, raw.pixel(col, row));
+                        }
+                    }
+                    if let Ok(b64) = flipped.to_png_base64() {
+                        *png_base64 = b64;
+                    }
+                    if let Some(mb64) = mask_png_base64.as_deref()
+                        && let Ok((mw, mh, m)) = crate::photo::RgbaImageBuf::mask_from_png_base64(mb64)
+                    {
+                        let mut fm = vec![0u8; m.len()];
+                        for row in 0..mh as usize {
+                            for col in 0..mw as usize {
+                                fm[(mh as usize - 1 - row) * mw as usize + col] =
+                                    m[row * mw as usize + col];
+                            }
+                        }
+                        if let Ok(nb64) = crate::photo::RgbaImageBuf::mask_to_png_base64(mw, mh, &fm) {
+                            *mask_png_base64 = Some(nb64);
+                        }
+                    }
+                }
+            }
+            NodeKind::Line { y1, y2, .. } => {
+                *y1 = mirror(*y1);
+                *y2 = mirror(*y2);
+            }
+            NodeKind::Path { points, .. } => {
+                for pt in points.iter_mut() {
+                    pt.anchor[1] = mirror(pt.anchor[1]);
+                    if let Some(h) = &mut pt.handle_in {
+                        h[1] = mirror(h[1]);
+                    }
+                    if let Some(h) = &mut pt.handle_out {
+                        h[1] = mirror(h[1]);
+                    }
+                }
+            }
+            NodeKind::Raster { bitmap } => {
+                if let Some([_, by, _, bh]) = bitmap.bounds() {
+                    bitmap.offset[1] += mirror(by + bh) - by;
+                }
+            }
+        }
+        if let Some(cr) = &mut self.clip_rect {
+            cr[1] = mirror(cr[1] + cr[3]);
         }
     }
 
@@ -806,5 +1028,130 @@ impl DesignDocument {
             .rev()
             .find(|n| !n.is_raster() && n.hit_test(px, py))
             .map(|n| n.id.clone())
+    }
+
+    /// Return all unlocked visible non-raster layer IDs intersecting the marquee rect `[x, y, w, h]`.
+    pub fn hit_test_rect(&self, rx: f32, ry: f32, rw: f32, rh: f32) -> Vec<String> {
+        let rx1 = rx + rw;
+        let ry1 = ry + rh;
+        self.layers
+            .iter()
+            .filter(|n| {
+                if !n.visible || n.locked || n.is_raster() {
+                    return false;
+                }
+                let [x, y, w, h] = n.bounds();
+                x <= rx1 && x + w >= rx && y <= ry1 && y + h >= ry
+            })
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    /// Union bounding box `[x, y, w, h]` of a set of layer IDs.
+    pub fn union_bounds(&self, ids: &[String]) -> Option<[f32; 4]> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for id in ids {
+            if let Some(node) = self.find_node(id) {
+                let [x, y, w, h] = node.bounds();
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x + w);
+                max_y = max_y.max(y + h);
+            }
+        }
+        if min_x.is_finite() && max_x > min_x {
+            Some([min_x, min_y, (max_x - min_x).max(4.0), (max_y - min_y).max(4.0)])
+        } else {
+            None
+        }
+    }
+
+    /// Scale a multi-selected group of layers from `orig_union` to `new_union` using each node's
+    /// original snapshot bounds (zero floating-point drift during interactive drags).
+    pub fn scale_group_from_snapshot(
+        &mut self,
+        orig_union: [f32; 4],
+        new_union: [f32; 4],
+        snapshots: &[(String, [f32; 4])],
+    ) {
+        let [oux, ouy, ouw, ouh] = orig_union;
+        let [nux, nuy, nuw, nuh] = new_union;
+        let sx = if ouw > 0.001 { nuw / ouw } else { 1.0 };
+        let sy = if ouh > 0.001 { nuh / ouh } else { 1.0 };
+        for (id, [ox, oy, ow, oh]) in snapshots {
+            if let Some(node) = self.find_node_mut(id)
+                && !node.locked
+            {
+                let nx = nux + (*ox - oux) * sx;
+                let ny = nuy + (*oy - ouy) * sy;
+                let nw = (*ow * sx).max(4.0);
+                let nh = (*oh * sy).max(4.0);
+                node.set_bounds(nx, ny, nw, nh);
+            }
+        }
+    }
+
+    /// Evenly distribute 3+ selected layers along the horizontal or vertical axis.
+    pub fn distribute_layers(&mut self, ids: &[String], horizontal: bool) -> bool {
+        let mut items: Vec<(String, [f32; 4])> = ids
+            .iter()
+            .filter_map(|id| {
+                let n = self.find_node(id)?;
+                if n.locked {
+                    return None;
+                }
+                Some((n.id.clone(), n.bounds()))
+            })
+            .collect();
+        if items.len() < 3 {
+            return false;
+        }
+        if horizontal {
+            items.sort_by(|a, b| a.1[0].partial_cmp(&b.1[0]).unwrap_or(std::cmp::Ordering::Equal));
+            let first_x = items.first().unwrap().1[0];
+            let last_end = items.last().unwrap().1[0] + items.last().unwrap().1[2];
+            let total_w: f32 = items.iter().map(|i| i.1[2]).sum();
+            let gap = (last_end - first_x - total_w) / (items.len() - 1) as f32;
+            let mut cursor = first_x;
+            for (id, b) in items {
+                let dx = cursor - b[0];
+                if let Some(n) = self.find_node_mut(&id) {
+                    n.translate(dx, 0.0);
+                }
+                cursor += b[2] + gap;
+            }
+        } else {
+            items.sort_by(|a, b| a.1[1].partial_cmp(&b.1[1]).unwrap_or(std::cmp::Ordering::Equal));
+            let first_y = items.first().unwrap().1[1];
+            let last_end = items.last().unwrap().1[1] + items.last().unwrap().1[3];
+            let total_h: f32 = items.iter().map(|i| i.1[3]).sum();
+            let gap = (last_end - first_y - total_h) / (items.len() - 1) as f32;
+            let mut cursor = first_y;
+            for (id, b) in items {
+                let dy = cursor - b[1];
+                if let Some(n) = self.find_node_mut(&id) {
+                    n.translate(0.0, dy);
+                }
+                cursor += b[3] + gap;
+            }
+        }
+        true
+    }
+
+    /// Find the nearest non-clipped base layer underneath `layer_index` for Clipping Mask rendering.
+    pub fn clip_base_index(&self, layer_index: usize) -> Option<usize> {
+        let node = self.layers.get(layer_index)?;
+        if !node.clip_to_below || layer_index == 0 {
+            return None;
+        }
+        for i in (0..layer_index).rev() {
+            if !self.layers[i].clip_to_below {
+                return Some(i);
+            }
+        }
+        None
     }
 }

@@ -523,7 +523,7 @@ impl QuickAgentApp {
                     self.state.last_light_tone = self.state.tone;
                     self.state.tone = PaperTone::FlatInk;
                 }
-                self.state.snow.clear_cache();
+                self.state.snow.clear_cache(self.state.tone.is_dark());
                 self.text_cache
                     .sync_display(self.state.tone, self.state.scale_factor);
                 self.persist_prefs();
@@ -534,7 +534,7 @@ impl QuickAgentApp {
                     self.state.last_light_tone = tone;
                 }
                 self.state.tone = tone;
-                self.state.snow.clear_cache();
+                self.state.snow.clear_cache(self.state.tone.is_dark());
                 self.text_cache.sync_display(tone, self.state.scale_factor);
                 self.persist_prefs();
                 Task::none()
@@ -547,7 +547,11 @@ impl QuickAgentApp {
             }
             Message::SnowTick => {
                 if self.state.snow.enabled {
-                    self.state.snow.tick(1.0 / 30.0);
+                    let has_content = !self.state.draft.trim().is_empty()
+                        || !self.state.composer_attachments.is_empty();
+                    self.state
+                        .snow
+                        .tick(1.0 / 30.0, has_content, self.state.tone.is_dark());
                 }
                 Task::none()
             }

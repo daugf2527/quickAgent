@@ -1138,74 +1138,41 @@ struct LeafParaKey {
     fill_rgba: [u8; 4],
 }
 
-/// Build an exact tangent-continuous slanted rounded-parallelogram leaf silhouette:
-/// - Forward slant (~14°): top edge shifted right by `skew` relative to bottom edge
-/// - Obtuse diagonal corners (Top-Left, Bottom-Right): generous, flowing leaf shoulder curve
-/// - Acute diagonal corners (Top-Right, Bottom-Left): crisp, delicate pointed leaf tip
+/// Build a continuous cubic-Bézier sharp-cusp leaf silhouette (Variant C+):
+/// - Steep ~82° side slope approaching a gently tilted rectangle (`dx / dy ≈ tan(8°) ≈ 0.141`)
+/// - Flowing G2-like cubic Bézier shoulders (Top-Left & Bottom-Right) blending smoothly along
+///   exact horizontal tangents into the straight top/bottom edges (zero circular-arc break)
+/// - Razor-sharp 0px cusp tips at Bottom-Left & Top-Right where curves meet the straight edges
 fn build_leaf_parallelogram_path(w: f32, h: f32, scale: f32) -> Option<tiny_skia::Path> {
     if w < 4.0 || h < 4.0 {
         return None;
     }
     let m = 0.65 * scale;
-    let wi = (w - 2.0 * m).max(2.0);
-    let hi = (h - 2.0 * m).max(2.0);
-    // Forward slant ~14.5° (`tan(14.5°) ≈ 0.26`), bounded so narrow badges stay balanced
-    let skew = (hi * 0.26).clamp(3.0 * scale, (wi * 0.30).max(3.0 * scale));
-    let edge_h = (wi - skew).max(1.0);
-    let edge_s = skew.hypot(hi).max(1.0);
+    let x0 = m;
+    let y0 = m;
+    let x1 = (w - m).max(x0 + 2.0);
+    let y1 = (h - m).max(y0 + 2.0);
+    let wi = x1 - x0;
+    let hi = y1 - y0;
 
-    // Corner vertices in clockwise screen coordinates (+x right, +y down):
-    // P0: Top-Left (obtuse -> rounded), P1: Top-Right (acute -> pointed tip),
-    // P2: Bottom-Right (obtuse -> rounded), P3: Bottom-Left (acute -> pointed tip).
-    let pts = [
-        (m + skew, m),
-        (w - m, m),
-        (w - m - skew, h - m),
-        (m, h - m),
-    ];
-
-    // Tangent trim distances along adjacent edges from each sharp parallelogram corner
-    let d_round = (edge_s * 0.60).min(edge_h * 0.44);
-    let d_tip = (edge_s * 0.13)
-        .clamp(2.0 * scale, 4.2 * scale)
-        .min(edge_h * 0.18)
-        .min((edge_s - d_round) * 0.85)
-        .max(0.5 * scale);
-    let trims = [d_round, d_tip, d_round, d_tip];
+    // Shoulder horizontal run (`s ≈ 1.114 * h`, capped at 42% width for compact pills)
+    let s = (hi * 1.114).min(wi * 0.42);
+    // Steep ~82° side tangent from each sharp tip (`atan2(1.0, 0.141) ≈ 82°`)
+    let dy = hi * 0.68;
+    let dx = (dy * 0.141).min(s * 0.25);
+    // Long horizontal tangent handle so the curve glides seamlessly into top/bottom straight lines
+    let t_top = s * 0.56;
 
     let mut pb = tiny_skia::PathBuilder::new();
-    for i in 0..4 {
-        let prev = pts[(i + 3) % 4];
-        let curr = pts[i];
-        let next = pts[(i + 1) % 4];
-        let d = trims[i];
-
-        let (vpx, vpy) = (prev.0 - curr.0, prev.1 - curr.1);
-        let lp = vpx.hypot(vpy).max(1e-4);
-        let (upx, upy) = (vpx / lp, vpy / lp);
-
-        let (vnx, vny) = (next.0 - curr.0, next.1 - curr.1);
-        let ln = vnx.hypot(vny).max(1e-4);
-        let (unx, uny) = (vnx / ln, vny / ln);
-
-        let cos_2a = (upx * unx + upy * uny).clamp(-0.999, 0.999);
-        let alpha = 0.5 * cos_2a.acos(); // half interior angle
-        let beta = std::f32::consts::PI - 2.0 * alpha; // turning angle
-        let radius = d * alpha.tan();
-        let handle = (4.0 / 3.0) * (beta * 0.25).tan() * radius;
-
-        let t_in = (curr.0 + upx * d, curr.1 + upy * d);
-        let t_out = (curr.0 + unx * d, curr.1 + uny * d);
-        let c1 = (t_in.0 - upx * handle, t_in.1 - upy * handle);
-        let c2 = (t_out.0 - unx * handle, t_out.1 - uny * handle);
-
-        if i == 0 {
-            pb.move_to(t_in.0, t_in.1);
-        } else {
-            pb.line_to(t_in.0, t_in.1);
-        }
-        pb.cubic_to(c1.0, c1.1, c2.0, c2.1, t_out.0, t_out.1);
-    }
+    // Start at Bottom-Left sharp cusp tip (x0, y1)
+    pb.move_to(x0, y1);
+    // Flowing Top-Left cubic Bézier into horizontal top straight edge at (x0 + s, y0)
+    pb.cubic_to(x0 + dx, y1 - dy, x0 + s - t_top, y0, x0 + s, y0);
+    // Straight top edge directly to Top-Right sharp cusp tip (x1, y0)
+    pb.line_to(x1, y0);
+    // Symmetric flowing Bottom-Right cubic Bézier into horizontal bottom straight edge at (x1 - s, y1)
+    pb.cubic_to(x1 - dx, y0 + dy, x1 - s + t_top, y1, x1 - s, y1);
+    // Straight bottom edge back to Bottom-Left sharp cusp tip
     pb.close();
     pb.finish()
 }

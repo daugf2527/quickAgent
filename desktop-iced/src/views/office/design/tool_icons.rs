@@ -21,6 +21,13 @@ pub fn design_tool_icon<'a, M: 'a>(tool: DesignTool, size: f32, color: Color) ->
             size,
             color,
         ),
+        // Classic Photoshop Crop Frame (C)
+        DesignTool::Crop => tinted_svg_icon(
+            "dt_crop",
+            r#"<path d="M7 3V17H21"/><path d="M3 7H17V21"/>"#,
+            size,
+            color,
+        ),
         // Classic Fountain Pen Nib (P)
         DesignTool::Pen => tinted_svg_icon(
             "dt_pen",

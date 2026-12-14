@@ -29,7 +29,7 @@ impl QuickAgentApp {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;
                     }
-                    Some("winter_snow") => {
+                    Some(preset @ ("winter_snow" | "winter_snow_grow_early" | "winter_snow_grow_mid")) => {
                         self.state.hero_mode = false;
                         self.state.active_task_id = Some("demo-snow".into());
                         self.state.tasks = vec![TaskItem {
@@ -83,6 +83,15 @@ impl QuickAgentApp {
                         });
                         self.state.snow.set_enabled(true);
                         self.state.snow.prewarm(240);
+                        match preset {
+                            "winter_snow_grow_early" => {
+                                self.state.snow.set_frost_growth_snapshot(0.32, true);
+                            }
+                            "winter_snow_grow_mid" => {
+                                self.state.snow.set_frost_growth_snapshot(0.60, true);
+                            }
+                            _ => {}
+                        }
                     }
                     Some("composer_multiline") => {
                         self.state.hero_mode = true;

@@ -1141,6 +1141,122 @@ pub fn decode_app_icon_rgba(target_size: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((out, dst_w, dst_h))
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const APP_ICON_ICO: &[u8] = include_bytes!("../assets/icons/icon.ico");
+
+/// Select the best-matching frame slice from an in-memory `.ico` container for `target_px`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn select_ico_frame(ico: &[u8], target_px: u32) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let reserved = u16::from_le_bytes([ico[0], ico[1]]);
+    let icon_type = u16::from_le_bytes([ico[2], ico[3]]);
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if reserved != 0 || icon_type != 1 || count == 0 || ico.len() < 6 + count * 16 {
+        return None;
+    }
+    let mut best: Option<(u32, bool, &[u8])> = None;
+    for i in 0..count {
+        let base = 6 + i * 16;
+        let w = if ico[base] == 0 { 256 } else { ico[base] as u32 };
+        let h = if ico[base + 1] == 0 { 256 } else { ico[base + 1] as u32 };
+        let size = u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]]) as usize;
+        let offset = u32::from_le_bytes([ico[base + 12], ico[base + 13], ico[base + 14], ico[base + 15]]) as usize;
+        let Some(end) = offset.checked_add(size) else {
+            continue;
+        };
+        if end > ico.len() || size == 0 {
+            continue;
+        }
+        let dim = w.max(h);
+        let diff = dim.abs_diff(target_px);
+        let ge = dim >= target_px;
+        let slice = &ico[offset..end];
+        let replace = match best {
+            None => true,
+            Some((best_diff, best_ge, _)) => {
+                diff < best_diff || (diff == best_diff && ge && !best_ge)
+            }
+        };
+        if replace {
+            best = Some((diff, ge, slice));
+        }
+    }
+    best.map(|(_, _, slice)| slice)
+}
+
+/// Set an explicit Windows AppUserModelID before creating windows so Windows 10/11
+/// taskbar groups and pins QuickAgent cleanly under its own identity.
+#[cfg(windows)]
+pub fn set_windows_app_user_model_id() {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    let wide: Vec<u16> = "com.grow.quickagent\0".encode_utf16().collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16 valid for the duration of the call.
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}
+
+/// Apply `ICON_BIG` (taskbar + Alt-Tab) and `ICON_SMALL` (titlebar + hover thumbnail)
+/// directly to the Win32 window. `iced_winit` only calls `winit`'s `with_window_icon`
+/// (`ICON_SMALL`) and omits `with_taskbar_icon` (`ICON_BIG`), causing Windows 11's
+/// taskbar button to fall back to the generic executable icon.
+#[cfg(windows)]
+pub fn apply_windows_taskbar_icon(raw_hwnd: u64) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL,
+        LR_DEFAULTCOLOR, SendMessageW, SetClassLongPtrW, WM_SETICON,
+    };
+
+    if raw_hwnd == 0 {
+        return;
+    }
+
+    // Create & leak process-lifetime HICON handles once so Windows never references a freed handle.
+    static WIN_HICONS: OnceLock<(usize, usize)> = OnceLock::new();
+    let &(big_ptr, small_ptr) = WIN_HICONS.get_or_init(|| {
+        let make = |target_px: u32| -> usize {
+            let Some(frame) = select_ico_frame(APP_ICON_ICO, target_px) else {
+                return 0;
+            };
+            // SAFETY: `frame` is a valid in-memory ICO image entry slice.
+            let hicon: HICON = unsafe {
+                CreateIconFromResourceEx(
+                    frame.as_ptr(),
+                    frame.len() as u32,
+                    1,
+                    0x0003_0000,
+                    0,
+                    0,
+                    LR_DEFAULTCOLOR,
+                )
+            };
+            hicon as usize
+        };
+        let big = make(64);
+        let small = make(32);
+        (big, small)
+    });
+
+    let hwnd: HWND = raw_hwnd as usize as HWND;
+    // SAFETY: `hwnd` is the live main window HWND returned by `iced::window::raw_id`.
+    unsafe {
+        if big_ptr != 0 {
+            let big = big_ptr as isize;
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big);
+            SetClassLongPtrW(hwnd, GCLP_HICON, big);
+        }
+        if small_ptr != 0 {
+            let small = small_ptr as isize;
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small);
+        }
+    }
+}
+
 /// Build the cross-platform `iced::window::Icon` from QuickAgent's 4-leaf logo.
 pub fn app_window_icon() -> Option<iced::window::Icon> {
     let (rgba, w, h) = decode_app_icon_rgba(128)?;
@@ -1710,5 +1826,15 @@ mod tests {
             "expected emerald four-leaf pixels, found {opaque_greenish}"
         );
         assert!(app_window_icon().is_some());
+    }
+
+    #[test]
+    fn ico_frame_selector_picks_expected_sizes() {
+        let big = select_ico_frame(APP_ICON_ICO, 64).expect("64px ICO frame");
+        let small = select_ico_frame(APP_ICON_ICO, 32).expect("32px ICO frame");
+        let hi = select_ico_frame(APP_ICON_ICO, 256).expect("256px ICO frame");
+        assert!(!big.is_empty() && !small.is_empty() && !hi.is_empty());
+        assert_ne!(big.as_ptr(), small.as_ptr());
+        assert!(select_ico_frame(b"bad", 64).is_none());
     }
 }

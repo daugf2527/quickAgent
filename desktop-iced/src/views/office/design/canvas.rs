@@ -1,18 +1,18 @@
 //! Interactive infinite-viewport GPU canvas for Design Studio
 //! (Vector Shapes + Cubic Bezier Pen/DirectSelect + Pencil Smoothing + Sparse Tiled Raster).
 
+use super::canvas_draw::{
+    build_canvas_bezier, draw_bezier_handles, draw_design_node, draw_pixel_rulers,
+    ellipse_canvas_path, to_color,
+};
 use crate::state::{
-    BezierHandleKind, CachedRasterTexture, DesignMessage, DesignStudioState, DesignTool, Message,
+    BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, Message,
 };
 use crate::theme::Palette;
-use crate::views::{bold_font, mono_font, ui_font};
+use crate::views::{mono_font, ui_font};
 use iced::widget::canvas;
-use iced::{Color, Event, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse};
-use rust_design::{BezierPoint, DesignNode, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign};
-
-fn to_color(c: Rgba8, opacity: f32) -> Color {
-    Color::from_rgba8(c.r, c.g, c.b, (c.alpha_f32() * opacity).clamp(0.0, 1.0))
-}
+use iced::{Color, Event, Pixels, Point, Rectangle, Renderer, Size, Theme, keyboard, mouse};
+use rust_design::{DesignNode, NodeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResizeHandle {
@@ -32,6 +32,10 @@ pub(super) struct CanvasInteraction {
     drag: Option<DragMode>,
     snap_x: Option<f32>,
     snap_y: Option<f32>,
+    shift_held: bool,
+    alt_held: bool,
+    ctrl_held: bool,
+    space_held: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -41,8 +45,20 @@ enum DragMode {
     },
     Move {
         id: String,
+        start_doc: [f32; 2],
         last_doc: [f32; 2],
         moved: bool,
+        alt_cloned: bool,
+    },
+    MultiMove {
+        start_doc: [f32; 2],
+        last_doc: [f32; 2],
+        moved: bool,
+        alt_cloned: bool,
+    },
+    MarqueeSelect {
+        start_doc: [f32; 2],
+        cur_doc: [f32; 2],
     },
     Resize {
         id: String,
@@ -50,6 +66,25 @@ enum DragMode {
         orig_bounds: [f32; 4],
         start_doc: [f32; 2],
         moved: bool,
+    },
+    MultiResize {
+        handle: ResizeHandle,
+        orig_union: [f32; 4],
+        snapshots: Vec<(String, [f32; 4])>,
+        start_doc: [f32; 2],
+        moved: bool,
+    },
+    CropResize {
+        handle: ResizeHandle,
+        orig_rect: [f32; 4],
+        start_doc: [f32; 2],
+    },
+    CropMove {
+        orig_rect: [f32; 4],
+        start_doc: [f32; 2],
+    },
+    CropDraw {
+        start_doc: [f32; 2],
     },
     BezierDrag {
         id: String,
@@ -111,8 +146,8 @@ impl<'a> DesignCanvas<'a> {
         Point::new(r.x + d[0] * s, r.y + d[1] * s)
     }
 
-    fn hit_resize_handle(&self, p: Point, node: &DesignNode, r: Rectangle, s: f32) -> Option<ResizeHandle> {
-        let [x, y, w, h] = node.bounds();
+    fn hit_rect_handle(&self, p: Point, rect: [f32; 4], r: Rectangle, s: f32) -> Option<ResizeHandle> {
+        let [x, y, w, h] = rect;
         let corners = [
             (ResizeHandle::TopLeft, [x, y]),
             (ResizeHandle::Top, [x + w * 0.5, y]),
@@ -125,7 +160,7 @@ impl<'a> DesignCanvas<'a> {
         ];
         for (handle, pt) in corners {
             let sp = self.doc_to_screen(pt, r, s);
-            if (p.x - sp.x).abs() <= 7.0 && (p.y - sp.y).abs() <= 7.0 {
+            if (p.x - sp.x).abs() <= 8.0 && (p.y - sp.y).abs() <= 8.0 {
                 return Some(handle);
             }
         }
@@ -163,11 +198,17 @@ impl<'a> DesignCanvas<'a> {
         None
     }
 
-    fn compute_snap(&self, moving_id: &str, dx: f32, dy: f32) -> (f32, f32, Option<f32>, Option<f32>) {
-        let Some(node) = self.state.doc.find_node(moving_id) else {
+    fn compute_snap_bounds(
+        &self,
+        bounds: [f32; 4],
+        exclude_ids: &[String],
+        dx: f32,
+        dy: f32,
+    ) -> (f32, f32, Option<f32>, Option<f32>) {
+        if !self.state.snap_enabled {
             return (dx, dy, None, None);
-        };
-        let [x, y, w, h] = node.bounds();
+        }
+        let [x, y, w, h] = bounds;
         let nx = x + dx;
         let ny = y + dy;
         let ncx = nx + w * 0.5;
@@ -176,32 +217,151 @@ impl<'a> DesignCanvas<'a> {
         let nb = ny + h;
         let aw = self.state.doc.artboard.width;
         let ah = self.state.doc.artboard.height;
-        let threshold = 5.0;
+        let threshold = 5.0f32;
+
+        let mut targets_x = vec![0.0, aw * 0.5, aw];
+        let mut targets_y = vec![0.0, ah * 0.5, ah];
+        for other in &self.state.doc.layers {
+            if !other.visible || other.is_raster() || exclude_ids.iter().any(|id| id == &other.id) {
+                continue;
+            }
+            let [ox, oy, ow, oh] = other.bounds();
+            targets_x.push(ox);
+            targets_x.push(ox + ow * 0.5);
+            targets_x.push(ox + ow);
+            targets_y.push(oy);
+            targets_y.push(oy + oh * 0.5);
+            targets_y.push(oy + oh);
+        }
 
         let mut best_dx = dx;
         let mut best_dy = dy;
+        let mut best_dist_x = threshold + 0.1;
+        let mut best_dist_y = threshold + 0.1;
         let mut snap_x = None;
         let mut snap_y = None;
 
-        for target_x in [0.0, aw * 0.5, aw] {
+        for target_x in targets_x {
             for candidate in [nx, ncx, nr] {
-                if (candidate - target_x).abs() <= threshold {
+                let dist = (candidate - target_x).abs();
+                if dist < best_dist_x {
+                    best_dist_x = dist;
                     best_dx = dx + (target_x - candidate);
                     snap_x = Some(target_x);
-                    break;
                 }
             }
         }
-        for target_y in [0.0, ah * 0.5, ah] {
+        for target_y in targets_y {
             for candidate in [ny, ncy, nb] {
-                if (candidate - target_y).abs() <= threshold {
+                let dist = (candidate - target_y).abs();
+                if dist < best_dist_y {
+                    best_dist_y = dist;
                     best_dy = dy + (target_y - candidate);
                     snap_y = Some(target_y);
-                    break;
                 }
             }
         }
         (best_dx, best_dy, snap_x, snap_y)
+    }
+}
+
+/// Compute resized rectangle `[x, y, w, h]` with optional `Shift` aspect-ratio preservation
+/// and `Alt` center-symmetric scaling (matching Photoshop / Illustrator Free Transform).
+fn compute_resized_bounds(
+    orig: [f32; 4],
+    handle: ResizeHandle,
+    dx: f32,
+    dy: f32,
+    keep_aspect: bool,
+    from_center: bool,
+) -> [f32; 4] {
+    let [ox, oy, ow, oh] = orig;
+    let ow = ow.max(4.0);
+    let oh = oh.max(4.0);
+    let aspect = ow / oh;
+    let mult = if from_center { 2.0 } else { 1.0 };
+
+    let (mut w, mut h) = match handle {
+        ResizeHandle::TopLeft => (ow - dx * mult, oh - dy * mult),
+        ResizeHandle::Top => (ow, oh - dy * mult),
+        ResizeHandle::TopRight => (ow + dx * mult, oh - dy * mult),
+        ResizeHandle::Right => (ow + dx * mult, oh),
+        ResizeHandle::BottomRight => (ow + dx * mult, oh + dy * mult),
+        ResizeHandle::Bottom => (ow, oh + dy * mult),
+        ResizeHandle::BottomLeft => (ow - dx * mult, oh + dy * mult),
+        ResizeHandle::Left => (ow - dx * mult, oh),
+    };
+    w = w.max(8.0);
+    h = h.max(8.0);
+
+    if keep_aspect {
+        match handle {
+            ResizeHandle::TopLeft
+            | ResizeHandle::TopRight
+            | ResizeHandle::BottomRight
+            | ResizeHandle::BottomLeft => {
+                // Follow whichever axis changed proportionally more
+                let rw = w / ow;
+                let rh = h / oh;
+                if (rw - 1.0).abs() >= (rh - 1.0).abs() {
+                    h = (w / aspect).max(8.0);
+                    w = h * aspect;
+                } else {
+                    w = (h * aspect).max(8.0);
+                    h = w / aspect;
+                }
+            }
+            ResizeHandle::Left | ResizeHandle::Right => {
+                h = (w / aspect).max(8.0);
+            }
+            ResizeHandle::Top | ResizeHandle::Bottom => {
+                w = (h * aspect).max(8.0);
+            }
+        }
+    }
+
+    let (x, y) = if from_center {
+        (ox + (ow - w) * 0.5, oy + (oh - h) * 0.5)
+    } else {
+        let x = match handle {
+            ResizeHandle::TopLeft | ResizeHandle::Left | ResizeHandle::BottomLeft => ox + ow - w,
+            ResizeHandle::Top | ResizeHandle::Bottom if keep_aspect => ox + (ow - w) * 0.5,
+            _ => ox,
+        };
+        let y = match handle {
+            ResizeHandle::TopLeft | ResizeHandle::Top | ResizeHandle::TopRight => oy + oh - h,
+            ResizeHandle::Left | ResizeHandle::Right if keep_aspect => oy + (oh - h) * 0.5,
+            _ => oy,
+        };
+        (x, y)
+    };
+    [x, y, w, h]
+}
+
+fn constrain_shape_end(tool: DesignTool, start: [f32; 2], cur: [f32; 2], shift: bool) -> [f32; 2] {
+    if !shift {
+        return cur;
+    }
+    let dx = cur[0] - start[0];
+    let dy = cur[1] - start[1];
+    match tool {
+        DesignTool::Line => {
+            let len = dx.hypot(dy);
+            if len < 1.0 {
+                return cur;
+            }
+            let step = std::f32::consts::FRAC_PI_4;
+            let angle = (dy.atan2(dx) / step).round() * step;
+            [start[0] + angle.cos() * len, start[1] + angle.sin() * len]
+        }
+        DesignTool::Rect | DesignTool::Ellipse => {
+            let side = dx.abs().max(dy.abs());
+            [
+                start[0] + if dx >= 0.0 { side } else { -side },
+                start[1] + if dy >= 0.0 { side } else { -side },
+            ]
+        }
+        _ => cur,
     }
 }
 
@@ -218,6 +378,57 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         let local = cursor.position_in(bounds);
         if let Some(pos) = local {
             interaction.cursor_screen = Some(pos);
+        }
+
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                interaction.shift_held = mods.shift();
+                interaction.alt_held = mods.alt();
+                interaction.ctrl_held = mods.command();
+                return None;
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                interaction.shift_held = modifiers.shift();
+                interaction.alt_held = modifiers.alt();
+                interaction.ctrl_held = modifiers.command();
+                match key.as_ref() {
+                    keyboard::Key::Named(keyboard::key::Named::Space) => {
+                        interaction.space_held = true;
+                        return Some(canvas::Action::request_redraw());
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                        if self.state.tool == DesignTool::Crop
+                            && self.state.crop_rect_draft.is_some() =>
+                    {
+                        return Some(
+                            canvas::Action::publish(Message::Design(DesignMessage::ApplyCropDraft))
+                                .and_capture(),
+                        );
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                        if self.state.tool == DesignTool::Crop =>
+                    {
+                        return Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::CancelCropDraft,
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    _ => return None,
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key, modifiers, .. }) => {
+                interaction.shift_held = modifiers.shift();
+                interaction.alt_held = modifiers.alt();
+                interaction.ctrl_held = modifiers.command();
+                if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Space)) {
+                    interaction.space_held = false;
+                    return Some(canvas::Action::request_redraw());
+                }
+                return None;
+            }
+            _ => {}
         }
 
         let Event::Mouse(me) = event else {
@@ -258,15 +469,72 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let pos = local?;
                 let doc_pt = self.screen_to_doc(pos, bounds.size());
+                if interaction.space_held || self.state.tool == DesignTool::Hand {
+                    interaction.drag = Some(DragMode::Pan { last_screen: pos });
+                    return Some(canvas::Action::capture());
+                }
                 match self.state.tool {
                     DesignTool::Hand => {
                         interaction.drag = Some(DragMode::Pan { last_screen: pos });
                         Some(canvas::Action::capture())
                     }
+                    DesignTool::Crop => {
+                        if let Some(cr) = self.state.crop_rect_draft {
+                            if let Some(handle) = self.hit_rect_handle(pos, cr, ab, scale) {
+                                interaction.drag = Some(DragMode::CropResize {
+                                    handle,
+                                    orig_rect: cr,
+                                    start_doc: doc_pt,
+                                });
+                                return Some(canvas::Action::capture());
+                            }
+                            if doc_pt[0] >= cr[0]
+                                && doc_pt[0] <= cr[0] + cr[2]
+                                && doc_pt[1] >= cr[1]
+                                && doc_pt[1] <= cr[1] + cr[3]
+                            {
+                                interaction.drag = Some(DragMode::CropMove {
+                                    orig_rect: cr,
+                                    start_doc: doc_pt,
+                                });
+                                return Some(canvas::Action::capture());
+                            }
+                        }
+                        interaction.drag = Some(DragMode::CropDraw { start_doc: doc_pt });
+                        Some(canvas::Action::capture())
+                    }
                     DesignTool::Select => {
-                        if let Some(sel) = self.state.selected_node()
+                        let sel_ids = self.state.effective_selected_ids();
+                        // 1. Check 8 resize handles on current selection (single or multi-layer group!)
+                        if sel_ids.len() > 1
+                            && let Some(union) = self.state.doc.union_bounds(&sel_ids)
+                            && let Some(handle) = self.hit_rect_handle(pos, union, ab, scale)
+                        {
+                            let snapshots: Vec<(String, [f32; 4])> = sel_ids
+                                .iter()
+                                .filter_map(|id| {
+                                    let n = self.state.doc.find_node(id)?;
+                                    if n.locked {
+                                        return None;
+                                    }
+                                    Some((id.clone(), n.bounds()))
+                                })
+                                .collect();
+                            if !snapshots.is_empty() {
+                                interaction.drag = Some(DragMode::MultiResize {
+                                    handle,
+                                    orig_union: union,
+                                    snapshots,
+                                    start_doc: doc_pt,
+                                    moved: false,
+                                });
+                                return Some(canvas::Action::capture());
+                            }
+                        } else if sel_ids.len() == 1
+                            && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
                             && !sel.locked
-                            && let Some(handle) = self.hit_resize_handle(pos, sel, ab, scale)
+                            && let Some(handle) =
+                                self.hit_rect_handle(pos, sel.bounds(), ab, scale)
                         {
                             interaction.drag = Some(DragMode::Resize {
                                 id: sel.id.clone(),
@@ -277,11 +545,32 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             });
                             return Some(canvas::Action::capture());
                         }
+
+                        // 2. Hit-test top layer under cursor
                         if let Some(hit_id) = self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]) {
+                            if interaction.shift_held {
+                                return Some(
+                                    canvas::Action::publish(Message::Design(
+                                        DesignMessage::ToggleSelectNode(hit_id),
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                            if sel_ids.len() > 1 && sel_ids.contains(&hit_id) {
+                                interaction.drag = Some(DragMode::MultiMove {
+                                    start_doc: doc_pt,
+                                    last_doc: doc_pt,
+                                    moved: false,
+                                    alt_cloned: false,
+                                });
+                                return Some(canvas::Action::capture());
+                            }
                             interaction.drag = Some(DragMode::Move {
                                 id: hit_id.clone(),
+                                start_doc: doc_pt,
                                 last_doc: doc_pt,
                                 moved: false,
+                                alt_cloned: false,
                             });
                             return Some(
                                 canvas::Action::publish(Message::Design(DesignMessage::SelectNode(
@@ -290,9 +579,13 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                                 .and_capture(),
                             );
                         }
-                        Some(canvas::Action::publish(Message::Design(
-                            DesignMessage::SelectNode(None),
-                        )))
+
+                        // 3. Clicked empty space -> start Marquee Box Selection!
+                        interaction.drag = Some(DragMode::MarqueeSelect {
+                            start_doc: doc_pt,
+                            cur_doc: doc_pt,
+                        });
+                        Some(canvas::Action::capture())
                     }
                     DesignTool::DirectSelect => {
                         if let Some(sel) = self.state.selected_node()
@@ -387,83 +680,224 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             .and_capture(),
                         )
                     }
-                    DragMode::Move { id, last_doc, moved } => {
-                        let raw_dx = doc_pt[0] - last_doc[0];
-                        let raw_dy = doc_pt[1] - last_doc[1];
+                    DragMode::Move {
+                        id,
+                        start_doc,
+                        last_doc,
+                        moved,
+                        alt_cloned,
+                    } => {
+                        let target_pt = if interaction.shift_held {
+                            let tdx = doc_pt[0] - start_doc[0];
+                            let tdy = doc_pt[1] - start_doc[1];
+                            if tdx.abs() >= tdy.abs() {
+                                [doc_pt[0], start_doc[1]]
+                            } else {
+                                [start_doc[0], doc_pt[1]]
+                            }
+                        } else {
+                            doc_pt
+                        };
+                        let raw_dx = target_pt[0] - last_doc[0];
+                        let raw_dy = target_pt[1] - last_doc[1];
                         if raw_dx.abs() < 0.25 && raw_dy.abs() < 0.25 {
                             return Some(canvas::Action::capture());
                         }
                         let id_clone = id.clone();
                         let first_move = !*moved;
                         *moved = true;
-                        *last_doc = doc_pt;
-                        let (sdx, sdy, sx, sy) = self.compute_snap(&id_clone, raw_dx, raw_dy);
+                        *last_doc = target_pt;
+                        if first_move && interaction.alt_held && !*alt_cloned {
+                            *alt_cloned = true;
+                            return Some(
+                                canvas::Action::publish(Message::Design(
+                                    DesignMessage::AltCloneSelectedAndMove {
+                                        dx: raw_dx,
+                                        dy: raw_dy,
+                                    },
+                                ))
+                                .and_capture(),
+                            );
+                        }
+                        let (sdx, sdy, sx, sy) = if *alt_cloned {
+                            (raw_dx, raw_dy, None, None)
+                        } else if let Some(n) = self.state.doc.find_node(&id_clone) {
+                            self.compute_snap_bounds(n.bounds(), std::slice::from_ref(&id_clone), raw_dx, raw_dy)
+                        } else {
+                            (raw_dx, raw_dy, None, None)
+                        };
                         interaction.snap_x = sx;
                         interaction.snap_y = sy;
-                        Some(
-                            canvas::Action::publish(Message::Design(DesignMessage::MoveNode {
+                        let msg = if *alt_cloned {
+                            DesignMessage::MoveSelectedNodes {
+                                dx: sdx,
+                                dy: sdy,
+                                commit_undo: false,
+                            }
+                        } else {
+                            DesignMessage::MoveNode {
                                 id: id_clone,
                                 dx: sdx,
                                 dy: sdy,
                                 commit_undo: first_move,
-                            }))
+                            }
+                        };
+                        Some(canvas::Action::publish(Message::Design(msg)).and_capture())
+                    }
+                    DragMode::MultiMove {
+                        start_doc,
+                        last_doc,
+                        moved,
+                        alt_cloned,
+                    } => {
+                        let target_pt = if interaction.shift_held {
+                            let tdx = doc_pt[0] - start_doc[0];
+                            let tdy = doc_pt[1] - start_doc[1];
+                            if tdx.abs() >= tdy.abs() {
+                                [doc_pt[0], start_doc[1]]
+                            } else {
+                                [start_doc[0], doc_pt[1]]
+                            }
+                        } else {
+                            doc_pt
+                        };
+                        let raw_dx = target_pt[0] - last_doc[0];
+                        let raw_dy = target_pt[1] - last_doc[1];
+                        if raw_dx.abs() < 0.25 && raw_dy.abs() < 0.25 {
+                            return Some(canvas::Action::capture());
+                        }
+                        let first_move = !*moved;
+                        *moved = true;
+                        *last_doc = target_pt;
+                        if first_move && interaction.alt_held && !*alt_cloned {
+                            *alt_cloned = true;
+                            return Some(
+                                canvas::Action::publish(Message::Design(
+                                    DesignMessage::AltCloneSelectedAndMove {
+                                        dx: raw_dx,
+                                        dy: raw_dy,
+                                    },
+                                ))
+                                .and_capture(),
+                            );
+                        }
+                        let sel_ids = self.state.effective_selected_ids();
+                        let (sdx, sdy, sx, sy) = if let Some(u) = self.state.doc.union_bounds(&sel_ids) {
+                            self.compute_snap_bounds(u, &sel_ids, raw_dx, raw_dy)
+                        } else {
+                            (raw_dx, raw_dy, None, None)
+                        };
+                        interaction.snap_x = sx;
+                        interaction.snap_y = sy;
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::MoveSelectedNodes {
+                                    dx: sdx,
+                                    dy: sdy,
+                                    commit_undo: first_move && !*alt_cloned,
+                                },
+                            ))
                             .and_capture(),
                         )
+                    }
+                    DragMode::MarqueeSelect { cur_doc, .. } => {
+                        *cur_doc = doc_pt;
+                        Some(canvas::Action::request_redraw().and_capture())
                     }
                     DragMode::Resize { id, handle, orig_bounds, start_doc, moved } => {
                         let dx = doc_pt[0] - start_doc[0];
                         let dy = doc_pt[1] - start_doc[1];
-                        let [mut x, mut y, mut w, mut h] = *orig_bounds;
-                        match handle {
-                            ResizeHandle::TopLeft => {
-                                x += dx;
-                                y += dy;
-                                w -= dx;
-                                h -= dy;
-                            }
-                            ResizeHandle::Top => {
-                                y += dy;
-                                h -= dy;
-                            }
-                            ResizeHandle::TopRight => {
-                                y += dy;
-                                w += dx;
-                                h -= dy;
-                            }
-                            ResizeHandle::Right => {
-                                w += dx;
-                            }
-                            ResizeHandle::BottomRight => {
-                                w += dx;
-                                h += dy;
-                            }
-                            ResizeHandle::Bottom => {
-                                h += dy;
-                            }
-                            ResizeHandle::BottomLeft => {
-                                x += dx;
-                                w -= dx;
-                                h += dy;
-                            }
-                            ResizeHandle::Left => {
-                                x += dx;
-                                w -= dx;
-                            }
-                        }
-                        if w < 8.0 {
-                            w = 8.0;
-                        }
-                        if h < 8.0 {
-                            h = 8.0;
-                        }
+                        let keep_aspect = interaction.shift_held || self.state.lock_aspect_ratio;
+                        let new_b = compute_resized_bounds(
+                            *orig_bounds,
+                            *handle,
+                            dx,
+                            dy,
+                            keep_aspect,
+                            interaction.alt_held,
+                        );
                         let first_move = !*moved;
                         *moved = true;
                         Some(
                             canvas::Action::publish(Message::Design(DesignMessage::ResizeNode {
                                 id: id.clone(),
-                                bounds: [x, y, w, h],
+                                bounds: new_b,
                                 commit_undo: first_move,
                             }))
+                            .and_capture(),
+                        )
+                    }
+                    DragMode::MultiResize {
+                        handle,
+                        orig_union,
+                        snapshots,
+                        start_doc,
+                        moved,
+                    } => {
+                        let dx = doc_pt[0] - start_doc[0];
+                        let dy = doc_pt[1] - start_doc[1];
+                        let keep_aspect = interaction.shift_held || self.state.lock_aspect_ratio;
+                        let new_union = compute_resized_bounds(
+                            *orig_union,
+                            *handle,
+                            dx,
+                            dy,
+                            keep_aspect,
+                            interaction.alt_held,
+                        );
+                        let first_move = !*moved;
+                        *moved = true;
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::ResizeSelectedGroup {
+                                    orig_union: *orig_union,
+                                    new_union,
+                                    snapshots: snapshots.clone(),
+                                    commit_undo: first_move,
+                                },
+                            ))
+                            .and_capture(),
+                        )
+                    }
+                    DragMode::CropResize { handle, orig_rect, start_doc } => {
+                        let dx = doc_pt[0] - start_doc[0];
+                        let dy = doc_pt[1] - start_doc[1];
+                        let next = compute_resized_bounds(
+                            *orig_rect,
+                            *handle,
+                            dx,
+                            dy,
+                            interaction.shift_held,
+                            interaction.alt_held,
+                        );
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::UpdateCropDraft(next),
+                            ))
+                            .and_capture(),
+                        )
+                    }
+                    DragMode::CropMove { orig_rect, start_doc } => {
+                        let dx = doc_pt[0] - start_doc[0];
+                        let dy = doc_pt[1] - start_doc[1];
+                        let next = [orig_rect[0] + dx, orig_rect[1] + dy, orig_rect[2], orig_rect[3]];
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::UpdateCropDraft(next),
+                            ))
+                            .and_capture(),
+                        )
+                    }
+                    DragMode::CropDraw { start_doc } => {
+                        let end = constrain_shape_end(DesignTool::Rect, *start_doc, doc_pt, interaction.shift_held);
+                        let x = start_doc[0].min(end[0]);
+                        let y = start_doc[1].min(end[1]);
+                        let w = (end[0] - start_doc[0]).abs().max(8.0);
+                        let h = (end[1] - start_doc[1]).abs().max(8.0);
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::UpdateCropDraft([x, y, w, h]),
+                            ))
                             .and_capture(),
                         )
                     }
@@ -483,8 +917,8 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             .and_capture(),
                         )
                     }
-                    DragMode::ShapeCreate { cur_doc, .. } => {
-                        *cur_doc = doc_pt;
+                    DragMode::ShapeCreate { tool, start_doc, cur_doc } => {
+                        *cur_doc = constrain_shape_end(*tool, *start_doc, doc_pt, interaction.shift_held);
                         Some(canvas::Action::request_redraw().and_capture())
                     }
                     DragMode::PenHandleDrag { cur_doc, .. } => {
@@ -509,6 +943,36 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     return None;
                 };
                 match drag {
+                    DragMode::MarqueeSelect { start_doc, cur_doc } => {
+                        let x = start_doc[0].min(cur_doc[0]);
+                        let y = start_doc[1].min(cur_doc[1]);
+                        let w = (cur_doc[0] - start_doc[0]).abs();
+                        let h = (cur_doc[1] - start_doc[1]).abs();
+                        if w < 4.0 && h < 4.0 {
+                            return Some(
+                                canvas::Action::publish(Message::Design(
+                                    DesignMessage::SelectNode(None),
+                                ))
+                                .and_capture(),
+                            );
+                        }
+                        let mut hits = self.state.doc.hit_test_rect(x, y, w, h);
+                        if interaction.shift_held {
+                            let mut combined = self.state.effective_selected_ids();
+                            for id in hits {
+                                if !combined.contains(&id) {
+                                    combined.push(id);
+                                }
+                            }
+                            hits = combined;
+                        }
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::SetMultiSelection(hits),
+                            ))
+                            .and_capture(),
+                        )
+                    }
                     DragMode::ShapeCreate { tool, start_doc, cur_doc } => Some(
                         canvas::Action::publish(Message::Design(
                             DesignMessage::CreateShapeFromDrag {
@@ -597,20 +1061,62 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             to_color(self.state.doc.artboard.background, 1.0),
         );
 
-        // 3. Render all visible layers clipped cleanly to artboard in a dedicated middle Geometry
+        // 3. Render all visible layers clipped cleanly to artboard (+ optional layer clip_rect / Clipping Mask)
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
         content_frame.with_clip(ab, |clipped| {
-            for node in &self.state.doc.layers {
+            for (idx, node) in self.state.doc.layers.iter().enumerate() {
                 if !node.visible || node.opacity <= 0.001 {
                     continue;
                 }
-                draw_design_node(
-                    clipped,
-                    node,
-                    ab,
-                    scale,
-                    self.state.raster_textures.get(&node.id),
-                );
+                let mut eff_clip = ab;
+                if let Some(bi) = self.state.doc.clip_base_index(idx)
+                    && let Some(base) = self.state.doc.layers.get(bi)
+                {
+                    let [bx, by, bw, bh] = base.bounds();
+                    let br = Rectangle {
+                        x: ab.x + bx * scale,
+                        y: ab.y + by * scale,
+                        width: bw * scale,
+                        height: bh * scale,
+                    };
+                    if let Some(inter) = eff_clip.intersection(&br) {
+                        eff_clip = inter;
+                    } else {
+                        continue;
+                    }
+                }
+                if let Some([cx, cy, cw, ch]) = node.clip_rect {
+                    let cr = Rectangle {
+                        x: ab.x + cx * scale,
+                        y: ab.y + cy * scale,
+                        width: cw * scale,
+                        height: ch * scale,
+                    };
+                    if let Some(inter) = eff_clip.intersection(&cr) {
+                        eff_clip = inter;
+                    } else {
+                        continue;
+                    }
+                }
+                if eff_clip != ab {
+                    clipped.with_clip(eff_clip, |sub| {
+                        draw_design_node(
+                            sub,
+                            node,
+                            ab,
+                            scale,
+                            self.state.raster_textures.get(&node.id),
+                        );
+                    });
+                } else {
+                    draw_design_node(
+                        clipped,
+                        node,
+                        ab,
+                        scale,
+                        self.state.raster_textures.get(&node.id),
+                    );
+                }
             }
 
             // Live raster stroke preview while painting
@@ -727,42 +1233,238 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             );
         }
 
-        // 5. Selection & DirectSelect Bezier overlays
-        if let Some(sel) = self.state.selected_node() {
-            let [x, y, w, h] = sel.bounds();
-            let sr = Rectangle {
-                x: ab.x + x * scale,
-                y: ab.y + y * scale,
-                width: w * scale,
-                height: h * scale,
-            };
-            frame.stroke(
-                &canvas::Path::rectangle(sr.position(), sr.size()),
-                canvas::Stroke::default().with_color(accent).with_width(1.5),
-            );
-            if self.state.tool == DesignTool::Select && !sel.locked {
-                for pt in [
-                    Point::new(sr.x, sr.y),
-                    Point::new(sr.center_x(), sr.y),
-                    Point::new(sr.x + sr.width, sr.y),
-                    Point::new(sr.x + sr.width, sr.center_y()),
-                    Point::new(sr.x + sr.width, sr.y + sr.height),
-                    Point::new(sr.center_x(), sr.y + sr.height),
-                    Point::new(sr.x, sr.y + sr.height),
-                    Point::new(sr.x, sr.center_y()),
-                ] {
-                    let hr = Rectangle::new(Point::new(pt.x - 4.0, pt.y - 4.0), Size::new(8.0, 8.0));
-                    frame.fill_rectangle(hr.position(), hr.size(), Color::WHITE);
-                    frame.stroke(
-                        &canvas::Path::rectangle(hr.position(), hr.size()),
-                        canvas::Stroke::default().with_color(accent).with_width(1.5),
-                    );
+        // 5. Selection (single or multi-layer group), Crop overlay & DirectSelect Bezier handles
+        let sel_ids = self.state.effective_selected_ids();
+        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() {
+            // Subtle outline around each member when multi-selected
+            if sel_ids.len() > 1 {
+                for id in &sel_ids {
+                    if let Some(n) = self.state.doc.find_node(id) {
+                        let [x, y, w, h] = n.bounds();
+                        let sr = Rectangle {
+                            x: ab.x + x * scale,
+                            y: ab.y + y * scale,
+                            width: w * scale,
+                            height: h * scale,
+                        };
+                        frame.stroke(
+                            &canvas::Path::rectangle(sr.position(), sr.size()),
+                            canvas::Stroke::default()
+                                .with_color(accent.scale_alpha(0.55))
+                                .with_width(1.0),
+                        );
+                    }
                 }
-            } else if self.state.tool == DesignTool::DirectSelect
-                && let NodeKind::Path { points, .. } = &sel.kind
-            {
-                draw_bezier_handles(&mut frame, points, ab, scale, accent);
             }
+
+            if let Some([ux, uy, uw, uh]) = self.state.doc.union_bounds(&sel_ids) {
+                let sr = Rectangle {
+                    x: ab.x + ux * scale,
+                    y: ab.y + uy * scale,
+                    width: uw * scale,
+                    height: uh * scale,
+                };
+                frame.stroke(
+                    &canvas::Path::rectangle(sr.position(), sr.size()),
+                    canvas::Stroke::default().with_color(accent).with_width(1.6),
+                );
+
+                // Show non-destructive clip_rect outline in subtle amber dashed line if present
+                if sel_ids.len() == 1
+                    && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
+                    && let Some([cx, cy, cw, ch]) = sel.clip_rect
+                {
+                    let cr = Rectangle {
+                        x: ab.x + cx * scale,
+                        y: ab.y + cy * scale,
+                        width: cw * scale,
+                        height: ch * scale,
+                    };
+                    let mut st = canvas::Stroke::default()
+                        .with_color(Color::from_rgb8(0xF5, 0x9E, 0x0B))
+                        .with_width(1.3);
+                    st.line_dash = canvas::LineDash {
+                        segments: &[5.0, 4.0],
+                        offset: 0,
+                    };
+                    frame.stroke(&canvas::Path::rectangle(cr.position(), cr.size()), st);
+                }
+
+                let any_unlocked = sel_ids
+                    .iter()
+                    .any(|id| self.state.doc.find_node(id).is_some_and(|n| !n.locked));
+                if self.state.tool == DesignTool::Select && any_unlocked {
+                    for pt in [
+                        Point::new(sr.x, sr.y),
+                        Point::new(sr.center_x(), sr.y),
+                        Point::new(sr.x + sr.width, sr.y),
+                        Point::new(sr.x + sr.width, sr.center_y()),
+                        Point::new(sr.x + sr.width, sr.y + sr.height),
+                        Point::new(sr.center_x(), sr.y + sr.height),
+                        Point::new(sr.x, sr.y + sr.height),
+                        Point::new(sr.x, sr.center_y()),
+                    ] {
+                        let hr = Rectangle::new(Point::new(pt.x - 4.0, pt.y - 4.0), Size::new(8.0, 8.0));
+                        frame.fill_rectangle(hr.position(), hr.size(), Color::WHITE);
+                        frame.stroke(
+                            &canvas::Path::rectangle(hr.position(), hr.size()),
+                            canvas::Stroke::default().with_color(accent).with_width(1.5),
+                        );
+                    }
+                    // Live dimension + multi-select / Shift aspect-lock badge
+                    let aspect_tag = if (interaction.shift_held || self.state.lock_aspect_ratio)
+                        && matches!(
+                            interaction.drag,
+                            Some(DragMode::Resize { .. } | DragMode::MultiResize { .. })
+                        )
+                    {
+                        " · 等比锁定"
+                    } else {
+                        ""
+                    };
+                    let badge = if sel_ids.len() > 1 {
+                        format!(
+                            "已选 {} 层 · {:.0}×{:.0}{aspect_tag}",
+                            sel_ids.len(),
+                            uw,
+                            uh
+                        )
+                    } else if !aspect_tag.is_empty() {
+                        format!("{:.0}×{:.0}{aspect_tag}", uw, uh)
+                    } else {
+                        String::new()
+                    };
+                    if !badge.is_empty() {
+                        let bx = sr.x;
+                        let by = (sr.y + sr.height + 6.0).min(bounds.height - 20.0);
+                        frame.fill_rectangle(
+                            Point::new(bx, by),
+                            Size::new((badge.chars().count() as f32 * 7.2 + 12.0).max(76.0), 18.0),
+                            accent,
+                        );
+                        frame.fill_text(canvas::Text {
+                            content: badge,
+                            position: Point::new(bx + 6.0, by + 3.0),
+                            color: Color::WHITE,
+                            size: Pixels(10.0),
+                            font: mono_font(),
+                            ..canvas::Text::default()
+                        });
+                    }
+                } else if self.state.tool == DesignTool::DirectSelect
+                    && sel_ids.len() == 1
+                    && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
+                    && let NodeKind::Path { points, .. } = &sel.kind
+                {
+                    draw_bezier_handles(&mut frame, points, ab, scale, accent);
+                }
+            }
+        }
+
+        // 5b. Marquee box selection overlay
+        if let Some(DragMode::MarqueeSelect { start_doc, cur_doc }) = &interaction.drag {
+            let p0 = self.doc_to_screen(*start_doc, ab, scale);
+            let p1 = self.doc_to_screen(*cur_doc, ab, scale);
+            let rx = p0.x.min(p1.x);
+            let ry = p0.y.min(p1.y);
+            let rw = (p1.x - p0.x).abs();
+            let rh = (p1.y - p0.y).abs();
+            if rw > 2.0 || rh > 2.0 {
+                frame.fill_rectangle(Point::new(rx, ry), Size::new(rw, rh), accent.scale_alpha(0.12));
+                frame.stroke(
+                    &canvas::Path::rectangle(Point::new(rx, ry), Size::new(rw, rh)),
+                    canvas::Stroke::default().with_color(accent).with_width(1.2),
+                );
+            }
+        }
+
+        // 5c. Interactive Photoshop-style Crop Tool overlay (darkened scrim + Rule-of-Thirds + 8 handles)
+        if self.state.tool == DesignTool::Crop
+            && let Some([cx, cy, cw, ch]) = self.state.crop_rect_draft
+        {
+            let cr = Rectangle {
+                x: ab.x + cx * scale,
+                y: ab.y + cy * scale,
+                width: cw * scale,
+                height: ch * scale,
+            };
+            let scrim = Color::from_rgba8(10, 15, 22, 0.48);
+            // 4 darkened strips around the crop box within the artboard
+            let top_h = (cr.y - ab.y).max(0.0);
+            if top_h > 0.5 {
+                frame.fill_rectangle(ab.position(), Size::new(ab.width, top_h), scrim);
+            }
+            let bot_y = (cr.y + cr.height).max(ab.y);
+            let bot_h = (ab.y + ab.height - bot_y).max(0.0);
+            if bot_h > 0.5 {
+                frame.fill_rectangle(Point::new(ab.x, bot_y), Size::new(ab.width, bot_h), scrim);
+            }
+            let mid_y = cr.y.max(ab.y);
+            let mid_h = ((cr.y + cr.height).min(ab.y + ab.height) - mid_y).max(0.0);
+            let left_w = (cr.x - ab.x).max(0.0);
+            if left_w > 0.5 && mid_h > 0.5 {
+                frame.fill_rectangle(Point::new(ab.x, mid_y), Size::new(left_w, mid_h), scrim);
+            }
+            let right_x = (cr.x + cr.width).max(ab.x);
+            let right_w = (ab.x + ab.width - right_x).max(0.0);
+            if right_w > 0.5 && mid_h > 0.5 {
+                frame.fill_rectangle(Point::new(right_x, mid_y), Size::new(right_w, mid_h), scrim);
+            }
+
+            // Rule-of-Thirds grid lines inside crop rect
+            let grid_c = Color::from_rgba8(255, 255, 255, 0.48);
+            for k in [1.0 / 3.0, 2.0 / 3.0] {
+                frame.stroke(
+                    &canvas::Path::line(
+                        Point::new(cr.x + cr.width * k, cr.y),
+                        Point::new(cr.x + cr.width * k, cr.y + cr.height),
+                    ),
+                    canvas::Stroke::default().with_color(grid_c).with_width(0.9),
+                );
+                frame.stroke(
+                    &canvas::Path::line(
+                        Point::new(cr.x, cr.y + cr.height * k),
+                        Point::new(cr.x + cr.width, cr.y + cr.height * k),
+                    ),
+                    canvas::Stroke::default().with_color(grid_c).with_width(0.9),
+                );
+            }
+            frame.stroke(
+                &canvas::Path::rectangle(cr.position(), cr.size()),
+                canvas::Stroke::default().with_color(Color::WHITE).with_width(2.0),
+            );
+            for pt in [
+                Point::new(cr.x, cr.y),
+                Point::new(cr.center_x(), cr.y),
+                Point::new(cr.x + cr.width, cr.y),
+                Point::new(cr.x + cr.width, cr.center_y()),
+                Point::new(cr.x + cr.width, cr.y + cr.height),
+                Point::new(cr.center_x(), cr.y + cr.height),
+                Point::new(cr.x, cr.y + cr.height),
+                Point::new(cr.x, cr.center_y()),
+            ] {
+                let hr = Rectangle::new(Point::new(pt.x - 4.5, pt.y - 4.5), Size::new(9.0, 9.0));
+                frame.fill_rectangle(hr.position(), hr.size(), accent);
+                frame.stroke(
+                    &canvas::Path::rectangle(hr.position(), hr.size()),
+                    canvas::Stroke::default().with_color(Color::WHITE).with_width(1.6),
+                );
+            }
+            let crop_label = format!("裁剪 {:.0}×{:.0} px · Enter 确认 / Esc 取消", cw, ch);
+            let ly = (cr.y - 24.0).max(24.0);
+            frame.fill_rectangle(
+                Point::new(cr.x, ly),
+                Size::new(220.0, 20.0),
+                Color::from_rgba8(15, 23, 42, 0.88),
+            );
+            frame.fill_text(canvas::Text {
+                content: crop_label,
+                position: Point::new(cr.x + 8.0, ly + 4.0),
+                color: Color::WHITE,
+                size: Pixels(10.5),
+                font: ui_font(),
+                ..canvas::Text::default()
+            });
         }
 
         // 6. Live Pen draft overlay
@@ -879,6 +1581,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             return mouse::Interaction::default();
         }
         if matches!(interaction.drag, Some(DragMode::Pan { .. }))
+            || interaction.space_held
             || self.state.tool == DesignTool::Hand
         {
             return mouse::Interaction::Grabbing;
@@ -890,382 +1593,3 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
     }
 }
 
-fn fill_canvas_path(
-    frame: &mut canvas::Frame,
-    path: &canvas::Path,
-    paint: &Paint,
-    screen_bounds: Rectangle,
-    opacity: f32,
-) {
-    match paint {
-        Paint::None => {}
-        Paint::Solid { color } => {
-            frame.fill(path, to_color(*color, opacity));
-        }
-        Paint::LinearGradient { start, end, from, to } => {
-            let p0 = Point::new(
-                screen_bounds.x + start[0] * screen_bounds.width,
-                screen_bounds.y + start[1] * screen_bounds.height,
-            );
-            let p1 = Point::new(
-                screen_bounds.x + end[0] * screen_bounds.width,
-                screen_bounds.y + end[1] * screen_bounds.height,
-            );
-            let grad = canvas::gradient::Linear::new(p0, p1)
-                .add_stop(0.0, to_color(*from, opacity))
-                .add_stop(1.0, to_color(*to, opacity));
-            frame.fill(path, grad);
-        }
-    }
-}
-
-fn stroke_canvas_path(
-    frame: &mut canvas::Frame,
-    path: &canvas::Path,
-    style: Option<&StrokeStyle>,
-    scale: f32,
-    opacity: f32,
-) {
-    let Some(st) = style else { return };
-    let mut stroke = canvas::Stroke::default()
-        .with_color(to_color(st.color, opacity))
-        .with_width((st.width * scale).max(0.75))
-        .with_line_cap(canvas::LineCap::Round)
-        .with_line_join(canvas::LineJoin::Round);
-    if st.dashed {
-        stroke.line_dash = canvas::LineDash {
-            segments: &[8.0, 5.0],
-            offset: 0,
-        };
-    }
-    frame.stroke(path, stroke);
-}
-
-fn rounded_rect_canvas_path(r: Rectangle, radius: f32) -> canvas::Path {
-    let rad = radius.min(r.width * 0.5).min(r.height * 0.5).max(0.0);
-    canvas::Path::new(|p| {
-        if rad <= 0.5 {
-            p.rectangle(r.position(), r.size());
-            return;
-        }
-        let x0 = r.x;
-        let y0 = r.y;
-        let x1 = r.x + r.width;
-        let y1 = r.y + r.height;
-        p.move_to(Point::new(x0 + rad, y0));
-        p.line_to(Point::new(x1 - rad, y0));
-        p.quadratic_curve_to(Point::new(x1, y0), Point::new(x1, y0 + rad));
-        p.line_to(Point::new(x1, y1 - rad));
-        p.quadratic_curve_to(Point::new(x1, y1), Point::new(x1 - rad, y1));
-        p.line_to(Point::new(x0 + rad, y1));
-        p.quadratic_curve_to(Point::new(x0, y1), Point::new(x0, y1 - rad));
-        p.line_to(Point::new(x0, y0 + rad));
-        p.quadratic_curve_to(Point::new(x0, y0), Point::new(x0 + rad, y0));
-        p.close();
-    })
-}
-
-fn ellipse_canvas_path(r: Rectangle) -> canvas::Path {
-    canvas::Path::new(|p| {
-        let cx = r.center_x();
-        let cy = r.center_y();
-        let rx = r.width * 0.5;
-        let ry = r.height * 0.5;
-        for i in 0..48 {
-            let a = i as f32 * std::f32::consts::TAU / 48.0;
-            let pt = Point::new(cx + a.cos() * rx, cy + a.sin() * ry);
-            if i == 0 {
-                p.move_to(pt);
-            } else {
-                p.line_to(pt);
-            }
-        }
-        p.close();
-    })
-}
-
-fn build_canvas_bezier(
-    points: &[BezierPoint],
-    closed: bool,
-    ab: Rectangle,
-    scale: f32,
-) -> canvas::Path {
-    canvas::Path::new(|p| {
-        if points.is_empty() {
-            return;
-        }
-        let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
-        p.move_to(map(points[0].anchor));
-        let segs = if closed {
-            points.len()
-        } else {
-            points.len().saturating_sub(1)
-        };
-        for i in 0..segs {
-            let a = points[i];
-            let b = points[(i + 1) % points.len()];
-            if a.handle_out.is_some() || b.handle_in.is_some() {
-                let c1 = map(a.handle_out.unwrap_or(a.anchor));
-                let c2 = map(b.handle_in.unwrap_or(b.anchor));
-                p.bezier_curve_to(c1, c2, map(b.anchor));
-            } else {
-                p.line_to(map(b.anchor));
-            }
-        }
-        if closed {
-            p.close();
-        }
-    })
-}
-
-fn draw_bezier_handles(
-    frame: &mut canvas::Frame,
-    points: &[BezierPoint],
-    ab: Rectangle,
-    scale: f32,
-    accent: Color,
-) {
-    let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
-    for pt in points {
-        let sa = map(pt.anchor);
-        for h in [pt.handle_in, pt.handle_out].into_iter().flatten() {
-            let sh = map(h);
-            frame.stroke(
-                &canvas::Path::line(sa, sh),
-                canvas::Stroke::default()
-                    .with_color(accent.scale_alpha(0.65))
-                    .with_width(1.1),
-            );
-            frame.fill(&canvas::Path::circle(sh, 3.5), Color::WHITE);
-            frame.stroke(
-                &canvas::Path::circle(sh, 3.5),
-                canvas::Stroke::default().with_color(accent).with_width(1.4),
-            );
-        }
-        let box_r = Rectangle::new(Point::new(sa.x - 4.0, sa.y - 4.0), Size::new(8.0, 8.0));
-        frame.fill_rectangle(box_r.position(), box_r.size(), accent);
-        frame.stroke(
-            &canvas::Path::rectangle(box_r.position(), box_r.size()),
-            canvas::Stroke::default().with_color(Color::WHITE).with_width(1.2),
-        );
-    }
-}
-
-fn draw_design_node(
-    frame: &mut canvas::Frame,
-    node: &DesignNode,
-    ab: Rectangle,
-    scale: f32,
-    raster_tex: Option<&CachedRasterTexture>,
-) {
-    let [bx, by, bw, bh] = node.bounds();
-    let sr = Rectangle {
-        x: ab.x + bx * scale,
-        y: ab.y + by * scale,
-        width: bw * scale,
-        height: bh * scale,
-    };
-    match &node.kind {
-        NodeKind::Rect { radius, fill, stroke, .. } => {
-            let path = rounded_rect_canvas_path(sr, *radius * scale);
-            fill_canvas_path(frame, &path, fill, sr, node.opacity);
-            stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
-        }
-        NodeKind::Ellipse { fill, stroke, .. } => {
-            let path = ellipse_canvas_path(sr);
-            fill_canvas_path(frame, &path, fill, sr, node.opacity);
-            stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
-        }
-        NodeKind::Line { x1, y1, x2, y2, stroke } => {
-            let p0 = Point::new(ab.x + *x1 * scale, ab.y + *y1 * scale);
-            let p1 = Point::new(ab.x + *x2 * scale, ab.y + *y2 * scale);
-            let path = canvas::Path::line(p0, p1);
-            stroke_canvas_path(frame, &path, Some(stroke), scale, node.opacity);
-        }
-        NodeKind::Path { points, closed, fill, stroke } => {
-            let path = build_canvas_bezier(points, *closed, ab, scale);
-            fill_canvas_path(frame, &path, fill, sr, node.opacity);
-            stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
-        }
-        NodeKind::Text { content, font_size, bold, color, align, .. } => {
-            let (tx, align_x) = match align {
-                TextAlign::Left => (sr.x, iced::widget::text::Alignment::Left),
-                TextAlign::Center => (sr.center_x(), iced::widget::text::Alignment::Center),
-                TextAlign::Right => (sr.x + sr.width, iced::widget::text::Alignment::Right),
-            };
-            frame.fill_text(canvas::Text {
-                content: content.clone(),
-                position: Point::new(tx, sr.y),
-                color: to_color(*color, node.opacity),
-                size: Pixels((*font_size * scale).clamp(4.0, 240.0)),
-                font: if *bold { bold_font() } else { ui_font() },
-                align_x,
-                align_y: alignment::Vertical::Top,
-                ..canvas::Text::default()
-            });
-        }
-        NodeKind::Raster { .. } => {
-            if let Some(tex) = raster_tex {
-                let dst = Rectangle {
-                    x: ab.x + tex.x * scale,
-                    y: ab.y + tex.y * scale,
-                    width: tex.width * scale,
-                    height: tex.height * scale,
-                };
-                frame.draw_image(
-                    dst,
-                    iced::advanced::image::Image::new(tex.handle.clone()).opacity(node.opacity),
-                );
-            }
-        }
-        NodeKind::Image { x, y, width, height, .. } => {
-            if let Some(tex) = raster_tex {
-                let dst = Rectangle {
-                    x: ab.x + *x * scale,
-                    y: ab.y + *y * scale,
-                    width: *width * scale,
-                    height: *height * scale,
-                };
-                frame.draw_image(
-                    dst,
-                    iced::advanced::image::Image::new(tex.handle.clone()).opacity(node.opacity),
-                );
-            }
-        }
-    }
-}
-
-fn draw_pixel_rulers(
-    frame: &mut canvas::Frame,
-    size: Size,
-    ab: Rectangle,
-    scale: f32,
-    dark: bool,
-    accent: Color,
-    cursor_screen: Option<Point>,
-) {
-    let r = 20.0f32;
-    let bg = if dark {
-        Color::from_rgb8(0x16, 0x1C, 0x1B)
-    } else {
-        Color::from_rgb8(0xF6, 0xF9, 0xF7)
-    };
-    let line_c = if dark {
-        Color::from_rgba8(255, 255, 255, 0.14)
-    } else {
-        Color::from_rgba8(15, 23, 42, 0.14)
-    };
-    let tick_c = if dark {
-        Color::from_rgba8(203, 213, 225, 0.42)
-    } else {
-        Color::from_rgba8(71, 85, 105, 0.45)
-    };
-    let label_c = if dark {
-        Color::from_rgba8(203, 213, 225, 0.72)
-    } else {
-        Color::from_rgba8(71, 85, 105, 0.78)
-    };
-
-    // Ruler strips
-    frame.fill_rectangle(Point::new(r, 0.0), Size::new((size.width - r).max(0.0), r), bg);
-    frame.fill_rectangle(Point::new(0.0, r), Size::new(r, (size.height - r).max(0.0)), bg);
-    frame.fill_rectangle(Point::ORIGIN, Size::new(r, r), bg);
-
-    // Adaptive major tick step in document pixels so labels stay readable at any zoom
-    let major_step: f32 = if scale >= 1.5 {
-        50.0
-    } else if scale >= 0.65 {
-        100.0
-    } else {
-        200.0
-    };
-    let minor_step = major_step / 5.0;
-
-    // Horizontal ruler ticks & numbers
-    let start_doc_x = (((r - ab.x) / scale) / minor_step).floor() * minor_step;
-    let end_doc_x = ((size.width - ab.x) / scale) + minor_step;
-    let mut dx = start_doc_x;
-    while dx <= end_doc_x {
-        let sx = ab.x + dx * scale;
-        if sx >= r && sx <= size.width {
-            let is_major = (dx / major_step).round() * major_step == dx;
-            let tick_h = if is_major { 8.0 } else { 4.0 };
-            frame.stroke(
-                &canvas::Path::line(Point::new(sx, r - tick_h), Point::new(sx, r)),
-                canvas::Stroke::default().with_color(tick_c).with_width(1.0),
-            );
-            if is_major {
-                frame.fill_text(canvas::Text {
-                    content: format!("{}", dx.round() as i32),
-                    position: Point::new(sx + 3.0, 2.5),
-                    color: label_c,
-                    size: Pixels(9.0),
-                    font: mono_font(),
-                    ..canvas::Text::default()
-                });
-            }
-        }
-        dx += minor_step;
-    }
-
-    // Vertical ruler ticks & numbers
-    let start_doc_y = (((r - ab.y) / scale) / minor_step).floor() * minor_step;
-    let end_doc_y = ((size.height - ab.y) / scale) + minor_step;
-    let mut dy = start_doc_y;
-    while dy <= end_doc_y {
-        let sy = ab.y + dy * scale;
-        if sy >= r && sy <= size.height {
-            let is_major = (dy / major_step).round() * major_step == dy;
-            let tick_w = if is_major { 8.0 } else { 4.0 };
-            frame.stroke(
-                &canvas::Path::line(Point::new(r - tick_w, sy), Point::new(r, sy)),
-                canvas::Stroke::default().with_color(tick_c).with_width(1.0),
-            );
-            if is_major {
-                frame.fill_text(canvas::Text {
-                    content: format!("{}", dy.round() as i32),
-                    position: Point::new(2.0, sy + 2.0),
-                    color: label_c,
-                    size: Pixels(8.5),
-                    font: mono_font(),
-                    ..canvas::Text::default()
-                });
-            }
-        }
-        dy += minor_step;
-    }
-
-    // Live cursor tracking indicator on both rulers
-    if let Some(cur) = cursor_screen {
-        if cur.x >= r {
-            frame.stroke(
-                &canvas::Path::line(Point::new(cur.x, 0.0), Point::new(cur.x, r)),
-                canvas::Stroke::default().with_color(accent).with_width(1.5),
-            );
-        }
-        if cur.y >= r {
-            frame.stroke(
-                &canvas::Path::line(Point::new(0.0, cur.y), Point::new(r, cur.y)),
-                canvas::Stroke::default().with_color(accent).with_width(1.5),
-            );
-        }
-    }
-
-    // Ruler borders + corner `px` tag
-    frame.stroke(
-        &canvas::Path::line(Point::new(0.0, r), Point::new(size.width, r)),
-        canvas::Stroke::default().with_color(line_c).with_width(1.0),
-    );
-    frame.stroke(
-        &canvas::Path::line(Point::new(r, 0.0), Point::new(r, size.height)),
-        canvas::Stroke::default().with_color(line_c).with_width(1.0),
-    );
-    frame.fill_text(canvas::Text {
-        content: "px".into(),
-        position: Point::new(4.0, 4.0),
-        color: label_c,
-        size: Pixels(9.0),
-        font: mono_font(),
-        ..canvas::Text::default()
-    });
-}

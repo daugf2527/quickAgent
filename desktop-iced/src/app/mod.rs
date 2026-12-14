@@ -9,6 +9,7 @@ mod update_chat_stream;
 mod update_db;
 mod update_db_diagnosis;
 mod update_design;
+mod update_design_transform;
 mod update_editor;
 mod update_excel;
 mod update_git_daily;

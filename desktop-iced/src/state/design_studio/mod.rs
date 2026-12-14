@@ -16,6 +16,7 @@ pub enum DesignTool {
     #[default]
     Select,
     DirectSelect,
+    Crop,
     Pen,
     Pencil,
     Rect,
@@ -28,9 +29,10 @@ pub enum DesignTool {
 }
 
 impl DesignTool {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Select,
         Self::DirectSelect,
+        Self::Crop,
         Self::Pen,
         Self::Pencil,
         Self::Rect,
@@ -46,6 +48,7 @@ impl DesignTool {
         match self {
             Self::Select => "选择",
             Self::DirectSelect => "锚点",
+            Self::Crop => "裁剪",
             Self::Pen => "钢笔",
             Self::Pencil => "铅笔",
             Self::Rect => "矩形",
@@ -62,6 +65,7 @@ impl DesignTool {
         match self {
             Self::Select => "V",
             Self::DirectSelect => "A",
+            Self::Crop => "C",
             Self::Pen => "P",
             Self::Pencil => "N",
             Self::Rect => "R",
@@ -165,18 +169,28 @@ pub enum DesignMessage {
     ArtboardBgHexChanged(String),
     ApplyArtboardBg(Rgba8),
 
-    // Layer operations
+    // Layer operations & multi-selection
     SelectNode(Option<String>),
+    ToggleSelectNode(String),
+    SetMultiSelection(Vec<String>),
+    SelectAllLayers,
     AddRect,
     AddEllipse,
     AddText,
     AddRasterLayer,
     DuplicateSelected,
     DeleteSelected,
+    CopySelected,
+    PasteClipboard,
     MoveLayerUp(String),
     MoveLayerDown(String),
+    BringToFront,
+    SendToBack,
+    BringForward,
+    SendBackward,
     ToggleVisible(String),
     ToggleLocked(String),
+    ToggleClippingMask(String),
     RenameSelected(String),
 
     // Canvas interactions (artboard coordinates)
@@ -191,11 +205,41 @@ pub enum DesignMessage {
         dy: f32,
         commit_undo: bool,
     },
+    MoveSelectedNodes {
+        dx: f32,
+        dy: f32,
+        commit_undo: bool,
+    },
+    AltCloneSelectedAndMove {
+        dx: f32,
+        dy: f32,
+    },
     ResizeNode {
         id: String,
         bounds: [f32; 4],
         commit_undo: bool,
     },
+    ResizeSelectedGroup {
+        orig_union: [f32; 4],
+        new_union: [f32; 4],
+        snapshots: Vec<(String, [f32; 4])>,
+        commit_undo: bool,
+    },
+    NudgeSelected {
+        dx: f32,
+        dy: f32,
+    },
+    FlipSelectedHorizontal,
+    FlipSelectedVertical,
+    DistributeSelected {
+        horizontal: bool,
+    },
+    StartLayerCrop,
+    UpdateCropDraft([f32; 4]),
+    ApplyCropDraft,
+    CancelCropDraft,
+    ClearLayerCrop(String),
+    ToggleLockAspectRatio,
     UpdateBezierPoint {
         id: String,
         index: usize,
@@ -325,6 +369,10 @@ pub struct DesignStudioState {
     // Interactive editor state
     pub tool: DesignTool,
     pub selected_id: Option<String>,
+    pub selected_ids: Vec<String>,
+    pub clipboard: Vec<DesignNode>,
+    pub crop_rect_draft: Option<[f32; 4]>,
+    pub lock_aspect_ratio: bool,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub pen_draft: Vec<BezierPoint>,
@@ -361,6 +409,7 @@ impl Default for DesignStudioState {
     fn default() -> Self {
         let doc = DesignDocument::from_template(DesignTemplate::VectorLeafIcon);
         let selected_id = doc.layers.get(2).map(|n| n.id.clone());
+        let selected_ids = selected_id.iter().cloned().collect();
         let svg_source_draft = export_svg(&doc);
         let bg_hex = doc.artboard.background.to_hex();
         let mut st = Self {
@@ -380,6 +429,10 @@ impl Default for DesignStudioState {
             inspector_tab: DesignInspectorTab::Properties,
             tool: DesignTool::Select,
             selected_id,
+            selected_ids,
+            clipboard: Vec::new(),
+            crop_rect_draft: None,
+            lock_aspect_ratio: false,
             zoom: 1.0,
             pan: [0.0, 0.0],
             pen_draft: Vec::new(),
@@ -463,17 +516,87 @@ impl DesignStudioState {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.selected_id = self.doc.layers.last().map(|n| n.id.clone());
+        self.selected_ids = self.selected_id.iter().cloned().collect();
+        self.crop_rect_draft = None;
         self.zoom = 1.0;
         self.pan = [0.0, 0.0];
         self.artboard_bg_input = self.doc.artboard.background.to_hex();
         self.mark_changed(true);
     }
 
+    pub fn set_single_selection(&mut self, id: Option<String>) {
+        self.selected_id = id.clone();
+        self.selected_ids = id.into_iter().collect();
+        self.sync_inspector_inputs();
+    }
+
+    pub fn set_multi_selection(&mut self, ids: Vec<String>) {
+        let mut unique = Vec::new();
+        for id in ids {
+            if self.doc.find_node(&id).is_some() && !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        self.selected_id = unique.last().cloned();
+        self.selected_ids = unique;
+        self.sync_inspector_inputs();
+    }
+
+    pub fn toggle_selection(&mut self, id: String) {
+        if self.doc.find_node(&id).is_none() {
+            return;
+        }
+        if let Some(pos) = self.selected_ids.iter().position(|x| x == &id) {
+            self.selected_ids.remove(pos);
+        } else {
+            self.selected_ids.push(id);
+        }
+        self.selected_id = self.selected_ids.last().cloned();
+        self.sync_inspector_inputs();
+    }
+
+    pub fn is_selected(&self, id: &str) -> bool {
+        if self.selected_ids.is_empty() {
+            self.selected_id.as_deref() == Some(id)
+        } else {
+            self.selected_ids.iter().any(|x| x == id)
+        }
+    }
+
+    pub fn effective_selected_ids(&self) -> Vec<String> {
+        if !self.selected_ids.is_empty() {
+            self.selected_ids
+                .iter()
+                .filter(|id| self.doc.find_node(id).is_some())
+                .cloned()
+                .collect()
+        } else {
+            self.selected_id
+                .iter()
+                .filter(|id| self.doc.find_node(id).is_some())
+                .cloned()
+                .collect()
+        }
+    }
+
+    pub fn selection_union_bounds(&self) -> Option<[f32; 4]> {
+        let ids = self.effective_selected_ids();
+        self.doc.union_bounds(&ids)
+    }
+
     pub fn ensure_valid_selection(&mut self) {
+        self.selected_ids.retain(|id| self.doc.find_node(id).is_some());
         if let Some(ref id) = self.selected_id
             && self.doc.find_node(id).is_none()
         {
-            self.selected_id = self.doc.layers.last().map(|n| n.id.clone());
+            self.selected_id = self.selected_ids.last().cloned().or_else(|| {
+                self.doc.layers.last().map(|n| n.id.clone())
+            });
+        }
+        if self.selected_ids.is_empty()
+            && let Some(ref id) = self.selected_id
+        {
+            self.selected_ids.push(id.clone());
         }
     }
 

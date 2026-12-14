@@ -115,6 +115,7 @@ pub fn export_svg(doc: &DesignDocument) -> String {
     let mut defs = String::new();
     let mut body = String::new();
     let mut grad_counter = 0usize;
+    let mut clip_counter = 0usize;
 
     if doc.artboard.background.a > 0 {
         let _ = write!(
@@ -132,9 +133,76 @@ pub fn export_svg(doc: &DesignDocument) -> String {
         body.push_str("/>\n");
     }
 
-    for node in &doc.layers {
+    for (layer_idx, node) in doc.layers.iter().enumerate() {
         if !node.visible {
             continue;
+        }
+        let mut clip_wrappers: Vec<String> = Vec::new();
+        if let Some(bi) = doc.clip_base_index(layer_idx)
+            && let Some(base) = doc.layers.get(bi)
+        {
+            clip_counter += 1;
+            let cid = format!("clip_{clip_counter}");
+            let _ = writeln!(defs, r#"    <clipPath id="{cid}">"#);
+            match &base.kind {
+                NodeKind::Rect { x, y, width, height, radius, .. } => {
+                    let _ = write!(
+                        defs,
+                        r#"      <rect x="{}" y="{}" width="{}" height="{}""#,
+                        fmt_f(*x),
+                        fmt_f(*y),
+                        fmt_f(*width),
+                        fmt_f(*height)
+                    );
+                    if *radius > 0.1 {
+                        let _ = write!(defs, r#" rx="{}" ry="{}""#, fmt_f(*radius), fmt_f(*radius));
+                    }
+                    defs.push_str("/>\n");
+                }
+                NodeKind::Ellipse { x, y, width, height, .. } => {
+                    let _ = writeln!(
+                        defs,
+                        r#"      <ellipse cx="{}" cy="{}" rx="{}" ry="{}"/>"#,
+                        fmt_f(x + width * 0.5),
+                        fmt_f(y + height * 0.5),
+                        fmt_f(width * 0.5),
+                        fmt_f(height * 0.5)
+                    );
+                }
+                NodeKind::Path { points, closed, .. } => {
+                    let d = format_svg_path_d(points, *closed);
+                    let _ = writeln!(defs, r#"      <path d="{d}"/>"#);
+                }
+                _ => {
+                    let [bx, by, bw, bh] = base.bounds();
+                    let _ = writeln!(
+                        defs,
+                        r#"      <rect x="{}" y="{}" width="{}" height="{}"/>"#,
+                        fmt_f(bx),
+                        fmt_f(by),
+                        fmt_f(bw),
+                        fmt_f(bh)
+                    );
+                }
+            }
+            defs.push_str("    </clipPath>\n");
+            clip_wrappers.push(cid);
+        }
+        if let Some([cx, cy, cw, ch]) = node.clip_rect {
+            clip_counter += 1;
+            let cid = format!("clip_{clip_counter}");
+            let _ = writeln!(
+                defs,
+                r#"    <clipPath id="{cid}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath>"#,
+                fmt_f(cx),
+                fmt_f(cy),
+                fmt_f(cw),
+                fmt_f(ch)
+            );
+            clip_wrappers.push(cid);
+        }
+        for cid in &clip_wrappers {
+            let _ = writeln!(body, r#"  <g clip-path="url(#{cid})">"#);
         }
         match &node.kind {
             NodeKind::Rect { x, y, width, height, radius, fill, stroke } => {
@@ -251,6 +319,9 @@ pub fn export_svg(doc: &DesignDocument) -> String {
                 push_common_attrs(&mut body, node);
                 body.push_str("/>\n");
             }
+        }
+        for _ in &clip_wrappers {
+            body.push_str("  </g>\n");
         }
     }
 
