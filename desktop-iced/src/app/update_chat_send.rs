@@ -269,6 +269,11 @@ impl QuickAgentApp {
     }
 
     pub(super) fn composer_busy(&self, target: PermissionTarget) -> bool {
+        if self.state.switching_project.as_ref().is_some_and(|change| {
+            self.state.permission_task(target) == Some(change.task_id.as_str())
+        }) {
+            return true;
+        }
         match target {
             PermissionTarget::Main => self.state.sending || self.state.loading_task,
             PermissionTarget::CodeChat => self.state.code_chat.sending,

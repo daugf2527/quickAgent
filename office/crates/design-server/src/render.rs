@@ -239,9 +239,32 @@ fn draw_node(
                 }
             }
         }
-        NodeKind::Text { .. } => {
-            // Text glyph rendering is handled crisply by `iced` / `resvg` on SVG export;
-            // keep tiny-skia fast path dependency-free from system font loading.
+        NodeKind::Text {
+            x,
+            y,
+            width,
+            content,
+            font_size,
+            bold,
+            color,
+            align,
+            ..
+        } => {
+            crate::text_render::draw_text_node(
+                pixmap,
+                *x,
+                *y,
+                *width,
+                content,
+                *font_size,
+                *bold,
+                *color,
+                *align,
+                node.opacity,
+                node.blend_mode,
+                scale,
+                clip_mask,
+            );
         }
         NodeKind::Raster { bitmap } => {
             bitmap.composite_onto(pixmap, scale, node.opacity, node.blend_mode);

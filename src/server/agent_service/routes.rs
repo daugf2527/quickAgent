@@ -569,17 +569,64 @@ impl TryFrom<StoredEvent> for HttpEvent {
     }
 }
 
-const RESULT_THRESHOLD: usize = 16 * 1024;
+pub(super) const RESULT_THRESHOLD: usize = 16 * 1024;
 const PREVIEW_BYTES: usize = 4 * 1024;
+const MAX_PAIR_LOOKBACK: usize = 80;
 
 fn truncate_text(text: &mut String, remaining: &mut usize) {
     text.truncate(text.floor_char_boundary(*remaining));
     *remaining -= text.len();
 }
 
-fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
-    let mut data = event.data()?;
-    let Some(object) = data.as_object_mut() else { return Ok(()); };
+/// Fast upper-bounded JSON byte estimator that short-circuits as soon as `limit` is exceeded,
+/// avoiding multi-megabyte `serde_json::to_vec` allocations just to test a threshold.
+fn approx_json_exceeds(value: &Value, limit: usize) -> bool {
+    fn visit(value: &Value, remaining: &mut usize) -> bool {
+        match value {
+            Value::Null => {
+                if *remaining < 4 { return true; }
+                *remaining -= 4;
+            }
+            Value::Bool(b) => {
+                let n = if *b { 4 } else { 5 };
+                if *remaining < n { return true; }
+                *remaining -= n;
+            }
+            Value::Number(_) => {
+                if *remaining < 8 { return true; }
+                *remaining -= 8;
+            }
+            Value::String(s) => {
+                let n = s.len().saturating_add(2);
+                if *remaining < n { return true; }
+                *remaining -= n;
+            }
+            Value::Array(items) => {
+                if *remaining < 2 { return true; }
+                *remaining -= 2;
+                for item in items {
+                    if *remaining == 0 || visit(item, remaining) { return true; }
+                    *remaining = remaining.saturating_sub(1);
+                }
+            }
+            Value::Object(map) => {
+                if *remaining < 2 { return true; }
+                *remaining -= 2;
+                for (k, v) in map {
+                    let overhead = k.len().saturating_add(4);
+                    if *remaining < overhead { return true; }
+                    *remaining -= overhead;
+                    if visit(v, remaining) { return true; }
+                }
+            }
+        }
+        false
+    }
+    let mut rem = limit;
+    visit(value, &mut rem)
+}
+
+fn summarize_tool_result_object(seq: i64, full_bytes: usize, object: &mut serde_json::Map<String, Value>) {
     let mut remaining = PREVIEW_BYTES;
     if let Some(content) = object.get_mut("message").and_then(|message| message.get_mut("content")) {
         match content {
@@ -592,7 +639,7 @@ fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
                         _ => None,
                     }) {
                         truncate_text(text, &mut remaining);
-                    } else if serde_json::to_vec(part)?.len() > 1024 {
+                    } else if approx_json_exceeds(part, 1024) {
                         *part = json!({"type": part["type"]});
                     }
                 }
@@ -600,36 +647,62 @@ fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
             _ => *content = Value::Null,
         }
     }
-    if let Some(result) = object.get_mut("meta").and_then(|meta| meta.get_mut("result")) {
-        if serde_json::to_vec(result)?.len() > PREVIEW_BYTES {
-            let mut summary = serde_json::Map::new();
-            for key in ["name", "status", "is_error", "child_task_id", "node_id", "asset_id",
-                "error", "message", "diff", "summary", "added", "deleted", "exit_code", "session_id"] {
-                if let Some(value) = result.get(key) {
-                    let mut value = value.clone();
-                    if let Value::String(text) = &mut value {
-                        truncate_text(text, &mut 512_usize);
-                    }
-                    if serde_json::to_vec(&value)?.len() <= 512 {
-                        summary.insert(key.to_owned(), value);
-                    }
+    if let Some(result) = object.get_mut("meta").and_then(|meta| meta.get_mut("result"))
+        && approx_json_exceeds(result, PREVIEW_BYTES)
+    {
+        let mut summary = serde_json::Map::new();
+        for key in [
+            "name", "status", "is_error", "child_task_id", "node_id", "asset_id",
+            "error", "message", "diff", "summary", "added", "deleted", "exit_code", "session_id",
+        ] {
+            if let Some(value) = result.get(key) {
+                let mut value = value.clone();
+                if let Value::String(text) = &mut value {
+                    truncate_text(text, &mut 512_usize);
+                }
+                if !approx_json_exceeds(&value, 512) {
+                    summary.insert(key.to_owned(), value);
                 }
             }
-            if let Some(diff) = result.get("diff").and_then(Value::as_object) {
-                let stats: serde_json::Map<_, _> = ["added", "deleted", "insertions", "deletions"]
-                    .into_iter().filter_map(|key| diff.get(key).filter(|value| value.is_number())
-                        .map(|value| (key.to_owned(), value.clone()))).collect();
-                if !stats.is_empty() && !summary.contains_key("diff") {
-                    summary.insert("diff".into(), Value::Object(stats));
-                }
-            }
-            *result = Value::Object(summary);
         }
+        if let Some(diff) = result.get("diff").and_then(Value::as_object) {
+            let stats: serde_json::Map<_, _> = ["added", "deleted", "insertions", "deletions"]
+                .into_iter()
+                .filter_map(|key| {
+                    diff.get(key)
+                        .filter(|value| value.is_number())
+                        .map(|value| (key.to_owned(), value.clone()))
+                })
+                .collect();
+            if !stats.is_empty() && !summary.contains_key("diff") {
+                summary.insert("diff".into(), Value::Object(stats));
+            }
+        }
+        *result = Value::Object(summary);
     }
     object.insert("truncated".into(), json!(true));
-    object.insert("full_bytes".into(), json!(event.raw.len()));
-    object.insert("detail_seq".into(), json!(event.seq));
-    event.raw = serde_json::to_string(&data)?;
+    object.insert("full_bytes".into(), json!(full_bytes));
+    object.insert("detail_seq".into(), json!(seq));
+}
+
+pub(super) fn build_tool_preview_from_value(seq: i64, full_bytes: usize, value: &Value) -> anyhow::Result<String> {
+    let mut data = value.clone();
+    if let Some(object) = data.as_object_mut() {
+        summarize_tool_result_object(seq, full_bytes, object);
+    }
+    Ok(serde_json::to_string(&data)?)
+}
+
+fn build_tool_preview_from_raw(seq: i64, raw: &str) -> anyhow::Result<String> {
+    let mut data: Value = serde_json::from_str(raw)?;
+    if let Some(object) = data.as_object_mut() {
+        summarize_tool_result_object(seq, raw.len(), object);
+    }
+    Ok(serde_json::to_string(&data)?)
+}
+
+fn tool_preview(event: &mut StoredEvent) -> anyhow::Result<()> {
+    event.raw = build_tool_preview_from_raw(event.seq, &event.raw)?;
     Ok(())
 }
 
@@ -637,68 +710,204 @@ fn is_internal_debug_event(kind: &str) -> bool {
     matches!(kind, "debug/context_request" | "debug/context_end")
 }
 
-fn history_events(
+fn tool_call_id_in_raw(raw: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct MsgRef<'a> {
+        #[serde(rename = "toolCallId")]
+        tool_call_id_camel: Option<&'a str>,
+        tool_call_id: Option<&'a str>,
+        source: Option<SourceRef<'a>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct SourceRef<'a> {
+        #[serde(rename = "callId")]
+        call_id_camel: Option<&'a str>,
+        call_id: Option<&'a str>,
+    }
+    #[derive(serde::Deserialize)]
+    struct CallRef<'a> {
+        #[serde(rename = "callId")]
+        call_id_camel: Option<&'a str>,
+        call_id: Option<&'a str>,
+        id: Option<&'a str>,
+        message: Option<MsgRef<'a>>,
+    }
+    let parsed: CallRef<'_> = serde_json::from_str(raw).ok()?;
+    parsed
+        .message
+        .as_ref()
+        .and_then(|m| {
+            m.source
+                .as_ref()
+                .and_then(|s| s.call_id_camel.or(s.call_id))
+                .or(m.tool_call_id_camel)
+                .or(m.tool_call_id)
+        })
+        .or(parsed.call_id_camel)
+        .or(parsed.call_id)
+        .or(parsed.id)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn persist_backfilled_previews(conn: &mut rusqlite::Connection, task_id: &str, previews: &[(i64, String)]) {
+    if previews.is_empty() {
+        return;
+    }
+    // Never block history reads when another connection holds SQLite's write lock:
+    // try to acquire an immediate transaction with a zero busy timeout and skip if busy.
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(0));
+    if let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        if let Ok(mut stmt) = tx.prepare(
+            "INSERT OR REPLACE INTO agent_task_event_previews(task_id, seq, preview_data) VALUES (?1, ?2, ?3)",
+        ) {
+            for (seq, preview) in previews {
+                let _ = stmt.execute(rusqlite::params![task_id, seq, preview]);
+            }
+        }
+        let _ = tx.commit();
+    }
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+}
+
+fn fetch_and_preview_large_tool_result(
     conn: &rusqlite::Connection,
     task_id: &str,
+    seq: i64,
+    backfill: &mut Vec<(i64, String)>,
+) -> anyhow::Result<String> {
+    let raw: String = conn.query_row(
+        "SELECT data FROM agent_task_events WHERE task_id=?1 AND seq=?2",
+        rusqlite::params![task_id, seq],
+        |row| row.get(0),
+    )?;
+    let preview = if raw.len() > RESULT_THRESHOLD {
+        let p = build_tool_preview_from_raw(seq, &raw)?;
+        backfill.push((seq, p.clone()));
+        p
+    } else {
+        raw
+    };
+    Ok(preview)
+}
+
+fn history_events(
+    conn: &mut rusqlite::Connection,
+    task_id: &str,
+    before_seq: Option<i64>,
+    limit: Option<usize>,
     include_debug: bool,
-) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>)> {
+) -> anyhow::Result<(Vec<HttpEvent>, Option<i64>, bool, Option<i64>)> {
     use std::collections::HashSet;
     let mut ended = HashSet::new();
     let mut delivered = HashSet::new();
     let mut snapshots = HashSet::new();
     let mut plans = HashSet::new();
-    let mut output = Vec::new();
-    let mut high_water: Option<i64> = None;
-    // Work backwards: only a later event can supersede a delta or snapshot.
-    let mut statement = conn.prepare(
-        "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
-         WHERE task_id=?1 ORDER BY seq DESC",
-    )?;
-    let mut rows = statement.query([task_id])?;
-    while let Some(row) = rows.next()? {
-        let mut event = StoredEvent {
-            seq: row.get(0)?,
-            time: row.get(1)?,
-            kind: row.get(2)?,
-            raw: row.get(3)?,
-            surface_op: row.get(4)?,
-        };
-        if high_water.is_none() {
-            high_water = Some(event.seq);
-        }
-        if !include_debug && is_internal_debug_event(&event.kind) {
-            continue;
-        }
-        if matches!(
-            event.kind.as_str(),
-            "turn/end" | "assistant/message" | "assistant/delta" | "workspace/changes" | "plan/updated"
-        ) {
-            #[derive(serde::Deserialize)]
-            struct Coordinates<'a> {
-                turn: Option<u64>,
-                step: Option<u64>,
-                task_node_id: Option<&'a str>,
+    let mut unmatched_calls = HashSet::<String>::new();
+    let mut output: Vec<HttpEvent> = Vec::new();
+    let mut backfill = Vec::<(i64, String)>::new();
+    let mut has_more = false;
+
+    let high_water: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(seq) FROM agent_task_events WHERE task_id=?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    {
+        // Work backwards: only a later event can supersede a delta or snapshot.
+        // Zero-overflow fast path: use precomputed `agent_task_event_previews` and `octet_length(e.data)`
+        // so SQLite never walks multi-megabyte `tool/result` overflow pages.
+        let mut statement = conn.prepare(
+            "SELECT e.seq, e.timestamp, e.kind, \
+                    CASE \
+                        WHEN e.kind = 'tool/result' AND p.preview_data IS NOT NULL THEN p.preview_data \
+                        WHEN e.kind = 'tool/result' AND octet_length(e.data) > ?2 THEN NULL \
+                        ELSE e.data \
+                    END AS payload, \
+                    e.surface_op \
+             FROM agent_task_events e \
+             LEFT JOIN agent_task_event_previews p \
+               ON p.task_id = e.task_id AND p.seq = e.seq \
+             WHERE e.task_id = ?1 \
+               AND (?3 IS NULL OR e.seq < ?3) \
+               AND (?4 = 1 OR e.kind NOT IN ('debug/context_request', 'debug/context_end')) \
+             ORDER BY e.seq DESC",
+        )?;
+        let mut rows = statement.query(rusqlite::params![
+            task_id,
+            RESULT_THRESHOLD as i64,
+            before_seq,
+            if include_debug { 1i64 } else { 0i64 },
+        ])?;
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let time: i64 = row.get(1)?;
+            let kind: String = row.get(2)?;
+            let payload: Option<String> = row.get(3)?;
+            let surface_op: Option<String> = row.get(4)?;
+
+            if let Some(lim) = limit
+                && output.len() >= lim
+                && (unmatched_calls.is_empty() || output.len() >= lim + MAX_PAIR_LOOKBACK)
+            {
+                has_more = true;
+                break;
             }
-            let data: Coordinates<'_> = serde_json::from_str(&event.raw)?;
-            if let Some(turn) = data.turn {
-                let slot = (turn, data.step.unwrap_or(0), data.task_node_id.unwrap_or("").to_owned());
-                match event.kind.as_str() {
-                    "turn/end" => { ended.insert(turn); }
-                    "assistant/message" => { delivered.insert(slot); }
-                    "assistant/delta" if ended.contains(&turn) || delivered.contains(&slot) => continue,
-                    "workspace/changes" if !snapshots.insert(turn) => continue,
-                    "plan/updated" if !plans.insert(turn) => continue,
-                    _ => {}
+
+            let raw = match payload {
+                Some(raw) => raw,
+                None => fetch_and_preview_large_tool_result(conn, task_id, seq, &mut backfill)?,
+            };
+
+            if matches!(
+                kind.as_str(),
+                "turn/end" | "assistant/message" | "assistant/delta" | "workspace/changes" | "plan/updated"
+            ) {
+                #[derive(serde::Deserialize)]
+                struct Coordinates<'a> {
+                    turn: Option<u64>,
+                    step: Option<u64>,
+                    task_node_id: Option<&'a str>,
+                }
+                let data: Coordinates<'_> = serde_json::from_str(&raw)?;
+                if let Some(turn) = data.turn {
+                    let slot = (turn, data.step.unwrap_or(0), data.task_node_id.unwrap_or("").to_owned());
+                    match kind.as_str() {
+                        "turn/end" => { ended.insert(turn); }
+                        "assistant/message" => { delivered.insert(slot); }
+                        "assistant/delta" if ended.contains(&turn) || delivered.contains(&slot) => continue,
+                        "workspace/changes" if !snapshots.insert(turn) => continue,
+                        "plan/updated" if !plans.insert(turn) => continue,
+                        _ => {}
+                    }
                 }
             }
+
+            if limit.is_some() {
+                if kind == "tool/result" {
+                    if let Some(cid) = tool_call_id_in_raw(&raw) {
+                        unmatched_calls.insert(cid);
+                    }
+                } else if kind == "tool/call"
+                    && let Some(cid) = tool_call_id_in_raw(&raw)
+                {
+                    unmatched_calls.remove(&cid);
+                }
+            }
+
+            let event = StoredEvent { seq, time, kind, raw, surface_op };
+            output.push(event.try_into()?);
         }
-        if event.kind == "tool/result" && event.raw.len() > RESULT_THRESHOLD {
-            tool_preview(&mut event)?;
-        }
-        output.push(event.try_into()?);
     }
+
+    persist_backfilled_previews(conn, task_id, &backfill);
     output.reverse();
-    Ok((output, high_water))
+    let oldest_seq = output.first().map(|e| e.seq);
+    Ok((output, high_water, has_more, oldest_seq))
 }
 
 fn incremental_events(
@@ -706,9 +915,8 @@ fn incremental_events(
     task_id: &str,
     after_seq: i64,
     include_debug: bool,
-) -> anyhow::Result<(Vec<HttpEvent>, bool, Option<i64>)> {
-    let tx = conn.transaction()?;
-    let max_seq: Option<i64> = tx
+) -> anyhow::Result<(Vec<HttpEvent>, bool, Option<i64>, bool, Option<i64>)> {
+    let max_seq: Option<i64> = conn
         .query_row(
             "SELECT MAX(seq) FROM agent_task_events WHERE task_id=?1",
             [task_id],
@@ -717,35 +925,55 @@ fn incremental_events(
         .optional()?
         .flatten();
     if max_seq.map_or(after_seq >= 0, |m| m < after_seq) {
-        let (events, hw) = history_events(&tx, task_id, include_debug)?;
-        return Ok((events, true, hw));
+        let (events, hw, has_more, oldest_seq) =
+            history_events(conn, task_id, None, None, include_debug)?;
+        return Ok((events, true, hw, has_more, oldest_seq));
     }
     if max_seq == Some(after_seq) {
-        return Ok((Vec::new(), false, max_seq));
+        return Ok((Vec::new(), false, max_seq, false, None));
     }
-    let mut statement = tx.prepare(
-        "SELECT seq, timestamp, kind, data, surface_op FROM agent_task_events \
-         WHERE task_id=?1 AND seq>?2 ORDER BY seq ASC",
-    )?;
-    let mut rows = statement.query(rusqlite::params![task_id, after_seq])?;
-    let mut output = Vec::new();
-    while let Some(row) = rows.next()? {
-        let mut event = StoredEvent {
-            seq: row.get(0)?,
-            time: row.get(1)?,
-            kind: row.get(2)?,
-            raw: row.get(3)?,
-            surface_op: row.get(4)?,
-        };
-        if !include_debug && is_internal_debug_event(&event.kind) {
-            continue;
+    let mut output: Vec<HttpEvent> = Vec::new();
+    let mut backfill = Vec::<(i64, String)>::new();
+    {
+        let mut statement = conn.prepare(
+            "SELECT e.seq, e.timestamp, e.kind, \
+                    CASE \
+                        WHEN e.kind = 'tool/result' AND p.preview_data IS NOT NULL THEN p.preview_data \
+                        WHEN e.kind = 'tool/result' AND octet_length(e.data) > ?2 THEN NULL \
+                        ELSE e.data \
+                    END AS payload, \
+                    e.surface_op \
+             FROM agent_task_events e \
+             LEFT JOIN agent_task_event_previews p \
+               ON p.task_id = e.task_id AND p.seq = e.seq \
+             WHERE e.task_id = ?1 \
+               AND e.seq > ?3 \
+               AND (?4 = 1 OR e.kind NOT IN ('debug/context_request', 'debug/context_end')) \
+             ORDER BY e.seq ASC",
+        )?;
+        let mut rows = statement.query(rusqlite::params![
+            task_id,
+            RESULT_THRESHOLD as i64,
+            after_seq,
+            if include_debug { 1i64 } else { 0i64 },
+        ])?;
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let time: i64 = row.get(1)?;
+            let kind: String = row.get(2)?;
+            let payload: Option<String> = row.get(3)?;
+            let surface_op: Option<String> = row.get(4)?;
+            let raw = match payload {
+                Some(raw) => raw,
+                None => fetch_and_preview_large_tool_result(conn, task_id, seq, &mut backfill)?,
+            };
+            let event = StoredEvent { seq, time, kind, raw, surface_op };
+            output.push(event.try_into()?);
         }
-        if event.kind == "tool/result" && event.raw.len() > RESULT_THRESHOLD {
-            tool_preview(&mut event)?;
-        }
-        output.push(event.try_into()?);
     }
-    Ok((output, false, max_seq))
+    persist_backfilled_previews(conn, task_id, &backfill);
+    let oldest_seq = output.first().map(|e| e.seq);
+    Ok((output, false, max_seq, false, oldest_seq))
 }
 
 pub async fn get_events(
@@ -753,7 +981,16 @@ pub async fn get_events(
     Path(task_id): Path<String>,
     Query(query): Query<GetEventsQuery>,
 ) -> impl IntoResponse {
-    match read_task_events(&state, task_id, query.after_seq, query.include_debug).await {
+    match read_task_events_page(
+        &state,
+        task_id,
+        query.after_seq,
+        query.before_seq,
+        query.limit,
+        query.include_debug,
+    )
+    .await
+    {
         Ok(page) => Json(page).into_response(),
         Err(_) => event_read_error(),
     }
@@ -766,25 +1003,40 @@ pub struct TaskEventsPage {
     pub reset: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub high_water: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_seq: Option<i64>,
 }
 
-pub(crate) async fn read_task_events(
+pub(crate) async fn read_task_events_page(
     state: &AgentServiceState,
     task_id: String,
     after_seq: Option<i64>,
+    before_seq: Option<i64>,
+    limit: Option<usize>,
     include_debug: bool,
 ) -> anyhow::Result<TaskEventsPage> {
     let root = state.workspace.root().to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut conn = open_db(&root)?;
-        let (events, reset, high_water) = if let Some(after_seq) = after_seq {
+        let (events, reset, high_water, has_more, oldest_seq) = if let Some(after_seq) = after_seq {
             incremental_events(&mut conn, &task_id, after_seq, include_debug)?
         } else {
-            let (events, high_water) = history_events(&conn, &task_id, include_debug)?;
-            (events, false, high_water)
+            let clean_limit = limit.filter(|&l| l > 0);
+            let (events, high_water, has_more, oldest_seq) =
+                history_events(&mut conn, &task_id, before_seq, clean_limit, include_debug)?;
+            (events, false, high_water, has_more, oldest_seq)
         };
-        Ok(TaskEventsPage { events, reset, high_water })
-    }).await?
+        Ok(TaskEventsPage {
+            events,
+            reset,
+            high_water,
+            has_more,
+            oldest_seq,
+        })
+    })
+    .await?
 }
 
 pub async fn get_event(

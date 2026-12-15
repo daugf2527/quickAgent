@@ -121,7 +121,14 @@ fn split_local_anchor(raw: &str) -> Option<(String, Option<String>)> {
             let sym = sym.trim();
             (file.trim(), (!sym.is_empty()).then(|| sym.to_owned()))
         }
-        None => (trimmed, None),
+        None => match trimmed.split_once("::") {
+            Some((file, sym)) => {
+                let sym = sym.trim();
+                let leaf = sym.rsplit("::").next().unwrap_or(sym).trim();
+                (file.trim(), (!leaf.is_empty()).then(|| leaf.to_owned()))
+            }
+            None => (trimmed, None),
+        },
     };
     // Strip optional trailing `:line` or `:line-line` suffix without mangling Windows drive letters (`C:/...`).
     let path_clean = if let Some((head, tail)) = path_part.rsplit_once(':')
@@ -178,7 +185,11 @@ fn collect_node_local_anchors(node: &KgNode) -> Vec<(String, Option<String>)> {
     for prop in &node.properties {
         match prop.kind {
             PropertyKind::File | PropertyKind::Symbol => {
-                if prop.value.contains('/') || prop.value.contains('\\') || prop.value.contains('#') {
+                if prop.value.contains('/')
+                    || prop.value.contains('\\')
+                    || prop.value.contains('#')
+                    || prop.value.contains("::")
+                {
                     push(&prop.value);
                 }
             }

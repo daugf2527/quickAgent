@@ -245,6 +245,7 @@ pub enum DesignMessage {
         index: usize,
         handle: BezierHandleKind,
         pos: [f32; 2],
+        break_tangent: bool,
         commit_undo: bool,
     },
     PenAddPoint {

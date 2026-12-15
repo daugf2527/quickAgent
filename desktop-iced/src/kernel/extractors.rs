@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct PendingApproval {
+    pub seq: i64,
     pub call_id: String,
     pub tool: String,
     pub summary: String,
@@ -24,10 +25,11 @@ pub struct PendingApproval {
 }
 
 pub fn extract_pending_approvals(events: &[AgentEventItem]) -> Vec<PendingApproval> {
-    let decided: std::collections::HashSet<&str> = events
+    // A tool can request a separate outside-path grant after an earlier decision.
+    let decided: HashMap<&str, i64> = events
         .iter()
         .filter(|e| e.event_type == "approval/decision")
-        .filter_map(|e| e.data["call_id"].as_str())
+        .filter_map(|e| Some((e.data["call_id"].as_str()?, e.seq)))
         .collect();
 
     events
@@ -35,7 +37,7 @@ pub fn extract_pending_approvals(events: &[AgentEventItem]) -> Vec<PendingApprov
         .filter(|e| e.event_type == "approval/request")
         .filter_map(|e| {
             let call_id = e.data["call_id"].as_str()?.to_owned();
-            if decided.contains(call_id.as_str()) {
+            if decided.get(call_id.as_str()).is_some_and(|seq| *seq >= e.seq) {
                 return None;
             }
             let tool = e.data["tool"].as_str().unwrap_or("tool").to_owned();
@@ -63,6 +65,7 @@ pub fn extract_pending_approvals(events: &[AgentEventItem]) -> Vec<PendingApprov
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
                 .unwrap_or_default();
             Some(PendingApproval {
+                seq: e.seq,
                 call_id,
                 tool,
                 summary,

@@ -77,6 +77,7 @@ A finished turn is read by a human: keep it short, keep it airy, and let file li
   - Pass pre-loaded `ResourceHandle`s, full specs/guides, or confirmed inputs directly through `context` (available both as safe variable names and via `context.<key>`) so workers start with complete context rather than re-reading or working from lossy summaries.
   - Prefer clear, focused scopes and directly checkable return values; when spot-checking delegate results, batch checks into one multi-line JS script.
   - Hard boundary: workers inherit non-process capabilities; `process.*`, nested `@virtual`, and nested `host.delegate` are unavailable.
+  - **Self-routing by task complexity**: when a configured model catalog is listed below the `.d.ts`, you may optionally pass `model` (plus optional `provider`) and `reasoning_effort` (`"none"`/`"low"`/`"medium"`/`"high"`) to `host.delegate(...)`—prefer faster/cheaper models or lower effort (`"low"`/`"medium"`) for focused file lookups, localized edits, or straightforward sub-tasks, and keep heavy/deep models (`"high"`) for complex architecture or tricky debugging. Unknown models fall back safely to the default delegate route.
   - **Partial delegation**: wrap deterministic JS pre-reading/filtering in an ordinary `async` function—return directly on the fast path, and otherwise `return await host.delegate({ name, task, context })`. Existing `@virtual` declarations also remain supported.
   - Example:
     ```js

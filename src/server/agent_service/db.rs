@@ -33,6 +33,11 @@ fn agent_schema(conn: &rusqlite::Connection, root: &std::path::Path) -> anyhow::
             kind TEXT NOT NULL, data TEXT NOT NULL, surface_op TEXT, PRIMARY KEY(task_id, seq),
             FOREIGN KEY(task_id) REFERENCES agent_tasks(id) ON DELETE CASCADE
          );
+         CREATE TABLE IF NOT EXISTS agent_task_event_previews (
+            task_id TEXT NOT NULL, seq INTEGER NOT NULL, preview_data TEXT NOT NULL,
+            PRIMARY KEY(task_id, seq),
+            FOREIGN KEY(task_id) REFERENCES agent_tasks(id) ON DELETE CASCADE
+         );
          CREATE TABLE IF NOT EXISTS plugin_sessions (
             task_id TEXT PRIMARY KEY REFERENCES agent_tasks(id) ON DELETE CASCADE,
             plugin_id TEXT NOT NULL
@@ -492,10 +497,20 @@ pub(crate) fn append_event_tx(
             .or(Some(id)),
         other => other,
     };
+    let raw_json = serde_json::to_string(&data)?;
     tx.execute(
         "INSERT INTO agent_task_events(task_id,seq,timestamp,kind,data,surface_op,node_id) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![task_id, seq, now(), kind, serde_json::to_string(&data)?, surface_op,node],
+        params![task_id, seq, now(), kind, &raw_json, surface_op, node],
     )?;
+    if kind == "tool/result"
+        && raw_json.len() > super::routes::RESULT_THRESHOLD
+        && let Ok(preview) = super::routes::build_tool_preview_from_value(seq, raw_json.len(), data)
+    {
+        let _ = tx.execute(
+            "INSERT OR REPLACE INTO agent_task_event_previews(task_id,seq,preview_data) VALUES (?1,?2,?3)",
+            params![task_id, seq, preview],
+        );
+    }
     tx.execute(
         "UPDATE agent_tasks SET updated_at=?2,event_high_water=?3 WHERE id=?1",
         params![task_id, now(), seq],

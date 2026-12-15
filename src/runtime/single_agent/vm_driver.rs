@@ -661,6 +661,7 @@ pub(super) fn build_virtual_spec(
         captures: captured,
         partial_locals: Vec::new(),
         allowed_tools,
+        model_override: None,
     }
 }
 
@@ -674,8 +675,8 @@ fn build_delegate_spec(
     } else {
         bail!("host.delegate expects one object or task string argument")
     };
-    let (name, task, context, explicit_tools) = match input {
-        Value::String(task) => (None, task, Value::Null, None),
+    let (name, task, context, explicit_tools, model_override) = match input {
+        Value::String(task) => (None, task, Value::Null, None, None),
         Value::Object(mut object) => {
             let explicit_tools = object
                 .remove("tools")
@@ -686,6 +687,25 @@ fn build_delegate_spec(
                         .map(str::to_owned)
                         .collect::<Vec<_>>()
                 });
+            let provider = object
+                .remove("provider")
+                .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
+                .filter(|s| !s.is_empty());
+            let model = object
+                .remove("model")
+                .and_then(|v| v.as_str().map(str::trim).map(str::to_owned))
+                .filter(|s| !s.is_empty());
+            let reasoning_effort = object
+                .remove("reasoning_effort")
+                .or_else(|| object.remove("effort"))
+                .and_then(|v| v.as_str().and_then(crate::model::model_settings::canonical_effort))
+                .map(str::to_owned);
+            let override_cfg = virtual_frame::DelegateModelOverride {
+                provider,
+                model,
+                reasoning_effort,
+            };
+            let model_override = (!override_cfg.is_empty()).then_some(override_cfg);
             let name = object.remove("name").and_then(|value| value.as_str().map(str::to_owned));
             let task = object
                 .remove("task")
@@ -693,7 +713,7 @@ fn build_delegate_spec(
                 .ok_or_else(|| anyhow::anyhow!("host.delegate requires a string `task`"))?;
             let ctx = object.remove("context").unwrap_or(Value::Null);
             let tools = explicit_tools.or_else(|| extract_allowed_tools_from_value(&ctx));
-            (name, task, ctx, tools)
+            (name, task, ctx, tools, model_override)
         }
         _ => bail!("host.delegate requires an object or non-empty task string"),
     };
@@ -741,6 +761,7 @@ fn build_delegate_spec(
         captures: BTreeMap::new(),
         partial_locals: Vec::new(),
         allowed_tools: explicit_tools,
+        model_override,
     })
 }
 
@@ -916,6 +937,7 @@ pub(super) fn build_virtual_spec_for_task(
         captures,
         partial_locals,
         allowed_tools,
+        model_override: None,
     }
 }
 

@@ -170,11 +170,29 @@ impl KernelClient {
     }
 
     pub fn get_task_events_after(&self, task_id: &str, after_seq: Option<i64>) -> Result<EventsPage> {
-        let page = self.bridge.get_task_events(task_id, after_seq)?;
+        self.get_task_events_page(task_id, after_seq, None, None)
+    }
+
+    pub fn get_task_events_tail(&self, task_id: &str, limit: usize) -> Result<EventsPage> {
+        self.get_task_events_page(task_id, None, None, Some(limit))
+    }
+
+    pub fn get_task_events_page(
+        &self,
+        task_id: &str,
+        after_seq: Option<i64>,
+        before_seq: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<EventsPage> {
+        let page = self
+            .bridge
+            .get_task_events_page(task_id, after_seq, before_seq, limit)?;
         Ok(EventsPage {
             events: page.events.into_iter().map(decode_event).collect::<Result<_>>()?,
             reset: page.reset,
             high_water: page.high_water,
+            has_more: page.has_more,
+            oldest_seq: page.oldest_seq,
         })
     }
 

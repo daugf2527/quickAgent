@@ -28,6 +28,10 @@ pub struct EventsPage {
     pub reset: bool,
     #[serde(default)]
     pub high_water: Option<i64>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub oldest_seq: Option<i64>,
 }
 
 #[derive(Deserialize)]

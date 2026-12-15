@@ -1,6 +1,6 @@
 use crate::icons::{UiIcon, ui_icon};
-use crate::kernel::{ProjectItem, workspace_basename};
-use crate::state::{AppRuntime, Message, ModalKind, PermissionTarget};
+use crate::kernel::{same_workspace_path, strip_verbatim_prefix, workspace_basename};
+use crate::state::{AppRuntime, ConfirmAction, ConfirmDialogState, Message, ModalKind, PermissionTarget, SessionSwitch};
 use crate::theme::{Palette, capsule_cut_radius, flat_button, flat_surface, ghost_button, paper_scroll, rgba};
 use crate::views::ui::{view_permission_button, view_permission_popover};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
@@ -120,11 +120,9 @@ pub(super) fn view_composer_permissions<'a>(
     (popover, trigger)
 }
 
-// Hero-mode workspace selector row and dropdown (matching React `Composer.tsx`).
+// New sessions pick a default; existing sessions must explicitly confirm a rebind.
 pub(super) fn view_composer_workspace_picker<'a>(
-    active_ws: &str,
-    projects: &[ProjectItem],
-    menu_open: bool,
+    app: &AppRuntime,
     p: Palette,
 ) -> (Option<Element<'a, Message>>, Element<'a, Message>) {
     let ink1 = rgba(p.ink_1);
@@ -132,10 +130,24 @@ pub(super) fn view_composer_workspace_picker<'a>(
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
-    let ws_label = if active_ws.trim().is_empty() {
+    let active_ws = app.active_workspace();
+    let projects = &app.projects;
+    let session = app.switchable_session();
+    let blocked = session.is_some() && app.switch_blocked();
+    let menu_open = app.workspace_menu_open && !blocked;
+    let ws_label = if session.is_some() {
+        let name = truncate_single_line(&workspace_basename(&active_ws), 28);
+        if app.switching_project.is_some() {
+            format!("正在切换项目 · {name}")
+        } else if blocked {
+            format!("切换项目 · {name}（会话忙碌）")
+        } else {
+            format!("切换项目 · {name}")
+        }
+    } else if active_ws.trim().is_empty() {
         "选择项目".to_string()
     } else {
-        workspace_basename(active_ws)
+        workspace_basename(&active_ws)
     };
 
     let dropdown = if menu_open {
@@ -169,7 +181,22 @@ pub(super) fn view_composer_workspace_picker<'a>(
             );
         } else {
             for prj in projects {
-                let is_cur = prj.path.as_str() == active_ws;
+                let is_cur = same_workspace_path(&prj.path, &active_ws);
+                let select = if let Some(task) = session {
+                    (!is_cur).then(|| Message::RequestConfirm(ConfirmDialogState {
+                        title: "切换当前会话的项目？".into(),
+                        body: format!("目标路径：{}\n\n保留会话历史，不移动任何文件。后续操作将在新项目中进行。",
+                            strip_verbatim_prefix(&prj.path)),
+                        confirm_label: "切换项目".into(),
+                        action: ConfirmAction::SwitchProject(SessionSwitch {
+                            task_id: task.task_id.clone(),
+                            old_path: active_ws.clone(),
+                            target_path: prj.path.clone(),
+                        }),
+                    }))
+                } else {
+                    Some(Message::SelectWorkspace(Some(prj.path.clone())))
+                };
                 let title = if prj.title.trim().is_empty() {
                     workspace_basename(&prj.path)
                 } else {
@@ -215,7 +242,7 @@ pub(super) fn view_composer_workspace_picker<'a>(
                             ink1,
                             10.0.into(),
                         ))
-                        .on_press(Message::SelectWorkspace(Some(prj.path.clone()))),
+                        .on_press_maybe(select),
                 );
             }
         }
@@ -286,7 +313,7 @@ pub(super) fn view_composer_workspace_picker<'a>(
         ink1,
         capsule_cut_radius(),
     ))
-    .on_press(Message::ToggleWorkspaceMenu);
+    .on_press_maybe((!blocked).then_some(Message::ToggleWorkspaceMenu));
 
     let selector = row![ws_pill, space::horizontal()]
         .padding(Padding {

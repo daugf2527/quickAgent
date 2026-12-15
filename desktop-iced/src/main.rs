@@ -14,6 +14,7 @@ mod kernel;
 mod markdown_view;
 mod math_format;
 mod preview_syntax;
+mod selection_toolbar;
 mod state;
 mod text_cache;
 mod theme;
@@ -269,6 +270,7 @@ impl QuickAgentApp {
             search_snippets: HashMap::new(),
             show_archived: false,
             selected_workspace: prefs.active_workspace,
+            switching_project: None,
             download_dir: prefs.download_dir.unwrap_or_default(),
             data_dir_draft: if load_prefs {
                 configured_custom_data_dir()
@@ -291,6 +293,8 @@ impl QuickAgentApp {
             transcript_blocks: Default::default(),
             cached_changes: Vec::new(),
             cached_approvals: Vec::new(),
+            dismissed_approvals: HashSet::new(),
+            submitted_approvals: HashSet::new(),
             cached_plan: Vec::new(),
             cached_notes: Vec::new(),
             cached_context: None,
@@ -307,6 +311,9 @@ impl QuickAgentApp {
             expanded_process: HashSet::new(),
             plan_expanded: None,
             chat_history_start: None,
+            chat_has_more_history: false,
+            chat_oldest_seq: None,
+            loading_earlier_chat: false,
             chat_scrolled_away: false,
             chat_disclosure_revision: 0,
 
@@ -766,6 +773,9 @@ impl QuickAgentApp {
         }
         if let Some(lb) = views::extra_views::view_image_lightbox_overlay(&self.state, p) {
             layers.push(lb);
+        }
+        if let Some(approval) = views::chat::view_outside_approval(&self.state, p) {
+            layers.push(approval);
         }
         if let Some(toasts) = views::extra_views::view_toasts(&self.state, p) {
             layers.push(toasts);

@@ -52,24 +52,37 @@ fn layer_thumbnail<'a>(node: &DesignNode, p: Palette) -> Element<'a, Message> {
             };
             (sw, DesignTool::Ellipse, fg)
         }
-        NodeKind::Line { stroke, .. } => (
-            p.bg_tint_solid,
-            DesignTool::Line,
-            Color::from_rgb8(stroke.color.r, stroke.color.g, stroke.color.b),
-        ),
+        NodeKind::Line { stroke, .. } => {
+            let fg = Color::from_rgb8(stroke.color.r, stroke.color.g, stroke.color.b);
+            let bg = if fg.r * 0.3 + fg.g * 0.6 + fg.b * 0.1 > 0.72 {
+                Color::from_rgb8(0x1E, 0x29, 0x3B)
+            } else {
+                p.bg_tint_solid
+            };
+            (bg, DesignTool::Line, fg)
+        }
         NodeKind::Path { fill, stroke, .. } => {
             let fg = fill
                 .solid_color()
                 .or_else(|| stroke.as_ref().map(|s| s.color))
                 .map(|c| Color::from_rgb8(c.r, c.g, c.b))
                 .unwrap_or_else(|| rgba(p.brand));
-            (p.bg_tint_solid, DesignTool::Pen, fg)
+            let bg = if fg.r * 0.3 + fg.g * 0.6 + fg.b * 0.1 > 0.72 {
+                Color::from_rgb8(0x1E, 0x29, 0x3B)
+            } else {
+                p.bg_tint_solid
+            };
+            (bg, DesignTool::Pen, fg)
         }
-        NodeKind::Text { color, .. } => (
-            p.bg_tint_solid,
-            DesignTool::Text,
-            Color::from_rgb8(color.r, color.g, color.b),
-        ),
+        NodeKind::Text { color, .. } => {
+            let fg = Color::from_rgb8(color.r, color.g, color.b);
+            let bg = if fg.r * 0.3 + fg.g * 0.6 + fg.b * 0.1 > 0.72 {
+                Color::from_rgb8(0x1E, 0x29, 0x3B)
+            } else {
+                p.bg_tint_solid
+            };
+            (bg, DesignTool::Text, fg)
+        }
         NodeKind::Raster { .. } => (p.coral_soft, DesignTool::Brush, rgba(p.coral)),
         NodeKind::Image { .. } => (p.ochre_soft, DesignTool::Rect, rgba(p.ochre)),
     };
@@ -239,35 +252,61 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
                 }
                 let sub_meta = meta_parts.join(" · ");
 
-                let multi_chk = button(
-                    text(if selected { "✓" } else { "+" })
-                        .size(9.5)
-                        .font(bold_font())
-                        .color(if selected { Color::WHITE } else { ink3 }),
-                )
-                .width(Length::Fixed(16.0))
-                .height(Length::Fixed(16.0))
-                .padding(0)
-                .style(flat_button(
-                    if selected { brand } else { p.bg_tint_solid },
-                    p.bg_tint_hover,
-                    ink1,
-                    4.0.into(),
-                ))
-                .on_press(Message::Design(DesignMessage::ToggleSelectNode(id_toggle)));
+                let chk_border = if selected {
+                    brand
+                } else {
+                    rgba(p.ink_4).scale_alpha(0.75)
+                };
+                let chk_content: Element<'a, Message> = if selected {
+                    container(chrome_icon(StudioChromeIcon::Check, 10.5, Color::WHITE))
+                        .width(Length::Fixed(15.0))
+                        .height(Length::Fixed(15.0))
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .into()
+                } else {
+                    space().width(Length::Fixed(15.0)).height(Length::Fixed(15.0)).into()
+                };
+                let multi_chk = button(chk_content)
+                    .width(Length::Fixed(15.0))
+                    .height(Length::Fixed(15.0))
+                    .padding(0)
+                    .style(move |_, status| {
+                        let base_bg = if selected {
+                            brand
+                        } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                            p.bg_tint_hover
+                        } else {
+                            p.bg_paper
+                        };
+                        button::Style {
+                            background: Some(base_bg.into()),
+                            text_color: ink1,
+                            border: Border {
+                                color: chk_border,
+                                width: 1.2,
+                                radius: 4.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    })
+                    .on_press(Message::Design(DesignMessage::ToggleSelectNode(id_toggle)));
 
                 let clip_btn = button(
-                    text("↳")
-                        .size(11.0)
-                        .font(bold_font())
-                        .color(if node.clip_to_below {
+                    container(chrome_icon(
+                        StudioChromeIcon::ClippingMask,
+                        12.5,
+                        if node.clip_to_below {
                             brand_deep
                         } else {
                             ink3.scale_alpha(0.55)
-                        }),
+                        },
+                    ))
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(22.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
                 )
-                .width(Length::Fixed(20.0))
-                .height(Length::Fixed(22.0))
                 .padding(0)
                 .style(flat_button(
                     if node.clip_to_below {

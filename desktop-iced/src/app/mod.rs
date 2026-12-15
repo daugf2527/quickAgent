@@ -22,6 +22,7 @@ mod update_ppt;
 mod update_preview;
 pub(crate) mod sidebar_cache;
 mod update_shell;
+mod session_switch;
 mod update_ssh;
 mod update_word;
 #[cfg(test)]
@@ -299,6 +300,8 @@ impl QuickAgentApp {
             msg @ (
                 Message::SelectTask(..)
                 | Message::TaskEventsLoaded { .. }
+                | Message::TaskEventsPageLoaded { .. }
+                | Message::EarlierTaskEventsLoaded { .. }
                 | Message::TaskPolled { .. }
                 | Message::TaskEventsDelta { .. }
                 | Message::TaskStreamEnded(..)
@@ -336,7 +339,9 @@ impl QuickAgentApp {
                 | Message::ToggleJsonNode(..)
                 | Message::ToggleProcessExpand(..)
                 | Message::TogglePlanExpand
-                | Message::DecideApproval { .. }
+                | Message::DecideApproval(..)
+                | Message::DismissApproval(..)
+                | Message::ApprovalSubmitted(..)
                 | Message::ApprovalDecided(..)
                 | Message::RewindDone(..)
                 | Message::AcceptNoteProposal(..)
@@ -354,6 +359,7 @@ impl QuickAgentApp {
                 | Message::SelectDiffFile(..)
                 | Message::DiffLoaded { .. }
             ) => self.update_chat_actions(msg),
+            Message::SessionSwitched(change, result) => self.session_switched(change, result),
             msg @ (
                 Message::PinTask(..)
                 | Message::ArchiveTask(..)

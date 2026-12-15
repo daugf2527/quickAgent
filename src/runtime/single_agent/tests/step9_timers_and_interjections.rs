@@ -7,7 +7,7 @@ use super::{
     TestWorkspace, assistant_messages, completion, init_task_row, run_js, spawn_mock_provider,
 };
 use crate::runtime::single_agent::{
-    host_tools::{detect_outside_edit, outside_exec_or_index_paths, outside_read_paths},
+    host_tools::{edit_targets::resolve_edits, outside_exec_or_index_paths, outside_read_paths},
     run_task,
 };
 use serde_json::json;
@@ -258,35 +258,21 @@ fn outside_workspace_helpers_cover_new_file_verify_and_git_tools() {
     let other_file = ws_other.path().join("app.ts");
     let other_dir = ws_other.path().join("new_sub");
 
-    // delete_path & create_dir detected as outside edits.
-    let del = detect_outside_edit(
-        &workspace,
-        "delete_path",
-        &json!({"path": other_file.to_string_lossy()}),
-    )
-    .unwrap();
-    assert!(del.is_some(), "delete_path outside workspace must be detected");
+    // Structured writes are resolved separately from execution/index tools.
+    for (tool, mut args) in [
+        ("delete_path", json!({"path":other_file})),
+        ("create_dir", json!({"path":other_dir})),
+        ("rename_path", json!({"path":other_file,"to":ws_other.path().join("app2.ts")})),
+        ("apply_edits", json!({"files":[{"path":other_file,"edits":[]}]})),
+    ] {
+        let edit = resolve_edits(workspace.root(), tool, &mut args).unwrap().unwrap();
+        assert!(!edit.outside.is_empty(), "missing external edit for {tool}");
+        assert!(outside_exec_or_index_paths(workspace.root(), tool, &args).is_empty());
+    }
 
-    let mk = detect_outside_edit(
-        &workspace,
-        "create_dir",
-        &json!({"path": other_dir.to_string_lossy()}),
-    )
-    .unwrap();
-    assert!(mk.is_some(), "create_dir outside workspace must be detected");
-
-    // verify_check / verify_test / rename_path / apply_edits / git_commit detected as outside exec paths.
     for (tool, args) in [
         ("verify_check", json!({"path": ws_other.path().to_string_lossy()})),
         ("verify_test", json!({"path": ws_other.path().to_string_lossy()})),
-        (
-            "rename_path",
-            json!({"path": other_file.to_string_lossy(), "to": ws_other.path().join("app2.ts").to_string_lossy()}),
-        ),
-        (
-            "apply_edits",
-            json!({"files": [{"path": other_file.to_string_lossy(), "edits": []}]}),
-        ),
         (
             "git_commit",
             json!({"paths": [other_file.to_string_lossy()], "message": "test"}),

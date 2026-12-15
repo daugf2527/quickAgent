@@ -8,6 +8,8 @@ use serde_json::Value;
 use crate::views;
 use iced::widget::{operation, scrollable};
 
+const INITIAL_CHAT_EVENT_WINDOW: usize = 240;
+
 impl QuickAgentApp {
     pub(super) fn update_chat_stream(&mut self, msg: Message) -> Task<Message> {
         match msg {
@@ -63,13 +65,15 @@ impl QuickAgentApp {
                 let load_events = Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let events = client.get_task_events(&task_id).unwrap_or_default();
-                            (task_id, events)
+                            let page = client
+                                .get_task_events_tail(&task_id, INITIAL_CHAT_EVENT_WINDOW)
+                                .unwrap_or_default();
+                            (task_id, page)
                         })
                         .await
                         .unwrap_or_default()
                     },
-                    |(task_id, events)| Message::TaskEventsLoaded { task_id, events },
+                    |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
                 );
                 let load_obs = Task::perform(
                     async move {
@@ -86,40 +90,37 @@ impl QuickAgentApp {
                 Task::batch([load_events, load_obs, load_permission, load_files])
             }
             Message::TaskEventsLoaded { task_id, events } => {
+                self.finish_task_events_load(
+                    task_id,
+                    EventsPage {
+                        oldest_seq: events.first().map(|e| e.seq),
+                        high_water: events.last().map(|e| e.seq),
+                        events,
+                        reset: false,
+                        has_more: false,
+                    },
+                )
+            }
+            Message::TaskEventsPageLoaded { task_id, page } => {
+                self.finish_task_events_load(task_id, page)
+            }
+            Message::EarlierTaskEventsLoaded { task_id, page } => {
+                self.state.loading_earlier_chat = false;
                 if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
                     return Task::none();
                 }
-                self.state.loading_task = false;
-                let refresh_blueprint = self.sync_archivist_events(&task_id, &events);
-                self.state.reconcile_pending(&task_id, &events);
-                self.state.apply_chat_events(events);
+                let refresh_blueprint = self.sync_archivist_events(&task_id, &page.events);
+                self.state
+                    .prepend_earlier_chat_events(page.events, page.has_more, page.oldest_seq);
                 if self.state.code_chat.open {
                     self.state.sync_side_transcript_from_main(&task_id, false);
                 }
-                let max_seq = self.state.events.tail.unwrap_or(-1);
-                self.state.ssh.record_history_baseline(&task_id, max_seq);
-                let blocks_snapshot = self.state.transcript_blocks.clone();
-                let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
-                let mut tasks: Vec<Task<Message>> =
-                    vec![operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)];
-                if refresh_blueprint { tasks.push(self.refresh_blueprint_task_turns(task_id.clone(), false)); }
-                tasks.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+                let mut tasks: Vec<Task<Message>> = Vec::new();
+                if refresh_blueprint {
+                    tasks.push(self.refresh_blueprint_task_turns(task_id.clone(), false));
+                }
                 tasks.extend(self.fetch_missing_visual_artifacts());
                 tasks.extend(self.fetch_user_images(&task_id, false));
-                if self.state.code_chat.open {
-                    tasks.extend(self.fetch_user_images(&task_id, true));
-                }
-                if self.state.selected_diff_path.is_empty() {
-                    if let Some((turn, path)) = self
-                        .state
-                        .cached_changes
-                        .last()
-                        .and_then(|tc| tc.files.first().map(|f| (tc.turn, f.path.clone())))
-                    {
-                        self.state.selected_diff_path = path.clone();
-                        tasks.push(self.load_chat_diff(task_id.clone(), turn, path));
-                    }
-                }
                 Task::batch(tasks)
             }
             Message::TaskPolled {
@@ -318,13 +319,41 @@ impl QuickAgentApp {
                 if self.state.chat_history_start.is_none() && self.state.chat_scrolled_away {
                     self.state.chat_history_start = Some(start);
                 }
-                if start == 0 {
+                if start > 0 {
+                    self.state.chat_history_start = Some(earlier_chat_start(&self.state.transcript_blocks, start, 0));
+                    // The viewport is anchored to the bottom: prepending doesn't move existing rows.
+                    if let Some(task_id) = self.state.active_task_id.clone() {
+                        return Task::batch(self.fetch_user_images(&task_id, false));
+                    }
                     return Task::none();
                 }
-                self.state.chat_history_start = Some(earlier_chat_start(&self.state.transcript_blocks, start, 0));
-                // The viewport is anchored to the bottom: prepending doesn't move existing rows.
-                if let Some(task_id) = self.state.active_task_id.clone() {
-                    return Task::batch(self.fetch_user_images(&task_id, false));
+                if self.state.chat_has_more_history && !self.state.loading_earlier_chat {
+                    let Some(task_id) = self.state.active_task_id.clone() else {
+                        return Task::none();
+                    };
+                    let Some(client) = self.state.client.clone() else {
+                        return Task::none();
+                    };
+                    let before_seq = self.state.chat_oldest_seq.or(self.state.events.head);
+                    self.state.loading_earlier_chat = true;
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let page = client
+                                    .get_task_events_page(
+                                        &task_id,
+                                        None,
+                                        before_seq,
+                                        Some(INITIAL_CHAT_EVENT_WINDOW),
+                                    )
+                                    .unwrap_or_default();
+                                (task_id, page)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(task_id, page)| Message::EarlierTaskEventsLoaded { task_id, page },
+                    );
                 }
                 Task::none()
             }
@@ -334,6 +363,53 @@ impl QuickAgentApp {
             }
             _ => unreachable!("message routed to wrong domain handler"),
         }
+    }
+
+    fn finish_task_events_load(&mut self, task_id: String, page: EventsPage) -> Task<Message> {
+        if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
+            return Task::none();
+        }
+        self.state.loading_task = false;
+        self.state.loading_earlier_chat = false;
+        self.state.chat_has_more_history = page.has_more;
+        self.state.chat_oldest_seq = page
+            .oldest_seq
+            .or_else(|| page.events.first().map(|e| e.seq));
+        let refresh_blueprint = self.sync_archivist_events(&task_id, &page.events);
+        self.state.reconcile_pending(&task_id, &page.events);
+        self.state.apply_chat_events(page.events);
+        self.state.events.note_high_water(page.high_water);
+        self.state.sync_main_stream_cursor();
+        if self.state.code_chat.open {
+            self.state.sync_side_transcript_from_main(&task_id, false);
+        }
+        let max_seq = self.state.events.cursor().unwrap_or(-1);
+        self.state.ssh.record_history_baseline(&task_id, max_seq);
+        let blocks_snapshot = self.state.transcript_blocks.clone();
+        let ssh_act = self.state.mirror_ssh_blocks_to_terminal(&task_id, &blocks_snapshot);
+        let mut tasks: Vec<Task<Message>> =
+            vec![operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START)];
+        if refresh_blueprint {
+            tasks.push(self.refresh_blueprint_task_turns(task_id.clone(), false));
+        }
+        tasks.extend(self.apply_ssh_follow_action(&task_id, ssh_act));
+        tasks.extend(self.fetch_missing_visual_artifacts());
+        tasks.extend(self.fetch_user_images(&task_id, false));
+        if self.state.code_chat.open {
+            tasks.extend(self.fetch_user_images(&task_id, true));
+        }
+        if self.state.selected_diff_path.is_empty() {
+            if let Some((turn, path)) = self
+                .state
+                .cached_changes
+                .last()
+                .and_then(|tc| tc.files.first().map(|f| (tc.turn, f.path.clone())))
+            {
+                self.state.selected_diff_path = path.clone();
+                tasks.push(self.load_chat_diff(task_id.clone(), turn, path));
+            }
+        }
+        Task::batch(tasks)
     }
 
     fn sync_archivist_events(&mut self, task_id: &str, events: &[AgentEventItem]) -> bool {

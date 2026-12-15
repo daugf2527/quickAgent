@@ -73,6 +73,34 @@ impl EventIndex {
         }
     }
 
+    /// Prepend strictly older history events (backward pagination) while preserving the
+    /// current tail and `high_water` cursor for uninterrupted incremental SSE/polling.
+    pub fn prepend(&mut self, older: &[AgentEventItem]) {
+        if older.is_empty() {
+            return;
+        }
+        let mut prefix: Vec<u64> = older.iter().map(hash_event).collect();
+        prefix.extend_from_slice(&self.fingerprints);
+        self.fingerprints = prefix;
+        if let Some(first) = older.first() {
+            self.head = Some(self.head.map_or(first.seq, |cur| cur.min(first.seq)));
+        }
+        if self.tail.is_none()
+            && let Some(last) = older.last()
+        {
+            self.tail = Some(last.seq);
+            self.last_time = Some(last.time);
+        }
+        if self.turn_start_time.is_none() {
+            self.turn_start_time = older
+                .iter()
+                .rev()
+                .find(|event| matches!(event.event_type.as_str(), "turn/start" | "user/message"))
+                .or_else(|| older.first())
+                .map(|event| event.time);
+        }
+    }
+
     pub fn fingerprint(&self) -> (usize, i64) {
         (self.fingerprints.len(), self.tail.unwrap_or(-1))
     }

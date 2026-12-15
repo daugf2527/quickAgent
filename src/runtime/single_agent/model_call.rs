@@ -430,6 +430,9 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
                 text.push_str(&model_library_header(libs));
             }
             if !matches!(role, SessionRole::Virtual) {
+                if let Some(catalog_hint) = format_delegate_model_catalog(s) {
+                    text.push_str(&catalog_hint);
+                }
                 let orch = crate::runtime::flow_libraries::list_libraries(s);
                 if !orch.is_empty() {
                     text.push_str("\n// Reusable JS orchestration libraries via `require(\"<name>\")`:\n");
@@ -444,6 +447,11 @@ pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String 
                     }
                 }
             }
+            if matches!(role, SessionRole::Standard | SessionRole::Virtual)
+                && let Ok(Some(hint)) = crate::context::session_browser::workspace_switch::prompt(s.state.workspace.root(), s.task)
+            {
+                text.push_str(&hint);
+            }
             text
         }
     }
@@ -455,6 +463,75 @@ fn model_library_header(libs: &Libraries) -> String {
     let mut listed = libs.clone();
     listed.remove("blueprint");
     declarations::static_library_header(&listed)
+}
+
+/// Deterministic, cache-stable summary of configured chat models for `host.delegate` self-routing.
+/// Sorted strictly by `(provider, model)` so prompt prefixes remain byte-identical across steps/turns.
+fn format_delegate_model_catalog(s: &Session<'_>) -> Option<String> {
+    if s.state.provider_routes.is_empty() {
+        return None;
+    }
+    let img_model = s.state.image_generation_settings.model.as_deref();
+    let mut providers: Vec<&String> = s.state.provider_routes.keys().collect();
+    providers.sort();
+    let mut entries = Vec::new();
+    for provider in providers {
+        let route = &s.state.provider_routes[provider];
+        let mut names: Vec<&String> = route.models.keys().collect();
+        names.sort();
+        for local in names {
+            let upstream = &route.models[local];
+            let lower = local.to_ascii_lowercase();
+            if lower.starts_with("gpt-image")
+                || lower.starts_with("dall-e")
+                || lower.starts_with("imagen")
+                || lower.contains("image-generation")
+                || img_model.is_some_and(|im| im.eq_ignore_ascii_case(local) || im.eq_ignore_ascii_case(upstream))
+            {
+                continue;
+            }
+            let mut meta = Vec::new();
+            if let Some(&ctx) = route
+                .context_windows
+                .get(upstream)
+                .or_else(|| route.context_windows.get(local))
+            {
+                meta.push(format!("ctx {}k", ctx / 1000));
+            }
+            if let Some(cost) = route
+                .model_costs
+                .get(upstream)
+                .or_else(|| route.model_costs.get(local))
+            {
+                let sym = match cost.currency {
+                    crate::model::model_settings::CostCurrency::Usd => "$",
+                    crate::model::model_settings::CostCurrency::Cny => "¥",
+                };
+                meta.push(format!("{sym}{}/{sym}{} per 1M", cost.input, cost.output));
+            }
+            let suffix = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", meta.join(", "))
+            };
+            entries.push(format!("// - {provider} / {local}{suffix}\n"));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "\n// Configured models available for `host.delegate({ name, task, context, provider?, model?, reasoning_effort? })`:\n",
+    );
+    let cur_effort = s.state.reasoning_effort.as_deref().unwrap_or("default");
+    out.push_str(&format!(
+        "// Active parent: {} / {} (effort: {cur_effort})\n",
+        s.state.provider_name, s.model
+    ));
+    for line in entries {
+        out.push_str(&line);
+    }
+    Some(out)
 }
 
 pub(super) fn task_blueprint_root(s: &Session<'_>, libs: &Libraries) -> Option<std::path::PathBuf> {
@@ -1676,5 +1753,71 @@ mod tests {
         assert_eq!(body["messages"][6]["reasoning_content"], json!("keep-me"));
         assert!(body["messages"][6].get("_reasoning_items").is_none());
         assert!(body["messages"][6].get("_thinking_blocks").is_none());
+    }
+
+    #[test]
+    fn pinned_prompt_lists_configured_delegate_models_and_omits_image_only() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state =
+            crate::server::agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        state.provider_name = "subapi".into();
+        state.reasoning_effort = Some("high".into());
+        state.provider_routes.insert(
+            "subapi".into(),
+            crate::server::agent_service::AgentProviderRoute {
+                responses: true,
+                messages: false,
+                messages_capabilities: Default::default(),
+                url: "http://subapi.example/v1".into(),
+                api_key: "k".into(),
+                models: [
+                    ("gpt-6.3-astra".into(), "gpt-6.3-astra".into()),
+                    ("deepseek-flash".into(), "deepseek-flash".into()),
+                    ("gpt-image-2".into(), "gpt-image-2".into()),
+                ]
+                .into_iter()
+                .collect(),
+                max_output_tokens: Default::default(),
+                context_windows: [
+                    ("gpt-6.3-astra".into(), 256_000),
+                    ("deepseek-flash".into(), 128_000),
+                ]
+                .into_iter()
+                .collect(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let session = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-models",
+            model: "gpt-6.3-astra",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 200_000,
+        };
+        let prompt = super::pinned_system_prompt(&session, &Libraries::new());
+        assert!(prompt.contains("Configured models available for `host.delegate"));
+        assert!(prompt.contains("// - subapi / deepseek-flash (ctx 128k)"));
+        assert!(prompt.contains("// - subapi / gpt-6.3-astra (ctx 256k)"));
+        assert!(!prompt.contains("gpt-image-2"), "image-only models must not appear as delegate chat models");
+
+        // Virtual leaf frames must NOT receive the parent's delegate model catalog.
+        let leaf = Session {
+            scope: "virtual:audit:a1".into(),
+            parent: Some("main".into()),
+            ..session
+        };
+        let leaf_prompt = super::pinned_system_prompt(&leaf, &Libraries::new());
+        assert!(!leaf_prompt.contains("Configured models available for `host.delegate"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

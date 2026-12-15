@@ -30,6 +30,7 @@ enum ResizeHandle {
 pub(super) struct CanvasInteraction {
     cursor_screen: Option<Point>,
     drag: Option<DragMode>,
+    hovered_bezier: Option<(usize, BezierHandleKind)>,
     snap_x: Option<f32>,
     snap_y: Option<f32>,
     shift_held: bool,
@@ -174,28 +175,38 @@ impl<'a> DesignCanvas<'a> {
         r: Rectangle,
         s: f32,
     ) -> Option<(usize, BezierHandleKind)> {
-        let NodeKind::Path { points, .. } = &node.kind else {
+        let NodeKind::Path { points, closed, .. } = &node.kind else {
             return None;
         };
+        let last_idx = points.len().saturating_sub(1);
+        let mut best_handle: Option<(f32, usize, BezierHandleKind)> = None;
+        let mut best_anchor: Option<(f32, usize)> = None;
         for (idx, pt) in points.iter().enumerate() {
-            if let Some(hi) = pt.handle_in {
+            if let Some(hi) = pt.handle_in.filter(|_| *closed || idx > 0) {
                 let sp = self.doc_to_screen(hi, r, s);
-                if (p.x - sp.x).hypot(p.y - sp.y) <= 7.5 {
-                    return Some((idx, BezierHandleKind::In));
+                let d = (p.x - sp.x).hypot(p.y - sp.y);
+                if d <= 13.0 && best_handle.is_none_or(|(bd, _, _)| d < bd) {
+                    best_handle = Some((d, idx, BezierHandleKind::In));
                 }
             }
-            if let Some(ho) = pt.handle_out {
+            if let Some(ho) = pt.handle_out.filter(|_| *closed || idx < last_idx) {
                 let sp = self.doc_to_screen(ho, r, s);
-                if (p.x - sp.x).hypot(p.y - sp.y) <= 7.5 {
-                    return Some((idx, BezierHandleKind::Out));
+                let d = (p.x - sp.x).hypot(p.y - sp.y);
+                if d <= 13.0 && best_handle.is_none_or(|(bd, _, _)| d < bd) {
+                    best_handle = Some((d, idx, BezierHandleKind::Out));
                 }
             }
             let sa = self.doc_to_screen(pt.anchor, r, s);
-            if (p.x - sa.x).hypot(p.y - sa.y) <= 8.0 {
-                return Some((idx, BezierHandleKind::Anchor));
+            let d = (p.x - sa.x).hypot(p.y - sa.y);
+            if d <= 12.0 && best_anchor.is_none_or(|(bd, _)| d < bd) {
+                best_anchor = Some((d, idx));
             }
         }
-        None
+        // Prefer tangent handles over overlapping anchors so short handles remain easy to grab.
+        if let Some((_, idx, kind)) = best_handle {
+            return Some((idx, kind));
+        }
+        best_anchor.map(|(_, idx)| (idx, BezierHandleKind::Anchor))
     }
 
     fn compute_snap_bounds(
@@ -415,6 +426,26 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             .and_capture(),
                         );
                     }
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                        if self.state.tool == DesignTool::Pen
+                            && !self.state.pen_draft.is_empty() =>
+                    {
+                        return Some(
+                            canvas::Action::publish(Message::Design(DesignMessage::PenFinish {
+                                closed: false,
+                            }))
+                            .and_capture(),
+                        );
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                        if self.state.tool == DesignTool::Pen
+                            && !self.state.pen_draft.is_empty() =>
+                    {
+                        return Some(
+                            canvas::Action::publish(Message::Design(DesignMessage::PenCancel))
+                                .and_capture(),
+                        );
+                    }
                     _ => return None,
                 }
             }
@@ -592,6 +623,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             && !sel.locked
                             && let Some((index, handle)) = self.hit_bezier_handle(pos, sel, ab, scale)
                         {
+                            interaction.hovered_bezier = Some((index, handle));
                             interaction.drag = Some(DragMode::BezierDrag {
                                 id: sel.id.clone(),
                                 index,
@@ -601,6 +633,20 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             return Some(canvas::Action::capture());
                         }
                         if let Some(hit_id) = self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]) {
+                            let is_unlocked = self
+                                .state
+                                .doc
+                                .find_node(&hit_id)
+                                .is_some_and(|n| !n.locked);
+                            if is_unlocked {
+                                interaction.drag = Some(DragMode::Move {
+                                    id: hit_id.clone(),
+                                    start_doc: doc_pt,
+                                    last_doc: doc_pt,
+                                    moved: false,
+                                    alt_cloned: false,
+                                });
+                            }
                             return Some(
                                 canvas::Action::publish(Message::Design(DesignMessage::SelectNode(
                                     Some(hit_id),
@@ -659,6 +705,19 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 let pos = local?;
                 let doc_pt = self.screen_to_doc(pos, bounds.size());
                 let Some(drag) = interaction.drag.as_mut() else {
+                    if self.state.tool == DesignTool::DirectSelect {
+                        let next_hov = self
+                            .state
+                            .selected_node()
+                            .filter(|n| !n.locked)
+                            .and_then(|sel| self.hit_bezier_handle(pos, sel, ab, scale));
+                        if interaction.hovered_bezier != next_hov {
+                            interaction.hovered_bezier = next_hov;
+                            return Some(canvas::Action::request_redraw());
+                        }
+                        return None;
+                    }
+                    interaction.hovered_bezier = None;
                     return if matches!(
                         self.state.tool,
                         DesignTool::Pen | DesignTool::Brush | DesignTool::Eraser
@@ -904,6 +963,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     DragMode::BezierDrag { id, index, handle, moved } => {
                         let first_move = !*moved;
                         *moved = true;
+                        interaction.hovered_bezier = Some((*index, *handle));
                         Some(
                             canvas::Action::publish(Message::Design(
                                 DesignMessage::UpdateBezierPoint {
@@ -911,6 +971,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                                     index: *index,
                                     handle: *handle,
                                     pos: doc_pt,
+                                    break_tangent: interaction.alt_held,
                                     commit_undo: first_move,
                                 },
                             ))
@@ -1119,14 +1180,14 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 }
             }
 
-            // Live raster stroke preview while painting
+            // Live raster stroke preview while painting (WYSIWYG exact brush color & opacity)
             if let Some(DragMode::RasterPaint { points, erase }) = &interaction.drag
                 && !points.is_empty()
             {
                 let preview_color = if *erase {
-                    Color::from_rgba8(255, 255, 255, 0.65)
+                    Color::from_rgba8(255, 255, 255, 0.75)
                 } else {
-                    to_color(self.state.brush_color, 0.85)
+                    to_color(self.state.brush_color, self.state.brush.opacity.clamp(0.18, 1.0))
                 };
                 let stroke_path = canvas::Path::new(|p| {
                     let p0 = self.doc_to_screen(points[0], ab, scale);
@@ -1354,9 +1415,17 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 } else if self.state.tool == DesignTool::DirectSelect
                     && sel_ids.len() == 1
                     && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
-                    && let NodeKind::Path { points, .. } = &sel.kind
+                    && let NodeKind::Path { points, closed, .. } = &sel.kind
                 {
-                    draw_bezier_handles(&mut frame, points, ab, scale, accent);
+                    draw_bezier_handles(
+                        &mut frame,
+                        points,
+                        *closed,
+                        ab,
+                        scale,
+                        accent,
+                        interaction.hovered_bezier,
+                    );
                 }
             }
         }
@@ -1467,23 +1536,40 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             });
         }
 
-        // 6. Live Pen draft overlay
+        // 6. Live Pen draft overlay (WYSIWYG active stroke color/width + real-time cubic Bezier bend)
+        let live_stroke_color = to_color(self.state.active_stroke, 1.0);
+        let live_stroke_w = (self.state.active_stroke_width.max(2.0) * scale).max(1.5);
         if !self.state.pen_draft.is_empty() {
             let preview_path = build_canvas_bezier(&self.state.pen_draft, false, ab, scale);
             frame.stroke(
                 &preview_path,
-                canvas::Stroke::default().with_color(accent).with_width(2.0),
+                canvas::Stroke::default()
+                    .with_color(live_stroke_color)
+                    .with_width(live_stroke_w)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_line_join(canvas::LineJoin::Round),
             );
-            draw_bezier_handles(&mut frame, &self.state.pen_draft, ab, scale, accent);
-            if let Some(cur) = interaction.cursor_screen
+            draw_bezier_handles(&mut frame, &self.state.pen_draft, true, ab, scale, accent, None);
+            if !matches!(interaction.drag, Some(DragMode::PenHandleDrag { .. }))
+                && let Some(cur) = interaction.cursor_screen
                 && let Some(last) = self.state.pen_draft.last()
             {
                 let from = self.doc_to_screen(last.anchor, ab, scale);
+                let rubber = canvas::Path::new(|b| {
+                    b.move_to(from);
+                    if let Some(ho) = last.handle_out {
+                        let c1 = self.doc_to_screen(ho, ab, scale);
+                        b.bezier_curve_to(c1, cur, cur);
+                    } else {
+                        b.line_to(cur);
+                    }
+                });
                 frame.stroke(
-                    &canvas::Path::line(from, cur),
+                    &rubber,
                     canvas::Stroke::default()
-                        .with_color(accent.scale_alpha(0.6))
-                        .with_width(1.2),
+                        .with_color(live_stroke_color.scale_alpha(0.55))
+                        .with_width(live_stroke_w * 0.85)
+                        .with_line_cap(canvas::LineCap::Round),
                 );
             }
         }
@@ -1491,19 +1577,40 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             let sa = self.doc_to_screen(*anchor, ab, scale);
             let so = self.doc_to_screen(*cur_doc, ab, scale);
             let si = Point::new(2.0 * sa.x - so.x, 2.0 * sa.y - so.y);
+            // Show live curved Bezier segment bending in real time as user drags the tangent handle!
+            if let Some(prev) = self.state.pen_draft.last() {
+                let p0 = self.doc_to_screen(prev.anchor, ab, scale);
+                let c1 = prev
+                    .handle_out
+                    .map(|h| self.doc_to_screen(h, ab, scale))
+                    .unwrap_or(p0);
+                let seg = canvas::Path::new(|b| {
+                    b.move_to(p0);
+                    b.bezier_curve_to(c1, si, sa);
+                });
+                frame.stroke(
+                    &seg,
+                    canvas::Stroke::default()
+                        .with_color(live_stroke_color)
+                        .with_width(live_stroke_w)
+                        .with_line_cap(canvas::LineCap::Round),
+                );
+            }
             frame.stroke(
                 &canvas::Path::line(si, so),
-                canvas::Stroke::default().with_color(accent).with_width(1.2),
+                canvas::Stroke::default().with_color(accent).with_width(1.3),
             );
             frame.fill(&canvas::Path::circle(sa, 4.5), accent);
-            frame.fill(&canvas::Path::circle(so, 3.5), Color::WHITE);
-            frame.stroke(
-                &canvas::Path::circle(so, 3.5),
-                canvas::Stroke::default().with_color(accent).with_width(1.5),
-            );
+            for hpt in [si, so] {
+                frame.fill(&canvas::Path::circle(hpt, 4.2), Color::WHITE);
+                frame.stroke(
+                    &canvas::Path::circle(hpt, 4.2),
+                    canvas::Stroke::default().with_color(accent).with_width(1.5),
+                );
+            }
         }
 
-        // 7. Live ShapeCreate / PencilDrag / Brush cursor overlays
+        // 7. Live ShapeCreate / PencilDrag / Brush cursor overlays (WYSIWYG actual color & width!)
         if let Some(DragMode::ShapeCreate { tool, start_doc, cur_doc }) = &interaction.drag {
             let p0 = self.doc_to_screen(*start_doc, ab, scale);
             let p1 = self.doc_to_screen(*cur_doc, ab, scale);
@@ -1516,9 +1623,16 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 DesignTool::Line => canvas::Path::line(p0, p1),
                 _ => canvas::Path::rectangle(Point::new(rx, ry), Size::new(rw, rh)),
             };
+            if matches!(tool, DesignTool::Rect | DesignTool::Ellipse) {
+                frame.fill(&path, to_color(self.state.active_fill, 0.35));
+            }
             frame.stroke(
                 &path,
-                canvas::Stroke::default().with_color(accent).with_width(1.6),
+                canvas::Stroke::default()
+                    .with_color(live_stroke_color)
+                    .with_width(live_stroke_w)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_line_join(canvas::LineJoin::Round),
             );
         }
         if let Some(DragMode::PencilDraw { points }) = &interaction.drag
@@ -1532,7 +1646,11 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             });
             frame.stroke(
                 &p,
-                canvas::Stroke::default().with_color(accent).with_width(2.0),
+                canvas::Stroke::default()
+                    .with_color(live_stroke_color)
+                    .with_width(live_stroke_w)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_line_join(canvas::LineJoin::Round),
             );
         }
         if matches!(self.state.tool, DesignTool::Brush | DesignTool::Eraser)
@@ -1545,7 +1663,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     .with_color(if self.state.tool == DesignTool::Eraser {
                         Color::from_rgb8(0xEC, 0x48, 0x99)
                     } else {
-                        accent
+                        to_color(self.state.brush_color, 0.9)
                     })
                     .with_width(1.3),
             );
@@ -1577,17 +1695,96 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if cursor.position_in(bounds).is_none() {
+        let Some(pos) = cursor.position_in(bounds) else {
             return mouse::Interaction::default();
+        };
+        let resize_cursor = |h: ResizeHandle| match h {
+            ResizeHandle::TopLeft | ResizeHandle::BottomRight => {
+                mouse::Interaction::ResizingDiagonallyDown
+            }
+            ResizeHandle::TopRight | ResizeHandle::BottomLeft => {
+                mouse::Interaction::ResizingDiagonallyUp
+            }
+            ResizeHandle::Left | ResizeHandle::Right => mouse::Interaction::ResizingHorizontally,
+            ResizeHandle::Top | ResizeHandle::Bottom => mouse::Interaction::ResizingVertically,
+        };
+
+        // 1. Active drag states -> closed grabbing hand or directional resize cursor!
+        match &interaction.drag {
+            Some(
+                DragMode::Pan { .. }
+                | DragMode::Move { .. }
+                | DragMode::MultiMove { .. }
+                | DragMode::BezierDrag { .. }
+                | DragMode::CropMove { .. },
+            ) => return mouse::Interaction::Grabbing,
+            Some(
+                DragMode::Resize { handle, .. }
+                | DragMode::MultiResize { handle, .. }
+                | DragMode::CropResize { handle, .. },
+            ) => return resize_cursor(*handle),
+            Some(DragMode::PenHandleDrag { .. }) => return mouse::Interaction::Grabbing,
+            _ => {}
         }
-        if matches!(interaction.drag, Some(DragMode::Pan { .. }))
-            || interaction.space_held
-            || self.state.tool == DesignTool::Hand
-        {
-            return mouse::Interaction::Grabbing;
+
+        if interaction.space_held || self.state.tool == DesignTool::Hand {
+            return mouse::Interaction::Grab;
         }
+
+        let ab = self.artboard_rect(bounds.size());
+        let scale = self.scale(bounds.size());
+        let doc_pt = self.screen_to_doc(pos, bounds.size());
+
         match self.state.tool {
-            DesignTool::Select | DesignTool::DirectSelect => mouse::Interaction::Pointer,
+            DesignTool::Select => {
+                let sel_ids = self.state.effective_selected_ids();
+                if sel_ids.len() > 1
+                    && let Some(union) = self.state.doc.union_bounds(&sel_ids)
+                    && let Some(h) = self.hit_rect_handle(pos, union, ab, scale)
+                {
+                    return resize_cursor(h);
+                }
+                if sel_ids.len() == 1
+                    && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
+                    && !sel.locked
+                    && let Some(h) = self.hit_rect_handle(pos, sel.bounds(), ab, scale)
+                {
+                    return resize_cursor(h);
+                }
+                if self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]).is_some() {
+                    mouse::Interaction::Grab
+                } else {
+                    mouse::Interaction::Pointer
+                }
+            }
+            DesignTool::DirectSelect => {
+                if let Some(sel) = self.state.selected_node()
+                    && !sel.locked
+                    && self.hit_bezier_handle(pos, sel, ab, scale).is_some()
+                {
+                    return mouse::Interaction::Grab;
+                }
+                if self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]).is_some() {
+                    mouse::Interaction::Grab
+                } else {
+                    mouse::Interaction::Pointer
+                }
+            }
+            DesignTool::Crop => {
+                if let Some(cr) = self.state.crop_rect_draft {
+                    if let Some(h) = self.hit_rect_handle(pos, cr, ab, scale) {
+                        return resize_cursor(h);
+                    }
+                    if doc_pt[0] >= cr[0]
+                        && doc_pt[0] <= cr[0] + cr[2]
+                        && doc_pt[1] >= cr[1]
+                        && doc_pt[1] <= cr[1] + cr[3]
+                    {
+                        return mouse::Interaction::Grab;
+                    }
+                }
+                mouse::Interaction::Crosshair
+            }
             _ => mouse::Interaction::Crosshair,
         }
     }

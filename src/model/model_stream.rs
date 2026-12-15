@@ -51,12 +51,16 @@ fn plain(content: &Value) -> String {
 }
 
 /// The same request on the Responses API, the way Codex talks to its models.
-/// The first system message is the instructions; later ones become developer
-/// messages where they stand. A message's name heads its text, since input
-/// messages have no name. An assistant message replays the reasoning items it
-/// came with before its text and calls, so the model goes on from its own
-/// reasoning; nothing is stored upstream. Like Codex, it sets no output limit.
+/// Responses caches the stable developer prefix on Codex routes. Keep the
+/// required top-level instructions short; legacy gateways can opt out without
+/// changing model IDs, history, or the cache key.
+/// Assistant reasoning items precede the calls that they produced.
 pub fn responses_request(chat: &Value) -> Value {
+    let legacy = std::env::var("QUICKAGENT_RESPONSES_LEGACY_INSTRUCTIONS").as_deref() == Ok("1");
+    responses_body(chat, legacy)
+}
+
+fn responses_body(chat: &Value, legacy: bool) -> Value {
     let named = |message: &Value, text: String| match message["name"].as_str().filter(|name| !name.is_empty()) {
         Some(name) => format!("[{name}]\n{text}"),
         None => text,
@@ -67,7 +71,7 @@ pub fn responses_request(chat: &Value) -> Value {
         match message["role"].as_str().unwrap_or("") {
             "system" | "developer" => {
                 let text = named(message, plain(&message["content"]));
-                if instructions.is_none() && input.is_empty() {
+                if legacy && instructions.is_none() && input.is_empty() {
                     instructions = Some(text);
                 } else {
                     input.push(json!({"type":"message","role":"developer","content":[{"type":"input_text","text":text}]}));
@@ -121,19 +125,10 @@ pub fn responses_request(chat: &Value) -> Value {
     if chat.get("tools").is_some() || chat.get("parallel_tool_calls").is_some() {
         body["parallel_tool_calls"] = chat.get("parallel_tool_calls").cloned().unwrap_or(json!(false));
     }
-    if let Some(text) = instructions {
-        if chat["model"]
-            .as_str()
-            .is_some_and(|model| model.to_ascii_lowercase().starts_with("gpt-6.2"))
-        {
-            input.insert(
-                0,
-                json!({"type":"message","role":"developer","content":[{"type":"input_text","text":text}]}),
-            );
-            body["input"] = Value::Array(input);
-        } else {
-            body["instructions"] = json!(text);
-        }
+    if !legacy && body["input"][0]["role"] == "developer" {
+        body["instructions"] = json!("Follow the developer instructions.");
+    } else if let Some(text) = instructions {
+        body["instructions"] = json!(text);
     }
     if !tools.is_empty() {
         body["tools"] = json!(tools);

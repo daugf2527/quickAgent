@@ -522,7 +522,12 @@ pub fn same_workspace_path(a: &str, b: &str) -> bool {
 /// strips `\\?\`, converts `\` -> `/`, trims trailing `/` (except root `/` or `c:/`),
 /// and lowercases Windows drive letters (and Windows paths on Windows).
 pub fn normalize_workspace_key(path: &str) -> String {
-    let stripped = strip_verbatim_prefix(path.trim());
+    let path = path.trim();
+    let stripped = if path.starts_with("file:///") || path.starts_with("FILE:///") {
+        parse_clipboard_file_uri_list(path).into_iter().next().unwrap_or_default()
+    } else {
+        strip_verbatim_prefix(path)
+    };
     let mut norm = stripped.replace('\\', "/");
     while norm.len() > 1 && norm.ends_with('/') {
         let bytes = norm.as_bytes();

@@ -9,6 +9,15 @@ use iced::Task;
 
 impl QuickAgentApp {
     pub(super) fn update_preview(&mut self, msg: Message) -> Task<Message> {
+        // Do not let a new edit race the closing of clean tabs on a project switch.
+        if self.state.switching_project.is_some() && matches!(&msg,
+            Message::PreviewEditorAction(_) | Message::PreviewFile(_)
+            | Message::Editor(EditorMessage::Undo | EditorMessage::Redo
+                | EditorMessage::ReplaceCurrent | EditorMessage::ReplaceAll
+                | EditorMessage::InsertTabIndent | EditorMessage::InsertNewlineIndent)
+        ) {
+            return self.notify_toast("正在切换项目，请稍后再操作文件", false);
+        }
         match msg {
             Message::LoadWorkspaceFiles => {
                 let workspace = self.state.active_workspace();

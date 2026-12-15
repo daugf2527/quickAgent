@@ -785,7 +785,7 @@
   },
   {
     "name": "blueprint__upsert_relations",
-    "description": "Add or replace explicit cross-class knowledge-graph semantic relations (calls, extends, composes, must_sync, guards, triggers, reads, writes).",
+    "description": "Add or replace explicit cross-class knowledge-graph semantic relations. Pass `relations: [{ source_entity, target_entity, relation, label?, invariant?, severity? }]` (`id` is optional and auto-generated).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -801,7 +801,13 @@
               "target_port": { "type": "string" },
               "relation": {
                 "type": "string",
-                "enum": ["calls", "triggers", "http", "reads", "writes", "emits", "must_sync", "guards", "extends", "composes"]
+                "enum": [
+                  "calls", "triggers", "http", "reads", "writes", "emits",
+                  "must_sync", "guards", "extends", "composes",
+                  "relates_to", "depends_on", "belongs_to", "part_of", "defines",
+                  "references", "owns", "produces", "consumes", "causes",
+                  "mitigates", "supersedes", "derived_from"
+                ]
               },
               "label": { "type": "string" },
               "invariant": { "type": "string" },

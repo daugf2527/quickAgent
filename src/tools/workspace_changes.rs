@@ -309,6 +309,7 @@ pub(crate) fn schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_change_ledger_ws_seq ON agent_change_ledger(workspace,seq);
         CREATE INDEX IF NOT EXISTS idx_change_ledger_task_turn ON agent_change_ledger(task_id,turn,seq);")?;
+    crate::context::database::add_column(conn, "agent_change_turns", "workspace", "TEXT")?;
     let legacy = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_shell_change_intervals') WHERE name='workspace' AND pk=1)",
         [], |row| row.get::<_, bool>(0))?;
     if legacy {
@@ -1159,8 +1160,29 @@ impl<'a> ChangeVisibility<'a> {
     }
 }
 
+/// Once a session moves, relative snapshots must not follow its new root.
+/// Resolve the fallback in the same SQLite snapshot as the per-turn binding.
+pub(crate) fn turn_workspace(root: &Path, task: &str, turn: usize) -> Result<PathBuf> {
+    let conn = connection(root)?;
+    let tx = conn.unchecked_transaction()?;
+    let pinned = tx.query_row(
+        "SELECT workspace FROM agent_change_turns WHERE task_id=?1 AND turn=?2 AND workspace IS NOT NULL",
+        params![task, turn], |row| row.get::<_, String>(0),
+    ).optional()?;
+    if let Some(path) = pinned {
+        let path = PathBuf::from(path);
+        ensure!(path.is_absolute(), "conflict: invalid historical workspace");
+        if let Ok(resolved) = path.canonicalize() {
+            ensure!(crate::tools::file_edit::strip_verbatim_prefix(&resolved) == path,
+                "conflict: historical workspace was redirected");
+        }
+        return Ok(path);
+    }
+    crate::context::session_browser::task_workspace_from(&tx, root, task)
+}
+
 pub fn summary(root: &Path, task: &str, turn: usize) -> Result<Value> {
-    let workspace = crate::context::session_browser::task_workspace(root, task)?;
+    let workspace = turn_workspace(root, task, turn)?;
     summary_from(&connection(root)?, &workspace, task, turn)
 }
 
@@ -1199,7 +1221,7 @@ fn summary_from(conn: &Connection, workspace: &Path, task: &str, turn: usize) ->
             .iter()
             .all(|file| file["unavailable"] == false && file["conflicted"] == false);
     Ok(
-        json!({"turn":turn,"total":files.len(),"added":files.iter().map(|file|file["added"].as_u64().unwrap_or(0)).sum::<u64>(),
+        json!({"workspace":crate::tools::file_edit::display_path(workspace),"turn":turn,"total":files.len(),"added":files.iter().map(|file|file["added"].as_u64().unwrap_or(0)).sum::<u64>(),
         "deleted":files.iter().map(|file|file["deleted"].as_u64().unwrap_or(0)).sum::<u64>(),"files":files,"reverted":reverted,"undo_available":undo_available,"complete":!incomplete && !running,"shell_intervals":intervals}),
     )
 }
@@ -1416,7 +1438,7 @@ pub(crate) fn ensure_no_shell(root: &Path, files: &Path) -> Result<()> {
 }
 
 pub(crate) fn undo(root: &Path, task: &str, turn: usize) -> Result<Value> {
-    let files = crate::context::session_browser::task_workspace(root, task)?;
+    let files = turn_workspace(root, task, turn)?;
     let _guard = destructive_guard(root, &files)?;
     undo_locked(root, task, turn, &files)
 }
@@ -1546,7 +1568,7 @@ pub async fn undo_turn(
     RoutePath((task, turn)): RoutePath<(String, usize)>,
 ) -> Response {
     let root = state.workspace.root().to_path_buf();
-    let files = match crate::context::session_browser::task_workspace(&root, &task) {
+    let files = match turn_workspace(&root, &task, turn) {
         Ok(files) => files,
         Err(error) => return response(Ok(Err(error))),
     };

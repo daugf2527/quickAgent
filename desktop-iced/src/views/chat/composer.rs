@@ -357,14 +357,9 @@ pub(in crate::views) fn view_target_composer<'a>(
 
     if target == PermissionTarget::Main
         && app.sidebar_mode == SidebarMode::Code
-        && (app.hero_mode || app.active_task_id.is_none())
+        && (app.active_task_id.is_none() || app.switchable_session().is_some())
     {
-        let (dropdown, selector) = view_composer_workspace_picker(
-            &app.active_workspace(),
-            &app.projects,
-            app.workspace_menu_open,
-            p,
-        );
+        let (dropdown, selector) = view_composer_workspace_picker(app, p);
         if let Some(dropdown) = dropdown {
             stack_col = stack_col.push(dropdown);
         }
@@ -666,7 +661,7 @@ pub(in crate::views) fn view_target_composer<'a>(
                 color: if dark {
                     Color::from_rgba(0.74, 0.89, 1.00, 0.34 * frost_alpha)
                 } else {
-                    Color::from_rgba(0.46, 0.69, 0.92, 0.46 * frost_alpha)
+                    Color::from_rgba(0.57, 0.72, 0.84, 0.15 * frost_alpha)
                 },
                 width: 1.0,
                 radius: composer_radius(),
@@ -688,12 +683,12 @@ pub(in crate::views) fn view_target_composer<'a>(
             border: frost_border,
             ..Default::default()
         });
-        let snow_capped = column![
-            crate::views::snow_effect::view_composer_snowdrift(&app.snow, dark, scale),
-            composer_card,
-        ]
-        .spacing(0)
-        .width(Length::Fill);
+        let snow_capped = crate::views::snow_effect::snow_capped(
+            composer_card.into(),
+            &app.snow,
+            dark,
+            scale,
+        );
         stack_col = stack_col.push(snow_capped);
     } else {
         let composer_card = container(card_inner)

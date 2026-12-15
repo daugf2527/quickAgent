@@ -98,25 +98,35 @@ impl QuickAgentApp {
                 self.state.plan_expanded = Some(!current);
                 Task::none()
             }
-            Message::DecideApproval { call_id, decision } => {
-                let (Some(client), Some(tid)) =
-                    (self.state.client.clone(), self.state.active_task_id.clone())
-                else {
+            Message::DismissApproval(key) => {
+                self.state.dismissed_approvals.insert(key);
+                Task::none()
+            }
+            Message::DecideApproval(target, key, decision) => {
+                let Some(ap) = self.state.pending_approval(target, &key) else { return Task::none(); };
+                if (ap.once_only && !matches!(decision.as_str(), "once" | "deny"))
+                    || (decision == "project" && !ap.allow_project)
+                {
                     return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
                 };
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            client
-                                .decide_approval(&tid, &call_id, &decision)
-                                .map(|_| format!("已提交审批：{decision}"))
-                                .map_err(|e| format!("{e:#}"))
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("{e}")))
-                    },
-                    Message::ApprovalDecided,
-                )
+                if !self.state.submitted_approvals.insert(key.clone()) { return Task::none(); }
+                let request = key.clone();
+                Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        client.decide_approval(&request.task_id, &request.call_id, &decision)
+                            .map(|_| format!("已提交审批：{decision}"))
+                            .map_err(|err| format!("{err:#}"))
+                    }).await.unwrap_or_else(|err| Err(err.to_string()))
+                }, move |result| Message::ApprovalSubmitted(key.clone(), result))
+            }
+            Message::ApprovalSubmitted(key, result) => {
+                if result.is_err() {
+                    self.state.submitted_approvals.remove(&key);
+                }
+                self.update(Message::TranscriptMutationDone(key.task_id, result))
             }
             Message::ApprovalDecided(res) => match res {
                 Ok(msg) => {
@@ -437,21 +447,6 @@ impl QuickAgentApp {
                         return self.update(Message::OpenLink(href));
                     }
                 }
-            }
-            SideTranscriptAction::DecideApproval(call_id, decision) => {
-                if !side.evidence.approvals.iter().any(|approval| approval.call_id == call_id) {
-                    return Task::none();
-                }
-                let Some(client) = self.state.client.clone() else { return Task::none(); };
-                return Task::perform(async move {
-                    let tid = task_id.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        client.decide_approval(&tid, &call_id, &decision)
-                            .map(|_| format!("已提交审批：{decision}"))
-                            .map_err(|e| format!("{e:#}"))
-                    }).await.unwrap_or_else(|e| Err(e.to_string()));
-                    (task_id, result)
-                }, |(task_id, result)| Message::TranscriptMutationDone(task_id, result));
             }
         }
         Task::none()

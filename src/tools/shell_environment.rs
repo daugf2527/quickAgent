@@ -133,18 +133,162 @@ impl ShellEnvironment {
         if let Some(path) = inherited {
             directories.extend(env::split_paths(&path));
         }
-        let mut unique = Vec::new();
-        for path in directories {
-            if !unique.contains(&path) {
-                unique.push(path);
-            }
-        }
+        directories.extend(existing_standard_toolchain_dirs());
+        let unique = deduplicate_path_dirs(directories, cfg!(windows));
         command.env(
             "PATH",
             env::join_paths(unique).context("could not construct shell tool PATH")?,
         );
         Ok(())
     }
+}
+
+/// Discover standard user/system developer toolchain directories that desktop GUI launchers
+/// often omit when starting without an interactive login shell (`bash --noprofile` / `pwsh -NoProfile`).
+/// Cross-platform across Linux, macOS, and Windows.
+pub(crate) fn existing_standard_toolchain_dirs() -> Vec<PathBuf> {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let cargo_home = env::var_os("CARGO_HOME").map(PathBuf::from);
+    let gopath = env::var_os("GOPATH");
+    let local_app_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    standard_toolchain_dirs_from(
+        home.as_deref(),
+        cargo_home.as_deref(),
+        gopath.as_deref(),
+        local_app_data.as_deref(),
+        cfg!(windows),
+        cfg!(target_os = "macos"),
+    )
+    .into_iter()
+    .filter(|dir| dir.is_dir())
+    .collect()
+}
+
+fn clean_abs_dir(path: &Path) -> Option<PathBuf> {
+    let stripped = crate::tools::file_edit::strip_verbatim_prefix(path);
+    let raw = stripped.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    // Accept native absolute paths as well as Windows drive paths (`C:\...` / `C:/...`) in cross-platform tests.
+    let is_win_drive = trimmed.as_bytes().len() >= 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && matches!(trimmed.as_bytes()[2], b'/' | b'\\');
+    if p.is_absolute() || is_win_drive {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn join_subpath(base: &Path, sub: &str, is_windows: bool) -> PathBuf {
+    let base_str = crate::tools::file_edit::strip_verbatim_prefix(base)
+        .to_string_lossy()
+        .into_owned();
+    let sep = if is_windows { '\\' } else { '/' };
+    let trimmed = base_str.trim_end_matches(['/', '\\']);
+    let sub_norm = if is_windows {
+        sub.replace('/', "\\")
+    } else {
+        sub.replace('\\', "/")
+    };
+    PathBuf::from(format!("{trimmed}{sep}{sub_norm}"))
+}
+
+fn standard_toolchain_dirs_from(
+    home: Option<&Path>,
+    cargo_home: Option<&Path>,
+    gopath: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&Path>,
+    is_windows: bool,
+    is_macos: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home_clean = home.and_then(clean_abs_dir);
+
+    // 1. Rust toolchain (`$CARGO_HOME/bin` or `<home>/.cargo/bin`)
+    if let Some(ch) = cargo_home.and_then(clean_abs_dir) {
+        dirs.push(join_subpath(&ch, "bin", is_windows));
+    } else if let Some(ref h) = home_clean {
+        dirs.push(join_subpath(h, ".cargo/bin", is_windows));
+    }
+
+    // 2. Go toolchain (`$GOPATH/bin` or `<home>/go/bin`)
+    let mut added_gopath = false;
+    if let Some(raw_go) = gopath {
+        let text = raw_go.to_string_lossy();
+        let sep = if is_windows { ';' } else { ':' };
+        for entry in text.split(sep) {
+            if let Some(gp) = clean_abs_dir(Path::new(entry)) {
+                dirs.push(join_subpath(&gp, "bin", is_windows));
+                added_gopath = true;
+            }
+        }
+    }
+    if !added_gopath
+        && let Some(ref h) = home_clean
+    {
+        dirs.push(join_subpath(h, "go/bin", is_windows));
+    }
+
+    // 3. User-local binaries (`~/.local/bin`, uv/pipx/mise/etc.)
+    if let Some(ref h) = home_clean {
+        dirs.push(join_subpath(h, ".local/bin", is_windows));
+    }
+
+    // 4. Platform-specific standard developer tool locations
+    if is_windows {
+        if let Some(ref h) = home_clean {
+            dirs.push(join_subpath(h, "scoop/shims", true));
+        }
+        if let Some(lad) = local_app_data.and_then(clean_abs_dir) {
+            dirs.push(join_subpath(&lad, "Programs/Git/cmd", true));
+            dirs.push(join_subpath(&lad, "Microsoft/WindowsApps", true));
+        }
+    } else if is_macos {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/sbin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/go/bin"));
+    } else {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/go/bin"));
+    }
+
+    deduplicate_path_dirs(dirs, is_windows)
+}
+
+fn path_dedup_key(path: &Path, is_windows: bool) -> String {
+    let stripped = crate::tools::file_edit::strip_verbatim_prefix(path);
+    let raw = stripped.to_string_lossy();
+    let trimmed = if raw.len() > 1 {
+        raw.trim_end_matches(['/', '\\'])
+    } else {
+        raw.as_ref()
+    };
+    if is_windows {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn deduplicate_path_dirs(directories: Vec<PathBuf>, is_windows: bool) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = Vec::with_capacity(directories.len());
+    for path in directories {
+        let stripped = crate::tools::file_edit::strip_verbatim_prefix(&path);
+        let key = path_dedup_key(&stripped, is_windows);
+        if !key.is_empty() && seen.insert(key) {
+            unique.push(stripped);
+        }
+    }
+    unique
 }
 
 
@@ -911,6 +1055,65 @@ mod tests {
         assert!(entries.contains(&original));
         assert_eq!(entries.iter().filter(|path| **path == tools).count(), 1);
         assert_eq!(env::var_os("PATH"), before);
+    }
+
+    #[test]
+    fn standard_toolchain_dirs_cover_linux_macos_and_windows_with_dedup() {
+        // Linux: includes ~/.cargo/bin, ~/go/bin, ~/.local/bin, /usr/local/bin, /usr/local/go/bin
+        let linux_dirs = standard_toolchain_dirs_from(
+            Some(Path::new("/home/alice")),
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
+        assert!(linux_dirs.contains(&PathBuf::from("/home/alice/.cargo/bin")));
+        assert!(linux_dirs.contains(&PathBuf::from("/home/alice/go/bin")));
+        assert!(linux_dirs.contains(&PathBuf::from("/home/alice/.local/bin")));
+        assert!(linux_dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(linux_dirs.contains(&PathBuf::from("/usr/local/go/bin")));
+
+        // macOS: includes Apple Silicon Homebrew + Intel /usr/local/bin + custom CARGO_HOME
+        let mac_dirs = standard_toolchain_dirs_from(
+            Some(Path::new("/Users/alice")),
+            Some(Path::new("/Users/alice/custom-cargo")),
+            None,
+            None,
+            false,
+            true,
+        );
+        assert!(mac_dirs.contains(&PathBuf::from("/Users/alice/custom-cargo/bin")));
+        assert!(mac_dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(mac_dirs.contains(&PathBuf::from("/usr/local/bin")));
+
+        // Windows: handles drive letters, backslashes, `\\?\` verbatim prefix, scoop & LocalAppData
+        let win_dirs = standard_toolchain_dirs_from(
+            Some(Path::new(r"\\?\C:\Users\Alice")),
+            None,
+            Some(std::ffi::OsStr::new(r"D:\GoWork;C:\GoExtra")),
+            Some(Path::new(r"C:\Users\Alice\AppData\Local")),
+            true,
+            false,
+        );
+        assert!(win_dirs.contains(&PathBuf::from(r"C:\Users\Alice\.cargo\bin")));
+        assert!(win_dirs.contains(&PathBuf::from(r"D:\GoWork\bin")));
+        assert!(win_dirs.contains(&PathBuf::from(r"C:\GoExtra\bin")));
+        assert!(win_dirs.contains(&PathBuf::from(r"C:\Users\Alice\scoop\shims")));
+        assert!(win_dirs.contains(&PathBuf::from(
+            r"C:\Users\Alice\AppData\Local\Programs\Git\cmd"
+        )));
+
+        // Windows case-insensitive & slash-normalized deduplication
+        let deduped = deduplicate_path_dirs(
+            vec![
+                PathBuf::from(r"\\?\C:\Users\Alice\.cargo\bin\"),
+                PathBuf::from(r"c:/users/alice/.cargo/bin"),
+            ],
+            true,
+        );
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0], PathBuf::from(r"C:\Users\Alice\.cargo\bin\"));
     }
 
     #[test]

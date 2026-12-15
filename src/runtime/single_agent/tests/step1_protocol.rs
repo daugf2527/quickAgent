@@ -606,7 +606,17 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
     let r1 = &reqs[1];
     assert_eq!(r1["include"], json!(["reasoning.encrypted_content"]));
     assert_eq!(r1["store"], json!(false));
-    let input = r1["input"].as_array().unwrap();
+    let wire = r1["input"].as_array().unwrap();
+    let first = reqs[0]["input"].as_array().unwrap();
+    assert!(wire.starts_with(first));
+    let input = if r1["instructions"] == "Follow the developer instructions." {
+        assert_eq!(wire[0]["role"], "developer");
+        assert!(wire[0]["content"][0]["text"].as_str().is_some_and(|s| !s.is_empty()));
+        &wire[1..]
+    } else {
+        assert_eq!(std::env::var("QUICKAGENT_RESPONSES_LEGACY_INSTRUCTIONS").as_deref(), Ok("1"));
+        wire.as_slice()
+    };
     assert_eq!(input.len(), 4, "[user, reasoning(encrypted), function_call, function_call_output]: {input:?}");
     assert_eq!(input[0]["role"], "user");
     assert_eq!(input[1]["type"], "reasoning");
@@ -621,8 +631,6 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
         "function_call_output must contain file read output: {}",
         input[3]
     );
-    // Strict byte-identical prefix: input[0] of req1 == input[0] of req0!
-    assert_eq!(reqs[0]["input"][0], r1["input"][0]);
     assert_eq!(reqs[0]["instructions"], r1["instructions"]);
 
     if std::env::var_os("PRINT_TEST_CONTEXT").is_some() {

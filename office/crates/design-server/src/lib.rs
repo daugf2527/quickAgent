@@ -8,6 +8,7 @@ pub mod photo;
 pub mod raster;
 pub mod render;
 pub mod svg_io;
+pub mod text_render;
 
 pub use bezier::{format_svg_path_d, parse_svg_path_d, path_bounds, smooth_freehand_to_bezier};
 pub use brush::{BrushPresetId, BrushSettings};
@@ -551,5 +552,102 @@ mod tests {
         // Distribute 3 layers evenly
         let all_ids = vec![id1.clone(), id2.clone(), id3.clone()];
         assert!(doc.distribute_layers(&all_ids, true));
+    }
+
+    #[test]
+    fn svg_text_roundtrip_never_duplicates_content() {
+        let raw_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
+  <rect width="640" height="420" fill="#ECFDF5" data-qa-bg="1"/>
+  <text x="320" y="180" font-size="36" font-weight="700" text-anchor="middle" fill="#064E3B">QuickAgent</text>
+  <text x="320" y="240" font-size="20" text-anchor="middle" fill="#047857"><tspan>+ </tspan><tspan>新聊天</tspan></text>
+  <text x="580" y="380" font-size="14" text-anchor="end" fill="#065F46">QA / 01</text>
+</svg>"##;
+
+        let doc1 = import_svg(raw_svg).expect("first import");
+        let texts1: Vec<&str> = doc1
+            .layers
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Text { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts1, vec!["QuickAgent", "+ 新聊天", "QA / 01"]);
+
+        // Export and re-import twice to guarantee zero exponential duplication.
+        let svg2 = export_svg(&doc1);
+        let doc2 = import_svg(&svg2).expect("second import");
+        let svg3 = export_svg(&doc2);
+        let doc3 = import_svg(&svg3).expect("third import");
+        let texts3: Vec<&str> = doc3
+            .layers
+            .iter()
+            .filter_map(|n| match &n.kind {
+                NodeKind::Text { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts3, vec!["QuickAgent", "+ 新聊天", "QA / 01"]);
+    }
+
+    #[test]
+    fn export_png_renders_visible_cjk_and_latin_text_pixels() {
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.artboard.width = 480.0;
+        doc.artboard.height = 220.0;
+        doc.artboard.background = Rgba8::WHITE;
+        doc.layers.push(DesignNode::new(
+            "英文标题",
+            NodeKind::Text {
+                x: 40.0,
+                y: 28.0,
+                width: 400.0,
+                height: 54.0,
+                content: "QuickAgent".to_owned(),
+                font_size: 40.0,
+                bold: true,
+                color: Rgba8::rgb(6, 78, 59),
+                align: TextAlign::Center,
+            },
+        ));
+        doc.layers.push(DesignNode::new(
+            "中文标签",
+            NodeKind::Text {
+                x: 40.0,
+                y: 112.0,
+                width: 400.0,
+                height: 48.0,
+                content: "+ 新聊天 · 矢量光栅化".to_owned(),
+                font_size: 28.0,
+                bold: false,
+                color: Rgba8::rgb(17, 24, 39),
+                align: TextAlign::Center,
+            },
+        ));
+
+        let pm = render_document_pixmap(&doc, 1.0).expect("render pixmap");
+        let count_ink = |y0: u32, y1: u32| -> usize {
+            let mut n = 0usize;
+            for y in y0..y1 {
+                for x in 20..460 {
+                    let px = pm.pixel(x, y).unwrap();
+                    if px.red() < 200 || px.green() < 200 || px.blue() < 200 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+
+        let latin_ink = count_ink(20, 90);
+        let cjk_ink = count_ink(105, 175);
+        assert!(
+            latin_ink > 200,
+            "expected visible rasterized Latin glyph pixels, got {latin_ink}"
+        );
+        assert!(
+            cjk_ink > 200,
+            "expected visible rasterized CJK glyph pixels, got {cjk_ink}"
+        );
     }
 }

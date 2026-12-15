@@ -142,32 +142,53 @@ pub(super) fn build_canvas_bezier(
 pub(super) fn draw_bezier_handles(
     frame: &mut canvas::Frame,
     points: &[BezierPoint],
+    closed: bool,
     ab: Rectangle,
     scale: f32,
     accent: Color,
+    hovered: Option<(usize, crate::state::BezierHandleKind)>,
 ) {
+    use crate::state::BezierHandleKind;
     let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
-    for pt in points {
+    let last_idx = points.len().saturating_sub(1);
+    for (idx, pt) in points.iter().enumerate() {
         let sa = map(pt.anchor);
-        for h in [pt.handle_in, pt.handle_out].into_iter().flatten() {
+        let handles = [
+            (BezierHandleKind::In, pt.handle_in.filter(|_| closed || idx > 0)),
+            (BezierHandleKind::Out, pt.handle_out.filter(|_| closed || idx < last_idx)),
+        ];
+        for (kind, maybe_h) in handles {
+            let Some(h) = maybe_h else { continue };
             let sh = map(h);
+            let is_hov = hovered == Some((idx, kind));
             frame.stroke(
                 &canvas::Path::line(sa, sh),
                 canvas::Stroke::default()
-                    .with_color(accent.scale_alpha(0.65))
-                    .with_width(1.1),
+                    .with_color(if is_hov { accent } else { accent.scale_alpha(0.75) })
+                    .with_width(if is_hov { 1.8 } else { 1.2 }),
             );
-            frame.fill(&canvas::Path::circle(sh, 3.5), Color::WHITE);
+            if is_hov {
+                frame.fill(&canvas::Path::circle(sh, 9.0), accent.scale_alpha(0.22));
+            }
+            let r = if is_hov { 5.8 } else { 4.5 };
+            frame.fill(&canvas::Path::circle(sh, r), if is_hov { accent } else { Color::WHITE });
             frame.stroke(
-                &canvas::Path::circle(sh, 3.5),
-                canvas::Stroke::default().with_color(accent).with_width(1.4),
+                &canvas::Path::circle(sh, r),
+                canvas::Stroke::default()
+                    .with_color(if is_hov { Color::WHITE } else { accent })
+                    .with_width(1.6),
             );
         }
-        let box_r = Rectangle::new(Point::new(sa.x - 4.0, sa.y - 4.0), Size::new(8.0, 8.0));
+        let is_anchor_hov = hovered == Some((idx, BezierHandleKind::Anchor));
+        if is_anchor_hov {
+            frame.fill(&canvas::Path::circle(sa, 9.5), accent.scale_alpha(0.22));
+        }
+        let half = if is_anchor_hov { 5.2 } else { 4.2 };
+        let box_r = Rectangle::new(Point::new(sa.x - half, sa.y - half), Size::new(half * 2.0, half * 2.0));
         frame.fill_rectangle(box_r.position(), box_r.size(), accent);
         frame.stroke(
             &canvas::Path::rectangle(box_r.position(), box_r.size()),
-            canvas::Stroke::default().with_color(Color::WHITE).with_width(1.2),
+            canvas::Stroke::default().with_color(Color::WHITE).with_width(1.4),
         );
     }
 }

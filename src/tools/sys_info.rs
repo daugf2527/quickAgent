@@ -167,7 +167,12 @@ fn disk_space(args: &Value) -> Result<Value> {
 }
 fn which(args:&Value)->Result<Value>{
     let names=args["names"].as_array().context("names must be an array")?;ensure!(names.len()<=32,"sys.which accepts at most 32 names");
-    let dirs=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
+    let mut dirs=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
+    for extra in crate::tools::shell_environment::existing_standard_toolchain_dirs() {
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
     #[cfg(windows)] let exts:Vec<String>=std::env::var("PATHEXT").unwrap_or_else(|_|".COM;.EXE;.BAT;.CMD".into()).split(';').map(str::to_ascii_lowercase).collect();
     #[cfg(not(windows))] let exts:Vec<String>=vec![String::new()];
     let mut found=BTreeMap::new();

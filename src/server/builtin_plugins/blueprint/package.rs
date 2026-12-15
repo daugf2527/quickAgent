@@ -76,7 +76,7 @@ fn accepts_workspace_write(name: &str) -> bool {
         )
 }
 
-fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
+pub(super) fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
     let writable = accepts_workspace_write(name);
     ensure!(
         !writable || args.get("workspace_root").is_none(),
@@ -172,11 +172,14 @@ fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
             })
         }
         "blueprint__upsert_relations" => {
-            let incoming: Vec<SemanticRelation> =
-                serde_json::from_value(args["relations"].clone()).unwrap_or_default();
             let replace_all = args["replace_all"].as_bool().unwrap_or(false);
+            let incoming = parse_semantic_relations_arg(&args, replace_all)?;
+            let count_incoming = incoming.len();
             let stored = store.upsert_relations(incoming, replace_all)?;
-            json!({ "relation_count": stored.relations.len() })
+            json!({
+                "upserted": count_incoming,
+                "relation_count": stored.relations.len()
+            })
         }
         "blueprint__read_graph" => graph_view(
             &store,
@@ -280,6 +283,135 @@ fn execute(workspace: &Path, name: &str, args: Value) -> Result<Value> {
         }
         _ => anyhow::bail!("unknown blueprint tool"),
     })
+}
+
+fn first_non_empty_str<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| {
+        obj.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+fn normalize_relation_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    out.trim_end_matches('_').to_owned()
+}
+
+fn parse_semantic_relations_arg(args: &Value, replace_all: bool) -> Result<Vec<SemanticRelation>> {
+    let raw_list = args
+        .get("relations")
+        .filter(|v| !v.is_null())
+        .or_else(|| args.get("edges").filter(|v| !v.is_null()))
+        .and_then(Value::as_array)
+        .context(
+            "relations must be an array of { source_entity, target_entity, relation?, label?, invariant?, severity? }",
+        )?;
+    ensure!(
+        replace_all || !raw_list.is_empty(),
+        "relations array is empty; provide at least one {{ source_entity, target_entity, relation?, label? }} item or set replace_all: true"
+    );
+
+    let mut parsed = Vec::with_capacity(raw_list.len());
+    for (idx, item) in raw_list.iter().enumerate() {
+        let obj = item.as_object().with_context(|| {
+            format!("relations[{idx}] must be an object with source_entity and target_entity")
+        })?;
+        let explicit_source_entity =
+            first_non_empty_str(obj, &["source_entity", "from", "from_id", "source_id"]);
+        let (source_entity, used_source_as_entity) = match explicit_source_entity {
+            Some(s) => (s.to_owned(), false),
+            None => match first_non_empty_str(obj, &["source"]) {
+                Some(s) => (s.to_owned(), true),
+                None => anyhow::bail!(
+                    "relations[{idx}] requires non-empty source_entity (e.g. \"js:namespace.ClassName\")"
+                ),
+            },
+        };
+        let target_entity = first_non_empty_str(
+            obj,
+            &["target_entity", "to", "to_id", "target_id", "target"],
+        )
+        .with_context(|| {
+            format!(
+                "relations[{idx}] requires non-empty target_entity (e.g. \"js:namespace.ClassName\")"
+            )
+        })?
+        .to_owned();
+
+        let id = first_non_empty_str(obj, &["id"]).unwrap_or("").to_owned();
+        let source_port =
+            first_non_empty_str(obj, &["source_port", "from_port"]).unwrap_or("").to_owned();
+        let target_port =
+            first_non_empty_str(obj, &["target_port", "to_port"]).unwrap_or("").to_owned();
+        let mut label = first_non_empty_str(obj, &["label"]).unwrap_or("").to_owned();
+        let invariant = first_non_empty_str(obj, &["invariant"]).map(str::to_owned);
+
+        let relation = match first_non_empty_str(obj, &["relation", "kind", "relation_type"]) {
+            Some(raw_rel) => {
+                let norm = normalize_relation_token(raw_rel);
+                match serde_json::from_value::<Relation>(Value::String(norm)) {
+                    Ok(rel) => rel,
+                    Err(_) => {
+                        if label.is_empty() {
+                            label = raw_rel.to_owned();
+                        }
+                        Relation::RelatesTo
+                    }
+                }
+            }
+            None => Relation::default(),
+        };
+
+        let severity = obj
+            .get("severity")
+            .and_then(|v| serde_json::from_value::<Severity>(v.clone()).ok())
+            .unwrap_or_default();
+
+        let origin_source = if used_source_as_entity {
+            None
+        } else {
+            first_non_empty_str(obj, &["source"]).map(str::to_owned)
+        };
+
+        let provenance: Vec<TurnProvenance> = match obj.get("provenance") {
+            Some(Value::Array(_)) => {
+                serde_json::from_value(obj["provenance"].clone()).unwrap_or_default()
+            }
+            Some(Value::Object(_)) => {
+                serde_json::from_value::<TurnProvenance>(obj["provenance"].clone())
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+
+        parsed.push(SemanticRelation {
+            id,
+            source_entity,
+            source_port,
+            target_entity,
+            target_port,
+            relation,
+            label,
+            invariant,
+            severity,
+            source: origin_source,
+            provenance,
+        });
+    }
+    Ok(parsed)
 }
 
 pub(in crate::server::builtin_plugins) fn package() -> Result<Package> {

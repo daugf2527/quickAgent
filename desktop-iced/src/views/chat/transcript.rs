@@ -3,14 +3,14 @@ use crate::state::{AppRuntime, Message, PermissionTarget, SideTranscriptAction, 
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
 use crate::views::chat_viewport;
-use crate::views::{bold_font, leaf_primary_btn, mono_font, semibold_font};
+use crate::views::{leaf_primary_btn, semibold_font};
 use iced::widget::{Id, button, column, container, row, space, text};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 
 use super::changes_card::{inline_changes_for_latest_turn, view_changes_card};
 use super::chat_scroll_id;
 use super::message_blocks::{MessageBlockContext, view_conversation_user, view_message_block};
-use super::plan_and_media::{approval_tool_label, view_plan_progress};
+use super::plan_and_media::view_plan_progress;
 use super::process_row::{TranscriptRow, transcript_rows, view_process_header};
 
 /// Draw the session selected by `target`; the caller owns headers and composer chrome.
@@ -23,7 +23,6 @@ pub(in crate::views) fn view_chat_transcript<'a>(
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
-    let coral = rgba(p.coral);
     let main = target == PermissionTarget::Main;
     let side = &app.code_chat;
     let task_id = app.permission_task(target);
@@ -62,7 +61,14 @@ pub(in crate::views) fn view_chat_transcript<'a>(
     }
 
     // Keep the marker's height when the first page is reached so existing rows stay put.
-    let history_marker: Element<'a, Message> = if start_idx > 0 {
+    let has_remote_earlier = main && app.chat_has_more_history;
+    let history_marker: Element<'a, Message> = if main && start_idx == 0 && app.loading_earlier_chat {
+        text("正在加载更早的对话…")
+            .size(11.5)
+            .shaping(text::Shaping::Advanced)
+            .color(ink3)
+            .into()
+    } else if start_idx > 0 || has_remote_earlier {
         button(text("加载更早的对话").size(11.5).shaping(text::Shaping::Advanced))
             .padding([2, 8]).style(ghost_button(ink3, ink1))
             .on_press(Message::LoadEarlierChat).into()
@@ -182,130 +188,11 @@ pub(in crate::views) fn view_chat_transcript<'a>(
         );
     }
 
-    // T11 · Pending ApprovalCards (matching React `ApprovalCards.tsx`)
     for ap in approvals {
-        let action_label = approval_tool_label(&ap.tool);
-        let mut actions = row![
-            leaf_primary_btn(
-                "允许这一次",
-                p,
-                Message::DecideApproval {
-                    call_id: ap.call_id.clone(),
-                    decision: "once".into(),
-                },
-            ),
-            button(
-                text("本会话允许")
-                    .size(12.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-            )
-            .padding([7, 13])
-            .style(flat_button(
-                p.bg_paper,
-                p.bg_tint_hover,
-                ink1,
-                capsule_cut_radius(),
-            ))
-            .on_press(Message::DecideApproval {
-                call_id: ap.call_id.clone(),
-                decision: "session".into(),
-            }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if ap.allow_project {
-            actions = actions.push(
-                button(
-                    text("该项目允许")
-                        .size(12.0)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(rgba(p.brand_deep)),
-                )
-                .padding([7, 13])
-                .style(flat_button(
-                    p.brand_soft,
-                    p.bg_tint_hover,
-                    rgba(p.brand_deep),
-                    capsule_cut_radius(),
-                ))
-                .on_press(Message::DecideApproval {
-                    call_id: ap.call_id.clone(),
-                    decision: "project".into(),
-                }),
-            );
+        let key = crate::state::ApprovalKey::new(task_id.unwrap_or_default(), ap);
+        if !app.submitted_approvals.contains(&key) {
+            stream = stream.push(super::approval::approval_card(ap, key, target, p, false));
         }
-
-        if main {
-            actions = actions.push(space::horizontal());
-        }
-        actions = actions.push(
-            button(
-                text("拒绝")
-                    .size(12.0)
-                    .font(semibold_font())
-                    .shaping(text::Shaping::Advanced)
-                    .color(coral),
-            )
-            .padding([6, 12])
-            .style(flat_button(
-                Color::TRANSPARENT,
-                p.bg_paper,
-                coral,
-                capsule_cut_radius(),
-            ))
-            .on_press(Message::DecideApproval {
-                call_id: ap.call_id.clone(),
-                decision: "deny".into(),
-            }),
-        );
-
-        stream = stream.push(
-            container(
-                column![
-                    row![
-                        container(ui_icon(UiIcon::ShieldAsk, 14.5, coral))
-                            .width(Length::Fixed(28.0))
-                            .height(Length::Fixed(28.0))
-                            .align_x(Alignment::Center)
-                            .align_y(Alignment::Center)
-                            .style(move |_| flat_surface(p.bg_paper, leaf_stamp_radius())),
-                        column![
-                            text(format!("需要确认 · {action_label}"))
-                                .size(13.0)
-                                .font(bold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                            text(ap.tool.clone())
-                                .size(10.5)
-                                .font(mono_font())
-                                .color(ink3),
-                        ]
-                        .spacing(1),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                    container(
-                        text(ap.summary.clone())
-                            .size(12.5)
-                            .font(mono_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink1),
-                    )
-                    .padding(Padding::from([8, 12]))
-                    .width(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
-                    if main { actions.into() } else { Element::from(paper_scroll_x(actions, p).width(Length::Fill)) },
-                ]
-                .spacing(10),
-            )
-            .padding(Padding::from([14, 16]))
-            .width(Length::Fixed(content_w))
-            .style(move |_| flat_surface(p.coral_soft, 18.0.into())),
-        );
     }
 
     let centered_stream = container(stream)
@@ -363,7 +250,6 @@ pub(super) fn side_transcript_message(task_id: &str, msg: Message) -> Message {
         Message::OpenLink(link) => SideTranscriptAction::OpenLink(link, false),
         Message::PreviewFile(link) => SideTranscriptAction::OpenLink(link, true),
         Message::SelectDiffFile(turn, path) => SideTranscriptAction::OpenDiff(turn, path),
-        Message::DecideApproval { call_id, decision } => SideTranscriptAction::DecideApproval(call_id, decision),
         other => return other,
     };
     Message::SideTranscript(task_id.to_owned(), action)

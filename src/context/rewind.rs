@@ -140,17 +140,26 @@ pub fn rewind(root: &std::path::Path, task: &str, turn: usize) -> Result<Value> 
     )?;
     ensure!(!has_git_write, "conflict: 此范围包含无法通过回退恢复的 Git 暂存区或历史改动");
 
-    let files = crate::context::session_browser::task_workspace(root, task)?;
-    let _workspace = crate::tools::workspace_changes::destructive_guard(root, &files)?;
     // Files first, newest turn first, so each undo meets the state it produced.
     // A conflict stops here with the conversation untouched.
     let turns = conn
         .prepare("SELECT DISTINCT turn FROM agent_file_changes WHERE task_id=?1 AND turn>=?2 AND reverted=0 ORDER BY turn DESC")
         .and_then(|mut stmt| stmt.query_map(params![task, turn as i64], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>())
         .unwrap_or_default();
-    let mut undone = Vec::new();
+    // Lock every distinct historical root before touching any file. A failed
+    // lock must not leave a partially rewound multi-project conversation.
+    let mut locks = std::collections::BTreeMap::new();
+    let mut roots = Vec::new();
     for changed in &turns {
-        if let Err(error) = crate::tools::workspace_changes::undo_locked(root, task, *changed as usize, &files) {
+        let files = crate::tools::workspace_changes::turn_workspace(root, task, *changed as usize)?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = locks.entry(files.canonicalize()?) {
+            slot.insert(crate::tools::workspace_changes::destructive_guard(root, &files)?);
+        }
+        roots.push(files);
+    }
+    let mut undone = Vec::new();
+    for (changed, files) in turns.iter().zip(&roots) {
+        if let Err(error) = crate::tools::workspace_changes::undo_locked(root, task, *changed as usize, files) {
             bail!(
                 "conflict: 撤销第 {changed} 轮的文件改动失败（已撤销：{undone:?}），对话未回退：{error}"
             );
@@ -168,6 +177,10 @@ pub fn rewind(root: &std::path::Path, task: &str, turn: usize) -> Result<Value> 
         "DELETE FROM agent_task_events WHERE task_id=?1 AND seq>=?2",
         params![task, start],
     )?;
+    let _ = tx.execute(
+        "DELETE FROM agent_task_event_previews WHERE task_id=?1 AND seq>=?2",
+        params![task, start],
+    );
     // Every per-turn table (file changes, attachments, request logs, jobs…)
     // forgets turn N onward, or the replayed turn N would collide with it.
     for table in per_turn_tables(&tx)? {

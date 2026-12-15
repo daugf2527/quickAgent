@@ -99,6 +99,7 @@ struct SelectionCoordinator {
     /// so dragging past the viewport edge keeps tracking smoothly without stopping or jumping.
     scroll_offset: Option<Vector>,
     last_press_pos: Option<Point>,
+    copied_at: Option<Instant>,
     slices: HashMap<u64, (f32, f32, String)>,
 }
 
@@ -113,6 +114,7 @@ impl Default for SelectionCoordinator {
             focus_pt: Point::ORIGIN,
             scroll_offset: None,
             last_press_pos: None,
+            copied_at: None,
             slices: HashMap::new(),
         }
     }
@@ -124,6 +126,7 @@ impl SelectionCoordinator {
         self.dragging = false;
         self.anchor_owner_id = 0;
         self.scroll_offset = None;
+        self.copied_at = None;
         self.slices.clear();
     }
 
@@ -136,6 +139,7 @@ impl SelectionCoordinator {
         self.focus_pt = pos;
         self.scroll_offset = None;
         self.last_press_pos = Some(pos);
+        self.copied_at = None;
         self.slices.clear();
     }
 
@@ -159,6 +163,7 @@ impl SelectionCoordinator {
         self.anchor_pt = pos;
         self.focus_pt = pos;
         self.last_press_pos = Some(pos);
+        self.copied_at = None;
         self.slices.clear();
         if !text.is_empty() {
             self.slices.insert(owner_id, (bounds.y, bounds.x, text));
@@ -303,6 +308,14 @@ impl SelectionCoordinator {
 fn selection_coordinator() -> &'static Mutex<SelectionCoordinator> {
     static COORD: OnceLock<Mutex<SelectionCoordinator>> = OnceLock::new();
     COORD.get_or_init(|| Mutex::new(SelectionCoordinator::default()))
+}
+
+/// Copy the currently highlighted `SelectableRichText` text and mark the floating pill as copied.
+pub(crate) fn copy_active_selection() -> Option<String> {
+    let mut coord = selection_coordinator().lock().ok()?;
+    let selected = coord.combined_text()?;
+    coord.copied_at = Some(Instant::now());
+    Some(selected)
 }
 
 fn internal_clipboard_mirror() -> &'static Mutex<Option<(String, Instant)>> {
@@ -652,12 +665,26 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Mes
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 if over
-                    && let Ok(coord) = selection_coordinator().lock()
+                    && let Ok(mut coord) = selection_coordinator().lock()
                     && let Some(selected) = coord.combined_text()
                 {
+                    coord.copied_at = Some(Instant::now());
                     record_internal_clipboard_copy(&selected);
                     clipboard.write(ClipboardKind::Standard, selected);
                     shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(keyboard::key::Named::Escape),
+                ..
+            }) => {
+                if let Ok(mut coord) = selection_coordinator().lock()
+                    && coord.mode != SelectionMode::None
+                {
+                    coord.clear();
+                    shell.capture_event();
+                    shell.request_redraw();
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -671,12 +698,14 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Mes
                 && (key.to_latin(*physical_key) == Some('c')
                     || matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("c"))) =>
             {
-                if let Ok(coord) = selection_coordinator().lock()
+                if let Ok(mut coord) = selection_coordinator().lock()
                     && let Some(selected) = coord.combined_text()
                 {
+                    coord.copied_at = Some(Instant::now());
                     record_internal_clipboard_copy(&selected);
                     clipboard.write(ClipboardKind::Standard, selected);
                     shell.capture_event();
+                    shell.request_redraw();
                 }
             }
             _ => {}
@@ -788,6 +817,41 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for SelectableRichText<Mes
             self.default_color,
             *viewport,
         );
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        _layout: Layout<'a>,
+        _renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        let state = tree.state.downcast_ref::<SelectableTextState>();
+        let (focus_pt, copied) = {
+            let coord = selection_coordinator().lock().ok()?;
+            if coord.dragging
+                || coord.mode == SelectionMode::None
+                || coord.anchor_owner_id != state.id
+                || coord.combined_text().is_none()
+            {
+                return None;
+            }
+            (coord.focus_pt, coord.copied_at.is_some())
+        };
+        let luma = self.default_color.r * 0.3
+            + self.default_color.g * 0.6
+            + self.default_color.b * 0.1;
+        Some(overlay::Element::new(Box::new(
+            crate::selection_toolbar::SelectionCopyOverlay {
+                focus_pt,
+                translation,
+                viewport: *viewport,
+                dark: luma > 0.55,
+                copied,
+                is_hovered: false,
+            },
+        )))
     }
 }
 

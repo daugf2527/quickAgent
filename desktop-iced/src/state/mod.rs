@@ -1,5 +1,6 @@
 //! Central Elm-architecture state, `Message` definitions, and runtime orchestration.
 
+mod approvals;
 mod compact_text;
 mod db;
 mod db_diagnosis;
@@ -19,6 +20,7 @@ mod transcript;
 mod types;
 mod word_studio;
 
+pub use approvals::ApprovalKey;
 pub use compact_text::CompactText;
 pub use db::*;
 pub use db_diagnosis::*;
@@ -249,6 +251,7 @@ pub struct AppRuntime {
     pub search_snippets: HashMap<String, String>,
     pub show_archived: bool,
     pub selected_workspace: Option<String>,
+    pub switching_project: Option<SessionSwitch>,
     pub new_project_path: String,
     pub new_project_title: String,
 
@@ -262,6 +265,8 @@ pub struct AppRuntime {
     pub transcript_blocks: std::sync::Arc<Vec<TranscriptBlock>>,
     pub cached_changes: Vec<TurnChangeSummary>,
     pub cached_approvals: Vec<PendingApproval>,
+    pub dismissed_approvals: HashSet<ApprovalKey>,
+    pub submitted_approvals: HashSet<ApprovalKey>,
     pub cached_plan: Vec<PlanStepItem>,
     pub cached_notes: Vec<NoteProposalItem>,
     pub cached_context: Option<ContextUsageSummary>,
@@ -278,6 +283,9 @@ pub struct AppRuntime {
     pub expanded_process: HashSet<i64>,
     pub plan_expanded: Option<bool>,
     pub chat_history_start: Option<usize>,
+    pub chat_has_more_history: bool,
+    pub chat_oldest_seq: Option<i64>,
+    pub loading_earlier_chat: bool,
     pub chat_scrolled_away: bool,
     pub chat_disclosure_revision: u64,
 
@@ -737,6 +745,7 @@ impl AppRuntime {
         if let Some(current) = self.tasks.iter().find(|task| task.task_id == incoming.task_id)
             && current.updated_at > incoming.updated_at
         {
+            incoming.workspace.clone_from(&current.workspace);
             incoming.model.clone_from(&current.model);
             incoming.provider_name.clone_from(&current.provider_name);
             incoming.reasoning_effort.clone_from(&current.reasoning_effort);
@@ -793,6 +802,9 @@ impl AppRuntime {
         self.transcript_cursor = TranscriptCursor::default();
         self.transcript_blocks = Default::default();
         self.chat_history_start = None;
+        self.chat_has_more_history = false;
+        self.chat_oldest_seq = None;
+        self.loading_earlier_chat = false;
         self.expanded_tools = HashSet::new();
         self.tool_details = HashMap::new();
         self.pending_tool_details = HashSet::new();
@@ -888,6 +900,84 @@ impl AppRuntime {
         self.sync_main_stream_cursor();
         self.merge_derived_event_caches(&fresh);
         true
+    }
+
+    /// Prepend an earlier history page loaded on demand via `before_seq` while keeping
+    /// the current tail, live `high_water` cursor, and latest plan/context intact.
+    pub fn prepend_earlier_chat_events(
+        &mut self,
+        events: Vec<AgentEventItem>,
+        has_more: bool,
+        oldest_seq: Option<i64>,
+    ) -> usize {
+        let cur_head = self.events.head;
+        let older: Vec<AgentEventItem> = events
+            .into_iter()
+            .filter(|e| cur_head.is_none_or(|h| e.seq < h))
+            .collect();
+        self.chat_has_more_history = has_more;
+        if let Some(seq) = oldest_seq.or_else(|| older.first().map(|e| e.seq)) {
+            self.chat_oldest_seq = Some(self.chat_oldest_seq.map_or(seq, |cur| cur.min(seq)));
+        }
+        if older.is_empty() {
+            return 0;
+        }
+        let mut older_blocks = Vec::new();
+        let mut cursor = TranscriptCursor::default();
+        extend_transcript(&mut older_blocks, &mut cursor, &older);
+        let added = older_blocks.len();
+
+        let mirrored = self.code_chat.open
+            && self.active_task_id.is_some()
+            && self.active_task_id == self.code_chat.task_id
+            && std::sync::Arc::ptr_eq(&self.transcript_blocks, &self.code_chat.blocks);
+        if mirrored {
+            self.code_chat.blocks = Default::default();
+        }
+        let blocks = std::sync::Arc::make_mut(&mut self.transcript_blocks);
+        blocks.splice(0..0, older_blocks);
+        if mirrored {
+            self.code_chat.blocks = self.transcript_blocks.clone();
+        }
+        self.events.prepend(&older);
+        self.chat_history_start = Some(0);
+
+        // Merge older changes/visuals/notes ahead of existing tail evidence without clobbering latest plan/context.
+        let mut older_changes = extract_turn_changes(&older);
+        for tc in std::mem::take(&mut self.cached_changes) {
+            if !older_changes.iter().any(|c| c.turn == tc.turn) {
+                older_changes.push(tc);
+            }
+        }
+        self.cached_changes = older_changes;
+
+        let tid = self.active_task_id.as_deref().unwrap_or("");
+        let mut older_visuals = extract_visual_evidence(&older, tid);
+        for v in std::mem::take(&mut self.cached_visuals) {
+            if !older_visuals.iter().any(|o| o.task_id == v.task_id && o.artifact_id == v.artifact_id) {
+                older_visuals.push(v);
+            }
+        }
+        self.cached_visuals = older_visuals;
+
+        let mut older_notes = extract_note_proposals(&older);
+        for n in std::mem::take(&mut self.cached_notes) {
+            if !older_notes.iter().any(|o| o.call_id == n.call_id) {
+                older_notes.push(n);
+            }
+        }
+        self.cached_notes = older_notes;
+
+        if self.cached_context.is_none() {
+            self.cached_context = extract_context_usage(&older);
+        }
+        if self.cached_plan.is_empty() {
+            self.cached_plan = extract_latest_plan(&older);
+        }
+        if self.select_mode {
+            self.sync_select_editor();
+        }
+        added
     }
 
     fn refresh_derived_event_caches(&mut self, events: &[AgentEventItem]) {

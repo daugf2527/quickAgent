@@ -850,6 +850,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::RequestConfirm(dlg) => {
+                if matches!(&dlg.action, ConfirmAction::SwitchProject(_)) {
+                    self.state.workspace_menu_open = false;
+                }
                 self.state.confirm_dialog = Some(dlg);
                 Task::none()
             }
@@ -861,6 +864,9 @@ impl QuickAgentApp {
                 let Some(dlg) = self.state.confirm_dialog.take() else {
                     return Task::none();
                 };
+                if let ConfirmAction::SwitchProject(change) = dlg.action {
+                    return self.switch_project(change);
+                }
                 if let ConfirmAction::DeleteWorkspaceEntry(rel) = dlg.action {
                     let ws = self.state.active_workspace();
                     return match delete_workspace_entry(&ws, &rel) {
@@ -884,6 +890,7 @@ impl QuickAgentApp {
                 };
                 let ws = self.state.active_workspace();
                 match dlg.action {
+                    ConfirmAction::SwitchProject(_) => unreachable!(),
                     ConfirmAction::DeleteSession(tid) => {
                         let reset = if self.state.active_task_id.as_deref() == Some(tid.as_str()) {
                             self.start_new_main_session(self.state.sidebar_mode)
@@ -1197,6 +1204,9 @@ impl QuickAgentApp {
             }
             Message::KeyShortcut(key) => match key {
                 ShortcutKey::Escape => {
+                    if let Some((key, _)) = self.state.outside_approval() {
+                        return self.update(Message::DismissApproval(key));
+                    }
                     if self.state.active_dock == ActiveDock::Database
                         && (self.state.db.commit.is_some()
                             || self.state.db.diagnosis_commit.is_some()

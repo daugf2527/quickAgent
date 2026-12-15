@@ -114,28 +114,48 @@ fn resolve_for_grant(raw: &FsPath) -> (PathBuf, PathBuf) {
     (resolved, base_dir)
 }
 
+/// Do not promote the system temp directory, home or their ancestors to a
+/// reusable outside grant, even when the platform uses a symlink or UNC path.
+pub(crate) fn safe_directory_scope(dir: &FsPath) -> bool {
+    let Ok(canonical) = dir.canonicalize() else { return false };
+    if !crate::tools::process_sandbox::is_allowed_extra_root(&canonical) {
+        return false;
+    }
+    let clean = crate::tools::file_edit::strip_verbatim_prefix(&canonical);
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    !std::iter::once(std::env::temp_dir())
+        .chain(home.map(PathBuf::from))
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|path| crate::tools::file_edit::strip_verbatim_prefix(&path).starts_with(&clean))
+}
+
 /// Computes the canonical scope target (`dir:<repo_or_folder>` or `file:<path>`)
 /// for an outside-workspace path so approving one project never unlocks another.
 pub fn approval_grant_target(path: &FsPath) -> String {
     let (resolved, base_dir) = resolve_for_grant(path);
     let mut walk = Some(base_dir.as_path());
     while let Some(dir) = walk {
-        if crate::tools::process_sandbox::is_allowed_extra_root(dir) && dir.join(".git").exists() {
+        if dir.join(".git").exists() && safe_directory_scope(dir) {
             return format!("dir:{}", dir.display());
         }
         walk = dir.parent();
     }
-    if crate::tools::process_sandbox::is_allowed_extra_root(&base_dir) {
+    if safe_directory_scope(&base_dir) {
         return format!("dir:{}", base_dir.display());
     }
     format!("file:{}", resolved.display())
+}
+
+struct OutsideGrant {
+    target: String,
+    candidates: Vec<String>,
 }
 
 fn candidate_outside_scopes(
     kind: OutsideKind,
     raw_path: &str,
     base_scopes: &[String],
-) -> Vec<String> {
+) -> OutsideGrant {
     let path = FsPath::new(raw_path);
     let target = approval_grant_target(path);
     let (_resolved, base_dir) = resolve_for_grant(path);
@@ -151,7 +171,7 @@ fn candidate_outside_scopes(
     }
     let mut walk = Some(base_dir.as_path());
     while let Some(dir) = walk {
-        if crate::tools::process_sandbox::is_allowed_extra_root(dir) {
+        if safe_directory_scope(dir) {
             for prefix in prefixes {
                 for scope in base_scopes {
                     let cand = format!("{prefix}:dir:{}:{scope}", dir.display());
@@ -163,21 +183,15 @@ fn candidate_outside_scopes(
         }
         walk = dir.parent();
     }
-    candidates
+    OutsideGrant { target, candidates }
 }
 
-fn outside_all_granted(
-    conn: &Connection,
-    kind: OutsideKind,
-    paths: &[String],
-    base_scopes: &[String],
-) -> Result<bool> {
-    if paths.is_empty() {
+fn outside_all_granted(conn: &Connection, grants: &[OutsideGrant]) -> Result<bool> {
+    if grants.is_empty() {
         return Ok(false);
     }
-    for raw in paths {
-        let candidates = candidate_outside_scopes(kind, raw, base_scopes);
-        if !granted(conn, &candidates)? {
+    for grant in grants {
+        if !granted(conn, &grant.candidates)? {
             return Ok(false);
         }
     }
@@ -203,7 +217,9 @@ pub fn approved_writable_roots(host_root: &FsPath, task: &str) -> Result<Vec<Pat
             let tail = format!(":{suffix}");
             if let Some(dir_str) = rest.strip_suffix(&tail)
                 && let Ok(canon) = PathBuf::from(dir_str).canonicalize()
-                && crate::tools::process_sandbox::is_allowed_extra_root(&canon)
+                && crate::tools::file_edit::strip_verbatim_prefix(&canon)
+                    == crate::tools::file_edit::strip_verbatim_prefix(FsPath::new(dir_str))
+                && safe_directory_scope(&canon)
                 && !roots.contains(&canon)
             {
                 roots.push(canon);
@@ -312,6 +328,11 @@ async fn wait_with(
     let base_scopes = grant_scopes(task, project.as_deref());
     let outside_kind = outside.map(|(k, _)| k);
     let outside_paths = outside.map(|(_, p)| p);
+    // Freeze the grant targets before displaying a card. Never persist a
+    // different (possibly broader) directory after a link or repo change.
+    let outside_grants = outside.map(|(kind, paths)| {
+        paths.iter().map(|path| candidate_outside_scopes(kind, path, &base_scopes)).collect::<Vec<_>>()
+    });
     let force_once = crate::server::builtin_plugins::desktop::requires_confirmation(name)
         || crate::server::builtin_plugins::ssh::requires_approval(name, args)
         || crate::server::builtin_plugins::daily_report_requires_approval(name, args);
@@ -329,8 +350,8 @@ async fn wait_with(
     };
     {
         let conn = open(&root)?;
-        if let Some((kind, paths)) = outside {
-            if outside_all_granted(&conn, kind, paths, &base_scopes)? {
+        if let Some(grants) = &outside_grants {
+            if outside_all_granted(&conn, grants)? {
                 return Ok(());
             }
         } else if granted(&conn, &scopes_to_check)? {
@@ -421,8 +442,8 @@ async fn wait_with(
             }
             // Another call in this session may have just granted a wider scope.
             let conn = open(&root)?;
-            let now_granted = if let Some((kind, paths)) = outside {
-                outside_all_granted(&conn, kind, paths, &base_scopes)?
+            let now_granted = if let Some(grants) = &outside_grants {
+                outside_all_granted(&conn, grants)?
             } else {
                 granted(&conn, &scopes_to_check)?
             };
@@ -451,8 +472,11 @@ async fn wait_with(
                 OutsideKind::Read => "outside-read",
                 OutsideKind::Write => "outside-write",
             };
-            for raw in paths {
-                let target = approval_grant_target(FsPath::new(raw));
+            let grants = outside_grants.as_deref().unwrap_or_default();
+            anyhow::ensure!(paths.iter().zip(grants).all(|(path, grant)| {
+                approval_grant_target(FsPath::new(path)) == grant.target
+            }), "outside approval target changed while waiting");
+            for OutsideGrant { target, .. } in grants {
                 let scope = format!("{prefix}:{target}:{base}");
                 conn.execute(
                     "INSERT OR IGNORE INTO tool_approval_grants(scope) VALUES (?1)",

@@ -512,6 +512,7 @@ impl TurnProvenance {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SemanticRelation {
+    #[serde(default)]
     pub id: String,
     pub source_entity: String,
     #[serde(default)]

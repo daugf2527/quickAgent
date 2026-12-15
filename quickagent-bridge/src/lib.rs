@@ -141,12 +141,37 @@ impl Bridge {
     }
 
     pub fn get_task_events(&self, task_id: &str, after: Option<i64>) -> Result<TaskEventsPage> {
+        self.get_task_events_page(task_id, after, None, None)
+    }
+
+    pub fn get_task_events_page(
+        &self,
+        task_id: &str,
+        after: Option<i64>,
+        before: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<TaskEventsPage> {
         match &self.driver {
-            Driver::Embedded { kernel, runtime } => runtime.block_on(kernel.get_task_events(task_id, after)),
+            Driver::Embedded { kernel, runtime } => {
+                runtime.block_on(kernel.get_task_events_page(task_id, after, before, limit))
+            }
             Driver::RemoteHttp => {
                 let id = urlencoding::encode(task_id);
-                let mut path = format!("/agent/tasks/{id}/events");
-                if let Some(seq) = after.filter(|seq| *seq >= 0) { path.push_str(&format!("?after_seq={seq}")); }
+                let mut params = Vec::new();
+                if let Some(seq) = after.filter(|seq| *seq >= 0) {
+                    params.push(format!("after_seq={seq}"));
+                }
+                if let Some(seq) = before.filter(|seq| *seq >= 0) {
+                    params.push(format!("before_seq={seq}"));
+                }
+                if let Some(lim) = limit.filter(|&l| l > 0) {
+                    params.push(format!("limit={lim}"));
+                }
+                let path = if params.is_empty() {
+                    format!("/agent/tasks/{id}/events")
+                } else {
+                    format!("/agent/tasks/{id}/events?{}", params.join("&"))
+                };
                 self.get_json(&path, false)
             }
         }

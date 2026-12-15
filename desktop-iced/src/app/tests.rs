@@ -1078,6 +1078,162 @@ mod chat_continuation_tests {
     }
 
     #[test]
+    fn tail_window_page_load_and_earlier_prepend_preserve_live_delta_cursor() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let task_id = "paged-task".to_owned();
+        app.state.active_task_id = Some(task_id.clone());
+        app.state.hero_mode = false;
+
+        let event = |seq: i64, kind: &str, data: serde_json::Value| AgentEventItem {
+            seq,
+            time: 1000 + seq,
+            event_type: kind.into(),
+            data,
+        };
+
+        // 1. Initial session switch loads only the tail window (`seq=10..=11`) with `has_more = true`.
+        let _ = app.update(Message::TaskEventsPageLoaded {
+            task_id: task_id.clone(),
+            page: EventsPage {
+                events: vec![
+                    event(10, "user/message", json!({"turn": 2, "text": "latest question"})),
+                    event(11, "assistant/message", json!({"turn": 2, "text": "latest answer"})),
+                ],
+                reset: false,
+                high_water: Some(11),
+                has_more: true,
+                oldest_seq: Some(10),
+            },
+        });
+        assert!(app.state.chat_has_more_history);
+        assert_eq!(app.state.chat_oldest_seq, Some(10));
+        assert_eq!(app.state.events.tail, Some(11));
+        assert_eq!(app.state.events.cursor(), Some(11));
+        assert_eq!(app.state.transcript_blocks.len(), 2);
+
+        // 2. Loading an earlier page (`seq=1..=2`) prepends ahead of tail while preserving `tail=11`.
+        let _ = app.update(Message::EarlierTaskEventsLoaded {
+            task_id: task_id.clone(),
+            page: EventsPage {
+                events: vec![
+                    event(1, "user/message", json!({"turn": 1, "text": "older question"})),
+                    event(2, "assistant/message", json!({"turn": 1, "text": "older answer"})),
+                ],
+                reset: false,
+                high_water: Some(11),
+                has_more: false,
+                oldest_seq: Some(1),
+            },
+        });
+        assert!(!app.state.chat_has_more_history);
+        assert_eq!(app.state.chat_oldest_seq, Some(1));
+        assert_eq!(app.state.events.head, Some(1));
+        assert_eq!(app.state.events.tail, Some(11));
+        assert_eq!(app.state.events.cursor(), Some(11));
+        assert_eq!(app.state.transcript_blocks.len(), 4);
+        assert!(matches!(
+            app.state.transcript_blocks.first(),
+            Some(TranscriptBlock::User { text, .. }) if text == "older question"
+        ));
+        assert!(matches!(
+            app.state.transcript_blocks.last(),
+            Some(TranscriptBlock::Assistant { text, .. }) if text == "latest answer"
+        ));
+
+        // 3. Subsequent live delta (`seq=12`) appends cleanly after `tail=11` without dropping prepended history!
+        let _ = app.update(Message::TaskEventsDelta {
+            task_id: task_id.clone(),
+            task: None,
+            events: vec![event(12, "user/message", json!({"turn": 3, "text": "brand new"}))],
+            reset: false,
+            high_water: Some(12),
+        });
+        assert_eq!(app.state.events.tail, Some(12));
+        assert_eq!(app.state.transcript_blocks.len(), 5);
+        assert!(matches!(
+            app.state.transcript_blocks.first(),
+            Some(TranscriptBlock::User { text, .. }) if text == "older question"
+        ));
+    }
+
+    #[test]
+    fn bezier_tangent_drag_mirrors_opposite_arm_and_alt_breaks_or_converts_corner() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let node = rust_design::DesignNode::new(
+            "测试贝塞尔",
+            rust_design::NodeKind::Path {
+                points: vec![
+                    rust_design::BezierPoint::corner(50.0, 100.0),
+                    rust_design::BezierPoint {
+                        anchor: [150.0, 100.0],
+                        handle_in: Some([120.0, 100.0]),
+                        handle_out: Some([190.0, 100.0]),
+                    },
+                    rust_design::BezierPoint::corner(250.0, 100.0),
+                ],
+                closed: false,
+                fill: rust_design::Paint::None,
+                stroke: Some(rust_design::StrokeStyle::new(rust_design::Rgba8::BLACK, 2.5)),
+            },
+        );
+        let id = node.id.clone();
+        app.state.design_studio.doc.layers.push(node);
+        app.state.design_studio.set_single_selection(Some(id.clone()));
+
+        // 1. Default drag of handle_out upward -> handle_in rotates 180° downward keeping its 30px arm length!
+        let _ = app.update(Message::Design(DesignMessage::UpdateBezierPoint {
+            id: id.clone(),
+            index: 1,
+            handle: BezierHandleKind::Out,
+            pos: [150.0, 60.0],
+            break_tangent: false,
+            commit_undo: true,
+        }));
+        if let rust_design::NodeKind::Path { points, .. } =
+            &app.state.design_studio.doc.find_node(&id).unwrap().kind
+        {
+            let hi = points[1].handle_in.expect("handle_in");
+            assert!((hi[0] - 150.0).abs() < 0.1);
+            assert!((hi[1] - 130.0).abs() < 0.1, "expected mirrored y=130, got {}", hi[1]);
+        } else {
+            panic!("expected path node");
+        }
+
+        // 2. Alt+drag (`break_tangent: true`) moves only handle_out without moving handle_in!
+        let _ = app.update(Message::Design(DesignMessage::UpdateBezierPoint {
+            id: id.clone(),
+            index: 1,
+            handle: BezierHandleKind::Out,
+            pos: [190.0, 100.0],
+            break_tangent: true,
+            commit_undo: false,
+        }));
+        if let rust_design::NodeKind::Path { points, .. } =
+            &app.state.design_studio.doc.find_node(&id).unwrap().kind
+        {
+            let hi = points[1].handle_in.expect("handle_in");
+            assert!((hi[0] - 150.0).abs() < 0.1 && (hi[1] - 130.0).abs() < 0.1);
+        }
+
+        // 3. Alt+drag on a corner anchor (index 0) pulls out symmetric handles!
+        let _ = app.update(Message::Design(DesignMessage::UpdateBezierPoint {
+            id: id.clone(),
+            index: 0,
+            handle: BezierHandleKind::Anchor,
+            pos: [70.0, 80.0],
+            break_tangent: true,
+            commit_undo: false,
+        }));
+        if let rust_design::NodeKind::Path { points, .. } =
+            &app.state.design_studio.doc.find_node(&id).unwrap().kind
+        {
+            assert_eq!(points[0].anchor, [50.0, 100.0]);
+            assert_eq!(points[0].handle_out, Some([70.0, 80.0]));
+            assert_eq!(points[0].handle_in, Some([30.0, 120.0]));
+        }
+    }
+
+    #[test]
     fn project_added_closes_modal_selects_workspace_and_starts_new_session() {
         let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
         app.state.active_modal = Some(ModalKind::Workspace);

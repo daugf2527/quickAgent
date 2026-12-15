@@ -740,7 +740,7 @@ impl QuickAgentApp {
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
-            UpdateBezierPoint { id, index, handle, pos, commit_undo } => {
+            UpdateBezierPoint { id, index, handle, pos, break_tangent, commit_undo } => {
                 if commit_undo {
                     self.state.design_studio.push_undo();
                 }
@@ -749,25 +749,53 @@ impl QuickAgentApp {
                     && let NodeKind::Path { points, .. } = &mut node.kind
                     && let Some(pt) = points.get_mut(index)
                 {
+                    let mirror_opposite = |anchor: [f32; 2], moved_h: [f32; 2], opp: Option<[f32; 2]>| -> Option<[f32; 2]> {
+                        let opp_h = opp?;
+                        let vx = moved_h[0] - anchor[0];
+                        let vy = moved_h[1] - anchor[1];
+                        let vlen = vx.hypot(vy);
+                        if vlen < 1e-3 {
+                            return Some(opp_h);
+                        }
+                        let opp_len = (opp_h[0] - anchor[0]).hypot(opp_h[1] - anchor[1]).max(1.0);
+                        Some([
+                            anchor[0] - (vx / vlen) * opp_len,
+                            anchor[1] - (vy / vlen) * opp_len,
+                        ])
+                    };
                     match handle {
                         BezierHandleKind::Anchor => {
-                            let dx = pos[0] - pt.anchor[0];
-                            let dy = pos[1] - pt.anchor[1];
-                            pt.anchor = pos;
-                            if let Some(h) = &mut pt.handle_in {
-                                h[0] += dx;
-                                h[1] += dy;
-                            }
-                            if let Some(h) = &mut pt.handle_out {
-                                h[0] += dx;
-                                h[1] += dy;
+                            if break_tangent {
+                                // Alt+drag on an anchor pulls out symmetric tangent handles
+                                // (Illustrator Anchor Point Converter behavior).
+                                let a = pt.anchor;
+                                pt.handle_out = Some(pos);
+                                pt.handle_in = Some([2.0 * a[0] - pos[0], 2.0 * a[1] - pos[1]]);
+                            } else {
+                                let dx = pos[0] - pt.anchor[0];
+                                let dy = pos[1] - pt.anchor[1];
+                                pt.anchor = pos;
+                                if let Some(h) = &mut pt.handle_in {
+                                    h[0] += dx;
+                                    h[1] += dy;
+                                }
+                                if let Some(h) = &mut pt.handle_out {
+                                    h[0] += dx;
+                                    h[1] += dy;
+                                }
                             }
                         }
                         BezierHandleKind::In => {
                             pt.handle_in = Some(pos);
+                            if !break_tangent {
+                                pt.handle_out = mirror_opposite(pt.anchor, pos, pt.handle_out);
+                            }
                         }
                         BezierHandleKind::Out => {
                             pt.handle_out = Some(pos);
+                            if !break_tangent {
+                                pt.handle_in = mirror_opposite(pt.anchor, pos, pt.handle_in);
+                            }
                         }
                     }
                 }

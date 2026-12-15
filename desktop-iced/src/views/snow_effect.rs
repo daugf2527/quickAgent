@@ -2,8 +2,10 @@
 //! accumulating along the composer top edge, and cached fractal frost crystals tucked
 //! into the composer's four rounded corners.
 //!
-//! All canvas layers are strictly non-interactive (100% mouse/keyboard pass-through)
+//! All effect layers are strictly non-interactive (100% mouse/keyboard pass-through)
 //! and cross-platform (`wgpu` + `tiny-skia` software fallback).
+
+mod surface;
 
 use crate::state::Message;
 use crate::theme::{Palette, flat_button, rgba};
@@ -837,19 +839,13 @@ fn rasterize_snowbank_rgba(
                     let b = 1.00 - 0.24 * d_top;
                     (r.min(1.0), g.min(1.0), b.min(1.0), total_a)
                 } else {
-                    // Antigravity-inspired powdery snowbank on white paper:
-                    // soft glacier-blue top contour easing into luminous milky belly and cool base.
-                    let belly_hi = (-((d_top - 0.36) / 0.30).powi(2)).exp();
-                    let r = (0.76 + 0.14 * belly_hi - 0.14 * d_top) * (1.0 - 0.34 * crest_band)
-                        + 0.56 * (0.34 * crest_band);
-                    let g = (0.865 + 0.085 * belly_hi - 0.085 * d_top) * (1.0 - 0.34 * crest_band)
-                        + 0.745 * (0.34 * crest_band);
-                    let b = (0.975 + 0.02 * belly_hi - 0.03 * d_top) * (1.0 - 0.34 * crest_band)
-                        + 0.935 * (0.34 * crest_band);
-                    let body_a = (0.86 - 0.10 * d_top) * cov;
-                    let halo_a = halo * 0.22;
-                    let total_a = (body_a + halo_a).min(1.0);
-                    (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), total_a)
+                    // Daylight fallback: soft white crest, cool shadow inside the snow.
+                    let side = d_top * d_top * (3.0 - 2.0 * d_top);
+                    let r = 0.96 - 0.18 * side;
+                    let g = 0.98 - 0.11 * side;
+                    let b = 0.99 - 0.05 * side;
+                    let a = (0.90 * cov + halo * 0.10).min(1.0);
+                    (r, g, b, a)
                 };
                 acc_r += r * a;
                 acc_g += g * a;
@@ -922,18 +918,89 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
     }
 }
 
-pub fn view_composer_snowdrift<'a>(
+// iced's fallback renderer ignores custom primitives. Pick the matching layer
+// before drawing, so GPU frames never run the CPU rasterizer (and vice versa).
+struct SnowLayer<'a> {
+    layers: [Element<'a, Message>; 2],
+}
+
+impl SnowLayer<'_> {
+    fn index(renderer: &Renderer) -> usize {
+        match renderer {
+            Renderer::Primary(_) => 0,
+            Renderer::Secondary(_) => 1,
+        }
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for SnowLayer<'_> {
+    fn children(&self) -> Vec<Tree> {
+        self.layers.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.layers);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fixed(surface::HEIGHT))
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        let i = Self::index(renderer);
+        self.layers[i]
+            .as_widget_mut()
+            .layout(&mut tree.children[i], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if bounds.width < 48.0 || bounds.height < surface::RIM || !bounds.intersects(viewport) {
+            return;
+        }
+        let i = Self::index(renderer);
+        self.layers[i].as_widget().draw(
+            &tree.children[i], renderer, theme, style, layout, cursor, viewport,
+        );
+    }
+}
+
+pub fn snow_capped<'a>(
+    card: Element<'a, Message>,
     snow: &'a SnowState,
     dark: bool,
     scale_factor: f32,
 ) -> Element<'a, Message> {
-    Canvas::new(SnowdriftProgram {
+    let gpu = iced::widget::Shader::new(surface::Surface { snow, dark })
+        .width(Length::Fill)
+        .height(surface::HEIGHT);
+    let software = Canvas::new(SnowdriftProgram {
         snow,
         dark,
         scale_factor,
     })
     .width(Length::Fill)
-    .height(Length::Fixed(22.0))
+    .height(surface::RIM);
+    let cap = Element::new(SnowLayer {
+        layers: [gpu.into(), software.into()],
+    });
+    // The card determines layout. The non-interactive top layer may extend
+    // into its padding without moving the editor or intercepting input.
+    iced::widget::stack![
+        container(card)
+            .width(Length::Fill)
+            .padding(Padding::default().top(surface::RIM)),
+        cap,
+    ]
     .into()
 }
 

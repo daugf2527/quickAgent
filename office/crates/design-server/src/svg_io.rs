@@ -683,8 +683,13 @@ fn collect_svg_children(
                 }
             }
             "text" => {
+                // `roxmltree::Node::descendants()` yields both the `<text>` / `<tspan>`
+                // element nodes AND their child text nodes. Calling `.text()` on element
+                // nodes returns their first child text too, which previously duplicated
+                // every string on each `import_svg` round-trip. Only collect actual text nodes.
                 let content: String = child
                     .descendants()
+                    .filter(|n| n.is_text())
                     .filter_map(|n| n.text())
                     .collect::<Vec<_>>()
                     .join("")

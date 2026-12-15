@@ -24,6 +24,19 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DelegateModelOverride {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+}
+
+impl DelegateModelOverride {
+    pub(super) fn is_empty(&self) -> bool {
+        self.provider.is_none() && self.model.is_none() && self.reasoning_effort.is_none()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct VirtualCallSpec {
     pub action_id: String,
@@ -36,6 +49,9 @@ pub(super) struct VirtualCallSpec {
     /// Optional explicit tool allowlist propagated from `context.tools` / `tools`
     /// (e.g. `Some(vec![])` enforces a zero-tool pure-JSON generation leaf).
     pub allowed_tools: Option<Vec<String>>,
+    /// Optional per-call model / provider / reasoning_effort chosen by the parent agent
+    /// via `host.delegate({ ..., provider?, model?, reasoning_effort? })`.
+    pub model_override: Option<DelegateModelOverride>,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +186,19 @@ pub(super) async fn execute_virtual_call(
     let contract = spec.contract.clone();
     let args_preview = format_args_preview(&spec.params);
 
+    let target = resolve_delegate_target(parent_session, spec.model_override.as_ref());
+    let resolved_provider = target
+        .owned_state
+        .as_ref()
+        .map(|st| st.provider_name.as_str())
+        .unwrap_or(parent_session.state.provider_name.as_str())
+        .to_owned();
+    let resolved_effort = target
+        .owned_state
+        .as_ref()
+        .and_then(|st| st.reasoning_effort.clone())
+        .or_else(|| parent_session.state.reasoning_effort.clone());
+
     // Emit frontend collapsible `@virtual` call card + running frame marker so
     // child `assistant/delta` and `tool/call` events nest cleanly inside it.
     let _ = super::append_event(
@@ -186,6 +215,9 @@ pub(super) async fn execute_virtual_call(
                     "name": format!("{fn_name}({args_preview})"),
                     "description": contract,
                     "module": false,
+                    "provider": resolved_provider,
+                    "model": target.model,
+                    "reasoning_effort": resolved_effort,
                 }
             }).to_string(),
         }),
@@ -202,13 +234,16 @@ pub(super) async fn execute_virtual_call(
             "metadata": {
                 "role": "temp",
                 "caller": {"call_id": call_id},
+                "provider": resolved_provider,
+                "model": target.model,
+                "reasoning_effort": resolved_effort,
             },
         }),
         false,
     )
     .await;
 
-    let outcome = run_virtual_loop(parent_session, parent_libs, spec, parent_step).await;
+    let outcome = run_virtual_loop(parent_session, parent_libs, spec, target, parent_step).await;
 
     match &outcome {
         Ok((val, failed, _)) => {
@@ -296,8 +331,113 @@ struct ResolvedDelegateTarget {
     input_budget: usize,
 }
 
-fn resolve_delegate_target(parent_session: &Session<'_>) -> ResolvedDelegateTarget {
+fn is_image_only_model(
+    state: &crate::server::agent_service::AgentServiceState,
+    model: &str,
+) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.starts_with("gpt-image")
+        || lower.starts_with("dall-e")
+        || lower.starts_with("imagen")
+        || lower.contains("image-generation")
+    {
+        return true;
+    }
+    state
+        .image_generation_settings
+        .model
+        .as_deref()
+        .is_some_and(|m| m.eq_ignore_ascii_case(model))
+}
+
+fn find_provider_for_model(
+    state: &crate::server::agent_service::AgentServiceState,
+    model: &str,
+) -> Option<String> {
+    // Prefer current active provider first when it already offers `model`.
+    if let Some(cur) = state.provider_routes.get(&state.provider_name)
+        && (cur.models.contains_key(model) || cur.models.values().any(|v| v == model))
+    {
+        return Some(state.provider_name.clone());
+    }
+    let mut names: Vec<&String> = state.provider_routes.keys().collect();
+    names.sort();
+    for name in names {
+        if let Some(route) = state.provider_routes.get(name)
+            && (route.models.contains_key(model) || route.models.values().any(|v| v == model))
+        {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
+fn resolve_delegate_target(
+    parent_session: &Session<'_>,
+    call_override: Option<&DelegateModelOverride>,
+) -> ResolvedDelegateTarget {
     let delegate_cfg = &parent_session.state.delegate_agent_settings;
+
+    // 1. Try per-call model/provider/effort override chosen by the parent agent (strictly whitelisted).
+    if let Some(ov) = call_override.filter(|o| !o.is_empty()) {
+        let model_rejected = ov
+            .model
+            .as_deref()
+            .is_some_and(|m| is_image_only_model(parent_session.state, m));
+        if model_rejected {
+            tracing::warn!(
+                requested_model = ?ov.model,
+                "host.delegate rejected image-only model; falling back to default delegate route"
+            );
+        } else {
+            let inferred_provider = ov.provider.clone().or_else(|| {
+                ov.model
+                    .as_deref()
+                    .and_then(|m| find_provider_for_model(parent_session.state, m))
+            });
+            let candidate = crate::model::model_settings::ModelSettings {
+                provider: inferred_provider.or_else(|| delegate_cfg.provider.clone()),
+                model: ov.model.clone().or_else(|| {
+                    if ov.provider.is_some() {
+                        None
+                    } else {
+                        delegate_cfg.model.clone()
+                    }
+                }),
+                reasoning_effort: ov
+                    .reasoning_effort
+                    .clone()
+                    .or_else(|| delegate_cfg.reasoning_effort.clone()),
+                context_window: if ov.model.is_some() || ov.provider.is_some() {
+                    None
+                } else {
+                    delegate_cfg.context_window
+                },
+            };
+            match candidate.resolve(parent_session.state, parent_session.model) {
+                Ok(resolved) => {
+                    let model = resolved.default_model.clone();
+                    let input_budget = candidate.resolved_input_budget(&resolved, &model);
+                    return ResolvedDelegateTarget {
+                        owned_state: Some(resolved),
+                        model,
+                        input_budget,
+                    };
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        requested_provider = ?ov.provider,
+                        requested_model = ?ov.model,
+                        requested_effort = ?ov.reasoning_effort,
+                        "host.delegate model override invalid or unavailable; falling back to default delegate route"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Fall back to configured `delegate_agent_settings` (or parent session model).
     let needs_state_resolve = delegate_cfg.provider.is_some()
         || delegate_cfg.model.is_some()
         || delegate_cfg.reasoning_effort.is_some();
@@ -346,15 +486,13 @@ async fn run_virtual_loop(
     parent_session: &Session<'_>,
     parent_libs: &Libraries,
     spec: VirtualCallSpec,
+    target: ResolvedDelegateTarget,
     parent_step: usize,
 ) -> Result<(Value, bool, VirtualCallReceipt)> {
     let pure_json_mode = spec.allowed_tools.as_deref() == Some(&[]);
     let leaf_libs = scoped_leaf_libraries(parent_libs, spec.allowed_tools.as_deref());
     let args_preview = format_args_preview(&spec.params);
 
-    // Optional heterogeneous routing: apply `delegate_agent_settings` whenever
-    // provider, model, reasoning_effort, or context_window is overridden.
-    let target = resolve_delegate_target(parent_session);
     let state_ref = target.owned_state.as_ref().unwrap_or(parent_session.state);
 
     let child_session = Session {
@@ -859,7 +997,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let parent = make_session(&state, "gpt-6.2-sol", &cancel, 200_000);
 
-        let target = resolve_delegate_target(&parent);
+        let target = resolve_delegate_target(&parent, None);
         let child_state = target
             .owned_state
             .as_ref()
@@ -882,7 +1020,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let parent = make_session(&state, "gpt-6.2-sol", &cancel, 231_424);
 
-        let target = resolve_delegate_target(&parent);
+        let target = resolve_delegate_target(&parent, None);
         assert!(target.owned_state.is_none());
         assert_eq!(target.model, "gpt-6.2-sol");
         // 65_536 - min(24_576, 65_536 / 4) = 65_536 - 16_384 = 49_152
@@ -936,7 +1074,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let parent = make_session(&state, "gpt-main", &cancel, 231_424);
 
-        let target = resolve_delegate_target(&parent);
+        let target = resolve_delegate_target(&parent, None);
         let child_state = target.owned_state.as_ref().expect("resolved delegate state");
         assert_eq!(child_state.provider_name, "fast");
         assert_eq!(target.model, "ds-fast");
@@ -950,10 +1088,38 @@ mod tests {
             ..Default::default()
         };
         let parent_fallback = make_session(&state, "gpt-main", &cancel, 231_424);
-        let fallback = resolve_delegate_target(&parent_fallback);
+        let fallback = resolve_delegate_target(&parent_fallback, None);
         assert!(fallback.owned_state.is_none());
         assert_eq!(fallback.model, "gpt-main");
         assert_eq!(fallback.input_budget, 231_424);
+
+        // Parent agent dynamically picks a faster model on another provider + lower effort
+        state.delegate_agent_settings = Default::default();
+        let parent_dynamic = make_session(&state, "gpt-main", &cancel, 231_424);
+        let picked = resolve_delegate_target(
+            &parent_dynamic,
+            Some(&DelegateModelOverride {
+                provider: None,
+                model: Some("ds-fast".into()),
+                reasoning_effort: Some("low".into()),
+            }),
+        );
+        let picked_state = picked.owned_state.as_ref().expect("dynamic override resolved");
+        assert_eq!(picked_state.provider_name, "fast");
+        assert_eq!(picked.model, "ds-fast");
+        assert_eq!(picked_state.reasoning_effort.as_deref(), Some("low"));
+
+        // Invalid dynamic override falls back gracefully to parent without error
+        let bad_pick = resolve_delegate_target(
+            &parent_dynamic,
+            Some(&DelegateModelOverride {
+                provider: None,
+                model: Some("no-such-model".into()),
+                reasoning_effort: Some("low".into()),
+            }),
+        );
+        assert!(bad_pick.owned_state.is_none());
+        assert_eq!(bad_pick.model, "gpt-main");
         let _ = std::fs::remove_dir_all(root);
     }
 

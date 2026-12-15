@@ -271,6 +271,13 @@ pub enum ModalKind {
     ShellSetup,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSwitch {
+    pub task_id: String,
+    pub old_path: String,
+    pub target_path: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfirmDialogState {
     pub title: String,
@@ -282,6 +289,7 @@ pub struct ConfirmDialogState {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum ConfirmAction {
+    SwitchProject(SessionSwitch),
     DeleteSession(String),
     RemoveProject(String),
     DeleteSshServer(String),

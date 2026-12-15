@@ -107,7 +107,7 @@ fn build_prompt(root: &Path, card: &TurnEvidenceCard) -> Result<String> {
     let store = super::store::Store::open(root)?;
     let query = card.user_intent.chars().take(220).collect::<String>();
     let related = super::knowledge_graph::search_knowledge_graph(&store, Some(&query), None, None, 8).unwrap_or_else(|_| json!({"nodes":[],"edges":[]}));
-    Ok(format!("你是 KnowledgeGraphArchivist（通用知识图谱归档器），把已完成会话轮次沉淀为可复用知识图谱。\n严格规则：依据领域选择 code.*、domain.*、docs.*、data.*、ops.*、decision.* 命名空间，使用 static kind 与 static tags 标注实体；纯知识实体记录 summary、rules、anchors 与关系，不要写空方法；只依据 evidence 与相关图谱事实；先调用 blueprint.search/read_module 查证并合并现有类；若相关图谱中发现 `liveness: \"missing\"`、`pruned_edges` 或 `minimal_updates`（说明项目在其他地方被改动导致实体或边失效），先调用 `blueprint.prune_stale({{}})` 自动清理悬空关系，并仅针对最小脏点增量修补（切勿全量重写未受影响的模块）；绝不触碰业务源码、shell、网络、Git 或其他项目数据；只使用已开放的 blueprint 增量写工具。无稳定、可复用的知识且无需修补漂移时回答“本轮无需更新知识图谱”且不写入。写入类元数据时用 patch_class_metadata；显式关系用 upsert_relations。所有写入均由宿主强制标注来源 task_id={}、turn={}、seq={}，note 写简短事实。完成后用简短结论结束。\n\n本轮证据卡：\n{}\n\n已有相关蓝图（仅查证线索）：\n{}", serde_json::to_string(&card.task_id)?, card.turn, card.end_seq, serde_json::to_string(card)?, serde_json::to_string(&related)?))
+    Ok(format!("你是 KnowledgeGraphArchivist（通用知识图谱归档器），把已完成会话轮次沉淀为可复用知识图谱。\n严格规则：依据领域选择 code.*、domain.*、docs.*、data.*、ops.*、decision.* 命名空间，使用 static kind 与 static tags 标注实体；纯知识实体记录 summary、rules、anchors 与关系，不要写空方法；只依据 evidence 与相关图谱事实；先调用 blueprint.search/read_module 查证并合并现有类；若相关图谱中发现 `liveness: \"missing\"`、`pruned_edges` 或 `minimal_updates`（说明项目在其他地方被改动导致实体或边失效），先调用 `blueprint.prune_stale({{}})` 自动清理悬空关系，并仅针对最小脏点增量修补（切勿全量重写未受影响的模块）；绝不触碰业务源码、shell、网络、Git 或其他项目数据；只使用已开放的 blueprint 增量写工具。无稳定、可复用的知识且无需修补漂移时回答“本轮无需更新知识图谱”且不写入。写入类元数据时用 patch_class_metadata；显式关系用 upsert_relations({{ relations: [{{ source_entity: \"js:namespace.ClassA\", target_entity: \"js:namespace.ClassB\", relation: \"depends_on|calls|triggers|reads|writes|guards|must_sync|relates_to|causes|mitigates|derived_from|...\", label: \"简短关系说明\" }}] }})（id 可省略自动生成）。所有写入均由宿主强制标注来源 task_id={}、turn={}、seq={}，note 写简短事实。完成后用简短结论结束。\n\n本轮证据卡：\n{}\n\n已有相关蓝图（仅查证线索）：\n{}", serde_json::to_string(&card.task_id)?, card.turn, card.end_seq, serde_json::to_string(card)?, serde_json::to_string(&related)?))
 }
 
 fn child_touches(root: &Path, child: &str) -> Result<(Vec<String>, Vec<String>)> {
@@ -137,8 +137,27 @@ fn child_touches(root: &Path, child: &str) -> Result<(Vec<String>, Vec<String>)>
             nodes.insert(format!("{}.{}",args["namespace"].as_str().unwrap_or(""),args["class_name"].as_str().unwrap_or("")));
         }
         if name.ends_with("upsert_relations") {
-            for relation in args["relations"].as_array().into_iter().flatten() {
-                edges.insert(relation["id"].as_str().map(str::to_owned).unwrap_or_else(||format!("{}->{}",relation["source_entity"].as_str().unwrap_or(""),relation["target_entity"].as_str().unwrap_or(""))));
+            let rels = args["relations"]
+                .as_array()
+                .or_else(|| args["edges"].as_array());
+            for relation in rels.into_iter().flatten() {
+                let src = relation["source_entity"]
+                    .as_str()
+                    .or_else(|| relation["from"].as_str())
+                    .or_else(|| relation["source"].as_str())
+                    .unwrap_or("");
+                let dst = relation["target_entity"]
+                    .as_str()
+                    .or_else(|| relation["to"].as_str())
+                    .or_else(|| relation["target"].as_str())
+                    .unwrap_or("");
+                edges.insert(
+                    relation["id"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{src}->{dst}")),
+                );
             }
         }
         if name.ends_with("upsert_class_method") || name.ends_with("set_class_relation") || name.ends_with("upsert_module") {
@@ -182,13 +201,21 @@ pub(crate) fn enforce_write_provenance(root:&Path, child:&str, tool:&str, args:&
     if tool=="blueprint__patch_class_metadata" {
         let note = note(&args["add_provenance"]["note"]);
         args["add_provenance"] = provenance(note);
-    } else if let Some(relations)=args["relations"].as_array_mut() {
-        for relation in relations {
-            let saved_note = relation["provenance"][0]["note"].as_str()
-                .or_else(|| relation["note"].as_str()).map(str::trim)
-                .filter(|note| !note.is_empty()).map(|note| clip(note, 160))
-                .unwrap_or_else(|| "archivist update".to_owned());
-            relation["provenance"] = json!([provenance(saved_note)]);
+    } else {
+        if args.get("relations").is_none_or(Value::is_null)
+            && let Some(edges) = args.as_object_mut().and_then(|m| m.remove("edges"))
+        {
+            args["relations"] = edges;
+        }
+        if let Some(relations) = args["relations"].as_array_mut() {
+            for relation in relations {
+                let saved_note = relation["provenance"][0]["note"].as_str()
+                    .or_else(|| relation["provenance"]["note"].as_str())
+                    .or_else(|| relation["note"].as_str()).map(str::trim)
+                    .filter(|note| !note.is_empty()).map(|note| clip(note, 160))
+                    .unwrap_or_else(|| "archivist update".to_owned());
+                relation["provenance"] = json!([provenance(saved_note)]);
+            }
         }
     }
     Ok(())

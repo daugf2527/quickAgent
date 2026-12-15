@@ -11,6 +11,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+pub(super) mod edit_targets;
+#[cfg(test)]
+mod edit_tests;
+
 const SHELL_MODULE_ONLY_MESSAGE: &str = "SHELL_MODULE_ONLY: Shell execution is disabled in this session or restricted plugin context (allow_shell=false).";
 
 /// Which host capabilities a plugin-owned session may reach. `register_image`
@@ -293,21 +297,43 @@ pub(super) async fn business_tool_inner(
         }).await;
     }
 
+    let plugin_owner = if name == "view_image" {
+        None
+    } else {
+        crate::server::plugin_sessions::owner(s.state.workspace.root(), s.task)?
+    };
     let tool_workspace = if name == "view_image" {
         s.state.workspace.clone()
     } else {
-        let path = if let Some(plugin) =
-            crate::server::plugin_sessions::owner(s.state.workspace.root(), s.task)?
-        {
-            crate::server::plugin_sessions::workspace_dir(s.state.workspace.root(), &plugin)?
+        let path = if let Some(ref plugin) = plugin_owner {
+            crate::server::plugin_sessions::workspace_dir(s.state.workspace.root(), plugin)?
         } else {
             crate::context::session_browser::task_workspace(s.state.workspace.root(), s.task)?
         };
         std::sync::Arc::new(crate::tools::Workspace::new(path)?)
     };
+    let mut args = args;
+    let edit = edit_targets::resolve_edits(tool_workspace.root(), name, &mut args)?;
+    let external_edit = edit.as_ref().filter(|edit| !edit.outside.is_empty());
+    if let Some(edit) = &edit
+        && (s.plugin.is_some() || plugin_owner.is_some())
+    {
+        ensure!(edit.outside.is_empty() && !edit.external_source(tool_workspace.root()),
+            "PLUGIN_SCOPE_DENIED: {name}");
+    }
+    if external_edit.is_some() {
+        ensure!(s.state.permission_mode != agent_service::PermissionMode::ReadOnly && !s.ban_execution,
+            "OUTSIDE_WORKSPACE_EDIT: {name} cannot edit outside the project in read-only mode");
+    }
     let mut extra_roots =
         crate::tools::tool_approvals::approved_writable_roots(s.state.workspace.root(), s.task)?;
-    let mut outside = outside_read_paths(tool_workspace.root(), &extra_roots, name, &args);
+    // Copy reads and writes are distinct permissions. Only the resolved source
+    // is read; the destination workspace must never become a read grant.
+    let mut outside = if name == "copy_path" {
+        outside_read_paths(tool_workspace.root(), &extra_roots, name, &json!({"from":args["from"]}))
+    } else {
+        outside_read_paths(tool_workspace.root(), &extra_roots, name, &args)
+    };
     if matches!(name, "db__query" | "db__inspect_schema" | "db__explain") {
         let host_state_db = resolve_existing_prefix(
             s.state
@@ -328,12 +354,17 @@ pub(super) async fn business_tool_inner(
             crate::server::agent_service::PermissionMode::FullAccess
         )
     {
+        let read_id = if external_edit.is_some() {
+            format!("{call_id}:source")
+        } else {
+            call_id.to_owned()
+        };
         crate::tools::tool_approvals::wait_outside_read(
             s.state,
             s.task,
             s.model,
             s.delegate_id(),
-            call_id,
+            &read_id,
             name,
             &args,
             &outside,
@@ -344,7 +375,8 @@ pub(super) async fn business_tool_inner(
     let outside_exec = outside_exec_or_index_paths(tool_workspace.root(), name, &args);
     // A directory approval covers the same command with its explicit external target.
     // Never reuse a general shell approval as an outside-write decision.
-    let directory_approval = (process_tool || matches!(name, "git_commit" | "git_restore")) && !outside_exec.is_empty();
+    let directory_approval = external_edit.is_some()
+        || ((process_tool || matches!(name, "git_commit" | "git_restore")) && !outside_exec.is_empty());
     let ssh_protected = crate::server::builtin_plugins::ssh::requires_approval(name, &args);
     // A report submission leaves the machine, so it is time-boxed to one card.
     let http_external = if name == "http_request" {
@@ -414,54 +446,20 @@ pub(super) async fn business_tool_inner(
             }
         }
     }
-    let detected_edit = detect_outside_edit(&tool_workspace, name, &args)?;
-    let (tool_workspace, args, is_outside_edit) = if let Some(edit_target) = detected_edit {
-        ensure!(
-            !matches!(
-                s.state.permission_mode,
-                crate::server::agent_service::PermissionMode::ReadOnly
-            ) && !s.ban_execution,
-            "OUTSIDE_WORKSPACE_EDIT: editing {} outside the project is not allowed in read-only mode",
-            edit_target.display_path
-        );
-        if !matches!(
-            s.state.permission_mode,
-            crate::server::agent_service::PermissionMode::FullAccess
-        ) {
-            let paths = [edit_target.display_path.clone()];
-            crate::tools::tool_approvals::wait_outside_write(
-                s.state,
-                s.task,
-                s.model,
-                s.delegate_id(),
-                call_id,
-                name,
-                &args,
-                &paths,
-                s.cancel,
-            )
-            .await?;
-            extra_roots =
-                crate::tools::tool_approvals::approved_writable_roots(s.state.workspace.root(), s.task)?;
-            if crate::tools::process_sandbox::is_allowed_extra_root(&edit_target.work_root)
-                && !extra_roots.contains(&edit_target.work_root)
-            {
-                extra_roots.push(edit_target.work_root.clone());
-            }
+    let (tool_workspace, args, is_outside_edit) = if let Some(target) = external_edit {
+        // The source approval of a copy may itself have taken time.
+        if !outside.is_empty() {
+            target.verify(&target.root, &args)?;
         }
-        let mut normalized = args.clone();
-        if name == "copy_path" {
-            let source = args["from"].as_str().context("missing copy source")?;
-            let source = std::path::Path::new(source);
-            normalized["from"] = json!(if source.is_absolute() { source.to_string_lossy().into_owned() } else { tool_workspace.root().join(source).to_string_lossy().into_owned() });
-            normalized["to"] = json!(edit_target.rel_path);
-        } else { normalized["path"] = json!(edit_target.rel_path); }
-        normalized["workspace_root"] = json!(edit_target.work_root.to_string_lossy());
-        (
-            std::sync::Arc::new(crate::tools::Workspace::new(&edit_target.work_root)?),
-            normalized,
-            true,
-        )
+        if s.state.permission_mode != agent_service::PermissionMode::FullAccess {
+            crate::tools::tool_approvals::wait_outside_write(
+                s.state, s.task, s.model, s.delegate_id(), call_id, name,
+                &args, &target.outside, s.cancel,
+            ).await?;
+        }
+        target.verify(&target.root, &args)?;
+        let workspace = crate::tools::Workspace::new(&target.root)?;
+        (std::sync::Arc::new(workspace), args, true)
     } else if matches!(name, "verify_check" | "verify_test")
         && let Some(ext_dir) = outside_exec
             .first()
@@ -534,6 +532,9 @@ pub(super) async fn business_tool_inner(
         if destructive {
             crate::tools::workspace_changes::ensure_no_shell(s.state.workspace.root(), tool_workspace.root())?;
         }
+        if let Some(edit) = &edit {
+            edit.verify(tool_workspace.root(), &args)?;
+        }
         let _claims = if outside_exec.is_empty() {
             crate::tools::workspace_changes::resource_keys(tool_workspace.root(), name, &args)?
                 .into_iter().map(|resource| crate::tools::workspace_changes::claim_resource(
@@ -596,7 +597,7 @@ pub(super) async fn business_tool_inner(
         let result = if crate::tools::workspace_changes::is_mutation(name)
             && s.delegate_id().is_none()
             && s.plugin.is_none()
-            && (!targets_external_project || name == "copy_path")
+            && !targets_external_project
         {
             crate::tools::workspace_changes::execute_tracked(
                 s.state.clone(),
@@ -923,122 +924,6 @@ async fn execute_shell_with_context(
     .await
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct OutsideEditTarget {
-    display_path: String,
-    work_root: std::path::PathBuf,
-    rel_path: String,
-}
-
-pub(super) fn detect_outside_edit(
-    workspace: &crate::tools::Workspace,
-    name: &str,
-    args: &Value,
-) -> Result<Option<OutsideEditTarget>> {
-    use std::path::{Component, Path, PathBuf};
-    if !matches!(
-        name,
-        "write_file" | "edit_file" | "replace_range" | "delete_path" | "create_dir" | "copy_path"
-    ) {
-        return Ok(None);
-    }
-    let target_key = if name == "copy_path" { "to" } else { "path" };
-    let Some(raw_path) = args[target_key].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let explicit_ws = args["workspace_root"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let root = workspace
-        .root()
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.root().to_path_buf());
-    let base = match explicit_ws {
-        Some(ws) => {
-            let ws_path = Path::new(ws);
-            if ws_path.is_absolute() {
-                ws_path.to_path_buf()
-            } else {
-                root.join(ws_path)
-            }
-        }
-        None => root.clone(),
-    };
-    let candidate = if Path::new(raw_path).is_absolute() {
-        PathBuf::from(raw_path)
-    } else {
-        base.join(raw_path)
-    };
-    for comp in Path::new(raw_path).components() {
-        if matches!(comp, Component::ParentDir) {
-            return Ok(None);
-        }
-    }
-    let mut cur = candidate.clone();
-    let mut tail = Vec::new();
-    while !cur.exists() {
-        ensure!(
-            std::fs::symlink_metadata(&cur).is_err(),
-            "refusing to write through a dangling symbolic link: {}",
-            cur.display()
-        );
-        let Some(name_part) = cur.file_name() else {
-            return Ok(None);
-        };
-        tail.push(name_part.to_os_string());
-        let Some(parent) = cur.parent() else {
-            return Ok(None);
-        };
-        cur = parent.to_path_buf();
-    }
-    let Ok(canon_cur) = cur.canonicalize() else {
-        return Ok(None);
-    };
-    let mut full_target = canon_cur.clone();
-    for part in tail.iter().rev() {
-        full_target.push(part);
-    }
-    if full_target.starts_with(&root) {
-        return Ok(None);
-    }
-    crate::context::database::check_source_access(&full_target)?;
-    let (work_root, rel_path) = if let Some(ws) = explicit_ws
-        && let Ok(canon_ws) = (if Path::new(ws).is_absolute() {
-            PathBuf::from(ws)
-        } else {
-            root.join(ws)
-        })
-        .canonicalize()
-        && canon_ws.is_dir()
-        && full_target.starts_with(&canon_ws)
-        && let Ok(rel) = full_target.strip_prefix(&canon_ws)
-        && !rel.as_os_str().is_empty()
-    {
-        (canon_ws, rel.to_string_lossy().replace('\\', "/"))
-    } else if canon_cur.is_dir() && !tail.is_empty() {
-        let rel = tail
-            .iter()
-            .rev()
-            .collect::<PathBuf>()
-            .to_string_lossy()
-            .replace('\\', "/");
-        (canon_cur, rel)
-    } else {
-        let (Some(parent), Some(file)) = (full_target.parent(), full_target.file_name()) else {
-            return Ok(None);
-        };
-        (
-            parent.to_path_buf(),
-            file.to_string_lossy().replace('\\', "/"),
-        )
-    };
-    Ok(Some(OutsideEditTarget {
-        display_path: full_target.to_string_lossy().into_owned(),
-        work_root,
-        rel_path,
-    }))
-}
 
 pub(super) fn outside_exec_or_index_paths(
     workspace: &std::path::Path,
@@ -1077,30 +962,7 @@ pub(super) fn outside_exec_or_index_paths(
                 raw_candidates.push(p);
             }
         }
-        "rename_path" => {
-            for key in ["path", "to"] {
-                if let Some(p) = args[key]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    raw_candidates.push(p);
-                }
-            }
-        }
-        "apply_edits" => {
-            if let Some(files) = args["files"].as_array() {
-                for item in files {
-                    if let Some(p) = item["path"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        raw_candidates.push(p);
-                    }
-                }
-            }
-        }
+
         "git_commit" | "git_restore" => {
             if let Some(w) = args["repo"]
                 .as_str()
@@ -1335,8 +1197,10 @@ mod tests {
         let copy=super::outside_read_paths(&root,&[],"copy_path",&json!({"from":source,"to":"copy.txt"}));
         assert_eq!(copy.len(),1);
         let target=outside.join("new-copy.txt");
-        let edit=super::detect_outside_edit(&workspace,"copy_path",&json!({"from":"source.txt","to":target})).unwrap().unwrap();
-        assert!(edit.display_path.contains("new-copy.txt"));
+        let mut args = json!({"from":"source.txt","to":target});
+        let edit = super::edit_targets::resolve_edits(workspace.root(), "copy_path", &mut args).unwrap().unwrap();
+        assert_eq!(edit.outside.len(), 1);
+        assert!(edit.outside[0].ends_with("new-copy.txt"));
         let _=std::fs::remove_dir_all(root);
         let _=std::fs::remove_dir_all(outside);
     }

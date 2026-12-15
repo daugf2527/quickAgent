@@ -114,10 +114,10 @@ fn compact_slider<'a>(
 fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
     match tool {
         DesignTool::Select => "选择 (V)：框选/Shift+点击多选 · Shift 等比缩放/正交移动 · Alt 中心缩放/克隆 · 空格抓手 · 方向键微调".into(),
-        DesignTool::DirectSelect => "锚点 (A)：拖拽矢量锚点与贝塞尔切线手柄精调曲线".into(),
+        DesignTool::DirectSelect => "锚点 (A)：拖圆点旋转切线杆，Alt+拖圆点折断尖角，Alt+拖方块锚点拉出把点，拖线条移动路径".into(),
         DesignTool::Crop => "裁剪 (C)：拖拽裁剪框边缘调整（Shift 等比），按 Enter 裁剪选中图层或画板，Esc 取消".into(),
-        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击加折点、拖拽拉贝塞尔曲线、点起点闭合、右键结束".into(),
-        DesignTool::Pen => "钢笔 (P)：单击或拖拽绘制 Illustrator 风格三次贝塞尔路径".into(),
+        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击加折点、按住拖拽拉曲线、点起点闭合、右键/Enter 完成、Esc 取消".into(),
+        DesignTool::Pen => "钢笔 (P)：单击加折点，按住并拖动拉出对称贝塞尔曲线把点（实时预览当前描边色）".into(),
         DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
         DesignTool::Rect => "矩形 (R)：拖拽创建圆角 UI 卡片或矩形".into(),
         DesignTool::Ellipse => "椭圆 (O)：拖拽创建正圆或椭圆".into(),

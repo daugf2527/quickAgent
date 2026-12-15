@@ -29,7 +29,6 @@ pub enum SideTranscriptAction {
     LoadEarlier,
     OpenLink(String, bool),
     OpenDiff(usize, String),
-    DecideApproval(String, String),
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +117,14 @@ pub enum Message {
         task_id: String,
         events: Vec<AgentEventItem>,
     },
+    TaskEventsPageLoaded {
+        task_id: String,
+        page: EventsPage,
+    },
+    EarlierTaskEventsLoaded {
+        task_id: String,
+        page: EventsPage,
+    },
     TaskPolled {
         task_id: String,
         task: Option<TaskItem>,
@@ -174,10 +181,9 @@ pub enum Message {
     ChatScrollUp { near_top: bool, away: bool },
     LoadEarlierChat,
     ScrollChatToBottom,
-    DecideApproval {
-        call_id: String,
-        decision: String,
-    },
+    DecideApproval(PermissionTarget, ApprovalKey, String),
+    ApprovalSubmitted(ApprovalKey, Result<String, String>),
+    DismissApproval(ApprovalKey),
     ApprovalDecided(Result<String, String>),
     RewindDone(Result<String, String>),
     AcceptNoteProposal(String, String),
@@ -192,6 +198,7 @@ pub enum Message {
         fallback_text: Option<String>,
     },
     ToggleWorkspaceMenu,
+    SessionSwitched(SessionSwitch, Result<Option<TaskItem>, String>),
     SendPrompt,
     DismissSendError,
     ResumeInterruptedTask,

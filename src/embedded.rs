@@ -105,9 +105,25 @@ impl EmbeddedKernel {
         task_id: &str,
         after_seq: Option<i64>,
     ) -> anyhow::Result<agent_service::TaskEventsPage> {
-        agent_service::read_task_events(
-            &self.0.services.agent, task_id.to_owned(), after_seq.filter(|seq| *seq >= 0), false,
-        ).await
+        self.get_task_events_page(task_id, after_seq, None, None).await
+    }
+
+    pub async fn get_task_events_page(
+        &self,
+        task_id: &str,
+        after_seq: Option<i64>,
+        before_seq: Option<i64>,
+        limit: Option<usize>,
+    ) -> anyhow::Result<agent_service::TaskEventsPage> {
+        agent_service::read_task_events_page(
+            &self.0.services.agent,
+            task_id.to_owned(),
+            after_seq.filter(|seq| *seq >= 0),
+            before_seq.filter(|seq| *seq >= 0),
+            limit,
+            false,
+        )
+        .await
     }
 
     pub async fn create_session(

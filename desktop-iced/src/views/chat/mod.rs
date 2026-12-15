@@ -15,6 +15,7 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 
+mod approval;
 mod changes_card;
 mod composer;
 mod composer_attachments;
@@ -30,6 +31,7 @@ mod transcript;
 #[cfg(test)]
 mod tests;
 
+pub use approval::view_outside_approval;
 pub use composer::view_context_usage_pill;
 pub(super) use composer::{view_target_composer, view_user_text};
 pub(super) use transcript::view_chat_transcript;

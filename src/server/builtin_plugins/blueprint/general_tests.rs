@@ -1,10 +1,12 @@
 use super::{
     ast_patch::{self, MetadataPatch},
     js_modules,
+    knowledge_graph,
     model::{
         Entity, EntityKind, EntityProperty, Manifest, PortStatus, PropertyKind, Relation,
         SemanticRelation, Severity, clean_anchor_path, clean_anchor_ref,
     },
+    package,
     store::Store,
     turn_evidence::{self, TurnEvidenceCard},
     verify,
@@ -303,6 +305,164 @@ export class ResultRanker {
     let after_rels = store.relations().unwrap().relations;
     assert_eq!(after_rels.len(), 1);
     assert_eq!(after_rels[0].id, "rel.router_to_ranker");
+
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn upsert_relations_without_id_or_with_aliases_persists_and_rejects_invalid_payloads() {
+    let root = temp_root("upsert-relations-fix");
+    let store = Store::open(&root).unwrap();
+    store
+        .upsert_js_module(
+            "code.memory_trim",
+            r#"
+export class TurnMemory {
+  static kind = "code-component";
+  static summary = "Per-turn memory guard";
+}
+"#,
+        )
+        .unwrap();
+    store
+        .upsert_js_module(
+            "code.workspace_changes",
+            r#"
+export class SnapshotCache {
+  static kind = "code-component";
+  static summary = "Shared snapshot cache";
+}
+"#,
+        )
+        .unwrap();
+
+    // 1. Canonical tool.json payload WITHOUT optional `id` must succeed (previously failed silently!).
+    let res1 = package::execute(
+        &root,
+        "blueprint__upsert_relations",
+        json!({
+            "relations": [{
+                "source_entity": "js:code.memory_trim.TurnMemory",
+                "target_entity": "js:code.workspace_changes.SnapshotCache",
+                "relation": "depends_on",
+                "label": "退出时协调共享快照缓存"
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(res1["upserted"], 1);
+    assert_eq!(res1["relation_count"], 1);
+
+    // 2. Common LLM aliases (`edges`, `from`/`to`, unknown verb `invalidates`, object provenance) must also persist.
+    let res2 = package::execute(
+        &root,
+        "blueprint__upsert_relations",
+        json!({
+            "edges": [{
+                "from": "js:code.memory_trim.TurnMemory",
+                "to": "js:code.workspace_changes.SnapshotCache",
+                "kind": "invalidates",
+                "provenance": { "task_id": "task_1", "turn": 2, "note": "drop clears cache" }
+            }]
+        }),
+    )
+    .unwrap();
+    assert_eq!(res2["upserted"], 1);
+    assert_eq!(res2["relation_count"], 2);
+
+    let kg = knowledge_graph::build_knowledge_graph(&store).unwrap();
+    assert_eq!(kg.edges.len(), 2);
+    assert!(kg.edges.iter().any(|e| e.relation == Relation::DependsOn));
+    assert!(
+        kg.edges
+            .iter()
+            .any(|e| e.relation == Relation::RelatesTo && e.label == "invalidates")
+    );
+
+    // 3. Invalid payloads (missing endpoints or empty non-replace_all array) must error instead of returning 0!
+    assert!(
+        package::execute(
+            &root,
+            "blueprint__upsert_relations",
+            json!({ "relations": [{ "label": "missing endpoints" }] })
+        )
+        .is_err()
+    );
+    assert!(
+        package::execute(
+            &root,
+            "blueprint__upsert_relations",
+            json!({ "relations": [] })
+        )
+        .is_err()
+    );
+    assert!(
+        package::execute(&root, "blueprint__upsert_relations", json!({ "relations": {} })).is_err()
+    );
+
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn verify_recognizes_rust_double_colon_and_windows_backslash_anchors() {
+    let root = temp_root("rust-colon-anchors");
+    std::fs::create_dir_all(root.join("desktop-iced/src/views/right_panel")).unwrap();
+    std::fs::write(
+        root.join("desktop-iced/src/views/right_panel/flow_graph.rs"),
+        "pub fn view_flow_canvas() {}\npub struct FlowStrip;\nimpl FlowStrip { pub fn scroll_left() {} }\n",
+    )
+    .unwrap();
+
+    let store = Store::open(&root).unwrap();
+    store
+        .upsert_js_module(
+            "code.desktop_iced",
+            r#"
+export class FlowGraphTurnStrip {
+  static kind = "code-component";
+  static anchors = [
+    "desktop-iced/src/views/right_panel/flow_graph.rs::view_flow_canvas",
+    "desktop-iced\\src\\views\\right_panel\\flow_graph.rs::FlowStrip::scroll_left"
+  ];
+  static summary = "Flow graph turn strip";
+}
+export class FlowStripTester {
+  static kind = "code-component";
+  static anchors = ["desktop-iced/src/views/right_panel/flow_graph.rs::FlowStrip"];
+  static summary = "Flow strip verifier";
+}
+"#,
+        )
+        .unwrap();
+
+    package::execute(
+        &root,
+        "blueprint__upsert_relations",
+        json!({
+            "relations": [{
+                "source_entity": "js:code.desktop_iced.FlowStripTester",
+                "target_entity": "js:code.desktop_iced.FlowGraphTurnStrip",
+                "relation": "guards",
+                "label": "校验轮次栏横向滚动"
+            }]
+        }),
+    )
+    .unwrap();
+
+    let kg = knowledge_graph::build_knowledge_graph(&store).unwrap();
+    let snap = verify::inspect_kg_top_down(&store, &kg, None);
+    assert!(
+        snap.pruned_entities.is_empty(),
+        "valid Rust :: anchors must never be marked missing: {:?}",
+        snap.pruned_entities
+    );
+    assert!(snap.pruned_relations.is_empty());
+
+    let pruned = verify::prune_stale(&store, false).unwrap();
+    assert!(pruned.pruned_semantic_relations.is_empty());
+    assert_eq!(store.relations().unwrap().relations.len(), 1);
 
     drop(store);
     std::fs::remove_dir_all(root).unwrap();

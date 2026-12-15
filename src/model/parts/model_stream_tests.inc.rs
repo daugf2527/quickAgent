@@ -103,7 +103,7 @@
                 {"role":"user","content":[{"type":"text","text":"see"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA","detail":"high"}}]},
             ],
             "tools":[{"type":"function","function":{"name":"read_file","description":"Read a file","parameters":{"type":"object"}}}]});
-        let body = responses_request(&chat);
+        let body = responses_body(&chat, true);
         assert_eq!(body["instructions"], "You are the main AI.");
         assert_eq!(body["store"], false);
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
@@ -122,11 +122,21 @@
     }
 
     #[test]
-    fn gpt_6_2_moves_instructions_into_the_developer_input_prefix() {
-        let chat = json!({"model":"gpt-6.2-preview","messages":[{"role":"system","content":"stable policy"},{"role":"user","content":"hello"}]});
-        let body = responses_request(&chat);
-        assert!(body.get("instructions").is_none());
-        assert_eq!(body["input"][0], json!({"type":"message","role":"developer","content":[{"type":"input_text","text":"stable policy"}]}));
+    fn responses_cache_prefix_is_model_independent_and_stable_across_turns() {
+        for model in ["gpt-6.2-preview", "gpt-6.3-astra", "custom-route"] {
+            let policy = "stable policy\n".repeat(4096);
+            let mut chat = json!({"model":model,"prompt_cache_key":"session",
+                "messages":[{"role":"system","content":policy},{"role":"user","content":"hello"}]});
+            let first = responses_body(&chat, false);
+            assert_eq!(first["instructions"], "Follow the developer instructions.");
+            assert_eq!(first["input"][0], json!({"type":"message","role":"developer",
+                "content":[{"type":"input_text","text":policy}]}));
+            assert_eq!(first["input"][1]["role"], "user");
+            chat["messages"].as_array_mut().unwrap().push(json!({"role":"user","content":"next"}));
+            let next = responses_body(&chat, false);
+            assert_eq!(next["prompt_cache_key"], "session");
+            assert_eq!(next["input"].as_array().unwrap()[..2], first["input"].as_array().unwrap()[..]);
+        }
     }
 
     #[test]

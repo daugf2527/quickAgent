@@ -117,6 +117,8 @@ pub enum StudioChromeIcon {
     AlignCenterV,
     AlignBottom,
     BrushSmall,
+    Check,
+    ClippingMask,
 }
 
 pub fn chrome_icon<'a, M: 'a>(icon: StudioChromeIcon, size: f32, color: Color) -> Element<'a, M> {
@@ -244,6 +246,18 @@ pub fn chrome_icon<'a, M: 'a>(icon: StudioChromeIcon, size: f32, color: Color) -
         StudioChromeIcon::BrushSmall => tinted_svg_icon(
             "sc_brush_sm",
             r#"<path d="M18.6 3.6C19.6 4.6 19.6 6.2 18.6 7.2L11.4 14.4L9.6 12.6L16.8 5.4Z"/><path d="M9.6 12.6C7.1 13.1 6.2 15.1 5.6 17.2C5.2 18.6 4.4 19.6 3.5 20.1C6.2 20.6 9.5 19.9 11.1 17.9C11.9 16.9 12 15.5 11.4 14.4Z" fill="currentColor" stroke="currentColor" stroke-width="1.3"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Check => tinted_svg_icon(
+            "sc_check",
+            r#"<path d="M5.5 12.5L10 17L18.5 7.5" stroke-width="2.4"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::ClippingMask => tinted_svg_icon(
+            "sc_clip_mask",
+            r#"<path d="M7 5V13.5A2.5 2.5 0 0 0 9.5 16H17.5"/><path d="M14 12.5L17.5 16L14 19.5"/>"#,
             size,
             color,
         ),

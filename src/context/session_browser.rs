@@ -13,6 +13,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path as FsPath, PathBuf};
 
+pub(crate) mod workspace_switch;
+
 pub fn schema(conn: &Connection, root: &FsPath) -> Result<()> {
     schema_with_default_project(conn, root, !std::env::args().any(|arg| arg == "--desktop-agent"))
 }
@@ -27,6 +29,7 @@ fn schema_with_default_project(conn: &Connection, root: &FsPath, default_project
         CREATE TABLE IF NOT EXISTS agent_session_meta(task_id TEXT PRIMARY KEY,title TEXT,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,workspace TEXT);")?;
     crate::context::database::add_column(conn, "agent_session_meta", "kind", "TEXT NOT NULL DEFAULT 'code'")?;
     crate::context::database::add_column(conn, "agent_session_meta", "watched_task_id", "TEXT")?;
+    crate::context::database::add_column(conn, "agent_session_meta", "previous_workspace", "TEXT")?;
     if fresh && default_project {
         conn.execute(
             "INSERT OR IGNORE INTO agent_projects(path,title) VALUES (?1,?2)",
@@ -150,6 +153,10 @@ pub fn observer_watched_task(root: &FsPath, task: &str) -> Result<Option<String>
 
 pub fn task_workspace(root: &FsPath, task: &str) -> Result<PathBuf> {
     let conn = agent_service::open_db(root)?;
+    task_workspace_from(&conn, root, task)
+}
+
+pub(crate) fn task_workspace_from(conn: &Connection, root: &FsPath, task: &str) -> Result<PathBuf> {
     let row: Option<(Option<String>, String)> = conn
         .query_row(
             "SELECT workspace, COALESCE(kind, 'code') FROM agent_session_meta WHERE task_id=?1",
@@ -373,6 +380,8 @@ pub struct SessionInput {
     title: Option<String>,
     pinned: Option<bool>,
     archived: Option<bool>,
+    workspace: Option<String>,
+    expected_workspace: Option<String>,
 }
 pub async fn update_session(
     State(state): State<AgentServiceState>,
@@ -396,6 +405,10 @@ pub async fn update_session(
             "INSERT OR IGNORE INTO agent_session_meta(task_id) VALUES (?1)",
             [&id],
         )?;
+        if let Some(target) = input.workspace {
+            let expected = input.expected_workspace.as_deref().context("缺少原项目，请刷新会话")?;
+            workspace_switch::apply(&tx, state.workspace.root(), &id, expected, &target)?;
+        }
         if let Some(title) = input.title {
             ensure!(!title.trim().is_empty(), "请输入会话名称");
             tx.execute(
