@@ -4,6 +4,14 @@ use super::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 // ============================================================================
 // Wire DTOs
 // ============================================================================
@@ -132,11 +140,11 @@ pub struct TaskItem {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub prompt: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub model: String,
     #[serde(default)]
     pub provider_name: Option<String>,
@@ -1003,9 +1011,9 @@ pub struct ObserverLink {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct FileDiff {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub path: String,
-    #[serde(default, rename = "oldText")]
+    #[serde(default, rename = "oldText", deserialize_with = "deserialize_null_default")]
     pub old_text: String,
     #[serde(default, rename = "newText")]
     pub new_text: Option<String>,

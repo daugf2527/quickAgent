@@ -1379,3 +1379,35 @@
             assert!(resolved.is_file(), "expected sh to resolve: {}", resolved.display());
         }
     }
+
+    #[test]
+    fn file_diff_accepts_null_old_text_for_newly_created_and_binary_files() {
+        let created_json = serde_json::to_string(&json!({
+            "path": "docs/new_report.md",
+            "oldText": null,
+            "newText": "# Fresh file\nline 2\n",
+            "binary": false,
+            "unavailable": false
+        }))
+        .unwrap();
+        let diff: FileDiff =
+            serde_json::from_str(&created_json).expect("deserialize FileDiff with null oldText");
+        assert_eq!(diff.path, "docs/new_report.md");
+        assert_eq!(diff.old_text, "");
+        assert_eq!(diff.new_text.as_deref(), Some("# Fresh file\nline 2\n"));
+        assert!(!diff.binary);
+
+        let binary_json = serde_json::to_string(&json!({
+            "path": "assets/out.png",
+            "oldText": null,
+            "newText": null,
+            "binary": true,
+            "unavailable": false
+        }))
+        .unwrap();
+        let bdiff: FileDiff =
+            serde_json::from_str(&binary_json).expect("deserialize binary FileDiff");
+        assert_eq!(bdiff.old_text, "");
+        assert!(bdiff.new_text.is_none());
+        assert!(bdiff.binary);
+    }
