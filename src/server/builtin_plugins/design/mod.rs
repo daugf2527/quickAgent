@@ -1082,8 +1082,9 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         doc.layers.len() - 1
     };
 
+    let layer_id = doc.layers[raster_idx].id.clone();
     let mut total_segments = 0usize;
-    let mut animated_strokes: Vec<Value> = Vec::new();
+    let mut raw_animated_strokes: Vec<Value> = Vec::new();
     let installed_brushes = load_installed_brushes();
     if let NodeKind::Raster { bitmap } = &mut doc.layers[raster_idx].kind {
         for stroke in strokes {
@@ -1126,29 +1127,29 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
                     bitmap.stroke_path_with_brush(&pts, &settings, color, erase);
                 }
                 total_segments += pts.len().saturating_sub(1).max(1);
-                if animated_strokes.len() < 48 {
-                    let is_smudge = matched_imported
-                        .map(|b| b.is_smudge)
-                        .unwrap_or(preset == BrushPresetId::SmudgeBlender);
-                    animated_strokes.push(json!({
-                        "points": pts,
-                        "color": color.to_hex(),
-                        "radius": settings.radius,
-                        "opacity": settings.opacity,
-                        "smudge": is_smudge,
-                        "erase": erase,
-                    }));
-                }
+                let is_smudge = matched_imported
+                    .map(|b| b.is_smudge)
+                    .unwrap_or(preset == BrushPresetId::SmudgeBlender);
+                let compact_pts = compact_anim_points(&pts, 16);
+                raw_animated_strokes.push(json!({
+                    "layer_id": layer_id,
+                    "points": compact_pts,
+                    "color": color.to_hex(),
+                    "radius": settings.radius,
+                    "opacity": settings.opacity,
+                    "smudge": is_smudge,
+                    "erase": erase,
+                }));
             }
         }
         bitmap.prune_empty_tiles();
     }
 
+    let animated_strokes = sample_animated_strokes(raw_animated_strokes, 256);
     let tiles_count = match &doc.layers[raster_idx].kind {
         NodeKind::Raster { bitmap } => bitmap.tiles.len(),
         _ => 0,
     };
-    let layer_id = doc.layers[raster_idx].id.clone();
     write_doc(&path, &doc)?;
     Ok(json!({
         "created": !existed,
@@ -1159,6 +1160,37 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         "tiles_allocated": tiles_count,
         "animated_strokes": animated_strokes,
     }))
+}
+
+fn compact_anim_points(pts: &[[f32; 2]], max_pts: usize) -> Vec<[f32; 2]> {
+    if pts.len() <= max_pts || max_pts < 2 {
+        return pts.to_vec();
+    }
+    let last = pts.len() - 1;
+    (0..max_pts)
+        .map(|i| {
+            let idx = (i * last + (max_pts - 1) / 2) / (max_pts - 1);
+            pts[idx.min(last)]
+        })
+        .collect()
+}
+
+fn sample_animated_strokes(strokes: Vec<Value>, max_strokes: usize) -> Vec<Value> {
+    let n = strokes.len();
+    if n <= max_strokes || max_strokes < 2 {
+        return strokes;
+    }
+    let last = n - 1;
+    let mut keep = vec![false; n];
+    for i in 0..max_strokes {
+        let idx = (i * last + (max_strokes - 1) / 2) / (max_strokes - 1);
+        keep[idx.min(last)] = true;
+    }
+    strokes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, v)| keep[i].then_some(v))
+        .collect()
 }
 
 fn handle_export_png(workspace: &Workspace, args: &Value) -> Result<Value> {
@@ -1211,12 +1243,26 @@ fn handle_focus_view(workspace: &Workspace, args: &Value) -> Result<Value> {
         }
         resolved_path = Some(display_path(&p).replace('\\', "/"));
     }
+    let center = parse_vec2(args.get("center")).map(|[x, y]| json!([x, y]));
+    let focus_rect = args
+        .get("focus_rect")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 4)
+        .and_then(|a| {
+            let x = a[0].as_f64()?;
+            let y = a[1].as_f64()?;
+            let w = a[2].as_f64()?;
+            let h = a[3].as_f64()?;
+            (w > 0.0 && h > 0.0).then(|| json!([x, y, w, h]))
+        });
     Ok(json!({
         "focused": true,
         "path": resolved_path,
         "layer_id": resolved_layer_id,
         "tool": args["tool"],
         "zoom": args["zoom"],
+        "center": center,
+        "focus_rect": focus_rect,
         "inspector_tab": args["inspector_tab"],
         "show_left_panel": args["show_left_panel"],
         "show_inspector": args["show_inspector"],
@@ -1711,5 +1757,55 @@ mod tests {
 
         let fourth = load_installed_brushes_from_cached(dir.path());
         assert!(Arc::ptr_eq(&third, &fourth), "post-refresh call must hit cache");
+    }
+
+    #[test]
+    fn paint_stroke_uniformly_samples_large_batch_and_tags_layer_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let strokes: Vec<Value> = (0..320)
+            .map(|i| {
+                let y = 10.0 + (i as f32) * 1.5;
+                json!({
+                    "points": [[10.0, y], [50.0, y], [90.0, y], [130.0, y]],
+                    "color": "#2B2F36",
+                    "radius": 4.0,
+                    "opacity": 0.8
+                })
+            })
+            .collect();
+        let res = dispatch(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "multi_brush.qdesign",
+                "strokes": strokes
+            }),
+        )
+        .unwrap();
+        let layer_id = res["layer_id"].as_str().unwrap();
+        let anim = res["animated_strokes"].as_array().unwrap();
+        assert_eq!(anim.len(), 256, "large batch should be uniformly sampled to 256 strokes");
+        assert_eq!(anim.first().unwrap()["layer_id"].as_str(), Some(layer_id));
+        assert_eq!(anim.last().unwrap()["layer_id"].as_str(), Some(layer_id));
+        // Uniform sampling must retain both the first stroke (y=10) and final stroke (y=488.5).
+        let first_y = anim.first().unwrap()["points"][0][1].as_f64().unwrap();
+        let last_y = anim.last().unwrap()["points"][0][1].as_f64().unwrap();
+        assert!((first_y - 10.0).abs() < 0.01);
+        assert!((last_y - (10.0 + 319.0 * 1.5)).abs() < 0.01);
+
+        let focused = dispatch(
+            &ws,
+            "design__focus_view",
+            &json!({
+                "path": "multi_brush.qdesign",
+                "zoom": 2.2,
+                "center": [380.0, 210.0],
+                "focus_rect": [260.0, 100.0, 240.0, 220.0]
+            }),
+        )
+        .unwrap();
+        assert_eq!(focused["center"], json!([380.0, 210.0]));
+        assert_eq!(focused["focus_rect"], json!([260.0, 100.0, 240.0, 220.0]));
     }
 }

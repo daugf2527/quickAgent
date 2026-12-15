@@ -1670,6 +1670,7 @@ mod architecture_guard_tests {
             layer_id: target_layer.clone(),
             tool: Some(DesignTool::DirectSelect),
             zoom: Some(1.0),
+            focus_target: None,
             inspector_tab: Some(crate::state::DesignInspectorTab::Properties),
             show_left_panel: None,
             show_inspector: None,
@@ -1698,6 +1699,7 @@ mod architecture_guard_tests {
             layer_id: None,
             tool: None,
             zoom: None,
+            focus_target: None,
             inspector_tab: None,
             show_left_panel: None,
             show_inspector: None,
@@ -1718,6 +1720,77 @@ mod architecture_guard_tests {
         assert!(app.state.design_studio.reveal_anim.is_none());
         let _ = app.update(Message::Design(DesignMessage::Undo));
         assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
+
+        // Multi-brush bitmap pixel reveal via AiSyncedReload -> ReplayDrawing on raster canvas
+        let mut raster_doc = rust_design::DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        let mut bm = rust_design::TiledBitmap::new();
+        let settings = rust_design::BrushPresetId::InkPen.default_settings();
+        let mut strokes = Vec::new();
+        for i in 0..16 {
+            let pts = vec![
+                [40.0 + (i as f32) * 24.0, 60.0 + ((i % 4) as f32) * 90.0],
+                [80.0 + (i as f32) * 24.0, 100.0 + ((i % 4) as f32) * 90.0],
+            ];
+            bm.stroke_path_with_brush(&pts, &settings, rust_design::Rgba8::rgb(42, 46, 54), false);
+            strokes.push(crate::state::AnimatedBitmapStroke {
+                layer_id: Some("ai-raster-1".into()),
+                points: pts,
+                color: rust_design::Rgba8::rgb(42, 46, 54),
+                radius: 8.0,
+                opacity: 0.85,
+                smudge: false,
+                erase: false,
+            });
+        }
+        let mut rnode = rust_design::DesignNode::new("AI 手绘层", rust_design::NodeKind::Raster { bitmap: bm });
+        rnode.id = "ai-raster-1".into();
+        raster_doc.layers.push(rnode);
+        let _ = app.update(Message::Design(DesignMessage::AiSyncedReload {
+            path: "designs/sketch.qdesign".into(),
+            doc: raster_doc,
+            layer_id: Some("ai-raster-1".into()),
+            tool: None,
+            zoom: None,
+            focus_target: Some(crate::state::DesignFocusTarget::Rect([260.0, 110.0, 240.0, 260.0])),
+            inspector_tab: None,
+            show_left_panel: None,
+            show_inspector: None,
+            source_tool: "design__paint_stroke".into(),
+            message: None,
+            bitmap_strokes: strokes,
+        }));
+        {
+            let anim = app
+                .state
+                .design_studio
+                .reveal_anim
+                .as_ref()
+                .expect("bitmap AiSyncedReload should start multi-brush pixel reveal");
+            assert!(anim.bitmap.is_some());
+            assert!(anim.active_brush_count() >= 3);
+            assert!(anim.raster_texture_override("ai-raster-1").is_some());
+            assert!(anim.status_label(&app.state.design_studio.doc).contains("并发绘制"));
+        }
+        assert_eq!(
+            app.state.design_studio.focus_doc_center,
+            Some([380.0, 240.0]),
+            "focus_rect must pin rect center in doc coordinates"
+        );
+        assert!(app.state.design_studio.zoom > 1.0, "focus_rect must auto-zoom onto target region");
+        let _ = app.update(Message::Design(DesignMessage::ZoomReset));
+        assert!(app.state.design_studio.focus_doc_center.is_none());
+        let _ = app.update(Message::Design(DesignMessage::SkipReveal));
+        assert!(app.state.design_studio.reveal_anim.is_none());
+        let _ = app.update(Message::Design(DesignMessage::ReplayDrawing));
+        assert!(
+            app.state
+                .design_studio
+                .reveal_anim
+                .as_ref()
+                .is_some_and(|a| a.is_replay && a.bitmap.is_some()),
+            "ReplayDrawing on raster canvas with cached strokes should replay multi-brush pixel reveal"
+        );
+        let _ = app.update(Message::Design(DesignMessage::SkipReveal));
 
         // Interactive AI Drawing Coach: CoachSynced -> Ghost Trace -> Toggle Demo -> Context Bezier coordinates
         let mut coach_doc = rust_design::DesignDocument::from_template(DesignTemplate::BlankSvg512);

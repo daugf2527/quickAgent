@@ -127,6 +127,36 @@ fn leading_file_link_extracts_markdown_and_backtick_file_refs_cross_platform() {
 }
 
 #[test]
+fn display_matrix_equation_keeps_one_outer_row_and_original_copy_source() {
+    use crate::math_format::{MathPart, layout_latex_math};
+    let source = r"\begin{bmatrix}
+H_{ee}&H_{ei}\\
+H_{ie}&H_{ii}
+\end{bmatrix}
+\begin{bmatrix}
+X_e\\
+X_i
+\end{bmatrix}
+=
+\begin{bmatrix}
+b_e\\
+b_i
+\end{bmatrix}";
+    for (open, close) in [(r"\[", r"\]"), ("$$", "$$")] {
+        let blocks = parse_markdown_blocks(&format!("{open}\n{source}\n{close}"));
+        let [MdBlock::Math(latex)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        assert_eq!(latex, source);
+        let layout = layout_latex_math(latex);
+        let [MathPart::Grid { rows: h, .. }, MathPart::Grid { rows: x, .. },
+             MathPart::Text(eq), MathPart::Grid { rows: b, .. }] = layout.parts.as_slice()
+        else { panic!("{layout:?}") };
+        assert_eq!(h, &[["Hₑₑ", "Hₑᵢ"], ["Hᵢₑ", "Hᵢᵢ"]]);
+        assert_eq!(x, &[["Xₑ"], ["Xᵢ"]]);
+        assert_eq!(eq, "=");
+        assert_eq!(b, &[["bₑ"], ["bᵢ"]]);
+    }
+}
+#[test]
 fn markdown_math_parses_display_and_inline_without_breaking_prices() {
     let md = "设公式为 $s(A,V,B) = (e_A \\times e_B) \\cdot v$，价格 \\$100 与 $200 不应误判。\n\n$$\n\\frac{a + b}{2} \\le \\sqrt{x^2 + y_1^2}\n$$\n";
     let blocks = parse_markdown_blocks(md);

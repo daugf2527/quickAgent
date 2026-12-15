@@ -903,3 +903,52 @@ async fn docx_embedded_pictures_are_indexed_and_extracted_as_visual_artifacts() 
     assert_eq!(meta["converted_from"], "docx");
     assert_eq!(meta["picture_id"], "img1");
 }
+
+#[tokio::test]
+async fn read_attachment_save_to_exports_image_into_workspace_and_blocks_escape() {
+    let f = Fixture::new();
+    let img_bytes = png();
+    let up = store(&f.state, "a", "portrait.png", &img_bytes).unwrap();
+    let id = up["file"]["attachmentId"].as_str().unwrap().to_owned();
+    let db = agent_service::open_db(&f.root).unwrap();
+    admit(
+        &db,
+        &f.root,
+        "a",
+        1,
+        "用素描画出来",
+        &[json!({"type":"file","receiptId": up["receiptId"]})],
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Model prompt hint must tell the agent about save_to instead of guessing internal paths.
+    let mc = model_content(&f.root, "a", 1, "用素描画出来").unwrap();
+    let mc_text: String = mc.iter().filter_map(|v| v["text"].as_str()).collect();
+    assert!(mc_text.contains("save_to"), "image attachment hint should mention save_to: {mc_text}");
+
+    // Exporting inside workspace succeeds and returns POSIX relative + clean abs paths.
+    let res = read(
+        &f.state,
+        "a",
+        &json!({"attachment_id": id, "save_to": "refs/portrait.png"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["saved_path"].as_str(), Some("refs/portrait.png"));
+    let abs = res["abs_path"].as_str().unwrap();
+    assert!(!abs.starts_with(r"\\?\"), "abs_path must strip verbatim prefix: {abs}");
+    assert!(std::path::Path::new(abs).is_file());
+    assert_eq!(std::fs::read(abs).unwrap(), img_bytes);
+    assert!(res["artifact_id"].as_str().is_some());
+
+    // Escaping outside workspace must fail cleanly.
+    let escaped = read(
+        &f.state,
+        "a",
+        &json!({"attachment_id": id, "save_to": "../outside.png"}),
+    )
+    .await;
+    assert!(escaped.is_err(), "parent traversal in save_to must be rejected");
+}

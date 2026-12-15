@@ -235,6 +235,8 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 "layer_id",
                 "tool",
                 "zoom",
+                "center",
+                "focus_rect",
                 "show_left_panel",
                 "show_inspector",
                 "message",

@@ -333,6 +333,37 @@ impl QuickAgentApp {
                         };
                         let katex_user = "与基础自然例一起在线训练 CausalActionRoom（\ns\n(\nA\n,\nV\n,\nB\n)\n=\n(\ne\nA\n×\ne\nB\n)\n·\nv\ns(A,V,B)=(e\nA\n\n×e\nB\n)⋅v），结合双极闭包 \n𝑇\n∗\nT\n∗\n) 一起验证。";
                         let math_reply = "已按给定公式完成校验：行内公式 $s(A, V, B) = (e_A \\times e_B) \\cdot v$ 与双极闭包 $T^*$ 均已正确排版（成本 \\$100 与 $200 不受影响）。\n\n$$\n\\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} \\left( s(A_i, V_i, B_i) - y_i \\right)^2 + \\lambda \\sqrt{\\alpha^2 + \\beta_1^2}\n$$\n\n- 支持行内公式 \\(\\forall x \\in \\mathbb{R},\\; x^2 \\ge 0\\) 与块级公式复制。";
+                        let math_reply = [math_reply, r"
+
+分块矩阵与消元：
+
+\[
+\begin{bmatrix}
+H_{ee}&H_{ei}\\
+H_{ie}&H_{ii}
+\end{bmatrix}
+\begin{bmatrix}
+X_e\\
+X_i
+\end{bmatrix}
+=
+\begin{bmatrix}
+b_e\\
+b_i
+\end{bmatrix}
+\]
+
+\[
+X_i=
+H_{ii}^{-1}(b_i-H_{ie}X_e)
+\]
+
+\[
+\boxed{
+H_K=
+H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
+}
+\]"].concat();
                         self.state.apply_chat_events(vec![
                             event(1, "user/message", json!({"turn":1,"text":katex_user})),
                             event(2, "assistant/message", json!({"turn":1,"text":math_reply})),

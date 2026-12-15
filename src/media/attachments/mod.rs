@@ -475,7 +475,7 @@ pub fn model_content(root: &FsPath, task: &str, turn: usize, expanded: &str) -> 
             let artifact = image_artifact(root, task, &receipt, turn)?;
             info["image_artifact_id"] = json!(artifact);
             info["instruction"] = json!(format!(
-                "Call await vision.analyze_images({{ artifact_ids: [\"{artifact}\"], question: \"...\" }}) inside run_js to inspect the actual image with the user's request. Do not infer its contents from the filename."
+                "Call await vision.analyze_images({{ artifact_ids: [\"{artifact}\"], question: \"...\" }}) inside run_js to inspect the actual image with the user's request. If a local workspace tool or script (such as design.import_image or local cropping) needs a file path, call await attachments.read_attachment({{ attachment_id: \"{id}\", save_to: \"<relative_workspace_path>\" }}) to export a copy safely into the workspace—never guess internal attachment paths or probe local HTTP URLs. Do not infer its contents from the filename."
             ));
         } else if r["name"]
             .as_str()
@@ -604,6 +604,12 @@ pub async fn read(state: &AgentServiceState, task: &str, args: &Value) -> Result
         let meta = turn.map(|t| (receipt.clone(), t));
         let reference_val: Value = serde_json::from_str(&reference).unwrap_or(Value::Null);
         let input = path(&root, id).unwrap_or_default();
+        let wants_save = args["save_to"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty());
+        if wants_save {
+            return Ok(None);
+        }
         if media == PPTX_MEDIA {
             return Ok(Some(AsyncReadDispatch::Pptx {
                 input,
@@ -649,8 +655,36 @@ pub async fn read(state: &AgentServiceState, task: &str, args: &Value) -> Result
         let record:Option<(String,String,usize,Option<String>)>=c.query_row("SELECT receipt,reference,turn,remote_path FROM agent_attachments WHERE task_id=?1 AND attachment_id=?2 AND turn IS NOT NULL LIMIT 1",params![task,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
         let(receipt,reference,turn,remote)=record.context("attachment not submitted in this session")?;let reference:Value=serde_json::from_str(&reference)?;
         let(_,media,_)=row(&c,&task,&receipt)?;
-        if media.starts_with("image/"){return Ok(json!({"attachment":reference,"artifact_id":image_artifact(&root,&task,&receipt,turn)?,"remote_path":remote,"next":"Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js with the user's question."}));}
         let input=path(&root,id)?;
+        let saved_export = if let Some(raw_save) = args["save_to"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(export_attachment_to_workspace(&root, &task, &input, raw_save)?)
+        } else {
+            None
+        };
+        if media.starts_with("image/"){
+            let mut out = json!({
+                "attachment": reference,
+                "artifact_id": image_artifact(&root,&task,&receipt,turn)?,
+                "remote_path": remote,
+                "next": "Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js with the user's question."
+            });
+            if let Some((saved_path, abs_path, byte_len)) = saved_export {
+                out["saved_path"] = json!(saved_path);
+                out["abs_path"] = json!(abs_path);
+                out["bytes"] = json!(byte_len);
+                out["next"] = json!("The original attachment has been copied into the workspace at saved_path/abs_path for local tools or scripts, and artifact_id is ready for vision.analyze_images.");
+            }
+            return Ok(out);
+        }
+        if let Some((saved_path, abs_path, byte_len)) = saved_export {
+            return Ok(json!({
+                "attachment": reference,
+                "saved_path": saved_path,
+                "abs_path": abs_path,
+                "bytes": byte_len,
+                "remote_path": remote,
+            }));
+        }
         if let Some(page)=args["page_index"].as_u64() {
             ensure!(media=="application/pdf"&&page>0&&page<=10000,"page_index requires a valid PDF page");
             let rendered=python_command().arg("-c").arg(RENDER_PDF_PAGE_PY).arg(&input).arg(page.to_string()).output()?;
@@ -663,6 +697,41 @@ pub async fn read(state: &AgentServiceState, task: &str, args: &Value) -> Result
         let (parsed, cached) = doc_index::load_or_parse_attachment(&root, id, doc_name)?;
         doc_index::query_document(&parsed, cached, &args, reference, remote)
     }).await?
+}
+
+fn export_attachment_to_workspace(
+    state_root: &FsPath,
+    task: &str,
+    src_file: &FsPath,
+    raw_save_to: &str,
+) -> Result<(String, String, u64)> {
+    let dest_root = crate::context::session_browser::task_workspace(state_root, task)
+        .unwrap_or_else(|_| state_root.to_path_buf());
+    let dest_root = crate::tools::file_edit::strip_verbatim_prefix(&dest_root);
+    std::fs::create_dir_all(&dest_root)?;
+    let trimmed = raw_save_to.trim();
+    ensure!(!trimmed.is_empty(), "save_to must not be empty");
+    let dest = crate::tools::file_edit::workspace_path(&dest_root, trimmed)?;
+    let dest = crate::tools::file_edit::strip_verbatim_prefix(&dest);
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = std::fs::copy(src_file, &dest)
+        .with_context(|| format!("failed to export attachment to {}", dest.display()))?;
+    let canon_root = std::fs::canonicalize(&dest_root)
+        .map(|p| crate::tools::file_edit::strip_verbatim_prefix(&p))
+        .unwrap_or(dest_root);
+    let canon_dest = std::fs::canonicalize(&dest)
+        .map(|p| crate::tools::file_edit::strip_verbatim_prefix(&p))
+        .unwrap_or(dest);
+    let rel = canon_dest
+        .strip_prefix(&canon_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| trimmed.replace('\\', "/"));
+    let abs = crate::tools::file_edit::display_path(&canon_dest).replace('\\', "/");
+    Ok((rel, abs, bytes))
 }
 
 

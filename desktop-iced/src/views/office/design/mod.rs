@@ -648,24 +648,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             .push(top_btn("取消", false, p, Message::Design(DesignMessage::PenCancel)));
     }
     if let Some(anim) = &st.reveal_anim {
-        let cur = anim.visible_layers.min(anim.target_layers);
-        let cur_name = st
-            .doc
-            .layers
-            .get(anim.visible_layers)
-            .map(|n| n.name.as_str())
-            .unwrap_or("");
-        let label = if anim.is_replay {
-            if cur_name.is_empty() {
-                format!("▶ 正在回放绘制 · {cur} / {} 层", anim.target_layers)
-            } else {
-                format!("▶ 正在回放 · {cur}/{} · {cur_name}", anim.target_layers)
-            }
-        } else if cur_name.is_empty() {
-            format!("✦ AI 正在逐层绘制 · {cur} / {} 层", anim.target_layers)
-        } else {
-            format!("✦ AI 逐层绘制 · {cur}/{} · {cur_name}", anim.target_layers)
-        };
+        let label = anim.status_label(&st.doc);
         status_row = status_row
             .push(
                 container(

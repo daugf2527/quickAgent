@@ -259,6 +259,20 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "enum": ["select", "direct_select", "pen", "pencil", "rect", "ellipse", "line", "text", "brush", "eraser", "hand"]
                     },
                     "zoom": { "type": "number", "description": "画布缩放倍率 0.25..4.0" },
+                    "center": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "可选画板坐标聚焦中心 [x, y]（放大局部如脸部/五官时自动把该点居中显示，防止放大后移出视野）"
+                    },
+                    "focus_rect": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选画板坐标聚焦区域 [x, y, w, h]（自动居中并按区域大小计算合适缩放倍率；若同时提供 zoom 则优先使用 zoom）"
+                    },
                     "inspector_tab": { "type": "string", "enum": ["properties", "brushes", "svg"] },
                     "show_left_panel": { "type": "boolean" },
                     "show_inspector": { "type": "boolean" },

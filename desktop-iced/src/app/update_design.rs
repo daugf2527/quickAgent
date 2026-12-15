@@ -440,6 +440,7 @@ impl QuickAgentApp {
             ZoomReset => {
                 self.state.design_studio.zoom = 1.0;
                 self.state.design_studio.pan = [0.0, 0.0];
+                self.state.design_studio.focus_doc_center = None;
                 Task::none()
             }
             PanDelta(dx, dy) => {
@@ -1614,8 +1615,21 @@ impl QuickAgentApp {
             }
             ReplayDrawing => {
                 let total = self.state.design_studio.doc.layers.len();
-                if total <= 1 {
-                    self.state.design_studio.notice = Some("当前画布图层不足 2 层，无需回放".into());
+                let recent = self.state.design_studio.recent_bitmap_strokes.clone();
+                if !recent.is_empty() {
+                    self.state.design_studio.reveal_anim = DesignRevealAnim::start_bitmap_reveal(
+                        None,
+                        &self.state.design_studio.doc,
+                        None,
+                        recent,
+                        None,
+                        true,
+                    );
+                    self.state.design_studio.canvas_revision =
+                        self.state.design_studio.canvas_revision.wrapping_add(1);
+                } else if total <= 1 {
+                    self.state.design_studio.notice =
+                        Some("当前画布图层不足 2 层且暂无可回放笔触，无需回放".into());
                 } else {
                     self.state.design_studio.reveal_anim = DesignRevealAnim::start(0, total, true);
                     self.state.design_studio.canvas_revision =
@@ -1758,6 +1772,7 @@ impl QuickAgentApp {
                                     params["tool"].as_str().unwrap_or("design").to_owned();
                                 let mut strokes = super::update_design_coach::parse_animated_bitmap_strokes(
                                     &params["animated_strokes"],
+                                    layer_id.as_deref(),
                                 );
                                 if let Some((_, _, _, _, prev_strokes)) = &mut latest_doc_reload
                                     && !strokes.is_empty()
@@ -1776,6 +1791,7 @@ impl QuickAgentApp {
                                 .as_str()
                                 .and_then(super::update_design_coach::parse_design_tool_name);
                             let zoom = params["zoom"].as_f64().map(|v| (v as f32).clamp(0.25, 4.0));
+                            let focus_target = super::update_design_coach::parse_design_focus_target(params);
                             let inspector_tab = params["inspector_tab"]
                                 .as_str()
                                 .and_then(super::update_design_coach::parse_design_inspector_tab);
@@ -1797,6 +1813,7 @@ impl QuickAgentApp {
                                     layer_id,
                                     tool,
                                     zoom,
+                                    focus_target,
                                     inspector_tab,
                                     show_left_panel,
                                     show_inspector,
@@ -1810,6 +1827,7 @@ impl QuickAgentApp {
                                     layer_id,
                                     tool,
                                     zoom,
+                                    focus_target,
                                     inspector_tab,
                                     show_left_panel,
                                     show_inspector,
@@ -1838,6 +1856,7 @@ impl QuickAgentApp {
                         None,
                         None,
                         None,
+                        None,
                         source_tool,
                         None,
                         bitmap_strokes,
@@ -1851,6 +1870,7 @@ impl QuickAgentApp {
                 layer_id,
                 tool,
                 zoom,
+                focus_target,
                 inspector_tab,
                 show_left_panel,
                 show_inspector,
@@ -1872,11 +1892,11 @@ impl QuickAgentApp {
                             a == path
                         }
                     });
-                let prev_layers = if same_doc {
-                    self.state.design_studio.doc.layers.len()
-                } else {
-                    0
-                };
+                let prev_doc = same_doc.then(|| self.state.design_studio.doc.clone());
+                let prev_anim = same_doc
+                    .then(|| self.state.design_studio.reveal_anim.take())
+                    .flatten();
+                let prev_layers = prev_doc.as_ref().map(|d| d.layers.len()).unwrap_or(0);
                 let new_layers = doc.layers.len();
                 self.state.design_studio.push_undo();
                 self.state.design_studio.current_path = Some(path.clone());
@@ -1885,13 +1905,30 @@ impl QuickAgentApp {
                 self.state.design_studio.error = None;
                 self.state.design_studio.pen_draft.clear();
                 self.state.design_studio.rebuild_raster_textures();
+                if !same_doc {
+                    self.state.design_studio.recent_bitmap_strokes.clear();
+                }
                 if !bitmap_strokes.is_empty() {
-                    self.state.design_studio.reveal_anim =
-                        DesignRevealAnim::start_bitmap_strokes(new_layers, bitmap_strokes);
+                    crate::state::append_recent_bitmap_strokes(
+                        &mut self.state.design_studio.recent_bitmap_strokes,
+                        &bitmap_strokes,
+                        256,
+                    );
+                    self.state.design_studio.reveal_anim = DesignRevealAnim::start_bitmap_reveal(
+                        prev_doc.as_ref(),
+                        &self.state.design_studio.doc,
+                        prev_anim.as_ref(),
+                        bitmap_strokes,
+                        layer_id.as_deref(),
+                        false,
+                    );
                 } else if same_doc {
-                    if let Some(anim) = &mut self.state.design_studio.reveal_anim {
+                    if let Some(mut anim) = prev_anim
+                        && anim.bitmap.is_none()
+                    {
                         if new_layers >= anim.visible_layers {
                             anim.extend_to(new_layers);
+                            self.state.design_studio.reveal_anim = Some(anim);
                         } else {
                             self.state.design_studio.reveal_anim = None;
                         }
@@ -1911,6 +1948,7 @@ impl QuickAgentApp {
                     layer_id,
                     tool,
                     zoom,
+                    focus_target,
                     inspector_tab,
                     show_left_panel,
                     show_inspector,

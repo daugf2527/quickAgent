@@ -58,10 +58,29 @@ pub(super) async fn proxy_rust_tool(
             Ok(val) => (val, false),
             Err(err) => (json!({"error": format!("{err:#}")}), true),
         },
-        "read_attachment" => match crate::media::attachments::read(s.state, s.task, &args).await {
-            Ok(val) => (val, false),
-            Err(err) => (json!({"error": format!("{err:#}")}), true),
-        },
+        "read_attachment" => {
+            let wants_save = args["save_to"]
+                .as_str()
+                .is_some_and(|p| !p.trim().is_empty());
+            if wants_save && s.plugin.is_some() {
+                (
+                    json!({"error": "PLUGIN_SCOPE_DENIED: read_attachment(save_to=...) is not allowed in plugin-owned sessions"}),
+                    true,
+                )
+            } else if wants_save
+                && s.state.permission_mode == crate::server::agent_service::PermissionMode::ReadOnly
+            {
+                (
+                    json!({"error": "PERMISSION_DENIED: read_attachment(save_to=...) is not allowed in read-only mode"}),
+                    true,
+                )
+            } else {
+                match crate::media::attachments::read(s.state, s.task, &args).await {
+                    Ok(val) => (val, false),
+                    Err(err) => (json!({"error": format!("{err:#}")}), true),
+                }
+            }
+        }
         "generate_image" => {
             let context = host_tools::visual_context(s, node)?;
             match crate::media::image_generation::execute(s.state, &context, &s.state.workspace, &args, s.cancel).await {

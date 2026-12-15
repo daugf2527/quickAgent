@@ -20,14 +20,17 @@ studios).
 - `qa_list_models` — List all providers, models, supported `reasoning_efforts`, and default
   model currently configured in QuickAgent.
 - `qa_start_task` — Create a new session in QuickAgent (`kind`: `"code"` or `"chat"`) in the
-  target `workspace` and send the task `prompt`. Supports `provider`, `model`,
-  `reasoning_effort`, `permission_mode` (`"read_only"`, `"ask"`, `"workspace_write"`,
-  `"full_access"`), and optional `wait=true`.
+  target `workspace` and send the task `prompt`. Supports `attachments` (local image/PDF/file
+  paths uploaded natively as multimodal attachments), `provider`, `model`, `reasoning_effort`,
+  `permission_mode` (`"read_only"`, `"ask"`, `"workspace_write"`, `"full_access"`), and
+  optional `wait=true`.
 - `qa_get_task` — Poll or long-poll (`wait_seconds` up to 300) a task for status, plan,
   recent tool calls, `pending_approvals`, `pending_question`, `latest_reply`, and file
   `changes`.
-- `qa_followup` — Continue an existing idle QuickAgent session with a follow-up turn.
-- `qa_interject` — Steer a currently running QuickAgent task mid-turn without cancelling it.
+- `qa_followup` — Continue an existing idle QuickAgent session with a follow-up turn (supports
+  `attachments` for sending additional images/files).
+- `qa_interject` — Steer a currently running QuickAgent task mid-turn without cancelling it
+  (supports `attachments`).
 - `qa_approve` — Approve (`"allow"` / `"allow_project"`) or `"deny"` a pending tool call
   identified by `call_id`.
 - `qa_cancel` — Stop a currently running QuickAgent task.

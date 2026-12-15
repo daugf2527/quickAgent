@@ -3,7 +3,7 @@
 
 use super::canvas_draw::{
     ResizeHandle, build_canvas_bezier, compute_resized_bounds, constrain_shape_end,
-    draw_animated_bitmap_strokes, draw_bezier_handles, draw_design_node, draw_design_node_animated,
+    draw_active_brush_tips, draw_bezier_handles, draw_design_node, draw_design_node_animated,
     draw_pen_action_badge, draw_pixel_rulers, ellipse_canvas_path, to_color,
 };
 use crate::state::{
@@ -134,8 +134,16 @@ impl<'a> DesignCanvas<'a> {
         let scale = (base_scale * self.state.zoom).clamp(0.08, 12.0);
         let w = aw * scale;
         let h = ah * scale;
-        let x = (bounds.width - w) * 0.5 + self.state.pan[0];
-        let y = (bounds.height - h) * 0.5 + self.state.pan[1];
+        let (pan_x, pan_y) = if let Some([fx, fy]) = self.state.focus_doc_center {
+            (
+                (aw * 0.5 - fx) * scale + self.state.pan[0],
+                (ah * 0.5 - fy) * scale + self.state.pan[1],
+            )
+        } else {
+            (self.state.pan[0], self.state.pan[1])
+        };
+        let x = (bounds.width - w) * 0.5 + pan_x;
+        let y = (bounds.height - h) * 0.5 + pan_y;
         Rectangle { x, y, width: w, height: h }
     }
 
@@ -1189,25 +1197,17 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         );
 
         // 3. Render all visible layers clipped cleanly to artboard (+ optional layer clip_rect / Clipping Mask)
-        let reveal_state = self
-            .state
-            .reveal_anim
-            .as_ref()
-            .map(|a| (a.visible_layers, a.layer_progress));
+        let reveal_anim = self.state.reveal_anim.as_ref();
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
         content_frame.with_clip(ab, |clipped| {
             for (idx, node) in self.state.doc.layers.iter().enumerate() {
-                if let Some((vis_count, _)) = reveal_state
-                    && idx > vis_count
-                {
-                    break;
-                }
+                let entering_progress = match reveal_anim.and_then(|a| a.layer_reveal_progress(idx)) {
+                    Some(p) if p <= 0.0 => continue,
+                    other => other,
+                };
                 if !node.visible || node.opacity <= 0.001 {
                     continue;
                 }
-                let entering_progress = reveal_state
-                    .filter(|(vis_count, _)| idx == *vis_count)
-                    .map(|(_, p)| p);
                 let mut eff_clip = ab;
                 if let Some(bi) = self.state.doc.clip_base_index(idx)
                     && let Some(base) = self.state.doc.layers.get(bi)
@@ -1238,7 +1238,9 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         continue;
                     }
                 }
-                let tex = self.state.raster_textures.get(&node.id);
+                let tex = reveal_anim
+                    .and_then(|a| a.raster_texture_override(&node.id))
+                    .or_else(|| self.state.raster_textures.get(&node.id));
                 if eff_clip != ab {
                     clipped.with_clip(eff_clip, |sub| {
                         if let Some(p) = entering_progress {
@@ -1253,17 +1255,11 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     draw_design_node(clipped, node, ab, scale, tex);
                 }
             }
-            if let Some(anim) = &self.state.reveal_anim
-                && !anim.bitmap_strokes.is_empty()
-            {
-                draw_animated_bitmap_strokes(
-                    clipped,
-                    &anim.bitmap_strokes,
-                    anim.bitmap_stroke_idx,
-                    anim.bitmap_stroke_progress,
-                    ab,
-                    scale,
-                );
+            if let Some(anim) = reveal_anim {
+                let tips = anim.active_brush_tips();
+                if !tips.is_empty() {
+                    draw_active_brush_tips(clipped, &tips, ab, scale);
+                }
             }
 
             // Live raster stroke preview while painting (WYSIWYG exact brush color & opacity)
@@ -1382,7 +1378,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
 
         // 5. Selection (single or multi-layer group), Crop overlay & DirectSelect Bezier handles
         let sel_ids = self.state.effective_selected_ids();
-        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() && reveal_state.is_none() {
+        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() && reveal_anim.is_none() {
             // Subtle outline around each member when multi-selected
             if sel_ids.len() > 1 {
                 for id in &sel_ids {

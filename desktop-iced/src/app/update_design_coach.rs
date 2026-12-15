@@ -63,12 +63,15 @@ fn load_design_doc_sync(path: String) -> Option<DesignDocument> {
     None
 }
 
-pub(super) fn parse_animated_bitmap_strokes(val: &serde_json::Value) -> Vec<AnimatedBitmapStroke> {
+pub(super) fn parse_animated_bitmap_strokes(
+    val: &serde_json::Value,
+    fallback_layer_id: Option<&str>,
+) -> Vec<AnimatedBitmapStroke> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for item in arr.iter().take(48) {
+    for item in arr.iter().take(256) {
         let pts: Vec<[f32; 2]> = item["points"]
             .as_array()
             .map(|pa| {
@@ -83,6 +86,11 @@ pub(super) fn parse_animated_bitmap_strokes(val: &serde_json::Value) -> Vec<Anim
         if pts.is_empty() {
             continue;
         }
+        let layer_id = item["layer_id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or(fallback_layer_id)
+            .map(str::to_owned);
         let color = item["color"]
             .as_str()
             .and_then(Rgba8::from_hex)
@@ -92,6 +100,7 @@ pub(super) fn parse_animated_bitmap_strokes(val: &serde_json::Value) -> Vec<Anim
         let smudge = item["smudge"].as_bool().unwrap_or(false);
         let erase = item["erase"].as_bool().unwrap_or(false);
         out.push(AnimatedBitmapStroke {
+            layer_id,
             points: pts,
             color,
             radius,
@@ -538,11 +547,37 @@ pub(super) fn parse_design_inspector_tab(raw: &str) -> Option<crate::state::Desi
     }
 }
 
+pub(super) fn parse_design_focus_target(
+    params: &serde_json::Value,
+) -> Option<crate::state::DesignFocusTarget> {
+    if let Some(arr) = params["focus_rect"].as_array()
+        && arr.len() == 4
+    {
+        let x = arr[0].as_f64()? as f32;
+        let y = arr[1].as_f64()? as f32;
+        let w = arr[2].as_f64()? as f32;
+        let h = arr[3].as_f64()? as f32;
+        if w > 1.0 && h > 1.0 {
+            return Some(crate::state::DesignFocusTarget::Rect([x, y, w, h]));
+        }
+    }
+    if let Some(arr) = params["center"].as_array()
+        && arr.len() >= 2
+    {
+        let x = arr[0].as_f64()? as f32;
+        let y = arr[1].as_f64()? as f32;
+        return Some(crate::state::DesignFocusTarget::Point([x, y]));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_design_focus_options_ext(
     st: &mut crate::state::DesignStudioState,
     layer_id: Option<String>,
     tool: Option<DesignTool>,
     zoom: Option<f32>,
+    focus_target: Option<crate::state::DesignFocusTarget>,
     inspector_tab: Option<crate::state::DesignInspectorTab>,
     show_left_panel: Option<bool>,
     show_inspector: Option<bool>,
@@ -557,6 +592,27 @@ pub(super) fn apply_design_focus_options_ext(
     }
     if let Some(z) = zoom {
         st.zoom = z.clamp(0.25, 4.0);
+    }
+    match focus_target {
+        Some(crate::state::DesignFocusTarget::Rect([rx, ry, rw, rh])) if rw > 1.0 && rh > 1.0 => {
+            st.focus_doc_center = Some([rx + rw * 0.5, ry + rh * 0.5]);
+            st.pan = [0.0, 0.0];
+            if zoom.is_none() {
+                let aw = st.doc.artboard.width.max(1.0);
+                let ah = st.doc.artboard.height.max(1.0);
+                st.zoom = ((aw / rw).min(ah / rh) * 0.72).clamp(0.5, 4.0);
+            }
+        }
+        Some(crate::state::DesignFocusTarget::Point([cx, cy])) => {
+            st.focus_doc_center = Some([cx, cy]);
+            st.pan = [0.0, 0.0];
+        }
+        _ => {
+            if zoom.is_some_and(|z| z <= 1.05) {
+                st.focus_doc_center = None;
+                st.pan = [0.0, 0.0];
+            }
+        }
     }
     if let Some(tab) = inspector_tab {
         st.inspector_tab = tab;
@@ -576,6 +632,7 @@ pub(super) fn spawn_ai_design_reload_ext(
     layer_id: Option<String>,
     tool: Option<DesignTool>,
     zoom: Option<f32>,
+    focus_target: Option<crate::state::DesignFocusTarget>,
     inspector_tab: Option<crate::state::DesignInspectorTab>,
     show_left_panel: Option<bool>,
     show_inspector: Option<bool>,
@@ -597,6 +654,7 @@ pub(super) fn spawn_ai_design_reload_ext(
             layer_id: layer_id.clone(),
             tool,
             zoom,
+            focus_target,
             inspector_tab,
             show_left_panel,
             show_inspector,

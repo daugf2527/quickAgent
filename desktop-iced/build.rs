@@ -96,6 +96,12 @@ END
 }
 
 fn find_rc_exe() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("RC_EXE") {
+        let p = std::path::PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     if let Ok(status) = std::process::Command::new("rc.exe")
         .arg("/?")
         .stdout(std::process::Stdio::null())
@@ -106,11 +112,28 @@ fn find_rc_exe() -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from("rc.exe"));
     }
 
+    let mut kits_bins: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(sdk_dir) = std::env::var("WindowsSdkDir") {
+        let trimmed = sdk_dir.trim();
+        if !trimmed.is_empty() {
+            kits_bins.push(std::path::PathBuf::from(trimmed).join("bin"));
+        }
+    }
+    for root in query_windows_kits_roots() {
+        kits_bins.push(root.join("bin"));
+    }
     for kits_root in [
         r"C:\Program Files (x86)\Windows Kits\10\bin",
         r"C:\Program Files\Windows Kits\10\bin",
+        r"D:\Windows Kits\10\bin",
+        r"D:\Program Files (x86)\Windows Kits\10\bin",
+        r"D:\Program Files\Windows Kits\10\bin",
+        r"E:\Windows Kits\10\bin",
     ] {
-        let kits_bin = std::path::PathBuf::from(kits_root);
+        kits_bins.push(std::path::PathBuf::from(kits_root));
+    }
+
+    for kits_bin in kits_bins {
         let Ok(entries) = std::fs::read_dir(&kits_bin) else {
             continue;
         };
@@ -130,4 +153,35 @@ fn find_rc_exe() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+fn query_windows_kits_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    for key in [
+        r"HKLM\SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots",
+    ] {
+        let Ok(output) = std::process::Command::new("reg.exe")
+            .args(["query", key, "/v", "KitsRoot10"])
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some(pos) = line.find("REG_SZ") {
+                let val = line[pos + "REG_SZ".len()..].trim();
+                if !val.is_empty() {
+                    let p = std::path::PathBuf::from(val);
+                    if !roots.contains(&p) {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+    }
+    roots
 }

@@ -466,7 +466,7 @@ pub fn static_library_header(libraries: &Libraries) -> String {
                 "browser_switch_tab" => "args: { target_id: string; browser_connection?: BrowserConnection }): unknown",
                 "browser_close" => "args?: { browser_connection?: BrowserConnection }): unknown",
                 "view_image" => "args: { artifact_id: string; original?: boolean; checked_goal?: string }): unknown",
-                "read_attachment" => "args: { attachment_id: string; mode?: 'read' | 'outline' | 'search' | 'pictures'; query?: string; range?: string; char_offset?: number; max_chars?: number; page_index?: number; slide?: number; picture?: string }): unknown",
+                "read_attachment" => "args: { attachment_id: string; mode?: 'read' | 'outline' | 'search' | 'pictures'; query?: string; range?: string; char_offset?: number; max_chars?: number; page_index?: number; slide?: number; picture?: string; save_to?: string }): unknown",
                 "analyze_images" => "args: { artifact_ids: string[]; question: string; background?: boolean }): unknown",
                 "image_analysis_results" => "args?: { wait_ms?: number }): unknown",
                 "register_image" => "args: { path: string }): { artifact_id: string; visual_artifact: Record<string, unknown>; path: string; width: number; height: number; source_width: number; source_height: number; normalization: Record<string, unknown> }",

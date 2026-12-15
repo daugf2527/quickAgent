@@ -797,9 +797,97 @@ fn is_simple_atom(s: &str) -> bool {
         && !t.contains('/')
 }
 
+/// Keep grids and non-Unicode scripts as separate native widgets in display math.
+/// Inline runs and text-only previews still use the same parser's Unicode output.
+#[derive(Debug, Default)]
+pub(crate) struct MathLayout {
+    pub boxed: bool,
+    pub parts: Vec<MathPart>,
+}
+
+#[derive(Debug)]
+pub(crate) enum MathPart {
+    Text(String),
+    Script { value: String, raised: bool },
+    Grid { env: String, rows: Vec<Vec<String>> },
+    Break,
+}
+
+impl MathLayout {
+    fn flush(&mut self, out: &mut String) {
+        let text = tidy_math(out);
+        if !text.is_empty() {
+            self.parts.push(MathPart::Text(text));
+        }
+        out.clear();
+    }
+}
+
+pub(crate) fn layout_latex_math(latex: &str) -> MathLayout {
+    let mut layout = MathLayout::default();
+    format_math(latex, Some(&mut layout));
+    layout
+}
+
+/// Split only top-level TeX alignment tabs and row commands, not source lines,
+/// escaped punctuation or arguments such as `\text{R\&D}`. Incomplete/nested
+/// environments fall back to the streaming text formatter without losing input.
+fn read_grid(chars: &[char], start: usize, env: &str) -> Option<(Vec<Vec<String>>, usize)> {
+    if !matches!(env, "matrix" | "bmatrix" | "pmatrix" | "vmatrix" | "Vmatrix"
+        | "Bmatrix" | "cases" | "aligned" | "align" | "align*" | "gathered") {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut depth = 0usize;
+    let mut i = start;
+    let mut cell = start;
+    while i < chars.len() {
+        let rest = &chars[i..];
+        let end = rest.starts_with(&['\\', 'e', 'n', 'd', '{']);
+        let newline = rest.starts_with(&['\\', '\\']);
+        if depth == 0 && (end || newline || chars[i] == '&') {
+            let raw: String = chars[cell..i].iter().collect();
+            if !end || !raw.trim().is_empty() || !row.is_empty() {
+                row.push(prettify_latex_math(&raw));
+            }
+            if (end || newline) && !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            if end {
+                let (name, after) = read_braced_group(chars, i + 4)?;
+                // Bound the number of native cells, including ragged-row padding.
+                let width = rows.iter().map(Vec::len).max()?;
+                return (name == env && width.saturating_mul(rows.len()) <= 1024)
+                    .then_some((rows, after));
+            }
+            i += if newline { 2 } else { 1 };
+            cell = i;
+            continue;
+        }
+        match chars[i] {
+            '\\' if rest.starts_with(&['\\', 'b', 'e', 'g', 'i', 'n', '{']) => return None,
+            '\\' => i += 1,
+            '{' => depth += 1,
+            '}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Format a LaTeX math expression into clean, readable Unicode typography.
 pub fn prettify_latex_math(latex: &str) -> String {
-    let chars: Vec<char> = latex.trim().chars().collect();
+    format_math(latex, None)
+}
+
+fn format_math(latex: &str, mut layout: Option<&mut MathLayout>) -> String {
+    // Source wrapping is whitespace in TeX. Normalize before reading groups so
+    // literal text arguments cannot leak source line breaks into the result.
+    let chars: Vec<char> = latex.trim().chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
     let n = chars.len();
     let mut i = 0usize;
     let mut out = String::with_capacity(latex.len());
@@ -814,7 +902,12 @@ pub fn prettify_latex_math(latex: &str) -> String {
                 let next = chars[i + 1];
                 // LaTeX line break `\\` (e.g. inside aligned / matrix / cases)
                 if next == '\\' {
-                    out.push('\n');
+                    if let Some(display) = layout.as_deref_mut() {
+                        display.flush(&mut out);
+                        display.parts.push(MathPart::Break);
+                    } else {
+                        out.push('\n');
+                    }
                     i += 2;
                     continue;
                 }
@@ -846,10 +939,30 @@ pub fn prettify_latex_math(latex: &str) -> String {
                     | "Bigl" | "Bigr" | "displaystyle" | "textstyle" | "scriptstyle"
                     | "limits" | "nolimits" | "notag" | "nonumber" => {}
 
+                    // A whole-expression box belongs to the card, not its text.
+                    // Process its contents in the normal loop (including grids).
+                    "boxed" => {
+                        if let Some(display) = layout.as_deref_mut()
+                            && cmd_start == 1
+                            && let Some((_, after)) = read_braced_group(&chars, i)
+                            && after == n && chars.last() == Some(&'}')
+                        {
+                            display.boxed = true;
+                        }
+                    }
+
                     // Environments (`\begin{bmatrix}` / `\end{bmatrix}` etc.)
                     "begin" => {
                         if let Some((env, next_i)) = read_braced_group(&chars, i) {
                             i = next_i;
+                            if let Some(display) = layout.as_deref_mut()
+                                && let Some((rows, after)) = read_grid(&chars, i, &env)
+                            {
+                                display.flush(&mut out);
+                                display.parts.push(MathPart::Grid { env, rows });
+                                i = after;
+                                continue;
+                            }
                             match env.trim() {
                                 "bmatrix" => out.push('['),
                                 "pmatrix" => out.push('('),
@@ -986,6 +1099,9 @@ pub fn prettify_latex_math(latex: &str) -> String {
                     let inner = prettify_latex_math(&arg_raw);
                     if let Some(sup) = try_unicode_script(&inner, true) {
                         out.push_str(&sup);
+                    } else if let Some(display) = layout.as_deref_mut() {
+                        display.flush(&mut out);
+                        display.parts.push(MathPart::Script { value: inner, raised: true });
                     } else if inner.chars().count() == 1 {
                         out.push('^');
                         out.push_str(&inner);
@@ -1004,6 +1120,9 @@ pub fn prettify_latex_math(latex: &str) -> String {
                     let inner = prettify_latex_math(&arg_raw);
                     if let Some(sub) = try_unicode_script(&inner, false) {
                         out.push_str(&sub);
+                    } else if let Some(display) = layout.as_deref_mut() {
+                        display.flush(&mut out);
+                        display.parts.push(MathPart::Script { value: inner, raised: false });
                     } else {
                         out.push('_');
                         out.push_str(&inner);
@@ -1033,7 +1152,15 @@ pub fn prettify_latex_math(latex: &str) -> String {
         }
     }
 
-    // Tidy redundant spaces while preserving intentional newlines inside matrices/aligned blocks
+    if let Some(display) = layout {
+        display.flush(&mut out);
+        return String::new();
+    }
+    tidy_math(&out)
+}
+
+fn tidy_math(out: &str) -> String {
+    // Only explicit TeX row breaks remain at this point.
     out.split('\n')
         .map(|line| {
             let mut clean = String::with_capacity(line.len());
@@ -1138,5 +1265,32 @@ B
             "∑ᵢ₌₁ⁿ αᵢ xᵢ ∈ ℝ"
         );
         assert_eq!(prettify_latex_math(r"T^*"), "T*");
+    }
+
+    #[test]
+    fn source_wraps_are_not_tex_row_breaks() {
+        assert_eq!(prettify_latex_math("X_i=\r\n  H_{ii}^{-1}(b_i-H_{ie}X_e)"),
+                   "Xᵢ= Hᵢᵢ⁻¹(bᵢ-HᵢₑXₑ)");
+        assert_eq!(prettify_latex_math("a\\\\\n  b"), "a\nb");
+        assert_eq!(prettify_latex_math("\\boxed{\n\\frac{a\n + b}{2}\n}"), "(a + b) / 2");
+        let layout = layout_latex_math("\\boxed{\nH_K=\nH_{ee}-H_{ei}H_{ii}^{-1}H_{ie}\n}");
+        assert!(layout.boxed);
+        assert!(matches!(layout.parts.as_slice(), [
+            MathPart::Text(h), MathPart::Script { value, raised: false }, MathPart::Text(rhs)
+        ] if h == "H" && value == "K" && rhs == "= Hₑₑ-HₑᵢHᵢᵢ⁻¹Hᵢₑ"));
+    }
+
+    #[test]
+    fn explicit_rows_and_escaped_tabs_stay_inside_their_environment() {
+        let layout = layout_latex_math(r"\boxed{\begin{aligned}
+            A &= \text{R\&D}\\
+            B &= 2
+        \end{aligned}}");
+        assert!(layout.boxed);
+        let [MathPart::Grid { env, rows }] = layout.parts.as_slice() else { panic!("{layout:?}") };
+        assert_eq!(env, "aligned");
+        assert_eq!(rows, &[["A", r"= R\&D"], ["B", "= 2"]]);
+        let partial = layout_latex_math(r"\begin{bmatrix}a&b\\c");
+        assert!(matches!(partial.parts.last(), Some(MathPart::Text(s)) if s == "c"));
     }
 }

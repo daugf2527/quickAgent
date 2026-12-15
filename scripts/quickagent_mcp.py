@@ -127,6 +127,58 @@ def _probe_agent_info(base_url: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _upload_attachment_binary(base_url: str, task_id: str, file_path: str, timeout: float = 30.0) -> str:
+    p = Path(file_path).expanduser()
+    if not p.is_file():
+        raise FileNotFoundError(f"attachment file not found: {file_path}")
+    data = p.read_bytes()
+    q_id = urllib.parse.quote(task_id, safe="")
+    q_name = urllib.parse.quote(p.name or "attachment", safe="")
+    url = f"{base_url.rstrip('/')}/api/session/uploadFileBinary?sessionId={q_id}&name={q_name}"
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/octet-stream",
+        },
+        method="POST",
+    )
+    try:
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            body = json.loads(raw) if raw.strip() else {}
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"uploadFileBinary HTTP {exc.code}: {raw or exc}") from exc
+    if status < 200 or status >= 300 or body.get("ok") is not True:
+        err = body.get("error")
+        msg = err.get("message") if isinstance(err, dict) else (err or f"HTTP {status}")
+        raise RuntimeError(f"failed to upload attachment {p.name}: {msg}")
+    receipt_id = ((body.get("value") or {}).get("receiptId") or "").strip()
+    if not receipt_id:
+        raise RuntimeError(f"uploadFileBinary missing receiptId for {p.name}")
+    return receipt_id
+
+
+def _prepare_attachment_content(base_url: str, task_id: str, raw_paths: Any) -> List[Dict[str, Any]]:
+    if not raw_paths:
+        return []
+    if not isinstance(raw_paths, list):
+        raise ValueError("attachments must be an array of local file paths")
+    if len(raw_paths) > 20:
+        raise ValueError("at most 20 attachments are supported per message")
+    content: List[Dict[str, Any]] = []
+    for item in raw_paths:
+        path_str = str(item or "").strip()
+        if not path_str:
+            continue
+        receipt = _upload_attachment_binary(base_url, task_id, path_str)
+        content.append({"type": "file", "receiptId": receipt})
+    return content
+
+
 def _linux_proc_fallback_urls() -> List[str]:
     """Best-effort Linux fallback for QuickAgent instances started before runtime-port.json existed."""
     if platform.system().lower() != "linux":
@@ -519,6 +571,14 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "The instruction / task prompt to send to QuickAgent.",
                 },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional list of absolute local image/file paths to upload natively as "
+                        "multimodal attachments to QuickAgent (up to 20 files, e.g. PNG/JPG/PDF)."
+                    ),
+                },
                 "workspace": {
                     "type": "string",
                     "description": (
@@ -611,6 +671,11 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "Follow-up prompt to send.",
                 },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of absolute local image/file paths to attach.",
+                },
                 "provider": {"type": "string"},
                 "model": {"type": "string"},
                 "reasoning_effort": {"type": "string"},
@@ -646,6 +711,11 @@ TOOLS: List[Dict[str, Any]] = [
                 "text": {
                     "type": "string",
                     "description": "Guidance / correction text to inject into the active turn.",
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of absolute local image/file paths to attach.",
                 },
             },
             "required": ["task_id", "text"],
@@ -816,6 +886,9 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             "prompt": prompt,
             "permission_mode": str(args.get("permission_mode") or "workspace_write"),
         }
+        content = _prepare_attachment_content(base_url, task_id, args.get("attachments"))
+        if content:
+            msg_body["content"] = content
         for key in ("provider", "model", "reasoning_effort"):
             val = str(args.get(key) or "").strip()
             if val:
@@ -860,6 +933,9 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if not task_id or not prompt:
             raise ValueError("task_id and prompt are required")
         msg_body: Dict[str, Any] = {"prompt": prompt}
+        content = _prepare_attachment_content(base_url, task_id, args.get("attachments"))
+        if content:
+            msg_body["content"] = content
         for key in ("provider", "model", "reasoning_effort", "permission_mode"):
             val = str(args.get(key) or "").strip()
             if val:
@@ -877,7 +953,11 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if not task_id or not text:
             raise ValueError("task_id and text are required")
         encoded_id = urllib.parse.quote(task_id, safe="")
-        return _api(base_url, "POST", f"/agent/tasks/{encoded_id}/interjections", payload={"text": text})
+        interject_body: Dict[str, Any] = {"text": text}
+        content = _prepare_attachment_content(base_url, task_id, args.get("attachments"))
+        if content:
+            interject_body["content"] = content
+        return _api(base_url, "POST", f"/agent/tasks/{encoded_id}/interjections", payload=interject_body)
 
     if name == "qa_approve":
         task_id = str(args.get("task_id") or "").strip()

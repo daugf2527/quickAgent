@@ -15,6 +15,7 @@ use iced::widget::{Id, button, column, container, image, row, space, svg, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
 
 
+mod formula;
 mod parser;
 #[cfg(test)]
 mod tests;
@@ -285,17 +286,8 @@ fn render_blocks<'a>(
                 col = col.push(card);
             }
             MdBlock::Math(latex) => {
-                let pretty = crate::math_format::prettify_latex_math(&latex);
-                let copy_msg = on_copy(latex.clone());
-                let math_el = cache.render_selectable_text(
-                    &pretty,
-                    if compact { 13.5 } else { 15.0 },
-                    if compact { 21.0 } else { 24.0 },
-                    (max_width - 42.0).max(160.0),
-                    p.brand_deep,
-                    CosmicWeight::MEDIUM,
-                    false,
-                );
+                let math_el = formula::render(&latex, compact, p, cache);
+                let copy_msg = on_copy(latex);
                 let card = container(
                     column![
                         row![

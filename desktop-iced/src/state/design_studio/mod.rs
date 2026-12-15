@@ -1,6 +1,11 @@
 //! Embedded Vector + UI + Tiled-Raster Design Studio state (`.svg` / `.qdesign`).
 //! Borrows Krita's layer-tree & tiled-bitmap model + Illustrator's Bezier SVG tools.
 
+mod reveal;
+pub use reveal::{
+    ActiveBrushTip, AnimatedBitmapStroke, DesignRevealAnim, append_recent_bitmap_strokes,
+};
+
 use iced::widget::image;
 use rust_design::{
     ArtboardPreset, BezierPoint, BlendMode, BrushPresetId, BrushSettings, DesignDocument,
@@ -131,6 +136,12 @@ pub enum PhotoAdjField {
     Clarity,
     Sharpen,
     Vignette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DesignFocusTarget {
+    Point([f32; 2]),
+    Rect([f32; 4]),
 }
 
 #[derive(Debug, Clone)]
@@ -381,6 +392,7 @@ pub enum DesignMessage {
         layer_id: Option<String>,
         tool: Option<DesignTool>,
         zoom: Option<f32>,
+        focus_target: Option<DesignFocusTarget>,
         inspector_tab: Option<DesignInspectorTab>,
         show_left_panel: Option<bool>,
         show_inspector: Option<bool>,
@@ -388,16 +400,6 @@ pub enum DesignMessage {
         message: Option<String>,
         bitmap_strokes: Vec<AnimatedBitmapStroke>,
     },
-}
-
-#[derive(Debug, Clone)]
-pub struct AnimatedBitmapStroke {
-    pub points: Vec<[f32; 2]>,
-    pub color: Rgba8,
-    pub radius: f32,
-    pub opacity: f32,
-    pub smudge: bool,
-    pub erase: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -434,115 +436,6 @@ pub struct CachedRasterTexture {
     pub handle: image::Handle,
 }
 
-#[derive(Debug, Clone)]
-pub struct DesignRevealAnim {
-    pub visible_layers: usize,
-    pub layer_progress: f32,
-    pub target_layers: usize,
-    pub seconds_per_layer: f32,
-    pub is_replay: bool,
-    pub last_tick: std::time::Instant,
-    /// Optional bitmap brush strokes painted by AI (e.g. charcoal/smudge demo)
-    /// played smoothly with the live glowing pen tip on top of the canvas.
-    pub bitmap_strokes: Vec<AnimatedBitmapStroke>,
-    pub bitmap_stroke_idx: usize,
-    pub bitmap_stroke_progress: f32,
-}
-
-impl DesignRevealAnim {
-    pub fn start(from_layer: usize, target_layers: usize, is_replay: bool) -> Option<Self> {
-        let clamped_from = from_layer.min(target_layers);
-        let delta = target_layers.saturating_sub(clamped_from);
-        if delta == 0 {
-            return None;
-        }
-        let seconds_per_layer = Self::pace_for(delta, is_replay);
-        Some(Self {
-            visible_layers: clamped_from,
-            layer_progress: 0.0,
-            target_layers,
-            seconds_per_layer,
-            is_replay,
-            last_tick: std::time::Instant::now(),
-            bitmap_strokes: Vec::new(),
-            bitmap_stroke_idx: 0,
-            bitmap_stroke_progress: 0.0,
-        })
-    }
-
-    pub fn start_bitmap_strokes(total_layers: usize, strokes: Vec<AnimatedBitmapStroke>) -> Option<Self> {
-        if strokes.is_empty() {
-            return None;
-        }
-        let seconds_per_layer = (2.6 / strokes.len() as f32).clamp(0.08, 0.36);
-        Some(Self {
-            visible_layers: total_layers,
-            layer_progress: 1.0,
-            target_layers: total_layers,
-            seconds_per_layer,
-            is_replay: false,
-            last_tick: std::time::Instant::now(),
-            bitmap_strokes: strokes,
-            bitmap_stroke_idx: 0,
-            bitmap_stroke_progress: 0.0,
-        })
-    }
-
-    pub fn extend_to(&mut self, new_target: usize) {
-        self.target_layers = new_target;
-        self.visible_layers = self.visible_layers.min(new_target);
-        let remaining = new_target.saturating_sub(self.visible_layers).max(1);
-        self.seconds_per_layer = Self::pace_for(remaining, self.is_replay);
-    }
-
-    fn pace_for(delta: usize, is_replay: bool) -> f32 {
-        if is_replay {
-            if delta <= 12 {
-                0.15
-            } else if delta <= 40 {
-                (3.6 / delta as f32).clamp(0.06, 0.14)
-            } else {
-                (6.0 / delta as f32).clamp(0.018, 0.075)
-            }
-        } else if delta <= 6 {
-            0.13
-        } else if delta <= 30 {
-            (2.2 / delta as f32).clamp(0.055, 0.13)
-        } else {
-            (3.2 / delta as f32).clamp(0.022, 0.065)
-        }
-    }
-
-    /// Advance using elapsed wall-clock seconds (`dt`). Returns `true` when finished.
-    pub fn advance(&mut self, dt_secs: f32) -> bool {
-        let dt = dt_secs.clamp(0.001, 0.085);
-        if !self.bitmap_strokes.is_empty() {
-            let step = dt / self.seconds_per_layer.max(0.04);
-            self.bitmap_stroke_progress += step;
-            while self.bitmap_stroke_progress >= 1.0
-                && self.bitmap_stroke_idx < self.bitmap_strokes.len()
-            {
-                self.bitmap_stroke_progress -= 1.0;
-                self.bitmap_stroke_idx += 1;
-            }
-            return self.bitmap_stroke_idx >= self.bitmap_strokes.len();
-        }
-        let step = dt / self.seconds_per_layer.max(0.008);
-        self.layer_progress += step;
-        while self.layer_progress >= 1.0 && self.visible_layers < self.target_layers {
-            self.layer_progress -= 1.0;
-            self.visible_layers += 1;
-        }
-        if self.visible_layers >= self.target_layers {
-            self.visible_layers = self.target_layers;
-            self.layer_progress = 1.0;
-            true
-        } else {
-            false
-        }
-    }
-}
-
 pub struct DesignStudioState {
     pub doc: DesignDocument,
     pub current_path: Option<String>,
@@ -571,6 +464,8 @@ pub struct DesignStudioState {
     pub lock_aspect_ratio: bool,
     pub zoom: f32,
     pub pan: [f32; 2],
+    /// Optional artboard-space point `[x, y]` pinned to viewport center by `design__focus_view`.
+    pub focus_doc_center: Option<[f32; 2]>,
     pub pen_draft: Vec<BezierPoint>,
     pub brush: BrushSettings,
     pub brush_color: Rgba8,
@@ -600,6 +495,7 @@ pub struct DesignStudioState {
     pub action_seq: u64,
     pub action_polling: bool,
     pub reveal_anim: Option<DesignRevealAnim>,
+    pub recent_bitmap_strokes: Vec<AnimatedBitmapStroke>,
     pub coach: DesignCoachState,
     pub imported_brushes: Vec<rust_design::ImportedBrush>,
     pub active_imported_brush_id: Option<String>,
@@ -637,6 +533,7 @@ impl Default for DesignStudioState {
             lock_aspect_ratio: false,
             zoom: 1.0,
             pan: [0.0, 0.0],
+            focus_doc_center: None,
             pen_draft: Vec::new(),
             brush: BrushPresetId::InkPen.default_settings(),
             brush_color: Rgba8::rgb(0x1D, 0x9E, 0x75),
@@ -660,6 +557,7 @@ impl Default for DesignStudioState {
             action_seq: 0,
             action_polling: false,
             reveal_anim: None,
+            recent_bitmap_strokes: Vec::new(),
             coach: DesignCoachState::default(),
             imported_brushes: Vec::new(),
             active_imported_brush_id: None,
@@ -722,6 +620,7 @@ impl DesignStudioState {
         self.dirty = false;
         self.error = None;
         self.reveal_anim = None;
+        self.recent_bitmap_strokes.clear();
         self.pen_draft.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -730,6 +629,7 @@ impl DesignStudioState {
         self.crop_rect_draft = None;
         self.zoom = 1.0;
         self.pan = [0.0, 0.0];
+        self.focus_doc_center = None;
         self.artboard_bg_input = self.doc.artboard.background.to_hex();
         self.mark_changed(true);
     }
