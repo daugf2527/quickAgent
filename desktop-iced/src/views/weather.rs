@@ -4,7 +4,7 @@ pub(crate) mod glass;
 use crate::state::{AppRuntime, Message, ModalKind};
 use crate::theme::*;
 use crate::views::{semibold_font, ui_font};
-use crate::weather::{Action, Forecast, INTERVAL, Scene, now};
+use crate::weather::{Action, Forecast, INTERVAL, Lookup, Scene, now};
 use iced::widget::{button, column, container, row, space, svg, text, text_input};
 use iced::{Alignment, Color, Element, Length};
 
@@ -282,19 +282,38 @@ pub fn card(app: &AppRuntime, p: Palette) -> El<'_> {
                 .padding([3, 8])
                 .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
             chip(
-                if ui.searching { "查询中" } else { "搜索" },
+                if ui.searching == Some(Lookup::Search) {
+                    "查询中"
+                } else {
+                    "搜索"
+                },
                 Action::Search,
                 false,
                 p
             ),
-            chip("IP 定位", Action::Locate, false, p)
+            chip(
+                if ui.searching == Some(Lookup::Locate) {
+                    "定位中…"
+                } else if w.station.is_none() {
+                    "IP 定位并启用"
+                } else {
+                    "IP 定位"
+                },
+                Action::Locate,
+                false,
+                p
+            )
         ]
         .spacing(7)
         .align_y(Alignment::Center);
         body = body.push(bar);
         if w.station.is_none() || !ui.cities.is_empty() {
             body = body.push(label(
-                "点选城市后才自动更新。IP 定位仅按网络出口推荐城市，结果需确认。",
+                if !ui.cities.is_empty() {
+                    "点选下方城市后，才会使用该城市的天气。"
+                } else {
+                    "IP 定位会按网络出口选择城市并每 30 分钟更新天气。也可以手动搜索。"
+                },
                 12.,
                 soft,
             ));
@@ -342,6 +361,17 @@ pub fn card(app: &AppRuntime, p: Palette) -> El<'_> {
             ]
             .align_y(Alignment::Center),
         );
+        if w.station.is_some() && w.scene != Scene::Auto {
+            body = body.push(label(
+                if w.scene == Scene::Off {
+                    "聊天背景已关闭。选择「跟随天气」可恢复自动背景。"
+                } else {
+                    "当前使用手动背景。选择「跟随天气」可按城市天气切换。"
+                },
+                12.,
+                soft,
+            ));
+        }
         let mut choices = row![].spacing(6);
         for (name, scene) in [
             ("跟随天气", Scene::Auto),

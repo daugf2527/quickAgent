@@ -1,7 +1,7 @@
 use crate::{
     QuickAgentApp,
     state::Message,
-    weather::{Action, Scene, now, provider},
+    weather::{Action, Lookup, Scene, now, provider},
 };
 use iced::Task;
 
@@ -39,7 +39,7 @@ impl QuickAgentApp {
                 return Task::none();
             }
             Action::Search | Action::Locate => {
-                if w.ui.searching {
+                if w.ui.searching.is_some() {
                     return Task::none();
                 }
                 let query = matches!(action, Action::Search).then(|| w.ui.query.trim().to_string());
@@ -47,19 +47,33 @@ impl QuickAgentApp {
                     return Task::none();
                 }
                 w.reset_search();
-                w.ui.searching = true;
+                w.ui.searching = Some(if query.is_some() {
+                    Lookup::Search
+                } else {
+                    Lookup::Locate
+                });
                 let id = w.ui.search_id;
                 return Task::perform(provider::cities(w.custom.clone(), query), move |r| {
                     Message::Weather(Action::Locations(id, r))
                 });
             }
             Action::Locations(id, result) => {
-                if id == w.ui.search_id {
-                    w.ui.searching = false;
-                    match result {
-                        Ok(cities) => w.ui.cities = cities,
-                        Err(e) => w.ui.search_error = Some(e),
+                if id != w.ui.search_id {
+                    return Task::none();
+                }
+                let Some(lookup) = w.ui.searching.take() else {
+                    return Task::none();
+                };
+                match result {
+                    // Only the explicit first-use IP button opts in to automatic updates.
+                    // A search or a possible change of city still needs confirmation.
+                    Ok(cities)
+                        if lookup == Lookup::Locate && w.station.is_none() && cities.len() == 1 =>
+                    {
+                        return self.update_weather(Action::Select(cities[0].clone()));
                     }
+                    Ok(cities) => w.ui.cities = cities,
+                    Err(e) => w.ui.search_error = Some(e),
                 }
                 return Task::none();
             }
@@ -132,6 +146,64 @@ impl QuickAgentApp {
 mod tests {
     use super::*;
     use crate::weather::Weather;
+
+    #[test]
+    fn weather_ip_first_use_fetches_and_displays_harbin_at_night() {
+        let mut app = QuickAgentApp::boot_inner(false, iced::Size::new(1000., 720.), 1.);
+        let city = crate::weather::Station {
+            code: "pzXOG".into(),
+            city: "哈尔滨".into(),
+            province: "黑龙江省".into(),
+        };
+        let _ = app.update_weather(Action::Locate);
+        let id = app.state.weather.ui.search_id;
+        let _ = app.update_weather(Action::Locations(id, Ok(vec![city.clone()])));
+        let w = &app.state.weather;
+        assert_eq!(w.station.as_ref(), Some(&city));
+        assert!(w.ui.loading && w.ui.cities.is_empty());
+        let fetch = w.ui.fetch_id;
+        let mut report = Weather::sample().report.unwrap();
+        report.sun = crate::weather::solar::Sun::parse("07:08", "15:49");
+        report.condition = "多云".into();
+        report.estimated = true;
+        report.periods = None;
+        app.state.weather.ui.preview_minute = Some(16 * 60 + 20);
+        let _ = app.update_weather(Action::Received(fetch, Ok(Box::new(report))));
+        let w = &app.state.weather;
+        assert_eq!(w.effect(), Scene::Cloud);
+        assert_eq!(w.lighting().night, 1.0);
+        assert!(!w.ui.loading);
+    }
+
+    #[test]
+    fn weather_lookup_never_overwrites_search_city_or_manual_background() {
+        let mut app = QuickAgentApp::boot_inner(false, iced::Size::new(1000., 720.), 1.);
+        let city = Weather::sample().station.unwrap();
+        let _ = app.update_weather(Action::Locate);
+        let stale = app.state.weather.ui.search_id;
+        let _ = app.update_weather(Action::Query(city.city.clone()));
+        let _ = app.update_weather(Action::Search);
+        let _ = app.update_weather(Action::Locations(stale, Ok(vec![city.clone()])));
+        let search = app.state.weather.ui.search_id;
+        let _ = app.update_weather(Action::Locations(search, Ok(vec![city.clone()])));
+        assert!(app.state.weather.station.is_none());
+        assert_eq!(app.state.weather.ui.cities, vec![city.clone()]);
+        for scene in [Scene::Off, Scene::Snow] {
+            let _ = app.update_weather(Action::Forget);
+            let _ = app.update_weather(Action::SetScene(scene));
+            let _ = app.update_weather(Action::Locate);
+            let id = app.state.weather.ui.search_id;
+            let _ = app.update_weather(Action::Locations(id, Ok(vec![city.clone()])));
+            assert_eq!(app.state.weather.effect(), scene);
+            let _ = app.update_weather(Action::Locate);
+            let id = app.state.weather.ui.search_id;
+            let mut other = city.clone();
+            other.code = "other".into();
+            let _ = app.update_weather(Action::Locations(id, Ok(vec![other.clone()])));
+            assert_eq!(app.state.weather.station.as_ref(), Some(&city));
+            assert_eq!(app.state.weather.ui.cities, vec![other]);
+        }
+    }
 
     #[test]
     fn rain_stops_then_drains_without_scheduling_forever() {

@@ -119,13 +119,19 @@ impl WetGlass {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    Search,
+    Locate,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Controls {
     pub editing: bool,
     pub draft: String,
     pub query: String,
     pub cities: Vec<Station>,
-    pub searching: bool,
+    pub searching: Option<Lookup>,
     pub loading: bool,
     pub search_id: u64,
     pub fetch_id: u64,
@@ -192,7 +198,7 @@ impl Weather {
     pub fn reset_search(&mut self) {
         self.ui.search_id += 1;
         self.ui.search_error = None;
-        self.ui.searching = false;
+        self.ui.searching = None;
         self.ui.cities.clear();
     }
     pub fn change_city(&mut self, city: Option<Station>) {
