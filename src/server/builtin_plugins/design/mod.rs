@@ -3,9 +3,11 @@
 
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
+mod preview;
 mod schema;
 
 use crate::{
+    media::visual_artifacts::VisualContext,
     server::{
         builtin_plugins::ToolHandler,
         plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
@@ -26,14 +28,44 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    future::Future,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+#[derive(Clone)]
+pub(super) struct DesignVisualScope {
+    pub(super) state_root: PathBuf,
+    pub(super) visual: VisualContext,
+}
+
+tokio::task_local! {
+    static VISUAL_SCOPE: DesignVisualScope;
+}
+
+pub(crate) fn is_tool(name: &str) -> bool {
+    name.starts_with("design__")
+}
+
+pub(crate) async fn scoped<F: Future<Output = Result<Value>>>(
+    state_root: PathBuf,
+    visual: VisualContext,
+    call: F,
+) -> Result<Value> {
+    VISUAL_SCOPE
+        .scope(DesignVisualScope { state_root, visual }, call)
+        .await
+}
+
+fn current_visual_scope() -> Option<DesignVisualScope> {
+    VISUAL_SCOPE.try_with(Clone::clone).ok()
+}
+
 pub fn package() -> Result<Package> {
     let handler: ToolHandler = Arc::new(|workspace, name, args| {
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || dispatch(&workspace, &name, &args))
+            let scope = current_visual_scope();
+            tokio::task::spawn_blocking(move || dispatch_with_scope(&workspace, &name, &args, scope.as_ref()))
                 .await
                 .context("design tool worker panicked")?
         })
@@ -71,7 +103,17 @@ pub fn package() -> Result<Package> {
     )
 }
 
+#[cfg(test)]
 fn dispatch(workspace: &Workspace, name: &str, args: &Value) -> Result<Value> {
+    dispatch_with_scope(workspace, name, args, None)
+}
+
+fn dispatch_with_scope(
+    workspace: &Workspace,
+    name: &str,
+    args: &Value,
+    visual_scope: Option<&DesignVisualScope>,
+) -> Result<Value> {
     match name {
         "design__inspect" => handle_inspect(workspace, args),
         "design__create_document" => handle_create_document(workspace, args),
@@ -81,7 +123,7 @@ fn dispatch(workspace: &Workspace, name: &str, args: &Value) -> Result<Value> {
         "design__delete_layer" => handle_delete_layer(workspace, args),
         "design__reorder_layer" => handle_reorder_layer(workspace, args),
         "design__align_layers" => handle_align_layers(workspace, args),
-        "design__paint_stroke" => handle_paint_stroke(workspace, args),
+        "design__paint_stroke" => handle_paint_stroke(workspace, args, visual_scope),
         "design__import_image" => photo_tools::handle_import_image(workspace, args),
         "design__crop_artboard" => photo_tools::handle_crop_artboard(workspace, args),
         "design__build_mask" => photo_tools::handle_build_mask(workspace, args),
@@ -1044,7 +1086,11 @@ fn handle_align_layers(workspace: &Workspace, args: &Value) -> Result<Value> {
     }))
 }
 
-fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
+fn handle_paint_stroke(
+    workspace: &Workspace,
+    args: &Value,
+    visual_scope: Option<&DesignVisualScope>,
+) -> Result<Value> {
     let raw_path = args["path"].as_str().unwrap_or("");
     let path = resolve_design_path(workspace, raw_path, true)?;
     let existed = path.is_file();
@@ -1057,6 +1103,10 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         .as_array()
         .filter(|arr| !arr.is_empty())
         .ok_or_else(|| anyhow!("strokes must be a non-empty array"))?;
+    let prepared_preview = match preview::PreviewOptions::parse(args.get("preview"))? {
+        Some(opts) => Some(preview::prepare_before(&doc, strokes, opts)?),
+        None => None,
+    };
 
     // Find target raster layer or create a fresh one on top
     let raster_idx = if let Some(id) = args["layer_id"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -1083,6 +1133,7 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
     };
 
     let layer_id = doc.layers[raster_idx].id.clone();
+    let call_alpha_lock = args["alpha_lock"].as_bool().unwrap_or(false);
     let mut total_segments = 0usize;
     let mut raw_animated_strokes: Vec<Value> = Vec::new();
     let installed_brushes = load_installed_brushes();
@@ -1111,6 +1162,10 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
             if let Some(o) = stroke["opacity"].as_f64() {
                 settings.opacity = (o as f32).clamp(0.05, 1.0);
             }
+            if let Some(t) = stroke["taper"].as_bool() {
+                settings.taper = t;
+            }
+            let alpha_lock = stroke["alpha_lock"].as_bool().unwrap_or(call_alpha_lock);
             let erase = stroke["erase"].as_bool().unwrap_or(
                 matched_imported
                     .map(|b| b.is_eraser)
@@ -1122,9 +1177,9 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
                 .unwrap_or_default();
             if !pts.is_empty() {
                 if let Some(imp) = matched_imported {
-                    bitmap.stroke_path_with_imported(&pts, imp, &settings, color, erase);
+                    bitmap.stroke_path_with_imported_opts(&pts, imp, &settings, color, erase, alpha_lock);
                 } else {
-                    bitmap.stroke_path_with_brush(&pts, &settings, color, erase);
+                    bitmap.stroke_path_with_brush_opts(&pts, &settings, color, erase, alpha_lock);
                 }
                 total_segments += pts.len().saturating_sub(1).max(1);
                 let is_smudge = matched_imported
@@ -1151,7 +1206,7 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         _ => 0,
     };
     write_doc(&path, &doc)?;
-    Ok(json!({
+    let mut out = json!({
         "created": !existed,
         "path": relative_or_display(workspace, &path),
         "abs_path": display_path(&path).replace('\\', "/"),
@@ -1159,7 +1214,12 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         "segments_painted": total_segments,
         "tiles_allocated": tiles_count,
         "animated_strokes": animated_strokes,
-    }))
+    });
+    if let Some(prepared) = prepared_preview {
+        let preview_meta = preview::finalize_preview(workspace, &path, &doc, prepared, visual_scope)?;
+        out["preview"] = preview_meta;
+    }
+    Ok(out)
 }
 
 fn compact_anim_points(pts: &[[f32; 2]], max_pts: usize) -> Vec<[f32; 2]> {
@@ -1820,5 +1880,196 @@ mod tests {
             preset_schema.get("enum").is_none(),
             "preset schema must allow installed Krita/PS brush names"
         );
+    }
+
+    #[tokio::test]
+    async fn paint_stroke_preview_renders_before_after_ref_compare_and_registers_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+
+        // Create a simple reference image inside workspace.
+        let mut ref_img = image::RgbaImage::from_pixel(256, 256, image::Rgba([240, 236, 226, 255]));
+        for y in 80..176 {
+            for x in 80..176 {
+                ref_img.put_pixel(x, y, image::Rgba([60, 65, 72, 255]));
+            }
+        }
+        ref_img.save(dir.path().join("ref_sphere.png")).unwrap();
+
+        let visual = VisualContext {
+            identity: json!({"task_id": "design-preview-task", "request_id": 1, "runtime": "single_agent"}),
+            turn: Some(1),
+            ..VisualContext::default()
+        };
+        let scope = DesignVisualScope {
+            state_root: state_dir.path().to_path_buf(),
+            visual,
+        };
+
+        // 1. Default `preview: true` -> side-by-side BEFORE | AFTER + durable visual_artifact.
+        let res = dispatch_with_scope(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "sphere.qdesign",
+                "strokes": [{
+                    "preset": "charcoal_pencil",
+                    "points": [[180.0, 200.0], [260.0, 240.0], [320.0, 210.0]],
+                    "color": "#262A30",
+                    "radius": 10.0,
+                    "opacity": 0.7
+                }],
+                "preview": true
+            }),
+            Some(&scope),
+        )
+        .unwrap();
+        let preview = &res["preview"];
+        assert_eq!(preview["mode"], "before_after");
+        assert_eq!(preview["panels"], json!(["BEFORE", "AFTER"]));
+        assert_eq!(preview["inline_visual"], json!(true));
+        let artifact_id = preview["artifact_id"].as_str().expect("artifact_id");
+        let (_, png_bytes) =
+            crate::media::visual_artifacts::read(state_dir.path(), "design-preview-task", artifact_id)
+                .expect("stored preview PNG");
+        let decoded = image::load_from_memory(&png_bytes).expect("valid PNG");
+        assert!(decoded.width() > decoded.height(), "side-by-side strip should be wider than tall");
+
+        // 2. Compare against workspace reference + grid + save_path.
+        let ref_res = dispatch_with_scope(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "sphere.qdesign",
+                "strokes": [{
+                    "preset": "smudge_blender",
+                    "points": [[200.0, 210.0], [270.0, 230.0]],
+                    "color": "#262A30",
+                    "radius": 14.0,
+                    "opacity": 0.5
+                }],
+                "preview": {
+                    "mode": "compare",
+                    "reference_path": "ref_sphere.png",
+                    "grid": true,
+                    "max_size": 256,
+                    "save_path": "previews/step2.png"
+                }
+            }),
+            Some(&scope),
+        )
+        .unwrap();
+        assert_eq!(ref_res["preview"]["mode"], "ref_compare");
+        assert_eq!(ref_res["preview"]["panels"], json!(["REF", "AFTER"]));
+        assert_eq!(ref_res["preview"]["saved_path"], "previews/step2.png");
+        assert!(dir.path().join("previews/step2.png").is_file());
+    }
+
+    #[test]
+    fn charcoal_taper_feathers_ends_and_alpha_lock_clips_to_painted_silhouette() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+
+        // 1. Single charcoal stroke across x=40..160 at y=64 -> endpoints must be softer than midpoint.
+        dispatch(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "taper.qdesign",
+                "layer_name": "炭笔排线",
+                "strokes": [{
+                    "preset": "charcoal_pencil",
+                    "points": [[40.0, 64.0], [100.0, 64.0], [160.0, 64.0]],
+                    "color": "#20242A",
+                    "radius": 6.0,
+                    "opacity": 0.45
+                }]
+            }),
+        )
+        .unwrap();
+        let doc = read_doc(&dir.path().join("taper.qdesign")).unwrap();
+        let pm = rust_design::render_document_pixmap(&doc, 1.0).unwrap();
+        let luma_at = |x: u32, y: u32| -> u32 {
+            let idx = (y as usize * pm.width() as usize + x as usize) * 4;
+            let d = pm.data();
+            d[idx] as u32 + d[idx + 1] as u32 + d[idx + 2] as u32
+        };
+        // Higher luma = lighter (closer to white background); ends must be noticeably lighter than midpoint.
+        let start_luma = luma_at(40, 64);
+        let mid_luma = luma_at(100, 64);
+        let end_luma = luma_at(160, 64);
+        assert!(
+            start_luma > mid_luma + 30 && end_luma > mid_luma + 30,
+            "tapered charcoal endpoints should be lighter than midpoint (start={start_luma}, mid={mid_luma}, end={end_luma})"
+        );
+
+        // 2. Alpha lock: paint a clean warm disc on a dedicated layer, then sweep dark charcoal across it with alpha_lock=true.
+        dispatch(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "taper.qdesign",
+                "layer_name": "锁透明球体",
+                "strokes": [{
+                    "preset": "ink_pen",
+                    "points": [[200.0, 200.0]],
+                    "color": "#F5F2EB",
+                    "radius": 24.0,
+                    "hardness": 1.0,
+                    "opacity": 1.0
+                }]
+            }),
+        )
+        .unwrap();
+        dispatch(
+            &ws,
+            "design__paint_stroke",
+            &json!({
+                "path": "taper.qdesign",
+                "layer_name": "锁透明球体",
+                "alpha_lock": true,
+                "strokes": [{
+                    "preset": "charcoal_pencil",
+                    "points": [[150.0, 200.0], [250.0, 200.0]],
+                    "color": "#111111",
+                    "radius": 12.0,
+                    "opacity": 0.9
+                }]
+            }),
+        )
+        .unwrap();
+        let doc2 = read_doc(&dir.path().join("taper.qdesign")).unwrap();
+        let locked_layer = doc2
+            .layers
+            .iter()
+            .find(|n| n.name == "锁透明球体")
+            .expect("locked layer");
+        let rust_design::NodeKind::Raster { bitmap } = &locked_layer.kind else {
+            panic!("expected raster");
+        };
+        let alpha_at = |x: i32, y: i32| -> u8 {
+            let tx = x.div_euclid(64);
+            let ty = y.div_euclid(64);
+            let lx = x.rem_euclid(64) as usize;
+            let ly = y.rem_euclid(64) as usize;
+            bitmap
+                .tiles
+                .get(&(tx, ty))
+                .map(|t| t[(ly * 64 + lx) * 4 + 3])
+                .unwrap_or(0)
+        };
+        let r_at = |x: i32, y: i32| -> u8 {
+            let tx = x.div_euclid(64);
+            let ty = y.div_euclid(64);
+            let lx = x.rem_euclid(64) as usize;
+            let ly = y.rem_euclid(64) as usize;
+            bitmap.tiles[&(tx, ty)][(ly * 64 + lx) * 4]
+        };
+        // Inside the disc (200, 200) must be darkened by charcoal; outside (160, 200) & (240, 200) must remain alpha == 0!
+        assert!(alpha_at(200, 200) > 200);
+        assert!(r_at(200, 200) < 160, "inside alpha-locked silhouette must accept dark charcoal");
+        assert_eq!(alpha_at(160, 200), 0, "alpha_lock must prevent spilling outside left silhouette");
+        assert_eq!(alpha_at(240, 200), 0, "alpha_lock must prevent spilling outside right silhouette");
     }
 }

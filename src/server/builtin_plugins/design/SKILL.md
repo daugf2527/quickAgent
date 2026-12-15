@@ -17,8 +17,17 @@ description: 矢量绘图、SVG 插画、UI 界面原型与 Krita 风格分块�
    - `design.add_layer`：精准新增单个矩形、椭圆、直线、贝塞尔路径、文本或稀疏位图图层；
    - `design.update_layer`：按 `layer_id` 或 `layer_name` 局部修改位置、尺寸、填充/线性渐变、描边/虚线、圆角、文字内容/字号/对齐、不透明度、混合模式（`normal`/`multiply`/`screen`/`overlay`）、可见性或贝塞尔路径；
    - `design.reorder_layer` / `design.delete_layer` / `design.align_layers`：调整图层层级、删除冗余元素或一键对齐/等距分布。
-4. **Krita 风格位图笔刷手绘（含素描炭笔与涂抹擦笔）**：
-   - 需叠加油画/素描/水彩/光影/手绘笔触时，调用 `design.paint_stroke({ path, strokes: [{ preset, points, color, radius, hardness, opacity, erase }] })`（支持 9 款预设：`ink_pen` / `soft_airbrush` / `charcoal_pencil`（素描炭笔） / `smudge_blender`（素描涂抹擦笔，沿运笔方向揉匀明暗交界线） / `marker_chisel` / `watercolor` / `calligraphy` / `sparkle_scatter` / `soft_eraser`）。
+4. **Krita 风格位图笔刷手绘（素描排线规范、`alpha_lock` 与实时睁眼闭环）**：
+   - 需叠加油画/素描/水彩/光影/手绘笔触时，调用 `design.paint_stroke({ path, layer_name, alpha_lock, strokes: [{ preset, points, color, radius, hardness, opacity, taper, erase }], preview })`（既支持 9 款内置预设：`ink_pen` / `soft_airbrush` / `charcoal_pencil` / `smudge_blender` / `marker_chisel` / `watercolor` / `calligraphy` / `sparkle_scatter` / `soft_eraser`，也支持 `design.inspect` 返回的 `installed_brushes` 里的已安装 Krita/PS 笔刷名）。
+   - **真正素描排线铁律（拒绝糊泥与乱涂）**：
+     - **每笔自带「轻起—重行—轻收」两头渐隐**：`charcoal_pencil` 与 Krita 炭笔默认启用两端半径与不透明度渐隐（`taper: true`），天然消除梳齿与方头切口；
+     - **交叉排线夹角约 `30°`（`25°～35°` 菱形格）**：素描质感来自有秩序的斜排线——第一层顺大面/光影走势轻排（如 `-45°`），暗部/明暗交界线加深时叠第二层与之成 **`~30°` 夹角** 的排线（如 `-15°` 或 `-75°`），严禁画成 `90°` 垂直井字格，更严禁拿 `smudge_blender` 大面积把画面揉成一团模糊灰泥；
+     - **先铺干净主体底形再开 `alpha_lock: true`（锁定透明像素）**：画石膏球体、几何体或人物大块面时，先在主体位图层铺出干净无毛边的底色轮廓（例如暖纸色 `#F5F2EB`），随后开启 `alpha_lock: true` 用极细低透明 `charcoal_pencil`（`radius 1.5~3.5px`, `opacity 0.06~0.18`）放心大面积 `30°` 交叉排线（可辅以极低透明 `soft_airbrush` 托底体积），边缘天然刀切般干净利落，绝不溢出毛边黑圈；
+     - **反光是暗部里的浅灰，严禁用 `soft_eraser` 在反光区抠出突兀白斑**。
+   - **节奏化「落笔 + 实时睁眼」闭环**：
+     - **起形、轮廓、五官刻画、局部微调**：每批 **15～30 笔** + `preview: true`（或 `preview: { mode: "compare", reference_path: "ref.png", grid: true }`）；
+     - **大面积铺素描调子与交叉排线**：允许每批 **80～180 笔** 低透明密排 + `preview: true` / `preview: { mode: "full" }`；
+     - 预览图会自动注入你的下一步视觉上下文，直接肉眼检查比例、30° 排线疏密、明暗交界线与投影咬合，再针对性下一批修正。
    - 若任务需要参照用户上传的图片做局部放大对比或 `design.import_image` 导入，**严禁猜测内部路径或探测本地 HTTP URL**，直接调 `attachments.read_attachment({ attachment_id, save_to: "reference.jpg" })` 安全导出到工作区后再读取；精修局部（如脸部/手部）时，在 `design.focus_view` 传 `focus_rect: [x, y, w, h]` 或 `center: [x, y]` 让目标居中显示，收尾再设 `zoom: 1.0` 展示全图。
    - 画人物肖像或人体写生素描时，**必须严格遵循下方「美院人像与人体素描精要」**，严禁跳过结构测量直接抹黑、严禁“修图式局部硬抠”，更严禁套黑白滤镜冒充手绘。
 5. **纯 Rust 确定性 PS + 局部 AI 创成式填充混合修图闭环（主体 100% 原始像素不走样）**：

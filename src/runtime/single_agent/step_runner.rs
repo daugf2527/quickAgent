@@ -163,6 +163,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                 );
                 w.context_doc.mark_last_segment_host_program();
                 w.program = Some(runtime);
+                w.pending_visual_previews = std::mem::take(&mut hints.visual_previews);
                 w.nudges.observe_step(&step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)
@@ -300,6 +301,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             w.context_doc.mark_last_segment_host_program();
         }
         w.program = Some(runtime);
+        w.pending_visual_previews.clear();
         step_obs.failed = true;
         w.nudges.observe_step(&step_obs, libs);
         context.save_window(w).await?;
@@ -361,6 +363,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
             )
             .await?;
             w.program = Some(runtime);
+            w.pending_visual_previews.clear();
             w.context_doc
                 .record_rejection(assistant_msg, call_id, "COMPILE_ERROR", &msg);
             let mut fail_obs = runtime_nudges::StepObservation::new(step);
@@ -434,6 +437,7 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
                     call_id,
                 );
                 w.program = Some(runtime);
+                w.pending_visual_previews = std::mem::take(&mut hints.visual_previews);
                 record_step_nudge(w, &step_obs, libs);
                 context.save_window(w).await?;
                 Ok(StepFlow::Continue)

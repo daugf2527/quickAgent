@@ -93,6 +93,50 @@ fn record_completed_writes(tool: &str, result: &Value, completed: &mut Vec<Strin
     }
 }
 
+fn collect_inline_visual_preview(
+    tool: &str,
+    result: &Value,
+    previews: &mut Vec<context_doc::InlineVisualPreview>,
+) {
+    const MAX_INLINE_PREVIEWS: usize = 2;
+    let Some(preview) = result.get("preview") else {
+        return;
+    };
+    if preview["inline_visual"].as_bool() != Some(true) {
+        return;
+    }
+    let Some(artifact_id) = preview["artifact_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return;
+    };
+    let path = result["path"].as_str().unwrap_or("canvas");
+    let mode = preview["mode"].as_str().unwrap_or("compare");
+    let rect = preview["artboard_rect"].to_string();
+    let panels = preview["panels"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "PREVIEW".to_owned());
+    let caption = format!(
+        "[Live Canvas Preview from `{tool}` on `{path}` | mode={mode} | panels={panels} | artboard_rect={rect} | artifact_id={artifact_id}]\nInspect these rendered pixels directly (alignment, proportion, tone, edge softness) and adjust your next stroke batch accordingly."
+    );
+    previews.push(context_doc::InlineVisualPreview {
+        artifact_id: artifact_id.to_owned(),
+        caption,
+    });
+    if previews.len() > MAX_INLINE_PREVIEWS {
+        let excess = previews.len() - MAX_INLINE_PREVIEWS;
+        previews.drain(0..excess);
+    }
+}
+
 fn attach_completed_writes(err: &mut Value, completed: &[String]) {
     if completed.is_empty() {
         return;
@@ -177,6 +221,11 @@ pub(super) async fn drive_vm_segment(
                             }
                             if !is_error {
                                 record_completed_writes(&name, &result, &mut completed_writes);
+                                collect_inline_visual_preview(
+                                    &name,
+                                    &result,
+                                    &mut hints.visual_previews,
+                                );
                                 context_doc::tag_resource_handle_in_turn(
                                     &mut result,
                                     next_ref_id,

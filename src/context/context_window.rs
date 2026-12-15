@@ -93,8 +93,9 @@ pub fn estimate(value: &Value) -> usize {
         Value::Object(fields)
             if matches!(
                 fields.get("type").and_then(Value::as_str),
-                Some("image_url" | "image_ref")
-            ) =>
+                Some("image_url" | "image_ref" | "input_image")
+            ) || (fields.get("type").and_then(Value::as_str) == Some("image")
+                && fields.contains_key("source")) =>
         {
             4096
         }

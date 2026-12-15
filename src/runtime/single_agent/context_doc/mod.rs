@@ -14,7 +14,7 @@
 mod format;
 mod indexers;
 
-pub use format::SegmentContextHints;
+pub use format::{InlineVisualPreview, SegmentContextHints};
 pub(super) use format::{
     collect_delegated_markers, tag_resource_handle, tag_resource_handle_in_turn,
 };

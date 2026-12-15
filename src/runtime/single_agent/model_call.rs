@@ -325,6 +325,20 @@ pub(super) fn build_request_body(
     w: &Window,
     libs: &Libraries,
 ) -> Value {
+    let previews = if w.disable_inline_visuals {
+        &[][..]
+    } else {
+        w.pending_visual_previews.as_slice()
+    };
+    build_request_body_with_visuals(s, w, libs, previews)
+}
+
+fn build_request_body_with_visuals(
+    s: &Session<'_>,
+    w: &Window,
+    libs: &Libraries,
+    inline_visuals: &[super::context_doc::InlineVisualPreview],
+) -> Value {
     let base = w.pinned_system_prompt.as_deref().unwrap_or(V2_SYSTEM_PROMPT);
     let role = session_role(s);
     let is_responses = s
@@ -375,7 +389,14 @@ pub(super) fn build_request_body(
             }
         }
     };
-    build_request_body_for_doc_with_plan(s, &w.context_doc, base, libs, ephemeral_tail.as_deref())
+    build_request_body_for_doc_with_plan_and_visuals(
+        s,
+        &w.context_doc,
+        base,
+        libs,
+        ephemeral_tail.as_deref(),
+        inline_visuals,
+    )
 }
 
 pub(super) fn pinned_system_prompt(s: &Session<'_>, libs: &Libraries) -> String {
@@ -645,6 +666,68 @@ fn build_request_body_for_doc_with_plan(
     libs: &Libraries,
     live_plan: Option<&str>,
 ) -> Value {
+    build_request_body_for_doc_with_plan_and_visuals(s, doc, base_prompt, libs, live_plan, &[])
+}
+
+fn append_ephemeral_visual_tail(
+    s: &Session<'_>,
+    messages: &mut Vec<Value>,
+    inline_visuals: &[super::context_doc::InlineVisualPreview],
+) {
+    use base64::Engine as _;
+
+    if inline_visuals.is_empty() {
+        return;
+    }
+    let mut parts = Vec::with_capacity(inline_visuals.len() * 2);
+    for preview in inline_visuals {
+        match crate::media::visual_artifacts::read(
+            s.state.workspace.root(),
+            s.task,
+            &preview.artifact_id,
+        ) {
+            Ok((_, bytes)) if bytes.len() <= crate::media::visual_artifacts::MAX_INPUT_BYTES => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                parts.push(json!({"type": "text", "text": preview.caption}));
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:image/png;base64,{b64}"),
+                        "detail": "auto"
+                    }
+                }));
+            }
+            Ok(_) => {
+                tracing::debug!(
+                    artifact_id = %preview.artifact_id,
+                    "skipping oversized ephemeral inline visual preview"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(
+                    artifact_id = %preview.artifact_id,
+                    error = %err,
+                    "skipping unreadable ephemeral inline visual preview"
+                );
+            }
+        }
+    }
+    if !parts.is_empty() {
+        messages.push(json!({
+            "role": "user",
+            "content": parts,
+        }));
+    }
+}
+
+fn build_request_body_for_doc_with_plan_and_visuals(
+    s: &Session<'_>,
+    doc: &super::context_doc::ContextDocument,
+    base_prompt: &str,
+    libs: &Libraries,
+    live_plan: Option<&str>,
+    inline_visuals: &[super::context_doc::InlineVisualPreview],
+) -> Value {
     let mut system_text = without_runtime_identity(base_prompt);
     let has_pinned_sdk = system_text.contains("/* === RUNTIME HOST SDK (.d.ts) === */");
     if !has_pinned_sdk {
@@ -689,6 +772,7 @@ fn build_request_body_for_doc_with_plan(
     if let Some(plan_block) = live_plan {
         append_ephemeral_plan_tail(&mut messages, plan_block, is_responses, is_messages);
     }
+    append_ephemeral_visual_tail(s, &mut messages, inline_visuals);
 
     let mut body = json!({
         "model": s.model,
@@ -754,15 +838,36 @@ fn strip_non_completions_reasoning_fields(body: &mut Value, preserve_current_tur
     }
 }
 
+fn is_multimodal_rejection(err: &anyhow::Error) -> bool {
+    let lower = format!("{err:#}").to_ascii_lowercase();
+    let is_client_err = lower.contains("400")
+        || lower.contains("422")
+        || lower.contains("invalid_request")
+        || lower.contains("unsupported");
+    let mentions_media = lower.contains("image")
+        || lower.contains("vision")
+        || lower.contains("multimodal")
+        || lower.contains("input_image")
+        || lower.contains("image_url")
+        || lower.contains("content block");
+    is_client_err && mentions_media
+}
+
 pub(super) async fn call_model(
     s: &Session<'_>,
     w: &mut Window,
     libs: &Libraries,
     step: usize,
 ) -> Result<ModelReply> {
-    let body = build_request_body(s, w, libs);
+    let pending_visuals = std::mem::take(&mut w.pending_visual_previews);
+    let active_visuals = if w.disable_inline_visuals {
+        &[][..]
+    } else {
+        pending_visuals.as_slice()
+    };
+    let body = build_request_body_with_visuals(s, w, libs, active_visuals);
     let node = format!("step_{}_{}", s.turn, step);
-    send_model_request(
+    match send_model_request(
         s,
         w.task_node_id.as_deref(),
         body,
@@ -773,6 +878,31 @@ pub(super) async fn call_model(
         Some(&mut w.codex_turn_state),
     )
     .await
+    {
+        Ok(reply) => Ok(reply),
+        Err(err) if !active_visuals.is_empty() && is_multimodal_rejection(&err) => {
+            tracing::warn!(
+                error = %err,
+                model = %s.model,
+                provider = %s.state.provider_name,
+                "provider rejected ephemeral inline visual preview; retrying text-only"
+            );
+            w.disable_inline_visuals = true;
+            let fallback_body = build_request_body_with_visuals(s, w, libs, &[]);
+            send_model_request(
+                s,
+                w.task_node_id.as_deref(),
+                fallback_body,
+                &node,
+                step,
+                "agent",
+                Some(&mut w.token_calibration),
+                Some(&mut w.codex_turn_state),
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(super) async fn call_virtual_model(
@@ -1818,6 +1948,120 @@ mod tests {
         };
         let leaf_prompt = super::pinned_system_prompt(&leaf, &Libraries::new());
         assert!(!leaf_prompt.contains("Configured models available for `host.delegate"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ephemeral_inline_visual_preview_materializes_on_responses_messages_and_chat_without_mutating_history() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state =
+            crate::server::agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
+        let visual = crate::media::visual_artifacts::VisualContext {
+            identity: json!({"task_id": "t-vis", "request_id": 1, "runtime": "single_agent"}),
+            turn: Some(1),
+            ..Default::default()
+        };
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(16, 12)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let saved = crate::media::visual_artifacts::save(
+            &root,
+            &visual,
+            json!({"source": "design__paint_stroke.preview"}),
+            &png,
+        )
+        .unwrap();
+        let artifact_id = saved["artifact_id"].as_str().unwrap().to_owned();
+
+        let mut w = Window::default();
+        w.context_doc.begin_turn(1, "画一个炭笔石膏球体");
+        w.pending_visual_previews.push(super::super::context_doc::InlineVisualPreview {
+            artifact_id: artifact_id.clone(),
+            caption: "[Live Canvas Preview] BEFORE | AFTER".into(),
+        });
+
+        // 1. OpenAI Responses API -> trailing user message with `input_image`.
+        state.provider_name = "subapi".into();
+        state.provider_routes.insert(
+            "subapi".into(),
+            crate::server::agent_service::AgentProviderRoute {
+                responses: true,
+                messages: false,
+                messages_capabilities: Default::default(),
+                url: "http://subapi.example/v1".into(),
+                api_key: "k".into(),
+                models: Default::default(),
+                max_output_tokens: Default::default(),
+                context_windows: Default::default(),
+                long_context_thresholds: Default::default(),
+                model_costs: Default::default(),
+            },
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let session = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-vis",
+            model: "gpt-6.3-astra",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 200_000,
+        };
+        let resp_body = super::build_request_body(&session, &w, &Libraries::new());
+        let last_input = resp_body["input"].as_array().unwrap().last().unwrap();
+        assert_eq!(last_input["role"], "user");
+        let content = last_input["content"].as_array().unwrap();
+        assert!(
+            content.iter().any(|p| p["type"] == "input_image"
+                && p["image_url"].as_str().unwrap().starts_with("data:image/png;base64,")),
+            "Responses API wire body must carry ephemeral input_image: {last_input}"
+        );
+        // History itself stays strictly text-only (zero base64 persisted).
+        assert_eq!(w.context_doc.render_conversation_messages().len(), 1);
+
+        // 2. Anthropic Messages API -> trailing user message with base64 `image` block.
+        drop(session);
+        state.provider_routes.get_mut("subapi").unwrap().responses = false;
+        state.provider_routes.get_mut("subapi").unwrap().messages = true;
+        let session_msg = Session {
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            state: &state,
+            task: "t-vis",
+            model: "gpt-6.3-astra",
+            turn: 1,
+            cancel: &cancel,
+            ban_execution: false,
+            scope: "main".into(),
+            parent: None,
+            input_budget: 200_000,
+        };
+        let msg_body = super::build_request_body(&session_msg, &w, &Libraries::new());
+        let last_msg = msg_body["messages"].as_array().unwrap().last().unwrap();
+        assert!(
+            last_msg["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["type"] == "image" && p["source"]["type"] == "base64"),
+            "Anthropic Messages wire body must carry base64 image block: {last_msg}"
+        );
+
+        // 3. When `disable_inline_visuals` is set (text-only fallback), no image block is sent.
+        w.disable_inline_visuals = true;
+        let fallback_body = super::build_request_body(&session_msg, &w, &Libraries::new());
+        assert!(
+            !fallback_body.to_string().contains("data:image/png;base64,"),
+            "fallback must omit inline images"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

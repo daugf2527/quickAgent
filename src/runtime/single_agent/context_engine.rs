@@ -73,6 +73,14 @@ pub(crate) struct Window {
     /// on subsequent Responses API steps within the same turn.
     #[serde(skip)]
     pub(crate) codex_turn_state: Option<String>,
+    /// Ephemeral inline visual previews (e.g. from `design__paint_stroke` with
+    /// `preview: true`) delivered once on the immediately following model call.
+    #[serde(skip)]
+    pub(crate) pending_visual_previews: Vec<context_doc::InlineVisualPreview>,
+    /// Set to true if the active provider/model rejects inline multimodal blocks,
+    /// allowing automatic text-only fallback for the rest of the turn.
+    #[serde(skip)]
+    pub(crate) disable_inline_visuals: bool,
 }
 
 fn blueprint_preload_status(report: &blueprint_vm::PreloadReport) -> String {
@@ -228,6 +236,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         w.program = Some(repl);
         w.next_ref_id = 1;
         w.codex_turn_state = None;
+        w.pending_visual_previews.clear();
         // The model only sees text: an admitted image is registered as durable
         // image_artifact_id visual material and a file keeps its attachment_id with
         // read instructions, so a picture-only turn with an empty prompt still
@@ -1159,6 +1168,8 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
                 last_model_request_at_ms: w.last_model_request_at_ms,
                 nudges: w.nudges.clone(),
                 codex_turn_state: None,
+                pending_visual_previews: Vec::new(),
+                disable_inline_visuals: w.disable_inline_visuals,
             };
             let placeholder_manifest = json!({
                 "kind": "frozen_prefix_snapshots",

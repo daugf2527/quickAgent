@@ -202,6 +202,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "path": { "type": "string" },
                     "layer_id": { "type": "string", "description": "可选目标位图图层 ID" },
                     "layer_name": { "type": "string", "description": "可选新建/匹配位图图层名" },
+                    "alpha_lock": { "type": "boolean", "description": "是否开启「锁定透明像素」（默认 false）。开启后所有笔触只在当前图层已有不透明底形内部上色，绝不溢出外轮廓，适合给石膏几何体、脸部或服装底形做大面积排线铺调而不产生毛边。" },
                     "strokes": {
                         "type": "array",
                         "description": "笔触数组",
@@ -221,11 +222,56 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
                                 "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },
                                 "opacity": { "type": "number", "description": "笔刷流量/不透明度 0.05..1.0（可选）" },
+                                "taper": { "type": "boolean", "description": "是否启用「两头轻起轻收」压感与不透明度渐隐（炭笔/擦笔默认 true，可彻底避免排线梳齿与方头切口）" },
+                                "alpha_lock": { "type": "boolean", "description": "单笔覆盖图层级 alpha_lock 开关（可选）" },
                                 "erase": { "type": "boolean", "description": "是否为橡皮擦（默认 false）" }
                             },
                             "required": ["points"]
                         },
                         "minItems": 1
+                    },
+                    "preview": {
+                        "oneOf": [
+                            { "type": "boolean" },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "mode": {
+                                        "type": "string",
+                                        "enum": ["compare", "before_after", "ref_compare", "local", "full"],
+                                        "description": "预览模式：compare（默认：传 reference_path 时输出「参考图局部 | 当前局部」并排对比，否则输出「落笔前 | 落笔后」局部并排对比）；before_after（强制前后对比）；ref_compare（参考图对比）；local（当前局部特写）；full（全画板缩略图）"
+                                    },
+                                    "rect": {
+                                        "type": "array",
+                                        "items": { "type": "number" },
+                                        "minItems": 4,
+                                        "maxItems": 4,
+                                        "description": "可选画板裁剪区域 [x, y, w, h]；省略时自动围绕本次笔触外接框加 padding 裁剪"
+                                    },
+                                    "padding": {
+                                        "type": "number",
+                                        "description": "自动裁剪四周留白 px（默认 48，范围 8..256）"
+                                    },
+                                    "max_size": {
+                                        "type": "integer",
+                                        "description": "单面板最大边长 px（默认 384，范围 128..640）"
+                                    },
+                                    "reference_path": {
+                                        "type": "string",
+                                        "description": "可选工作区内参考图路径；compare / ref_compare 模式下将同比例参考区域与当前画布局部左右并排对比"
+                                    },
+                                    "save_path": {
+                                        "type": "string",
+                                        "description": "可选将本次局部预览 PNG 额外保存到工作区相对路径"
+                                    },
+                                    "grid": {
+                                        "type": "boolean",
+                                        "description": "是否叠加轻量 4x4 比例辅助线（默认 false）"
+                                    }
+                                }
+                            }
+                        ],
+                        "description": "轻量自动局部视觉回传（推荐每落 10~30 笔关键结构或明暗笔触时开启 preview: true）。会在本次调用中渲染低分辨率局部对比图并自动注入下一步视觉上下文，无需额外调 export_png + register_image + analyze_images，同时返回 artifact_id。"
                     }
                 },
                 "required": ["path", "strokes"]

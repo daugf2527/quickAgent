@@ -136,12 +136,25 @@ impl TiledBitmap {
         color: Rgba8,
         force_erase: bool,
     ) {
+        self.stroke_path_with_imported_opts(points, imported, override_settings, color, force_erase, false);
+    }
+
+    /// Paint an imported brush stroke with optional `alpha_lock` (locks transparent pixels).
+    pub fn stroke_path_with_imported_opts(
+        &mut self,
+        points: &[[f32; 2]],
+        imported: &crate::brush_pack::ImportedBrush,
+        override_settings: &BrushSettings,
+        color: Rgba8,
+        force_erase: bool,
+        alpha_lock: bool,
+    ) {
         if points.is_empty() {
             return;
         }
         let erase = force_erase || imported.is_eraser;
         if !erase && imported.is_smudge {
-            self.stroke_path_smudge(points, override_settings);
+            self.stroke_path_smudge(points, override_settings, alpha_lock);
             return;
         }
         if !erase && imported.is_watercolor && imported.tips.is_empty() {
@@ -154,7 +167,7 @@ impl TiledBitmap {
             return;
         }
         if imported.tips.is_empty() {
-            self.stroke_path_with_brush(points, override_settings, color, erase);
+            self.stroke_path_with_brush_opts(points, override_settings, color, erase, alpha_lock);
             return;
         }
 
@@ -174,15 +187,17 @@ impl TiledBitmap {
                 cx,
                 cy,
                 base_r,
+                1.0,
                 override_settings,
                 &imported.tips[0],
                 imported.paper_texture.as_ref(),
                 color,
                 erase,
+                alpha_lock,
                 0.0,
             );
         } else {
-            for w in points.windows(2) {
+            for (seg_idx, w) in points.windows(2).enumerate() {
                 let fx = w[0][0] - self.offset[0];
                 let fy = w[0][1] - self.offset[1];
                 let tx = w[1][0] - self.offset[0];
@@ -190,7 +205,8 @@ impl TiledBitmap {
                 let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
                 let seg_angle = (ty - fy).atan2(tx - fx);
                 let steps = ((seg_len / spacing).ceil() as usize).max(1);
-                for i in 0..=steps {
+                let start_i = if seg_idx == 0 { 0 } else { 1 };
+                for i in start_i..=steps {
                     let frac = i as f32 / steps as f32;
                     let cx = fx + (tx - fx) * frac;
                     let cy = fy + (ty - fy) * frac;
@@ -199,11 +215,7 @@ impl TiledBitmap {
                     } else {
                         0.5
                     };
-                    let taper_mul = if override_settings.taper {
-                        (prog.min(1.0 - prog) / 0.14).clamp(0.32, 1.0)
-                    } else {
-                        1.0
-                    };
+                    let (taper_r, taper_a) = stroke_taper_factors(prog, override_settings, true);
                     let mut sx = cx;
                     let mut sy = cy;
                     if override_settings.scatter > 0.01 {
@@ -220,12 +232,14 @@ impl TiledBitmap {
                     self.dab_tip_stamp(
                         sx,
                         sy,
-                        (base_r * taper_mul).max(1.0),
+                        (base_r * taper_r).max(1.0),
+                        taper_a,
                         override_settings,
                         tip,
                         imported.paper_texture.as_ref(),
                         color,
                         erase,
+                        alpha_lock,
                         seg_angle + jitter_rot,
                     );
                     dab_idx = dab_idx.wrapping_add(1);
@@ -244,11 +258,13 @@ impl TiledBitmap {
         cx: f32,
         cy: f32,
         radius: f32,
+        opacity_mul: f32,
         brush: &BrushSettings,
         tip: &crate::brush_pack::BrushTipMask,
         paper: Option<&crate::brush_pack::BrushTipMask>,
         color: Rgba8,
         erase: bool,
+        alpha_lock: bool,
         stroke_angle_rad: f32,
     ) {
         let min_x = (cx - radius - 1.0).floor() as i32;
@@ -260,7 +276,10 @@ impl TiledBitmap {
         let min_ty = min_y.div_euclid(TILE_SIZE);
         let max_ty = max_y.div_euclid(TILE_SIZE);
 
-        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0);
+        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0) * opacity_mul.clamp(0.0, 1.0);
+        if src_a <= 0.001 {
+            return;
+        }
         let angle = brush.angle_deg.to_radians() + stroke_angle_rad * 0.25;
         let cos_a = angle.cos();
         let sin_a = angle.sin();
@@ -269,7 +288,7 @@ impl TiledBitmap {
 
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
-                let tile = if erase {
+                let tile = if erase || alpha_lock {
                     let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
                         continue;
                     };
@@ -320,6 +339,19 @@ impl TiledBitmap {
                                 tile[idx + 1] = 0;
                                 tile[idx + 2] = 0;
                             }
+                        } else if alpha_lock {
+                            if tile[idx + 3] == 0 {
+                                continue;
+                            }
+                            let dr = tile[idx] as f32 / 255.0;
+                            let dg = tile[idx + 1] as f32 / 255.0;
+                            let db = tile[idx + 2] as f32 / 255.0;
+                            let sr = color.r as f32 / 255.0;
+                            let sg = color.g as f32 / 255.0;
+                            let sb = color.b as f32 / 255.0;
+                            tile[idx] = ((sr * alpha + dr * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 1] = ((sg * alpha + dg * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 2] = ((sb * alpha + db * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
                         } else {
                             let dr = tile[idx] as f32 / 255.0;
                             let dg = tile[idx + 1] as f32 / 255.0;
@@ -343,7 +375,7 @@ impl TiledBitmap {
                                     .clamp(0.0, 1.0)
                                     * 255.0)
                                     .round() as u8;
-                                tile[idx + 3] = (out_a * 255.0).round() as u8;
+                                tile[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
                             }
                         }
                     }
@@ -361,11 +393,23 @@ impl TiledBitmap {
         color: Rgba8,
         erase: bool,
     ) {
+        self.stroke_path_with_brush_opts(points, brush, color, erase, false);
+    }
+
+    /// Paint a procedural brush stroke with optional `alpha_lock` (locks transparent pixels).
+    pub fn stroke_path_with_brush_opts(
+        &mut self,
+        points: &[[f32; 2]],
+        brush: &BrushSettings,
+        color: Rgba8,
+        erase: bool,
+        alpha_lock: bool,
+    ) {
         if points.is_empty() {
             return;
         }
         if !erase && brush.preset == BrushPresetId::SmudgeBlender {
-            self.stroke_path_smudge(points, brush);
+            self.stroke_path_smudge(points, brush, alpha_lock);
             return;
         }
         if !erase && brush.preset == BrushPresetId::Watercolor {
@@ -384,16 +428,17 @@ impl TiledBitmap {
         if points.len() == 1 {
             let cx = points[0][0] - self.offset[0];
             let cy = points[0][1] - self.offset[1];
-            self.dab_advanced(cx, cy, base_r, brush, color, erase, 0);
+            self.dab_advanced(cx, cy, base_r, 1.0, brush, color, erase, alpha_lock, 0);
         } else {
-            for w in points.windows(2) {
+            for (seg_idx, w) in points.windows(2).enumerate() {
                 let fx = w[0][0] - self.offset[0];
                 let fy = w[0][1] - self.offset[1];
                 let tx = w[1][0] - self.offset[0];
                 let ty = w[1][1] - self.offset[1];
                 let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
                 let steps = ((seg_len / spacing).ceil() as usize).max(1);
-                for i in 0..=steps {
+                let start_i = if seg_idx == 0 { 0 } else { 1 };
+                for i in start_i..=steps {
                     let frac = i as f32 / steps as f32;
                     let cx = fx + (tx - fx) * frac;
                     let cy = fy + (ty - fy) * frac;
@@ -402,12 +447,7 @@ impl TiledBitmap {
                     } else {
                         0.5
                     };
-                    let taper_mul = if brush.taper {
-                        let edge = (prog.min(1.0 - prog) / 0.16).clamp(0.28, 1.0);
-                        edge
-                    } else {
-                        1.0
-                    };
+                    let (taper_r, taper_a) = stroke_taper_factors(prog, brush, false);
                     let mut sx = cx;
                     let mut sy = cy;
                     if brush.scatter > 0.01 {
@@ -423,9 +463,9 @@ impl TiledBitmap {
                         let hs = hash_u32(dab_idx.wrapping_mul(83492791) ^ 0xC2B2AE35);
                         base_r * (0.45 + 0.75 * (hs as f32 / u32::MAX as f32))
                     } else {
-                        base_r * taper_mul
+                        base_r * taper_r
                     };
-                    self.dab_advanced(sx, sy, dab_r.max(0.8), brush, color, erase, dab_idx);
+                    self.dab_advanced(sx, sy, dab_r.max(0.8), taper_a, brush, color, erase, alpha_lock, dab_idx);
                     dab_idx = dab_idx.wrapping_add(1);
                 }
                 walked += seg_len;
@@ -490,7 +530,7 @@ impl TiledBitmap {
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
             // Safety fallback for gigantic canvas-wide strokes
             for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, brush, color, false, idx as u32);
+                self.dab_advanced(cx, cy, base_r, 1.0, brush, color, false, false, idx as u32);
             }
             return;
         }
@@ -605,16 +645,21 @@ impl TiledBitmap {
 
     /// Paper-stump / charcoal smudge brush: samples underlying RGBA around the brush
     /// and drags/blends pigment along the stroke path for smooth terminator shading.
-    fn stroke_path_smudge(&mut self, points: &[[f32; 2]], brush: &BrushSettings) {
+    fn stroke_path_smudge(&mut self, points: &[[f32; 2]], brush: &BrushSettings, alpha_lock: bool) {
         if points.len() < 2 || self.tiles.is_empty() {
             return;
         }
         let base_r = brush.radius.clamp(2.0, 128.0);
         let spacing = (base_r * brush.spacing.clamp(0.10, 0.65)).max(1.2);
-        let strength = (brush.opacity.clamp(0.1, 1.0) * 0.72).clamp(0.08, 0.85);
+        let base_strength = (brush.opacity.clamp(0.1, 1.0) * 0.72).clamp(0.08, 0.85);
         let hardness = brush.hardness.clamp(0.0, 0.95);
         let grain = brush.grain.clamp(0.0, 1.0);
 
+        let mut total_len = 0.0f32;
+        for w in points.windows(2) {
+            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        }
+        let mut walked = 0.0f32;
         let p0 = [points[0][0] - self.offset[0], points[0][1] - self.offset[1]];
         let mut pickup = self.sample_disc_premul(p0[0], p0[1], (base_r * 0.65).max(1.5));
         let mut dab_idx: u32 = 0;
@@ -630,14 +675,32 @@ impl TiledBitmap {
                 let frac = i as f32 / steps as f32;
                 let cx = fx + (tx - fx) * frac;
                 let cy = fy + (ty - fy) * frac;
-                let under = self.sample_disc_premul(cx, cy, (base_r * 0.65).max(1.5));
+                let prog = if total_len > 1e-3 {
+                    ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                let (taper_r, taper_a) = stroke_taper_factors(prog, brush, false);
+                let dab_r = (base_r * taper_r).max(1.5);
+                let under = self.sample_disc_premul(cx, cy, (dab_r * 0.65).max(1.5));
                 // Smear existing pigment while gently picking up new color under the stump
-                self.dab_smudge(cx, cy, base_r, hardness, grain, strength, pickup, dab_idx);
+                self.dab_smudge(
+                    cx,
+                    cy,
+                    dab_r,
+                    hardness,
+                    grain,
+                    base_strength * taper_a,
+                    pickup,
+                    alpha_lock,
+                    dab_idx,
+                );
                 for c in 0..4 {
                     pickup[c] = pickup[c] * 0.64 + under[c] * 0.36;
                 }
                 dab_idx = dab_idx.wrapping_add(1);
             }
+            walked += seg_len;
         }
     }
 
@@ -684,6 +747,7 @@ impl TiledBitmap {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn dab_smudge(
         &mut self,
         cx: f32,
@@ -693,6 +757,7 @@ impl TiledBitmap {
         grain: f32,
         strength: f32,
         pickup: [f32; 4],
+        alpha_lock: bool,
         seed: u32,
     ) {
         if pickup[3] <= 0.002 {
@@ -711,10 +776,16 @@ impl TiledBitmap {
 
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
-                let tile = self
-                    .tiles
-                    .entry((tx, ty))
-                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile = if alpha_lock {
+                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                        continue;
+                    };
+                    t
+                } else {
+                    self.tiles
+                        .entry((tx, ty))
+                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                };
                 let tile_x0 = tx * TILE_SIZE;
                 let tile_y0 = ty * TILE_SIZE;
                 let lx0 = (min_x - tile_x0).max(0);
@@ -748,12 +819,19 @@ impl TiledBitmap {
                             continue;
                         }
                         let idx = ((ly as usize) * (TILE_SIZE as usize) + (lx as usize)) * 4;
+                        if alpha_lock && tile[idx + 3] == 0 {
+                            continue;
+                        }
                         let da = tile[idx + 3] as f32 / 255.0;
                         let dr = (tile[idx] as f32 / 255.0) * da;
                         let dg = (tile[idx + 1] as f32 / 255.0) * da;
                         let db = (tile[idx + 2] as f32 / 255.0) * da;
 
-                        let out_a = (da * (1.0 - m) + pickup[3] * m).clamp(0.0, 1.0);
+                        let out_a = if alpha_lock {
+                            da
+                        } else {
+                            (da * (1.0 - m) + pickup[3] * m).clamp(0.0, 1.0)
+                        };
                         let out_r = (dr * (1.0 - m) + pickup[0] * m).clamp(0.0, 1.0);
                         let out_g = (dg * (1.0 - m) + pickup[1] * m).clamp(0.0, 1.0);
                         let out_b = (db * (1.0 - m) + pickup[2] * m).clamp(0.0, 1.0);
@@ -762,7 +840,9 @@ impl TiledBitmap {
                             tile[idx] = ((out_r * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
                             tile[idx + 1] = ((out_g * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
                             tile[idx + 2] = ((out_b * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
-                            tile[idx + 3] = (out_a * 255.0).round() as u8;
+                            if !alpha_lock {
+                                tile[idx + 3] = (out_a * 255.0).round() as u8;
+                            }
                         }
                     }
                 }
@@ -770,14 +850,17 @@ impl TiledBitmap {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dab_advanced(
         &mut self,
         cx: f32,
         cy: f32,
         radius: f32,
+        opacity_mul: f32,
         brush: &BrushSettings,
         color: Rgba8,
         erase: bool,
+        alpha_lock: bool,
         seed: u32,
     ) {
         let min_x = (cx - radius - 1.0).floor() as i32;
@@ -789,7 +872,10 @@ impl TiledBitmap {
         let min_ty = min_y.div_euclid(TILE_SIZE);
         let max_ty = max_y.div_euclid(TILE_SIZE);
 
-        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0);
+        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0) * opacity_mul.clamp(0.0, 1.0);
+        if src_a <= 0.001 {
+            return;
+        }
         let hardness = brush.hardness.clamp(0.0, 1.0);
         let roundness = brush.roundness.clamp(0.15, 1.0);
         let rad_ang = brush.angle_deg.to_radians();
@@ -801,7 +887,7 @@ impl TiledBitmap {
 
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
-                let tile = if erase {
+                let tile = if erase || alpha_lock {
                     let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
                         continue;
                     };
@@ -857,6 +943,19 @@ impl TiledBitmap {
                                 tile[idx + 1] = 0;
                                 tile[idx + 2] = 0;
                             }
+                        } else if alpha_lock {
+                            if tile[idx + 3] == 0 {
+                                continue;
+                            }
+                            let dr = tile[idx] as f32 / 255.0;
+                            let dg = tile[idx + 1] as f32 / 255.0;
+                            let db = tile[idx + 2] as f32 / 255.0;
+                            let sr = color.r as f32 / 255.0;
+                            let sg = color.g as f32 / 255.0;
+                            let sb = color.b as f32 / 255.0;
+                            tile[idx] = ((sr * alpha + dr * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 1] = ((sg * alpha + dg * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 2] = ((sb * alpha + db * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
                         } else {
                             let dr = tile[idx] as f32 / 255.0;
                             let dg = tile[idx + 1] as f32 / 255.0;
@@ -1085,6 +1184,29 @@ fn hash_u32(mut x: u32) -> u32 {
     x ^= x >> 15;
     x = x.wrapping_mul(0x846C_A68B);
     x ^ (x >> 16)
+}
+
+#[inline]
+fn stroke_taper_factors(prog: f32, brush: &BrushSettings, is_imported: bool) -> (f32, f32) {
+    if !brush.taper {
+        return (1.0, 1.0);
+    }
+    // Natural fine-arts wrist entry/exit ("轻起—重行—轻收"): smoothstep fade across
+    // the first & last 22% of stroke length so hatching strokes interlock seamlessly
+    // without comb-tooth or blunt-cut endpoints.
+    let end_frac = 0.22;
+    let u = (prog.min(1.0 - prog) / end_frac).clamp(0.0, 1.0);
+    let smooth = u * u * (3.0 - 2.0 * u);
+    let radius_mul = 0.28 + 0.72 * smooth;
+    let soft_pencil = is_imported
+        || brush.grain > 0.05
+        || matches!(
+            brush.preset,
+            BrushPresetId::CharcoalPencil | BrushPresetId::SmudgeBlender
+        );
+    let min_alpha = if soft_pencil { 0.05 } else { 0.18 };
+    let opacity_mul = min_alpha + (1.0 - min_alpha) * smooth;
+    (radius_mul, opacity_mul)
 }
 
 #[inline]
