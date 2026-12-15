@@ -1807,5 +1807,18 @@ mod tests {
         .unwrap();
         assert_eq!(focused["center"], json!([380.0, 210.0]));
         assert_eq!(focused["focus_rect"], json!([260.0, 100.0, 240.0, 220.0]));
+
+        // Schema must not lock `design__paint_stroke` preset to a closed enum so installed Krita/PS brushes work.
+        let defs = schema::tool_definitions();
+        let paint_def = defs
+            .iter()
+            .find(|d| d["name"] == "design__paint_stroke")
+            .expect("paint_stroke schema");
+        let preset_schema = &paint_def["inputSchema"]["properties"]["strokes"]["items"]["properties"]["preset"];
+        assert_eq!(preset_schema["type"], "string");
+        assert!(
+            preset_schema.get("enum").is_none(),
+            "preset schema must allow installed Krita/PS brush names"
+        );
     }
 }

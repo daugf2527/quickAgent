@@ -215,8 +215,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "preset": {
                                     "type": "string",
-                                    "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "smudge_blender", "marker_chisel", "watercolor", "calligraphy", "sparkle_scatter", "soft_eraser"],
-                                    "description": "Krita 风格笔刷预设（可选，默认 ink_pen；素描排线用 charcoal_pencil，揉匀明暗交界线用 smudge_blender）"
+                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / smudge_blender / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
                                 },
                                 "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
                                 "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
