@@ -1,7 +1,7 @@
 // Coordinates are logical pixels relative to the top of the composer card.
 struct Snow {
     rect: vec4f, // width, strip height, card rim, elapsed seconds
-    flags: vec4f, // dark theme, sRGB target
+    flags: vec4f, // dark theme, sRGB target, moonlight
     drift: array<vec4f, 32>,
 }
 @group(0) @binding(0) var<uniform> snow: Snow;
@@ -112,6 +112,9 @@ fn profile(x: f32) -> vec2f {
         let sky = (1.0 - smoothstep(0.0, 3.5, p.y - top)) * (1.0 - sun);
         rgb = mix(rgb, vec3f(0.825, 0.899, 0.951), sky * 0.52);
     }
+    // A silver rim above cooler folds, without lifting the shadow under the card.
+    rgb += snow.flags.z * (vec3f(0.04, 0.07, 0.10) * max(light, 0.0)
+        - vec3f(0.16, 0.11, 0.035) * (0.32 + side));
     let grain = hash(floor(p * 1.5));
     let crystal = smoothstep(0.968, 0.998, hash(floor(p))) *
         (0.6 + 0.4 * sin(snow.rect.w * 2.4 + 38.0 * grain));

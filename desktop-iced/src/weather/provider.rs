@@ -103,6 +103,25 @@ mod tests {
         assert!(parse(&v, "HIieJ").is_err());
     }
     #[test]
+    fn forecast_switches_at_station_sunset_even_with_an_older_observation() {
+        let mut v: Value = serde_json::from_str(include_str!("sample.json")).unwrap();
+        v["real"]["publish_time"] = json!("2026-12-15 15:30");
+        v["real"]["sunriseSunset"] = json!({"sunrise":"07:08", "sunset":"15:49"});
+        v["real"]["weather"]["info"] = json!("-");
+        v["predict"]["detail"][0]["day"]["weather"]["info"] = json!("晴");
+        v["predict"]["detail"][0]["night"]["weather"]["info"] = json!("小雪");
+        let mut w = Weather::sample();
+        w.report = Some(parse(&v, "HIieJ").unwrap());
+        w.ui.preview_minute = Some(15 * 60 + 48);
+        assert_eq!(w.effect(), Scene::Clear);
+        w.ui.preview_minute = Some(15 * 60 + 49);
+        assert_eq!(w.effect(), Scene::Snow);
+        assert_eq!(w.lighting().dusk, 1.0);
+        w.report.as_mut().unwrap().fetched = now() - 86400;
+        assert!(w.station_sun().is_none());
+        assert_eq!(w.effect(), Scene::Off);
+    }
+    #[test]
     fn weather_search_and_source_validation() {
         let v = json!({"data":["invalid","a23|朝阳|辽宁省|/foo","x24|朝阳|北京市|/bar"]});
         assert_eq!(candidates(&v).len(), 2);
@@ -247,10 +266,16 @@ fn parse(v: &Value, code: &str) -> Result<Forecast, String> {
     if let Some(a) = v["air"]["aqi"].as_u64().filter(|a| *a <= 500) {
         detail.push(format!("AQI {a}"))
     }
-    let daylight = match (clock(&sun["sunrise"]), clock(&sun["sunset"])) {
-        (Some(a), Some(b)) => format!("日出 {a}   ·   日落 {b}"),
-        _ => String::new(),
+    let periods = if actual.is_none() {
+        string(&pred[0]["day"]["weather"]["info"])
+            .zip(string(&pred[0]["night"]["weather"]["info"]))
+            .map(|(day, night)| [day.to_owned(), night.to_owned()])
+    } else {
+        None
     };
+    let sun = super::solar::Sun::parse(rise, set)
+        .filter(|_| clock(&sun["sunrise"]).is_some() && clock(&sun["sunset"]).is_some());
+    let daylight = sun.map_or_else(String::new, |_| format!("日出 {rise}   ·   日落 {set}"));
     Ok(Forecast {
         published: published.into(),
         condition: condition.into(),
@@ -260,6 +285,8 @@ fn parse(v: &Value, code: &str) -> Result<Forecast, String> {
         days,
         hours,
         daylight,
+        sun,
+        periods,
         fetched: now(),
     })
 }

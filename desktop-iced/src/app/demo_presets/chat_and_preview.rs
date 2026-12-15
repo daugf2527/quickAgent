@@ -25,6 +25,17 @@ impl QuickAgentApp {
         tasks_out: &mut Vec<Task<Message>>,
     ) -> bool {
         match shot_state {
+                    Some(name @ ("sky_dawn" | "sky_day" | "sky_dusk" | "sky_night")) => {
+                        self.try_apply_chat_and_preview_preset(Some("shared_chat_main"), tasks_out);
+                        let weather = &mut self.state.weather;
+                        weather.scene = crate::weather::Scene::Clear;
+                        weather.ui.preview_minute = Some(match name {
+                            "sky_dawn" => 360,
+                            "sky_day" => 720,
+                            "sky_dusk" => 1080,
+                            _ => 1320,
+                        });
+                    }
                     Some(name @ ("rain_glass" | "rain_drying")) => {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;

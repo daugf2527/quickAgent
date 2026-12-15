@@ -47,6 +47,10 @@ use std::time::{Duration, Instant};
 pub const BUILTIN_PRESETS: &[&str] = &[
     "hero",
     "weather",
+    "sky_dawn",
+    "sky_day",
+    "sky_dusk",
+    "sky_night",
     "rain_glass",
     "rain_drying",
     "winter_snow",

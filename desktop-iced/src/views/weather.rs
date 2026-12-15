@@ -38,7 +38,7 @@ fn chip<'a>(caption: impl Into<String>, action: Action, active: bool, p: Palette
         .on_press(Message::Weather(action))
         .into()
 }
-fn symbol<'a>(scene: Scene, size: f32, dark: bool) -> El<'a> {
+fn symbol<'a>(scene: Scene, size: f32, dark: bool, night: bool) -> El<'a> {
     if scene == Scene::Snow {
         return super::snow_effect::snowflake_rail_icon(
             size,
@@ -54,6 +54,9 @@ fn symbol<'a>(scene: Scene, size: f32, dark: bool) -> El<'a> {
     let cloud = r#"<path d="M7 19a5 5 0 0 1-1-9.9A7 7 0 0 1 19.5 10a4.5 4.5 0 0 1-.5 9Z" fill="currentColor" fill-opacity=".14" stroke="currentColor"/>"#;
     let sun = r##"<g stroke="#e2a039"><circle cx="12" cy="12" r="5" fill="#ffc76b" fill-opacity=".53"/><path d="M12 1v2M12 21v2M1 12h2M21 12h2M4 4l1.6 1.6M18.4 18.4 20 20M4 20l1.6-1.6M18.4 5.6 20 4"/></g>"##;
     let body = match scene {
+        Scene::Clear if night => format!(
+            r#"<path d="M18 17A9 9 0 0 1 8 4a9 9 0 1 0 10 13Z" fill="{sky}" fill-opacity=".45" stroke="{ink}"/><path d="M17 3v6m-3-3h6" stroke="{sky}"/>"#
+        ),
         Scene::Clear => sun.to_string(),
         Scene::Rain => format!(
             r#"<g transform="translate(0 -2)">{cloud}</g><path stroke="{sky}" d="M7 19l-1 2M13 19l-2 4M19 19l-1 2"/>"#
@@ -75,17 +78,19 @@ fn symbol<'a>(scene: Scene, size: f32, dark: bool) -> El<'a> {
 
 pub fn rail(app: &AppRuntime, p: Palette) -> El<'static> {
     let w = &app.weather;
+    let light = w.lighting();
     let mut icon = w.effect();
     let mut temp = None;
     if let Some(r) = &w.report {
         if now().saturating_sub(r.fetched) < INTERVAL * 2 {
-            icon = Scene::from_text(&r.condition);
+            icon = Scene::from_text(r.description(light));
             temp = Some(r.temperature);
         }
     } else if app.snow.enabled {
         icon = Scene::Snow;
     }
-    let mut contents = column![symbol(icon, 19., app.tone.is_dark())].align_x(Alignment::Center);
+    let mut contents =
+        column![symbol(icon, 19., app.tone.is_dark(), light.is_night)].align_x(Alignment::Center);
     if let Some(t) = temp {
         contents = contents.push(label(format!("{t:.0}°"), 11., rgba(p.ink_1)));
     }
@@ -110,13 +115,15 @@ fn report<'a>(r: &Forecast, app: &AppRuntime, p: Palette) -> El<'a> {
     } else {
         ""
     };
+    let light = app.weather.lighting();
+    let condition = r.description(light);
     let cond = if r.estimated {
-        format!("{} · 预报", r.condition)
+        format!("{} · 预报", condition)
     } else {
-        r.condition.clone()
+        condition.to_owned()
     };
     let header = row![
-        symbol(Scene::from_text(&r.condition), 42., dark),
+        symbol(Scene::from_text(condition), 42., dark, light.is_night),
         label(format!("{:.1}°", r.temperature), 32., ink).font(semibold_font()),
         column![
             label(cond, 15., ink).font(semibold_font()),
@@ -180,7 +187,7 @@ fn report<'a>(r: &Forecast, app: &AppRuntime, p: Palette) -> El<'a> {
             days = days.push(
                 row![
                     label(date, 12., ink).width(82),
-                    symbol(Scene::from_text(info), 16., dark),
+                    symbol(Scene::from_text(info), 16., dark, false),
                     space::horizontal().width(9),
                     label(info, 12., ink),
                     space::horizontal(),
@@ -321,7 +328,20 @@ pub fn card(app: &AppRuntime, p: Palette) -> El<'_> {
                 p,
             ));
         }
-        body = body.push(label("聊天背景", 13., ink).font(semibold_font()));
+        let light = w.lighting();
+        let timing = if w.station_sun().is_some() {
+            "随日出日落"
+        } else {
+            "默认日出 06:00 / 日落 18:00（北京时间）"
+        };
+        body = body.push(
+            row![
+                label("聊天背景", 13., ink).font(semibold_font()),
+                space::horizontal(),
+                label(format!("{} · {timing}", light.name()), 11., soft)
+            ]
+            .align_y(Alignment::Center),
+        );
         let mut choices = row![].spacing(6);
         for (name, scene) in [
             ("跟随天气", Scene::Auto),

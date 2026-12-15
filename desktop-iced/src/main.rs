@@ -673,7 +673,9 @@ impl QuickAgentApp {
         if !self.state.graphics.first_frame {
             subscriptions.push(window::frames().map(|_| Message::FirstFrame));
         }
-        if self.state.weather.station.is_some() && self.persist_ui_prefs {
+        if self.persist_ui_prefs && (self.state.weather.station.is_some()
+            || !matches!(self.state.weather.scene, weather::Scene::Off | weather::Scene::Auto))
+        {
             subscriptions.push(time::every(std::time::Duration::from_secs(60))
                 .map(|_| Message::Weather(weather::Action::Check)));
         }

@@ -11,6 +11,7 @@ pub(super) const HEIGHT: f32 = RIM + 12.0;
 pub(super) struct Surface<'a> {
     pub snow: &'a SnowState,
     pub dark: bool,
+    pub moonlight: f32,
 }
 
 impl shader::Program<Message> for Surface<'_> {
@@ -22,6 +23,7 @@ impl shader::Program<Message> for Surface<'_> {
             heights: self.snow.drift,
             dark: self.dark,
             time: self.snow.elapsed,
+            moonlight: self.moonlight,
         }
     }
 }
@@ -31,6 +33,7 @@ pub(super) struct Snow {
     heights: [f32; DRIFT_BUCKETS],
     dark: bool,
     time: f32,
+    moonlight: f32,
 }
 
 // Two vec4s and 32 packed vec4s. Uniform arrays of scalar floats would require
@@ -47,7 +50,7 @@ impl Snow {
             self.time,
             f32::from(self.dark),
             f32::from(srgb),
-            0.0,
+            self.moonlight,
             0.0,
         ];
         let mut bytes = [0; BYTE_COUNT];
@@ -97,6 +100,7 @@ mod tests {
             heights: std::array::from_fn(|i| i as f32 / 8.0),
             dark: true,
             time: 2.5,
+            moonlight: 0.75,
         };
         let bounds = Rectangle {
             width: 721.5,
@@ -110,6 +114,7 @@ mod tests {
             .map(|chunk| f32::from_ne_bytes(chunk.try_into().unwrap()))
             .collect();
         assert_eq!(&values[..6], &[721.5, HEIGHT, RIM, 2.5, 1.0, 0.0]);
+        assert_eq!(values[6], 0.75);
         assert_eq!(values[8..], snow.heights);
     }
 }

@@ -1025,10 +1025,11 @@ impl Widget<Message, Theme, Renderer> for SnowLayer<'_> {
 pub fn snow_capped<'a>(
     card: Element<'a, Message>,
     snow: &'a SnowState,
+    moonlight: f32,
     dark: bool,
     scale_factor: f32,
 ) -> Element<'a, Message> {
-    let gpu = iced::widget::Shader::new(surface::Surface { snow, dark })
+    let gpu = iced::widget::Shader::new(surface::Surface { snow, dark, moonlight })
         .width(Length::Fill)
         .height(surface::HEIGHT);
     let software = Canvas::new(SnowdriftProgram {

@@ -1,5 +1,6 @@
 //! City-level, opt-in weather. No kernel, model or browser session is involved.
 pub mod provider;
+pub mod solar;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -50,6 +51,10 @@ pub struct Forecast {
     pub temperature: f32,
     pub detail: String,
     pub daylight: String,
+    #[serde(default)]
+    pub sun: Option<solar::Sun>,
+    #[serde(default)]
+    pub periods: Option<[String; 2]>,
     pub days: Vec<(String, String, String)>,
     pub hours: Vec<(String, f32)>,
     pub fetched: u64,
@@ -130,6 +135,8 @@ pub struct Controls {
     pub phase: f32,
     pub glass: WetGlass,
     pub last_attempt: u64,
+    /// Only used by deterministic offscreen previews. Never persisted.
+    pub preview_minute: Option<u16>,
 }
 
 pub fn now() -> u64 {
@@ -172,7 +179,7 @@ impl Weather {
         self.report
             .as_ref()
             .filter(|r| now().saturating_sub(r.fetched) < 3 * 3600)
-            .map(|r| Scene::from_text(&r.condition))
+            .map(|r| Scene::from_text(r.description(self.lighting())))
             .unwrap_or(Scene::Off)
     }
     pub fn due(&self, time: u64) -> bool {

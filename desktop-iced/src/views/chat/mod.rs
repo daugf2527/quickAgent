@@ -160,14 +160,16 @@ pub fn view_chat_area<'a>(
         )
     } else {
         (
-            crate::views::weather::ambience::view(app, is_hero),
+            space().width(0).height(0).into(),
             container(space())
                 .width(Length::Fixed(0.0))
                 .height(Length::Fixed(0.0))
                 .into(),
         )
     };
-    stack![base, snow_layer, hide_slot]
+    // The sky is a background, not a translucent filter over glyphs and controls.
+    let sky = crate::views::weather::ambience::view(app);
+    stack![sky, base, snow_layer, hide_slot]
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

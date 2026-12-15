@@ -5,7 +5,7 @@ struct Bead {
 }
 struct Glass {
     rect: vec4f, // size, remaining water, active rain time
-    flags: vec4f, // dark, sRGB framebuffer
+    flags: vec4f, // dark, sRGB framebuffer, moonlight
     beads: array<Bead, 40>,
 }
 @group(0) @binding(0) var<uniform> glass: Glass;
@@ -65,8 +65,9 @@ fn lens(p: vec2f, b: Bead) -> vec4f {
     let focus = exp(-20.0 * dot(q - vec2f(0.21, 0.52), q - vec2f(0.21, 0.52)));
     let light = clamp(spec + arc * 0.64 + focus * 0.83 + 0.17 * fresnel, 0.0, 1.0);
     let cool = mix(vec3f(0.40, 0.60, 0.70), vec3f(0.20, 0.39, 0.53), dark);
-    let silver = mix(vec3f(1.0), vec3f(0.77, 0.92, 1.0), dark);
-    let reflection = min(1.0, light * mix(1.5, 1.0, dark));
+    let silver = mix(mix(vec3f(1.0), vec3f(0.77, 0.92, 1.0), dark),
+        vec3f(0.65, 0.83, 1.0), glass.flags.z * (1.0 - spec));
+    let reflection = min(1.0, light * mix(1.5, 1.0, dark) + 0.22 * arc * glass.flags.z);
     let tint = mix(cool * (0.70 + horizon * 0.44), silver, reflection);
     let body = coverage * clamp(0.24 + 0.24 * horizon + 0.22 * fresnel + light * 0.56, 0.0, 0.97);
     let shadow = (1.0 - smoothstep(0.0, 1.7, field.x)) * smoothstep(-0.2, 0.8, q.y)

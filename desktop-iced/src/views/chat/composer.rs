@@ -686,6 +686,7 @@ pub(in crate::views) fn view_target_composer<'a>(
         let snow_capped = crate::views::snow_effect::snow_capped(
             composer_card.into(),
             &app.snow,
+            app.weather.lighting().night,
             dark,
             scale,
         );

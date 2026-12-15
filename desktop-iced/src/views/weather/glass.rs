@@ -19,6 +19,11 @@ pub(crate) fn backdrop<'a>(
     let visible = !app.graphics.software() && glass.moisture > 0.0;
     let layer = Shader::new(Surface {
         glass: glass.clone(),
+        night: if visible {
+            app.weather.lighting().night
+        } else {
+            0.
+        },
         dark: app.tone.is_dark(),
     })
     .width(Length::Fill)
@@ -31,6 +36,7 @@ pub(crate) fn backdrop<'a>(
 struct Surface {
     glass: WetGlass,
     dark: bool,
+    night: f32,
 }
 impl shader::Program<Message> for Surface {
     type State = ();
@@ -42,6 +48,7 @@ impl shader::Program<Message> for Surface {
             moisture: self.glass.moisture,
             time: self.glass.seconds,
             dark: self.dark,
+            night: self.night,
         }
     }
 }
@@ -52,6 +59,7 @@ struct Glass {
     moisture: f32,
     time: f32,
     dark: bool,
+    night: f32,
 }
 impl Material for Glass {
     const LABEL: &'static str = "composer rain glass";
@@ -77,7 +85,7 @@ impl shader::Primitive for Glass {
             self.time,
             f32::from(self.dark),
             f32::from(pipeline.srgb),
-            0.,
+            self.night,
             0.,
         ];
         let values = header.into_iter().chain(
