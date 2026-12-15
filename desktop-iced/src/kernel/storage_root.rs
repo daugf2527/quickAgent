@@ -201,6 +201,21 @@ pub fn desktop_data_dir() -> PathBuf {
         .clone()
 }
 
+/// Cross-platform folder for general-chat (`kind == "chat"`) generated assets.
+/// Honors `GROW_CHAT_ASSETS_DIR`; defaults to `<desktop_data_dir>/workspace/chat-assets`.
+pub fn chat_assets_dir() -> PathBuf {
+    std::env::var_os("GROW_CHAT_ASSETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| desktop_data_dir().join("workspace").join("chat-assets"))
+}
+
+/// Cross-platform persistent folder for imported Krita (`.bundle`/`.kpp`/`.gbr`/`.gih`)
+/// and Photoshop (`.abr`) brush packs: `<desktop_data_dir>/design-brushes`.
+pub fn design_brushes_dir() -> PathBuf {
+    desktop_data_dir().join("design-brushes")
+}
+
 /// Active kernel configuration directory (`providers.yml`, `credentials.yaml`, skill packages).
 ///
 /// - If `GROW_CONFIG_DIR` is explicitly set, honors it.
@@ -524,6 +539,7 @@ pub fn relaunch_current_app() -> Result<()> {
     let mut cmd = std::process::Command::new(exe);
     // Clear inherited process-level override so the relaunched process reads the new storage-root.json.
     cmd.env_remove(ENV_CONFIG_DIR);
+    crate::gpu_guard::reset_command(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

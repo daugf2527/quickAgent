@@ -1,0 +1,189 @@
+{
+  "real": {
+    "publish_time": "2026-12-15 14:00",
+    "station": {
+      "city": "杭州",
+      "code": "HIieJ",
+      "province": "浙江省",
+      "url": "/publish/forecast/AZJ/hangzhou.html"
+    },
+    "sunriseSunset": {
+      "sunrise": "2026-12-15 06:47",
+      "sunset": "2026-12-15 17:00"
+    },
+    "weather": {
+      "airpressure": 1026,
+      "feelst": 0.8,
+      "humidity": 90,
+      "icomfort": -3,
+      "img": "7",
+      "info": "小雨",
+      "rain": 0.2,
+      "rcomfort": 34,
+      "temperature": 3.2,
+      "temperatureDiff": -1.7
+    },
+    "wind": {
+      "degree": 342,
+      "direct": "西北风",
+      "power": "微风",
+      "speed": 2
+    }
+  },
+  "air": {
+    "aq": 1,
+    "aqi": 41,
+    "aqiCode": "99153;99156;99157;99158;99159;99160",
+    "forecasttime": "2026-12-15 13:00",
+    "text": "优"
+  },
+  "predict": {
+    "detail": [
+      {
+        "date": "2026-12-15",
+        "day": {
+          "weather": {
+            "img": "7",
+            "info": "小雨",
+            "temperature": "6"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "7",
+            "info": "小雨",
+            "temperature": "3"
+          }
+        }
+      },
+      {
+        "date": "2026-12-16",
+        "day": {
+          "weather": {
+            "img": "7",
+            "info": "小雨",
+            "temperature": "3"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "1",
+            "info": "多云",
+            "temperature": "1"
+          }
+        }
+      },
+      {
+        "date": "2026-12-17",
+        "day": {
+          "weather": {
+            "img": "0",
+            "info": "晴",
+            "temperature": "7"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "7",
+            "info": "小雨",
+            "temperature": "3"
+          }
+        }
+      },
+      {
+        "date": "2026-12-18",
+        "day": {
+          "weather": {
+            "img": "8",
+            "info": "中雨",
+            "temperature": "6"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "8",
+            "info": "中雨",
+            "temperature": "4"
+          }
+        }
+      },
+      {
+        "date": "2026-12-19",
+        "day": {
+          "weather": {
+            "img": "9",
+            "info": "大雨",
+            "temperature": "6"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "7",
+            "info": "小雨",
+            "temperature": "2"
+          }
+        }
+      },
+      {
+        "date": "2026-12-20",
+        "day": {
+          "weather": {
+            "img": "1",
+            "info": "多云",
+            "temperature": "6"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "0",
+            "info": "晴",
+            "temperature": "0"
+          }
+        }
+      },
+      {
+        "date": "2026-12-21",
+        "day": {
+          "weather": {
+            "img": "0",
+            "info": "晴",
+            "temperature": "8"
+          }
+        },
+        "night": {
+          "weather": {
+            "img": "0",
+            "info": "晴",
+            "temperature": "0"
+          }
+        }
+      }
+    ]
+  },
+  "passedchart": [
+    {
+      "time": "2026-12-15 13:00",
+      "temperature": 3.4
+    },
+    {
+      "time": "2026-12-15 12:00",
+      "temperature": 3.5
+    },
+    {
+      "time": "2026-12-15 11:00",
+      "temperature": 3.6
+    },
+    {
+      "time": "2026-12-15 10:00",
+      "temperature": 3.7
+    },
+    {
+      "time": "2026-12-15 09:00",
+      "temperature": 3.6
+    },
+    {
+      "time": "2026-12-15 08:00",
+      "temperature": 3.2
+    }
+  ]
+}

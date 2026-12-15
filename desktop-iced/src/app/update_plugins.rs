@@ -50,14 +50,20 @@ impl QuickAgentApp {
             Message::OpenOfficeInWebEditor { path, slot_id } => {
                 let clean = strip_verbatim_prefix(&path).replace('\\', "/");
                 let fname = workspace_basename(&clean);
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let abs_path = {
                     let p_obj = Path::new(&clean);
                     if p_obj.is_absolute() || ws.trim().is_empty() {
                         clean.clone()
                     } else {
-                        strip_verbatim_prefix(&Path::new(&ws).join(&clean).to_string_lossy())
-                            .replace('\\', "/")
+                        let in_ws = Path::new(&ws).join(&clean);
+                        let chosen = if in_ws.is_file() {
+                            in_ws
+                        } else {
+                            let in_chat = chat_assets_dir().join(&clean);
+                            if in_chat.is_file() { in_chat } else { in_ws }
+                        };
+                        strip_verbatim_prefix(&chosen.to_string_lossy()).replace('\\', "/")
                     }
                 };
                 if slot_id == "database" {

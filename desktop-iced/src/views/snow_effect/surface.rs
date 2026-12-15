@@ -1,6 +1,7 @@
 //! A single composer cap, shaded in iced's existing render pass. The heightfield
 //! stays shared with the software path; no snow texture is uploaded on wgpu.
 use super::{DRIFT_BUCKETS, Message, SnowState};
+use crate::views::composer_shader::{Material, Pipeline};
 use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, mouse, wgpu};
 
@@ -60,88 +61,29 @@ impl Snow {
     }
 }
 
-pub(super) struct Pipeline {
-    pipeline: wgpu::RenderPipeline,
-    params: wgpu::Buffer,
-    group: wgpu::BindGroup,
-    srgb: bool,
-}
-
-impl shader::Pipeline for Pipeline {
-    fn new(device: &wgpu::Device, _: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let label = Some("composer snow");
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label,
-            source: wgpu::ShaderSource::Wgsl(include_str!("snow.wgsl").into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label,
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vertex"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fragment"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label,
-            size: BYTE_COUNT as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            }],
-        });
-        Self {
-            pipeline,
-            params,
-            group,
-            srgb: format.is_srgb(),
-        }
-    }
+impl Material for Snow {
+    const LABEL: &'static str = "composer snow";
+    const SOURCE: &'static str = include_str!("snow.wgsl");
+    const BYTES: usize = BYTE_COUNT;
 }
 
 impl shader::Primitive for Snow {
-    type Pipeline = Pipeline;
+    type Pipeline = Pipeline<Self>;
 
     fn prepare(
         &self,
-        pipeline: &mut Pipeline,
+        pipeline: &mut Self::Pipeline,
         _: &wgpu::Device,
         queue: &wgpu::Queue,
         bounds: &Rectangle,
         _: &Viewport,
     ) {
         // Only the main composer owns a cap (one instance per frame).
-        queue.write_buffer(&pipeline.params, 0, &self.uniforms(bounds, pipeline.srgb));
+        pipeline.upload(queue, &self.uniforms(bounds, pipeline.srgb));
     }
 
-    fn draw(&self, pipeline: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
-        pass.set_pipeline(&pipeline.pipeline);
-        pass.set_bind_group(0, &pipeline.group, &[]);
-        pass.draw(0..3, 0..1);
-        true
+    fn draw(&self, pipeline: &Self::Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
+        pipeline.draw(pass, 3, 1)
     }
 }
 

@@ -2,11 +2,12 @@
 
 use crate::QuickAgentApp;
 use crate::kernel::{
-    pick_local_files_dialog, strip_verbatim_prefix, unique_destination_path, workspace_basename,
+    chat_assets_dir, pick_local_files_dialog, strip_verbatim_prefix, unique_destination_path,
+    workspace_basename,
 };
 use crate::state::{
     ActiveDock, BezierHandleKind, DesignFileEntry, DesignInspectorTab, DesignLeftTab,
-    DesignMessage, DesignStudioState, DesignTool, Message, PhotoAdjField,
+    DesignMessage, DesignRevealAnim, DesignTool, Message, PhotoAdjField,
 };
 use iced::Task;
 use rust_design::{
@@ -15,13 +16,16 @@ use rust_design::{
 };
 use std::path::{Path, PathBuf};
 
-fn scan_design_files(root: String) -> Vec<DesignFileEntry> {
-    let root_path = PathBuf::from(strip_verbatim_prefix(&root));
+fn scan_design_dir(
+    root_path: &Path,
+    prefix: Option<&str>,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<DesignFileEntry>,
+) {
     if !root_path.is_dir() {
-        return Vec::new();
+        return;
     }
-    let mut out = Vec::new();
-    let mut walker = ignore::WalkBuilder::new(&root_path);
+    let mut walker = ignore::WalkBuilder::new(root_path);
     walker
         .max_depth(Some(6))
         .hidden(true)
@@ -45,11 +49,23 @@ fn scan_design_files(root: String) -> Vec<DesignFileEntry> {
             continue;
         }
         let clean = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
-        let rel = path
-            .strip_prefix(&root_path)
+        let dedup_key = if cfg!(windows) {
+            clean.to_ascii_lowercase()
+        } else {
+            clean.clone()
+        };
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let base_rel = path
+            .strip_prefix(root_path)
             .ok()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| workspace_basename(&clean));
+        let rel = match prefix {
+            Some(p) => format!("{p}/{base_rel}"),
+            None => base_rel,
+        };
         let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
         out.push(DesignFileEntry {
             name: workspace_basename(&clean),
@@ -58,9 +74,20 @@ fn scan_design_files(root: String) -> Vec<DesignFileEntry> {
             ext,
             size_bytes,
         });
-        if out.len() >= 160 {
+        if out.len() >= 180 {
             break;
         }
+    }
+}
+
+fn scan_design_files(root: String) -> Vec<DesignFileEntry> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let chat_dir = chat_assets_dir();
+    scan_design_dir(&chat_dir, Some("chat-assets"), &mut seen, &mut out);
+    let root_path = PathBuf::from(strip_verbatim_prefix(&root));
+    if !root.trim().is_empty() {
+        scan_design_dir(&root_path, None, &mut seen, &mut out);
     }
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     out
@@ -123,9 +150,6 @@ fn normalize_design_relpath(raw: &str) -> Result<String, String> {
 impl QuickAgentApp {
     fn scan_design_files_task(&self) -> Task<Message> {
         let root = self.state.active_workspace();
-        if root.trim().is_empty() {
-            return Task::none();
-        }
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || scan_design_files(root))
@@ -143,11 +167,16 @@ impl QuickAgentApp {
                 self.state.active_dock = ActiveDock::Design;
                 self.state.design_studio.error = None;
                 let scan = self.scan_design_files_task();
+                let load_brushes = if !self.state.design_studio.brushes_loaded {
+                    self.load_brush_library_task()
+                } else {
+                    Task::none()
+                };
                 if let Some(path) = maybe_path.filter(|p| !p.trim().is_empty()) {
                     let open = self.update_design(OpenFile(path));
-                    return Task::batch([scan, open]);
+                    return Task::batch([scan, load_brushes, open]);
                 }
-                scan
+                Task::batch([scan, load_brushes])
             }
             Exit => {
                 self.state.active_dock = ActiveDock::Office;
@@ -587,7 +616,25 @@ impl QuickAgentApp {
                 Task::none()
             }
             DuplicateSelected => self.design_duplicate_selected_multi(),
-            DeleteSelected => self.design_delete_selected_multi(),
+            DeleteSelected => {
+                if self.state.design_studio.tool == DesignTool::DirectSelect
+                    && let Some((id, idx)) = self.state.design_studio.selected_anchor.clone()
+                {
+                    let can_del_anchor = self
+                        .state
+                        .design_studio
+                        .doc
+                        .find_node(&id)
+                        .is_some_and(|n| {
+                            !n.locked
+                                && matches!(&n.kind, NodeKind::Path { points, .. } if points.len() > 2 && idx < points.len())
+                        });
+                    if can_del_anchor {
+                        return self.design_delete_bezier_point(id, idx);
+                    }
+                }
+                self.design_delete_selected_multi()
+            }
             MoveLayerUp(id) => {
                 if let Some(pos) = self
                     .state
@@ -803,16 +850,30 @@ impl QuickAgentApp {
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
-            PenAddPoint { anchor, handle_out } => {
-                let handle_in = handle_out.map(|ho| [2.0 * anchor[0] - ho[0], 2.0 * anchor[1] - ho[1]]);
+            PenAddPoint { anchor, handle_in, handle_out } => {
+                let resolved_in = handle_in.or_else(|| {
+                    handle_out.map(|ho| [2.0 * anchor[0] - ho[0], 2.0 * anchor[1] - ho[1]])
+                });
                 self.state.design_studio.pen_draft.push(BezierPoint {
                     anchor,
-                    handle_in,
+                    handle_in: resolved_in,
                     handle_out,
                 });
                 self.state.design_studio.canvas_revision =
                     self.state.design_studio.canvas_revision.wrapping_add(1);
                 Task::none()
+            }
+            PenCutLastHandleOut => self.design_pen_cut_last_handle_out(),
+            InsertBezierPoint { id, seg_index, t } => {
+                self.design_insert_bezier_point(id, seg_index, t)
+            }
+            DeleteBezierPoint { id, index } => self.design_delete_bezier_point(id, index),
+            SelectBezierAnchor(anchor) => {
+                self.state.design_studio.selected_anchor = anchor;
+                Task::none()
+            }
+            BendBezierSegment { id, seg_index, t, delta, commit_undo } => {
+                self.design_bend_bezier_segment(id, seg_index, t, delta, commit_undo)
             }
             PenFinish { closed } => {
                 if self.state.design_studio.tool == DesignTool::Crop
@@ -868,10 +929,15 @@ impl QuickAgentApp {
                 brush.radius = self.state.design_studio.brush_radius;
                 brush.hardness = self.state.design_studio.brush_hardness;
                 let color = self.state.design_studio.brush_color;
+                let active_imported = self.state.design_studio.active_imported_brush().cloned();
                 if let Some(node) = self.state.design_studio.doc.find_node_mut(&layer_id)
                     && let NodeKind::Raster { bitmap } = &mut node.kind
                 {
-                    bitmap.stroke_path_with_brush(&points, &brush, color, erase);
+                    if let Some(imp) = active_imported.as_ref() {
+                        bitmap.stroke_path_with_imported(&points, imp, &brush, color, erase);
+                    } else {
+                        bitmap.stroke_path_with_brush(&points, &brush, color, erase);
+                    }
                 }
                 self.state.design_studio.rebuild_single_raster_texture(&layer_id);
                 self.state.design_studio.mark_changed(false);
@@ -1140,6 +1206,31 @@ impl QuickAgentApp {
                     Some(format!("已切换笔刷：{}（{}）", preset.label(), preset.subtitle()));
                 Task::none()
             }
+            LoadBrushLibrary => self.load_brush_library_task(),
+            BrushLibraryLoaded(brushes) => {
+                self.state.design_studio.brushes_loaded = true;
+                self.state.design_studio.imported_brushes = brushes;
+                Task::none()
+            }
+            ImportBrushPack => self.handle_import_brush_pack(),
+            BrushPackImported(res) => match res {
+                Ok((added, all)) => {
+                    self.state.design_studio.brushes_loaded = true;
+                    self.state.design_studio.imported_brushes = all;
+                    if added > 0 {
+                        let note = format!("已导入 {added} 支 Krita / PS 笔刷并安装至笔刷库");
+                        self.state.design_studio.notice = Some(note.clone());
+                        self.notify_toast(note, false)
+                    } else {
+                        Task::none()
+                    }
+                }
+                Err(e) => {
+                    self.state.design_studio.error = Some(e.clone());
+                    self.notify_toast(e, true)
+                }
+            },
+            SelectImportedBrush(id) => self.handle_select_imported_brush(id),
             SetBrushColor(color) => {
                 self.state.design_studio.brush_color = color;
                 self.state.design_studio.active_fill = color;
@@ -1507,10 +1598,12 @@ impl QuickAgentApp {
 
             // History & status
             Undo => {
+                self.state.design_studio.reveal_anim = None;
                 self.state.design_studio.undo();
                 Task::none()
             }
             Redo => {
+                self.state.design_studio.reveal_anim = None;
                 self.state.design_studio.redo();
                 Task::none()
             }
@@ -1519,6 +1612,74 @@ impl QuickAgentApp {
                 self.state.design_studio.error = None;
                 Task::none()
             }
+            ReplayDrawing => {
+                let total = self.state.design_studio.doc.layers.len();
+                if total <= 1 {
+                    self.state.design_studio.notice = Some("当前画布图层不足 2 层，无需回放".into());
+                } else {
+                    self.state.design_studio.reveal_anim = DesignRevealAnim::start(0, total, true);
+                    self.state.design_studio.canvas_revision =
+                        self.state.design_studio.canvas_revision.wrapping_add(1);
+                }
+                Task::none()
+            }
+            RevealTick => {
+                if let Some(anim) = &mut self.state.design_studio.reveal_anim {
+                    let now = std::time::Instant::now();
+                    let dt = now.saturating_duration_since(anim.last_tick).as_secs_f32();
+                    anim.last_tick = now;
+                    let done = anim.advance(dt);
+                    if done {
+                        self.state.design_studio.reveal_anim = None;
+                    }
+                    self.state.design_studio.canvas_revision =
+                        self.state.design_studio.canvas_revision.wrapping_add(1);
+                }
+                Task::none()
+            }
+            SkipReveal => {
+                if self.state.design_studio.reveal_anim.take().is_some() {
+                    self.state.design_studio.canvas_revision =
+                        self.state.design_studio.canvas_revision.wrapping_add(1);
+                }
+                Task::none()
+            }
+            CoachToggleDemo => self.handle_coach_toggle_demo(),
+            CoachToggleGhost => self.handle_coach_toggle_ghost(),
+            CoachToggleCritique => self.handle_coach_toggle_critique(),
+            CoachSubmitHomework => self.handle_coach_submit_homework(),
+            CoachStartQuickLesson => self.handle_coach_start_quick_lesson(),
+            CoachDismiss => {
+                self.state.design_studio.coach.active = false;
+                Task::none()
+            }
+            CoachSynced {
+                path,
+                doc,
+                action,
+                step_title,
+                instruction,
+                demo_layer_name,
+                practice_layer_name,
+                critique_layer_name,
+                recommended_tool,
+                recommended_preset,
+                recommended_color,
+                recommended_radius,
+            } => self.handle_coach_synced(
+                path,
+                doc,
+                action,
+                step_title,
+                instruction,
+                demo_layer_name,
+                practice_layer_name,
+                critique_layer_name,
+                recommended_tool,
+                recommended_preset,
+                recommended_color,
+                recommended_radius,
+            ),
             ActionPoll(res) => {
                 self.state.design_studio.action_polling = false;
                 let Ok(val) = res else {
@@ -1534,12 +1695,34 @@ impl QuickAgentApp {
                 if actions.is_empty() {
                     return Task::none();
                 }
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let mut tasks: Vec<Task<Message>> = Vec::new();
+                let mut need_scan = false;
+                let mut latest_doc_reload: Option<(
+                    PathBuf,
+                    String,
+                    Option<String>,
+                    String,
+                    Vec<crate::state::AnimatedBitmapStroke>,
+                )> = None;
                 for act in actions {
                     let kind = act["action"].as_str().unwrap_or("");
                     let params = &act["params"];
                     match kind {
+                        "coach_step" => {
+                            if let Some(raw_path) =
+                                params["path"].as_str().filter(|s| !s.trim().is_empty())
+                            {
+                                let resolved = resolve_design_file_path(&ws, raw_path);
+                                let display = strip_verbatim_prefix(&resolved.to_string_lossy())
+                                    .replace('\\', "/");
+                                need_scan = true;
+                                latest_doc_reload = None;
+                                tasks.push(Self::spawn_coach_step_reload(
+                                    resolved, display, params,
+                                ));
+                            }
+                        }
                         "doc_updated" => {
                             let Some(raw_path) =
                                 params["path"].as_str().filter(|s| !s.trim().is_empty())
@@ -1551,7 +1734,7 @@ impl QuickAgentApp {
                                 .replace('\\', "/");
                             let created = params["created"].as_bool().unwrap_or(false);
                             if created {
-                                tasks.push(self.scan_design_files_task());
+                                need_scan = true;
                             }
                             let same_open = self
                                 .state
@@ -1566,35 +1749,36 @@ impl QuickAgentApp {
                                         a == display
                                     }
                                 });
-                            let auto_open_created = created
-                                && self.state.active_dock == ActiveDock::Design
-                                && self.state.design_studio.current_path.is_none();
-                            if same_open || auto_open_created {
+                            let auto_open = self.state.active_dock == ActiveDock::Design
+                                && self.state.design_studio.current_path.is_none()
+                                && !self.state.design_studio.dirty;
+                            if same_open || auto_open {
                                 let layer_id = params["layer_id"].as_str().map(str::to_owned);
                                 let source_tool =
                                     params["tool"].as_str().unwrap_or("design").to_owned();
-                                tasks.push(spawn_ai_design_reload(
-                                    resolved,
-                                    display,
-                                    layer_id,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    None,
-                                    source_tool,
-                                    None,
-                                ));
+                                let mut strokes = super::update_design_coach::parse_animated_bitmap_strokes(
+                                    &params["animated_strokes"],
+                                );
+                                if let Some((_, _, _, _, prev_strokes)) = &mut latest_doc_reload
+                                    && !strokes.is_empty()
+                                {
+                                    prev_strokes.append(&mut strokes);
+                                    strokes = std::mem::take(prev_strokes);
+                                }
+                                latest_doc_reload =
+                                    Some((resolved, display, layer_id, source_tool, strokes));
                             }
                         }
                         "focus_view" => {
                             self.state.active_dock = ActiveDock::Design;
                             let layer_id = params["layer_id"].as_str().map(str::to_owned);
-                            let tool = params["tool"].as_str().and_then(parse_design_tool);
+                            let tool = params["tool"]
+                                .as_str()
+                                .and_then(super::update_design_coach::parse_design_tool_name);
                             let zoom = params["zoom"].as_f64().map(|v| (v as f32).clamp(0.25, 4.0));
                             let inspector_tab = params["inspector_tab"]
                                 .as_str()
-                                .and_then(parse_inspector_tab);
+                                .and_then(super::update_design_coach::parse_design_inspector_tab);
                             let show_left_panel = params["show_left_panel"].as_bool();
                             let show_inspector = params["show_inspector"].as_bool();
                             let message = params["message"].as_str().map(str::to_owned);
@@ -1605,7 +1789,9 @@ impl QuickAgentApp {
                                 let resolved = resolve_design_file_path(&ws, raw_path);
                                 let display = strip_verbatim_prefix(&resolved.to_string_lossy())
                                     .replace('\\', "/");
-                                tasks.push(spawn_ai_design_reload(
+                                need_scan = true;
+                                latest_doc_reload = None;
+                                tasks.push(super::update_design_coach::spawn_ai_design_reload_ext(
                                     resolved,
                                     display,
                                     layer_id,
@@ -1616,9 +1802,10 @@ impl QuickAgentApp {
                                     show_inspector,
                                     "design__focus_view".into(),
                                     message,
+                                    Vec::new(),
                                 ));
                             } else {
-                                apply_design_focus_options(
+                                super::update_design_coach::apply_design_focus_options_ext(
                                     &mut self.state.design_studio,
                                     layer_id,
                                     tool,
@@ -1636,6 +1823,26 @@ impl QuickAgentApp {
                         _ => {}
                     }
                 }
+                if need_scan {
+                    tasks.push(self.scan_design_files_task());
+                }
+                if let Some((resolved, display, layer_id, source_tool, bitmap_strokes)) =
+                    latest_doc_reload
+                {
+                    tasks.push(super::update_design_coach::spawn_ai_design_reload_ext(
+                        resolved,
+                        display,
+                        layer_id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        source_tool,
+                        None,
+                        bitmap_strokes,
+                    ));
+                }
                 Task::batch(tasks)
             }
             AiSyncedReload {
@@ -1649,8 +1856,28 @@ impl QuickAgentApp {
                 show_inspector,
                 source_tool,
                 message,
+                bitmap_strokes,
             } => {
                 // Keep undo history so the user can Ctrl+Z any AI canvas change.
+                let same_doc = self
+                    .state
+                    .design_studio
+                    .current_path
+                    .as_deref()
+                    .is_some_and(|cur| {
+                        let a = cur.replace('\\', "/");
+                        if cfg!(windows) {
+                            a.eq_ignore_ascii_case(&path)
+                        } else {
+                            a == path
+                        }
+                    });
+                let prev_layers = if same_doc {
+                    self.state.design_studio.doc.layers.len()
+                } else {
+                    0
+                };
+                let new_layers = doc.layers.len();
                 self.state.design_studio.push_undo();
                 self.state.design_studio.current_path = Some(path.clone());
                 self.state.design_studio.doc = doc;
@@ -1658,7 +1885,28 @@ impl QuickAgentApp {
                 self.state.design_studio.error = None;
                 self.state.design_studio.pen_draft.clear();
                 self.state.design_studio.rebuild_raster_textures();
-                apply_design_focus_options(
+                if !bitmap_strokes.is_empty() {
+                    self.state.design_studio.reveal_anim =
+                        DesignRevealAnim::start_bitmap_strokes(new_layers, bitmap_strokes);
+                } else if same_doc {
+                    if let Some(anim) = &mut self.state.design_studio.reveal_anim {
+                        if new_layers >= anim.visible_layers {
+                            anim.extend_to(new_layers);
+                        } else {
+                            self.state.design_studio.reveal_anim = None;
+                        }
+                    } else if new_layers > prev_layers {
+                        self.state.design_studio.reveal_anim =
+                            DesignRevealAnim::start(prev_layers, new_layers, false);
+                    }
+                } else {
+                    self.state.design_studio.reveal_anim = if new_layers > 1 {
+                        DesignRevealAnim::start(0, new_layers, false)
+                    } else {
+                        None
+                    };
+                }
+                super::update_design_coach::apply_design_focus_options_ext(
                     &mut self.state.design_studio,
                     layer_id,
                     tool,
@@ -1681,104 +1929,24 @@ impl QuickAgentApp {
 fn resolve_design_file_path(ws: &str, raw: &str) -> PathBuf {
     let clean = strip_verbatim_prefix(raw);
     let p = Path::new(&clean);
-    if p.is_absolute() || ws.trim().is_empty() {
-        p.to_path_buf()
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if !ws.trim().is_empty() {
+        let in_ws = Path::new(ws).join(p);
+        if in_ws.is_file() {
+            return in_ws;
+        }
+        let in_chat = chat_assets_dir().join(p);
+        if in_chat.is_file() {
+            return in_chat;
+        }
+        return in_ws;
+    }
+    let in_chat = chat_assets_dir().join(p);
+    if in_chat.is_file() {
+        in_chat
     } else {
-        Path::new(ws).join(p)
+        p.to_path_buf()
     }
-}
-
-fn parse_design_tool(raw: &str) -> Option<DesignTool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "select" => Some(DesignTool::Select),
-        "direct_select" | "anchor" => Some(DesignTool::DirectSelect),
-        "crop" => Some(DesignTool::Crop),
-        "pen" => Some(DesignTool::Pen),
-        "pencil" => Some(DesignTool::Pencil),
-        "rect" => Some(DesignTool::Rect),
-        "ellipse" => Some(DesignTool::Ellipse),
-        "line" => Some(DesignTool::Line),
-        "text" => Some(DesignTool::Text),
-        "brush" => Some(DesignTool::Brush),
-        "eraser" => Some(DesignTool::Eraser),
-        "hand" => Some(DesignTool::Hand),
-        _ => None,
-    }
-}
-
-fn parse_inspector_tab(raw: &str) -> Option<DesignInspectorTab> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "properties" | "props" => Some(DesignInspectorTab::Properties),
-        "brushes" | "brush" => Some(DesignInspectorTab::Brushes),
-        "svg" | "source" => Some(DesignInspectorTab::SvgSource),
-        _ => None,
-    }
-}
-
-fn apply_design_focus_options(
-    st: &mut DesignStudioState,
-    layer_id: Option<String>,
-    tool: Option<DesignTool>,
-    zoom: Option<f32>,
-    inspector_tab: Option<DesignInspectorTab>,
-    show_left_panel: Option<bool>,
-    show_inspector: Option<bool>,
-) {
-    if let Some(id) = layer_id
-        && st.doc.find_node(&id).is_some()
-    {
-        st.set_single_selection(Some(id));
-    }
-    if let Some(t) = tool {
-        st.tool = t;
-    }
-    if let Some(z) = zoom {
-        st.zoom = z.clamp(0.25, 4.0);
-    }
-    if let Some(tab) = inspector_tab {
-        st.inspector_tab = tab;
-    }
-    if let Some(v) = show_left_panel {
-        st.show_left_panel = v;
-    }
-    if let Some(v) = show_inspector {
-        st.show_inspector = v;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_ai_design_reload(
-    resolved: PathBuf,
-    display: String,
-    layer_id: Option<String>,
-    tool: Option<DesignTool>,
-    zoom: Option<f32>,
-    inspector_tab: Option<DesignInspectorTab>,
-    show_left_panel: Option<bool>,
-    show_inspector: Option<bool>,
-    source_tool: String,
-    message: Option<String>,
-) -> Task<Message> {
-    Task::future(async move {
-        let path_str = resolved.to_string_lossy().into_owned();
-        tokio::task::spawn_blocking(move || load_design_file(path_str).ok().map(|(_, doc)| doc))
-            .await
-            .ok()
-            .flatten()
-    })
-    .then(move |loaded| match loaded {
-        Some(doc) => Task::done(Message::Design(DesignMessage::AiSyncedReload {
-            path: display.clone(),
-            doc,
-            layer_id: layer_id.clone(),
-            tool,
-            zoom,
-            inspector_tab,
-            show_left_panel,
-            show_inspector,
-            source_tool: source_tool.clone(),
-            message: message.clone(),
-        })),
-        None => Task::none(),
-    })
 }

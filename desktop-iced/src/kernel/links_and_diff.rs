@@ -44,6 +44,7 @@ pub fn office_plugin_slot_for_path(path: &str) -> Option<&'static str> {
         "xls" | "xlsx" => Some("excel"),
         "ppt" | "pptx" => Some("ppt"),
         "sqlite" | "sqlite3" | "db" => Some("database"),
+        "qdesign" => Some("design"),
         _ => None,
     }
 }
@@ -72,9 +73,14 @@ pub fn resolve_preview_image_path(workspace: Option<&str>, rel_path: &str) -> Op
     if direct.is_absolute() && direct.is_file() {
         return Some(direct);
     }
-    let ws = strip_verbatim_prefix(workspace?);
-    let joined = PathBuf::from(ws).join(&clean);
-    joined.is_file().then_some(joined)
+    if let Some(ws) = workspace.filter(|w| !w.trim().is_empty()) {
+        let joined = PathBuf::from(strip_verbatim_prefix(ws)).join(&clean);
+        if joined.is_file() {
+            return Some(joined);
+        }
+    }
+    let in_chat = super::chat_assets_dir().join(&clean);
+    in_chat.is_file().then_some(in_chat)
 }
 
 /// Parsed local file target with optional 1-based inclusive line range (`#L12`, `#L12-L30`, `:12-30`).

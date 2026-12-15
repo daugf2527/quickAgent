@@ -182,6 +182,31 @@ pub(crate) fn forward_tool_ui_action_with_owner(
             .unwrap_or_else(|| prefix.replace('_', "-"));
         let mut params = args.clone();
         if let (Some(dst), Some(out_obj)) = (params.as_object_mut(), output.as_object()) {
+            // Prefer canonical absolute paths resolved by the tool handler over raw relative
+            // `args["path"]` (critical for `chat` sessions writing to `chat-assets/`).
+            if let Some(resolved_path) = out_obj
+                .get("abs_path")
+                .or_else(|| out_obj.get("path"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                dst.insert("path".to_owned(), Value::String(resolved_path.to_owned()));
+            }
+            if dst
+                .get("layer_id")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+                && let Some(resolved_layer) = out_obj
+                    .get("layer_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            {
+                dst.insert(
+                    "layer_id".to_owned(),
+                    Value::String(resolved_layer.to_owned()),
+                );
+            }
             for key in [
                 "focus",
                 "target",
@@ -396,6 +421,38 @@ pub(crate) fn forward_tool_ui_action_with_owner(
         return;
     }
 
+    if name == "design__coach_step" {
+        let path_val = output
+            .get("abs_path")
+            .cloned()
+            .or_else(|| output.get("path").cloned())
+            .or_else(|| args.get("path").cloned())
+            .unwrap_or(Value::Null);
+        crate::server::ai_proxy::push_studio_action(
+            "design",
+            "coach_step",
+            json!({
+                "tool": name,
+                "path": path_val,
+                "action": output.get("action").cloned().or_else(|| args.get("action").cloned()).unwrap_or(Value::Null),
+                "step_title": output.get("step_title").cloned().or_else(|| args.get("step_title").cloned()).unwrap_or(Value::Null),
+                "instruction": output.get("instruction").cloned().or_else(|| args.get("instruction").cloned()).unwrap_or(Value::Null),
+                "demo_layer_id": output.get("demo_layer_id").cloned().unwrap_or(Value::Null),
+                "practice_layer_id": output.get("practice_layer_id").cloned().unwrap_or(Value::Null),
+                "critique_layer_id": output.get("critique_layer_id").cloned().unwrap_or(Value::Null),
+                "demo_layer_name": output.get("demo_layer_name").cloned().unwrap_or(Value::Null),
+                "practice_layer_name": output.get("practice_layer_name").cloned().unwrap_or(Value::Null),
+                "critique_layer_name": output.get("critique_layer_name").cloned().unwrap_or(Value::Null),
+                "demo_opacity": output.get("demo_opacity").cloned().unwrap_or(Value::Null),
+                "recommended_tool": output.get("recommended_tool").cloned().or_else(|| args.get("recommended_tool").cloned()).unwrap_or(Value::Null),
+                "recommended_preset": output.get("recommended_preset").cloned().or_else(|| args.get("recommended_preset").cloned()).unwrap_or(Value::Null),
+                "recommended_color": output.get("recommended_color").cloned().or_else(|| args.get("recommended_color").cloned()).unwrap_or(Value::Null),
+                "recommended_radius": output.get("recommended_radius").cloned().or_else(|| args.get("recommended_radius").cloned()).unwrap_or(Value::Null),
+            }),
+        );
+        return;
+    }
+
     if let Some(design_op) = name.strip_prefix("design__")
         && matches!(
             design_op,
@@ -438,6 +495,7 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 "path": path_val,
                 "layer_id": output.get("layer_id").cloned().or_else(|| args.get("layer_id").cloned()).unwrap_or(Value::Null),
                 "created": created,
+                "animated_strokes": output.get("animated_strokes").cloned().unwrap_or(Value::Null),
             }),
         );
         return;

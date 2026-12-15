@@ -3,6 +3,7 @@
 mod brushes;
 mod canvas;
 mod canvas_draw;
+mod coach_bar;
 mod color_picker;
 mod inspector;
 mod layers;
@@ -114,10 +115,10 @@ fn compact_slider<'a>(
 fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
     match tool {
         DesignTool::Select => "选择 (V)：框选/Shift+点击多选 · Shift 等比缩放/正交移动 · Alt 中心缩放/克隆 · 空格抓手 · 方向键微调".into(),
-        DesignTool::DirectSelect => "锚点 (A)：拖圆点旋转切线杆，Alt+拖圆点折断尖角，Alt+拖方块锚点拉出把点，拖线条移动路径".into(),
+        DesignTool::DirectSelect => "锚点 (A)：拖圆点转切线杆(Alt折断) · 拖曲线中段直接拽弯 · 点锚点按Del删点 · Alt+拖方块拉把点".into(),
         DesignTool::Crop => "裁剪 (C)：拖拽裁剪框边缘调整（Shift 等比），按 Enter 裁剪选中图层或画板，Esc 取消".into(),
-        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击加折点、按住拖拽拉曲线、点起点闭合、右键/Enter 完成、Esc 取消".into(),
-        DesignTool::Pen => "钢笔 (P)：单击加折点，按住并拖动拉出对称贝塞尔曲线把点（实时预览当前描边色）".into(),
+        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：拖拉曲线时按Alt折断尖角 · 单击末点切出杆 · 点起点闭合 · 右键/Enter完成".into(),
+        DesignTool::Pen => "钢笔 (P)：空白处画路径 · 悬停选中路径线段点一下(+)插锚点 · 点已有锚点(-)删锚点".into(),
         DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
         DesignTool::Rect => "矩形 (R)：拖拽创建圆角 UI 卡片或矩形".into(),
         DesignTool::Ellipse => "椭圆 (O)：拖拽创建正圆或椭圆".into(),
@@ -189,6 +190,27 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 !st.redo_stack.is_empty(),
                 p,
                 Message::Design(DesignMessage::Redo),
+            ),
+            if st.reveal_anim.is_some() {
+                top_btn(
+                    "跳过动画",
+                    true,
+                    p,
+                    Message::Design(DesignMessage::SkipReveal),
+                )
+            } else {
+                top_btn(
+                    "▶ 回放绘制",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::ReplayDrawing),
+                )
+            },
+            top_btn(
+                "私教模式",
+                st.coach.active,
+                p,
+                Message::Design(DesignMessage::CoachStartQuickLesson),
             ),
             top_btn("-", false, p, Message::Design(DesignMessage::ZoomOut)),
             button(
@@ -280,6 +302,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             BrushPresetId::InkPen,
             BrushPresetId::SoftAirbrush,
             BrushPresetId::CharcoalPencil,
+            BrushPresetId::SmudgeBlender,
             BrushPresetId::Watercolor,
             BrushPresetId::Calligraphy,
             BrushPresetId::SparkleScatter,
@@ -624,7 +647,44 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             ))
             .push(top_btn("取消", false, p, Message::Design(DesignMessage::PenCancel)));
     }
-    if let Some(err) = &st.error {
+    if let Some(anim) = &st.reveal_anim {
+        let cur = anim.visible_layers.min(anim.target_layers);
+        let cur_name = st
+            .doc
+            .layers
+            .get(anim.visible_layers)
+            .map(|n| n.name.as_str())
+            .unwrap_or("");
+        let label = if anim.is_replay {
+            if cur_name.is_empty() {
+                format!("▶ 正在回放绘制 · {cur} / {} 层", anim.target_layers)
+            } else {
+                format!("▶ 正在回放 · {cur}/{} · {cur_name}", anim.target_layers)
+            }
+        } else if cur_name.is_empty() {
+            format!("✦ AI 正在逐层绘制 · {cur} / {} 层", anim.target_layers)
+        } else {
+            format!("✦ AI 逐层绘制 · {cur}/{} · {cur_name}", anim.target_layers)
+        };
+        status_row = status_row
+            .push(
+                container(
+                    text(label)
+                        .size(10.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([2, 8])
+                .style(move |_| flat_surface(p.brand_soft, 6.0.into())),
+            )
+            .push(top_btn(
+                "跳过",
+                false,
+                p,
+                Message::Design(DesignMessage::SkipReveal),
+            ));
+    } else if let Some(err) = &st.error {
         status_row = status_row.push(
             button(
                 text(format!("错误：{err}"))
@@ -671,12 +731,16 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         body = body.push(inspector::view_inspector(st, p));
     }
 
-    container(
-        column![header, options_bar, body]
-            .spacing(1)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
+    let mut root_col = column![header, options_bar]
+        .spacing(1)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if let Some(coach_strip) = coach_bar::view_coach_bar(st, p) {
+        root_col = root_col.push(coach_strip);
+    }
+    root_col = root_col.push(body);
+
+    container(root_col)
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| flat_surface(rgba(p.ink_4).scale_alpha(0.22), 0.0.into()))

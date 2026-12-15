@@ -338,3 +338,183 @@ fn tokenize_svg_path(d: &str) -> Vec<PathToken> {
     }
     out
 }
+
+#[inline]
+fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// Evaluate a cubic Bézier curve `(p0, c1, c2, p3)` at `t ∈ [0, 1]`.
+pub fn eval_cubic(p0: [f32; 2], c1: [f32; 2], c2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    let a = 3.0 * uu * t;
+    let b = 3.0 * u * tt;
+    [
+        uuu * p0[0] + a * c1[0] + b * c2[0] + ttt * p3[0],
+        uuu * p0[1] + a * c1[1] + b * c2[1] + ttt * p3[1],
+    ]
+}
+
+fn segment_controls(points: &[BezierPoint], seg_idx: usize, next_idx: usize) -> ([f32; 2], [f32; 2], [f32; 2], [f32; 2]) {
+    let a = &points[seg_idx];
+    let b = &points[next_idx];
+    let p0 = a.anchor;
+    let p3 = b.anchor;
+    let c1 = a.handle_out.unwrap_or_else(|| lerp2(p0, p3, 1.0 / 3.0));
+    let c2 = b.handle_in.unwrap_or_else(|| lerp2(p0, p3, 2.0 / 3.0));
+    (p0, c1, c2, p3)
+}
+
+/// Find the closest point on any segment of a cubic Bézier path to `query`.
+/// Returns `(segment_index, t, closest_point, distance)`.
+pub fn closest_point_on_path(
+    points: &[BezierPoint],
+    closed: bool,
+    query: [f32; 2],
+) -> Option<(usize, f32, [f32; 2], f32)> {
+    let n = points.len();
+    if n < 2 {
+        return None;
+    }
+    let seg_count = if closed { n } else { n - 1 };
+    let mut best: Option<(usize, f32, [f32; 2], f32)> = None;
+    const SAMPLES: usize = 24;
+
+    for seg in 0..seg_count {
+        let next = (seg + 1) % n;
+        let (p0, c1, c2, p3) = segment_controls(points, seg, next);
+        let mut best_t = 0.0f32;
+        let mut best_d2 = f32::INFINITY;
+        for s in 0..=SAMPLES {
+            let t = s as f32 / SAMPLES as f32;
+            let pt = eval_cubic(p0, c1, c2, p3, t);
+            let d2 = (pt[0] - query[0]).powi(2) + (pt[1] - query[1]).powi(2);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_t = t;
+            }
+        }
+        // Refine locally with ternary search around `best_t`.
+        let mut lo = (best_t - 1.0 / SAMPLES as f32).max(0.0);
+        let mut hi = (best_t + 1.0 / SAMPLES as f32).min(1.0);
+        for _ in 0..8 {
+            let m1 = lo + (hi - lo) / 3.0;
+            let m2 = hi - (hi - lo) / 3.0;
+            let p1 = eval_cubic(p0, c1, c2, p3, m1);
+            let p2 = eval_cubic(p0, c1, c2, p3, m2);
+            let d1 = (p1[0] - query[0]).powi(2) + (p1[1] - query[1]).powi(2);
+            let d2 = (p2[0] - query[0]).powi(2) + (p2[1] - query[1]).powi(2);
+            if d1 < d2 {
+                hi = m2;
+            } else {
+                lo = m1;
+            }
+        }
+        let mut best_cand = (lo, eval_cubic(p0, c1, c2, p3, lo));
+        let mut best_dist = (best_cand.1[0] - query[0]).hypot(best_cand.1[1] - query[1]);
+        for cand_t in [(lo + hi) * 0.5, hi] {
+            let cand_pt = eval_cubic(p0, c1, c2, p3, cand_t);
+            let cand_d = (cand_pt[0] - query[0]).hypot(cand_pt[1] - query[1]);
+            if cand_d < best_dist {
+                best_dist = cand_d;
+                best_cand = (cand_t, cand_pt);
+            }
+        }
+        let (t, pt) = best_cand;
+        let dist = best_dist;
+        if best.is_none_or(|(_, _, _, bd)| dist < bd) {
+            best = Some((seg, t, pt, dist));
+        }
+    }
+    best
+}
+
+/// Insert a new anchor on segment `seg_idx` at `t ∈ (0, 1)` using exact De Casteljau
+/// subdivision so the rendered curve shape changes by 0.0px. Returns the inserted index.
+pub fn insert_point_on_path(
+    points: &mut Vec<BezierPoint>,
+    closed: bool,
+    seg_idx: usize,
+    t: f32,
+) -> Option<usize> {
+    let n = points.len();
+    let seg_count = if closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return None;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let t = t.clamp(0.02, 0.98);
+    let was_straight = points[seg_idx].handle_out.is_none() && points[next_idx].handle_in.is_none();
+    let (p0, c1, c2, p3) = segment_controls(points, seg_idx, next_idx);
+
+    let new_pt = if was_straight {
+        let mid = lerp2(p0, p3, t);
+        BezierPoint::corner(mid[0], mid[1])
+    } else {
+        let q0 = lerp2(p0, c1, t);
+        let q1 = lerp2(c1, c2, t);
+        let q2 = lerp2(c2, p3, t);
+        let r0 = lerp2(q0, q1, t);
+        let r1 = lerp2(q1, q2, t);
+        let mid = lerp2(r0, r1, t);
+        points[seg_idx].handle_out = Some(q0);
+        points[next_idx].handle_in = Some(q2);
+        BezierPoint {
+            anchor: mid,
+            handle_in: Some(r0),
+            handle_out: Some(r1),
+        }
+    };
+
+    let insert_at = seg_idx + 1;
+    points.insert(insert_at, new_pt);
+    Some(insert_at)
+}
+
+/// Delete an anchor from a path (preserving at least 2 points so the path stays valid).
+pub fn remove_point_from_path(points: &mut Vec<BezierPoint>, index: usize) -> bool {
+    if points.len() <= 2 || index >= points.len() {
+        return false;
+    }
+    points.remove(index);
+    true
+}
+
+/// Directly bend segment `seg_idx` by dragging the curve point at parameter `t` by `delta`
+/// (Illustrator Direct Selection curve-reshape behavior).
+pub fn bend_path_segment(
+    points: &mut [BezierPoint],
+    closed: bool,
+    seg_idx: usize,
+    t: f32,
+    delta: [f32; 2],
+) {
+    let n = points.len();
+    let seg_count = if closed { n } else { n.saturating_sub(1) };
+    if n < 2 || seg_idx >= seg_count {
+        return;
+    }
+    let next_idx = (seg_idx + 1) % n;
+    let t = t.clamp(0.08, 0.92);
+    let (p0, c1, c2, p3) = segment_controls(points, seg_idx, next_idx);
+
+    // Cubic Bernstein weights at `t`: moving C1 by w1*delta and C2 by w2*delta shifts
+    // B(t) by exactly `delta` while minimizing control-point movement (least squares).
+    let u = 1.0 - t;
+    let b1 = 3.0 * u * u * t;
+    let b2 = 3.0 * u * t * t;
+    let denom = (b1 * b1 + b2 * b2).max(1e-4);
+    let w1 = b1 / denom;
+    let w2 = b2 / denom;
+
+    let new_c1 = [c1[0] + delta[0] * w1, c1[1] + delta[1] * w1];
+    let new_c2 = [c2[0] + delta[0] * w2, c2[1] + delta[1] * w2];
+    points[seg_idx].handle_out = Some(new_c1);
+    points[next_idx].handle_in = Some(new_c2);
+    // Keep unused references untouched; p0/p3 remain fixed anchors.
+    let _ = (p0, p3);
+}

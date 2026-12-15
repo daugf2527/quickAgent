@@ -681,15 +681,52 @@ fn design_context(design: &super::DesignStudioState) -> StudioContextTag {
             &mut prompt,
             "选中图层：",
             &format!(
-                "{}（{}，位置 {:.0},{:.0} 尺寸 {:.0}×{:.0}）",
+                "{}（id={}，{}，位置 {:.0},{:.0} 尺寸 {:.0}×{:.0}）",
                 node.name,
+                node.id,
                 kind_label,
                 x,
                 y,
                 w,
                 h
             ),
-            96,
+            128,
+        );
+        if let rust_design::NodeKind::Path { points, closed, .. } = &node.kind {
+            let mut summary = String::new();
+            if let Some((_, aidx)) = design
+                .selected_anchor
+                .as_ref()
+                .filter(|(aid, _)| aid == &node.id)
+            {
+                summary.push_str(&format!("当前选中锚点 #{aidx} · "));
+            }
+            summary.push_str(if *closed { "闭合" } else { "开放" });
+            summary.push_str(&format!("共{}点：", points.len()));
+            for (i, pt) in points.iter().take(12).enumerate() {
+                if i > 0 {
+                    summary.push_str(" | ");
+                }
+                summary.push_str(&format!("#{i}({:.0},{:.0})", pt.anchor[0], pt.anchor[1]));
+                if let Some(hi) = pt.handle_in {
+                    summary.push_str(&format!(" in({:.0},{:.0})", hi[0], hi[1]));
+                }
+                if let Some(ho) = pt.handle_out {
+                    summary.push_str(&format!(" out({:.0},{:.0})", ho[0], ho[1]));
+                }
+            }
+            add(&mut prompt, "贝塞尔锚点：", &summary, 280);
+        }
+    }
+    if design.coach.active {
+        add(
+            &mut prompt,
+            "私教模式：",
+            &format!(
+                "阶段={} · {} · {}",
+                design.coach.phase, design.coach.step_title, design.coach.instruction
+            ),
+            140,
         );
     }
     if !design.svg_source_draft.is_empty() {

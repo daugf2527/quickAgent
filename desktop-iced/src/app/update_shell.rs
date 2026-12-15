@@ -102,10 +102,11 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.db_studio_actions(after).map_err(|e|e.to_string())).await.unwrap_or_else(|e|Err(e.to_string()))
                     }, |result| Message::Db(DbMessage::ActionPoll(result))));
                 }
+                let any_running = self.state.any_task_running()
+                    || self.state.is_active_running()
+                    || self.state.code_chat_is_running();
                 if !self.state.word_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Word
-                        || self.state.is_active_running()
-                        || self.state.code_chat_is_running())
+                    && (self.state.active_dock == ActiveDock::Word || any_running)
                 {
                     self.state.word_studio.action_polling = true;
                     let action_client = client.clone();
@@ -115,9 +116,7 @@ impl QuickAgentApp {
                     }, |result| Message::Word(WordMessage::ActionPoll(result))));
                 }
                 if !self.state.excel_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Excel
-                        || self.state.is_active_running()
-                        || self.state.code_chat_is_running())
+                    && (self.state.active_dock == ActiveDock::Excel || any_running)
                 {
                     self.state.excel_studio.action_polling = true;
                     let action_client = client.clone();
@@ -127,9 +126,7 @@ impl QuickAgentApp {
                     }, |result| Message::Excel(ExcelMessage::ActionPoll(result))));
                 }
                 if !self.state.pdf_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Pdf
-                        || self.state.is_active_running()
-                        || self.state.code_chat_is_running())
+                    && (self.state.active_dock == ActiveDock::Pdf || any_running)
                 {
                     self.state.pdf_studio.action_polling = true;
                     let action_client = client.clone();
@@ -139,9 +136,7 @@ impl QuickAgentApp {
                     }, |result| Message::Pdf(PdfMessage::ActionPoll(result))));
                 }
                 if !self.state.ppt_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Ppt
-                        || self.state.is_active_running()
-                        || self.state.code_chat_is_running())
+                    && (self.state.active_dock == ActiveDock::Ppt || any_running)
                 {
                     self.state.ppt_studio.action_polling = true;
                     let action_client = client.clone();
@@ -150,11 +145,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("ppt", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Ppt(PptMessage::ActionPoll(result))));
                 }
-                if !self.state.design_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Design
-                        || self.state.is_active_running()
-                        || self.state.code_chat_is_running())
-                {
+                if !self.state.design_studio.action_polling {
                     self.state.design_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.design_studio.action_seq;
@@ -540,19 +531,66 @@ impl QuickAgentApp {
                 self.persist_prefs();
                 Task::none()
             }
-            Message::ToggleSnowEffect => {
-                let next = !self.state.snow.enabled;
-                self.state.snow.set_enabled(next);
-                self.persist_prefs();
+            Message::FirstFrame => {
+                if self.state.graphics.first_frame || !self.persist_ui_prefs {
+                    return Task::none();
+                }
+                self.state.graphics.first_frame = true;
+                crate::gpu_guard::first_frame(&desktop_data_dir());
+                iced_runtime::system::information().map(|info| {
+                    Message::RendererDetected(info.graphics_backend, info.graphics_adapter)
+                })
+            }
+            Message::RendererDetected(backend, adapter) => {
+                let g = &mut self.state.graphics;
+                g.backend = backend;
+                g.adapter = adapter;
+                if self.persist_ui_prefs {
+                    crate::gpu_guard::detected(&desktop_data_dir(), g);
+                }
                 Task::none()
             }
+            Message::SetRenderer(mode) => {
+                if self.state.graphics.external {
+                    return Task::none();
+                }
+                if !self.persist_ui_prefs {
+                    self.state.graphics.mode = mode;
+                    self.state.graphics.restart = true;
+                    return Task::none();
+                }
+                match self.state.graphics.set_mode(&desktop_data_dir(), mode) {
+                    Ok(()) => Task::none(),
+                    Err(e) => self.notify_toast(format!("无法保存渲染设置：{e}"), true),
+                }
+            }
+            Message::WindowFocus(focused) => {
+                self.state.graphics.paused = !focused;
+                if focused {
+                    self.update(Message::RefreshStudioContexts)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ToggleSnowEffect => {
+                use crate::weather::{Action, Scene};
+                let mode = if self.state.snow.enabled { Scene::Off } else { Scene::Snow };
+                self.update_weather(Action::SetScene(mode))
+            }
             Message::SnowTick => {
-                if self.state.snow.enabled {
+                if !self.state.graphics.paused && !self.state.graphics.software() {
+                    let w = &mut self.state.weather;
+                    let raining = w.effect() == crate::weather::Scene::Rain;
+                    w.ui.glass.tick(raining);
+                    if raining {
+                        w.ui.phase = (w.ui.phase + 0.025) % 1.0;
+                    }
+                }
+                if self.state.snow.enabled && !self.state.graphics.paused {
                     let has_content = !self.state.draft.trim().is_empty()
                         || !self.state.composer_attachments.is_empty();
-                    self.state
-                        .snow
-                        .tick(1.0 / 30.0, has_content, self.state.tone.is_dark());
+                    let period = crate::views::snow_effect::frame_period(self.state.graphics.software());
+                    self.state.snow.tick(period.as_secs_f32(), has_content, self.state.tone.is_dark());
                 }
                 Task::none()
             }
@@ -839,7 +877,7 @@ impl QuickAgentApp {
                         Task::batch(tasks)
                     }
                     ModalKind::History => self.update(Message::SearchHistorySubmit),
-                    ModalKind::Workspace => Task::none(),
+                    ModalKind::Weather | ModalKind::Workspace => Task::none(),
                     ModalKind::ShellSetup => self.update(Message::DetectShellNow),
                 }
             }
@@ -1461,6 +1499,7 @@ impl QuickAgentApp {
                 let dir = desktop_data_dir();
                 self.update(Message::OpenDirInOs(dir))
             }
+            Message::RelaunchApp if !self.persist_ui_prefs => Task::none(),
             Message::RelaunchApp => {
                 if let Err(err) = relaunch_current_app() {
                     return self.notify_toast(format!("重启失败：{err:#}，请手动重新打开应用"), true);
@@ -1515,7 +1554,7 @@ impl QuickAgentApp {
                         suggested_name,
                     } => DownloadAssetSource::WorkspaceFile {
                         workspace_root: if workspace_root.trim().is_empty() {
-                            self.state.active_workspace()
+                            self.state.active_session_workspace()
                         } else {
                             workspace_root
                         },

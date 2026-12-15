@@ -11,6 +11,7 @@ pub enum BrushPresetId {
     InkPen,
     SoftAirbrush,
     CharcoalPencil,
+    SmudgeBlender,
     MarkerChisel,
     Watercolor,
     Calligraphy,
@@ -19,10 +20,11 @@ pub enum BrushPresetId {
 }
 
 impl BrushPresetId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::InkPen,
         Self::SoftAirbrush,
         Self::CharcoalPencil,
+        Self::SmudgeBlender,
         Self::MarkerChisel,
         Self::Watercolor,
         Self::Calligraphy,
@@ -35,6 +37,7 @@ impl BrushPresetId {
             Self::InkPen => "勾线硬笔",
             Self::SoftAirbrush => "柔边喷枪",
             Self::CharcoalPencil => "素描炭笔",
+            Self::SmudgeBlender => "涂抹擦笔",
             Self::MarkerChisel => "扁头马克笔",
             Self::Watercolor => "水彩晕染",
             Self::Calligraphy => "书法平尖",
@@ -48,6 +51,7 @@ impl BrushPresetId {
             Self::InkPen => "锐利收尖 · 线稿",
             Self::SoftAirbrush => "羽化过渡 · 体积光",
             Self::CharcoalPencil => "纸纹颗粒 · 素描",
+            Self::SmudgeBlender => "揉匀明暗 · 擦笔",
             Self::MarkerChisel => "斜角扁头 · 叠色",
             Self::Watercolor => "柔边低流量 · 晕染",
             Self::Calligraphy => "35° 平尖 · 手写体",
@@ -61,6 +65,7 @@ impl BrushPresetId {
             "ink_pen" | "ink" | "pen" => Some(Self::InkPen),
             "soft_airbrush" | "airbrush" => Some(Self::SoftAirbrush),
             "charcoal_pencil" | "charcoal" | "pencil" => Some(Self::CharcoalPencil),
+            "smudge_blender" | "smudge" | "blender" | "rub" => Some(Self::SmudgeBlender),
             "marker_chisel" | "marker" => Some(Self::MarkerChisel),
             "watercolor" | "water" => Some(Self::Watercolor),
             "calligraphy" | "flat" => Some(Self::Calligraphy),
@@ -106,6 +111,18 @@ impl BrushPresetId {
                 angle_deg: 25.0,
                 grain: 0.68,
                 scatter: 0.14,
+                taper: true,
+            },
+            Self::SmudgeBlender => BrushSettings {
+                preset: self,
+                radius: 18.0,
+                hardness: 0.22,
+                opacity: 0.62,
+                spacing: 0.16,
+                roundness: 0.90,
+                angle_deg: 20.0,
+                grain: 0.22,
+                scatter: 0.0,
                 taper: true,
             },
             Self::MarkerChisel => BrushSettings {

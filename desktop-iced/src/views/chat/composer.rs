@@ -690,6 +690,12 @@ pub(in crate::views) fn view_target_composer<'a>(
             scale,
         );
         stack_col = stack_col.push(snow_capped);
+    } else if target == PermissionTarget::Main {
+        let controls = container(card_inner).padding(card_pad).width(Length::Fill);
+        let wet = crate::views::weather::glass::backdrop(app, controls.into());
+        stack_col = stack_col.push(container(wet)
+            .width(Length::Fill)
+            .style(move |_| flat_surface(card_bg, composer_radius())));
     } else {
         let composer_card = container(card_inner)
             .padding(card_pad)

@@ -446,6 +446,81 @@ fn disclosure_preserves_the_reading_offset_and_only_upward_scroll_loads_history(
         assert_eq!(layout(&mut session).0.scroll_y, Some(0.0));
         wheel(&mut session, 40.0).await;
         assert!(session.app.state.chat_history_start.unwrap() < 16);
+
+        // Regression: prepending an earlier server page when `chat_history_start` is ALREADY `0`
+        // must keep existing visible messages locked in place instead of jumping to the top of
+        // the newly prepended page.
+        session.app.state.reset_chat_history();
+        session.app.state.active_task_id = Some("paged-session".into());
+        session.app.state.hero_mode = false;
+        let tail_events: Vec<crate::kernel::AgentEventItem> = (100..124)
+            .map(|seq| crate::kernel::AgentEventItem {
+                seq,
+                time: seq,
+                event_type: if seq % 2 == 0 { "user/message" } else { "assistant/message" }.into(),
+                data: json!({ "text": format!("TailMarker-{seq}: existing message content line.") }),
+            })
+            .collect();
+        session.app.state.apply_chat_events(tail_events);
+        session.app.state.chat_history_start = Some(0);
+        session.app.state.chat_has_more_history = true;
+        session.app.state.chat_oldest_seq = Some(100);
+        session.app.state.chat_scrolled_away = true;
+        session.pump_task(
+            iced::widget::operation::snap_to(
+                crate::views::chat::chat_scroll_id(),
+                iced::widget::scrollable::RelativeOffset::END,
+            ),
+            std::time::Duration::from_millis(200),
+        ).await;
+        let tree_before = session.collect_tree();
+        let pane_before = tree_before
+            .iter()
+            .find(|n| n.id.as_deref().is_some_and(|v| v.contains("chat_stream_scroll")))
+            .expect("chat scroll pane")
+            .clone();
+        let anchor_before = tree_before
+            .iter()
+            .find(|n| n.text.as_deref().is_some_and(|t| t.contains("TailMarker-100")))
+            .expect("TailMarker-100 visible before prepend")
+            .clone();
+        let screen_y_before = anchor_before.cy - pane_before.scroll_y.unwrap_or(0.0);
+
+        let older_events: Vec<crate::kernel::AgentEventItem> = (1..25)
+            .map(|seq| crate::kernel::AgentEventItem {
+                seq,
+                time: seq,
+                event_type: if seq % 2 == 0 { "user/message" } else { "assistant/message" }.into(),
+                data: json!({ "text": format!("OlderPage-{seq}: prepended history block.") }),
+            })
+            .collect();
+        session.app.state.prepend_earlier_chat_events(older_events, false, Some(1));
+        assert_eq!(session.app.state.chat_history_start, Some(0));
+        assert_eq!(session.app.state.events.head, Some(1));
+
+        let tree_after = session.collect_tree();
+        let pane_after = tree_after
+            .iter()
+            .find(|n| n.id.as_deref().is_some_and(|v| v.contains("chat_stream_scroll")))
+            .expect("chat scroll pane after prepend")
+            .clone();
+        let anchor_after = tree_after
+            .iter()
+            .find(|n| n.text.as_deref().is_some_and(|t| t.contains("TailMarker-100")))
+            .expect("TailMarker-100 still present after prepend")
+            .clone();
+        let added_h = pane_after.content_height.unwrap() - pane_before.content_height.unwrap();
+        assert!(added_h > 400.0, "expected prepended page height > 400px, got {added_h}");
+        let scroll_after = pane_after.scroll_y.unwrap_or(0.0);
+        assert!(
+            scroll_after > 300.0,
+            "viewport must NOT jump to top of newly prepended page (scroll_y={scroll_after})"
+        );
+        let screen_y_after = anchor_after.cy - scroll_after;
+        assert!(
+            (screen_y_after - screen_y_before).abs() < 2.0,
+            "TailMarker-100 screen Y shifted from {screen_y_before} to {screen_y_after}"
+        );
     });
 }
 

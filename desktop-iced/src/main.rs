@@ -20,6 +20,7 @@ mod text_cache;
 mod theme;
 mod tool_format;
 mod views;
+mod weather;
 mod widgets;
 mod workspace_columns;
 
@@ -116,7 +117,13 @@ fn main() -> iced::Result {
         .run();
     remove_runtime_port_file_if_owned();
     if let Err(ref err) = result {
-        gpu_guard::record_run_error(&desktop_data_dir(), err);
+        gpu_guard::record_run_error(&desktop_data_dir(), &format!("{err:?}"));
+        #[cfg(windows)]
+        if matches!(err, iced::Error::GraphicsCreationFailed(_))
+            && gpu_guard::recover(&desktop_data_dir(), "图形接口初始化失败")
+        {
+            return Ok(());
+        }
     }
     result
 }
@@ -161,9 +168,10 @@ impl QuickAgentApp {
         #[cfg(not(windows))]
         let sync_win_icon = Task::none();
 
+        let weather = app.update_weather(weather::Action::Check);
         (
             app,
-            Task::batch([sync_dpi, sync_size, sync_win_icon, Self::connect_kernel(remote)]),
+            Task::batch([sync_dpi, sync_size, sync_win_icon, Self::connect_kernel(remote), weather]),
         )
     }
 
@@ -203,6 +211,7 @@ impl QuickAgentApp {
 
         let memory_diag = MemoryDiagnosticsState::default();
 
+        let weather = weather::Weather::load(load_prefs, prefs.snow_enabled);
         let state = AppRuntime {
             client: None,
             connect_error: None,
@@ -245,7 +254,9 @@ impl QuickAgentApp {
             art_intensity: ArtIntensity::Balanced,
             stamp_layout: StampLayout::DiagonalCorners,
             veined_logo: true,
-            snow: views::snow_effect::SnowState::new(prefs.snow_enabled),
+            graphics: gpu_guard::Graphics::current(),
+            snow: views::snow_effect::SnowState::new(weather.effect() == weather::Scene::Snow),
+            weather,
 
             active_dock: ActiveDock::Home,
             chat_sub_view: ChatSubView::Transcript,
@@ -423,6 +434,7 @@ impl QuickAgentApp {
         self.state.code_chat.perm_menu_open = false;
         self.state.risk_confirm_target = None;
         self.state.plan_expanded = None;
+        self.state.weather = weather::Weather::default();
         self.state.snow.set_enabled(false);
         self.state.tone = PaperTone::PureWhite;
         self.text_cache
@@ -574,7 +586,8 @@ impl QuickAgentApp {
             Event::Window(window::Event::Resized(size)) => {
                 Some(Message::WindowResized(size.width, size.height))
             }
-            Event::Window(window::Event::Focused) => Some(Message::RefreshStudioContexts),
+            Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
+            Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(false)),
             Event::Window(window::Event::FileDropped(path)) => {
                 let norm = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
                 Some(Message::AttachmentsPicked(vec![norm]))
@@ -604,6 +617,7 @@ impl QuickAgentApp {
         // Adaptive refresh: fast 1.2s poll ONLY while a task is actively running;
         // zero-overhead gentle 8s sync when idle.
         let poll_interval = if self.state.is_active_running()
+            || self.state.any_task_running()
             || self.state.sending
             || self.state.code_chat_is_running()
             || self.state.code_chat.sending
@@ -645,20 +659,39 @@ impl QuickAgentApp {
             subscriptions.push(event::listen_with(|ev, status, _id| {
                 Self::design_key_event(&ev, status)
             }));
+            if self.state.design_studio.reveal_anim.is_some() {
+                subscriptions.push(
+                    time::every(Duration::from_millis(33))
+                        .map(|_| Message::Design(DesignMessage::RevealTick)),
+                );
+            }
         }
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));
             subscriptions.push(drag_sub);
         }
-        if self.state.snow.enabled && self.state.active_dock == ActiveDock::Home {
-            subscriptions.push(time::every(Duration::from_millis(33)).map(|_| Message::SnowTick));
+        if !self.state.graphics.first_frame {
+            subscriptions.push(window::frames().map(|_| Message::FirstFrame));
+        }
+        if self.state.weather.station.is_some() && self.persist_ui_prefs {
+            subscriptions.push(time::every(std::time::Duration::from_secs(60))
+                .map(|_| Message::Weather(weather::Action::Check)));
+        }
+        if !self.state.graphics.paused && self.state.active_dock == ActiveDock::Home {
+            let cpu = self.state.graphics.software();
+            if self.state.snow.enabled {
+                subscriptions.push(time::every(views::snow_effect::frame_period(cpu)).map(|_| Message::SnowTick));
+            } else if !cpu && (self.state.weather.effect() == weather::Scene::Rain
+                || self.state.weather.ui.glass.moisture > 0.0)
+            {
+                subscriptions.push(time::every(weather::RAIN_PERIOD).map(|_| Message::SnowTick));
+            }
         }
         Subscription::batch(subscriptions)
     }
 
 
     pub(crate) fn view(&self) -> Element<'_, Message> {
-        gpu_guard::note_view_rendered();
         let p = self.state.tone.palette();
         self.text_cache
             .sync_display(self.state.tone, self.state.scale_factor);

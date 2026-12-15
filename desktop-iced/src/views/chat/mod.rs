@@ -160,10 +160,7 @@ pub fn view_chat_area<'a>(
         )
     } else {
         (
-            container(space())
-                .width(Length::Fixed(0.0))
-                .height(Length::Fixed(0.0))
-                .into(),
+            crate::views::weather::ambience::view(app, is_hero),
             container(space())
                 .width(Length::Fixed(0.0))
                 .height(Length::Fixed(0.0))
@@ -280,12 +277,16 @@ fn view_hero_poster<'a>(
     .align_x(Alignment::Center)
     .width(Length::Fixed(content_w));
 
-    container(welcome_stack)
+    let welcome = container(welcome_stack)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
-        .padding(Padding::from([24, 24]))
+        .padding(Padding::from([24, 24]));
+    // Paint behind the welcome card so the centered editor stays clear.
+    stack![crate::views::weather::ambience::rainfall(app), welcome]
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
 }
 

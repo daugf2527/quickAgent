@@ -1,0 +1,599 @@
+//! Interactive AI Drawing Coach handlers and dirty-canvas auto-sync for Design Studio.
+
+use crate::QuickAgentApp;
+use crate::kernel::{
+    chat_assets_dir, design_brushes_dir, pick_local_files_dialog, strip_verbatim_prefix,
+    workspace_basename,
+};
+use crate::state::{
+    ActiveDock, AnimatedBitmapStroke, DesignMessage, DesignRevealAnim, DesignTool, Message,
+    PermissionTarget,
+};
+use iced::Task;
+use rust_design::{
+    BrushPresetId, DesignDocument, DesignNode, NodeKind, Rgba8, TiledBitmap, export_svg,
+    import_svg, load_qdesign, save_qdesign,
+};
+use std::path::{Path, PathBuf};
+
+fn write_design_doc_sync(path: &str, doc: &DesignDocument) -> Result<String, String> {
+    let clean = strip_verbatim_prefix(path);
+    let target = PathBuf::from(&clean);
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let content = if ext == "qdesign" {
+        save_qdesign(doc).map_err(|e| format!("序列化 .qdesign 失败：{e}"))?
+    } else {
+        export_svg(doc)
+    };
+    std::fs::write(&target, content.as_bytes()).map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(clean.replace('\\', "/"))
+}
+
+fn load_design_doc_sync(path: String) -> Option<DesignDocument> {
+    let clean = strip_verbatim_prefix(&path).replace('\\', "/");
+    let raw = std::fs::read_to_string(&clean).ok()?;
+    let ext = Path::new(&clean)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "qdesign" {
+        load_qdesign(&raw).ok()
+    } else {
+        import_svg(&raw).ok()
+    }
+}
+
+pub(super) fn parse_animated_bitmap_strokes(val: &serde_json::Value) -> Vec<AnimatedBitmapStroke> {
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(48) {
+        let pts: Vec<[f32; 2]> = item["points"]
+            .as_array()
+            .map(|pa| {
+                pa.iter()
+                    .filter_map(|p| {
+                        let a = p.as_array()?;
+                        Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if pts.is_empty() {
+            continue;
+        }
+        let color = item["color"]
+            .as_str()
+            .and_then(Rgba8::from_hex)
+            .unwrap_or_else(|| Rgba8::rgb(43, 47, 54));
+        let radius = item["radius"].as_f64().unwrap_or(8.0) as f32;
+        let opacity = item["opacity"].as_f64().unwrap_or(0.75) as f32;
+        let smudge = item["smudge"].as_bool().unwrap_or(false);
+        let erase = item["erase"].as_bool().unwrap_or(false);
+        out.push(AnimatedBitmapStroke {
+            points: pts,
+            color,
+            radius,
+            opacity,
+            smudge,
+            erase,
+        });
+    }
+    out
+}
+
+impl QuickAgentApp {
+    /// Synchronously flush unsaved Design Studio edits to disk right before sending a side AI
+    /// chat message so the AI always inspects the student's latest strokes/Bezier handles.
+    pub(super) fn flush_dirty_design_canvas_sync(&mut self) -> Option<String> {
+        let st = &mut self.state.design_studio;
+        if let Some(existing) = st.current_path.clone() {
+            if st.dirty {
+                if let Ok(saved) = write_design_doc_sync(&existing, &st.doc) {
+                    st.current_path = Some(saved.clone());
+                    st.dirty = false;
+                    return Some(saved);
+                }
+            }
+            return Some(existing);
+        }
+        if st.dirty || st.coach.active {
+            let has_raster = st.doc.layers.iter().any(|n| n.is_raster() || n.is_image());
+            let ext = if has_raster { "qdesign" } else { "svg" };
+            let dir = chat_assets_dir();
+            let target = dir.join(format!("design_live_draft.{ext}"));
+            let target_str = strip_verbatim_prefix(&target.to_string_lossy()).replace('\\', "/");
+            if let Ok(saved) = write_design_doc_sync(&target_str, &st.doc) {
+                st.current_path = Some(saved.clone());
+                st.dirty = false;
+                return Some(saved);
+            }
+        }
+        None
+    }
+
+    fn ensure_practice_layer_selected(&mut self) {
+        let practice_name = self.state.design_studio.coach.practice_layer_name.clone();
+        if let Some(idx) = self
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .rposition(|n| n.name == practice_name)
+        {
+            self.state.design_studio.doc.layers[idx].visible = true;
+            self.state.design_studio.doc.layers[idx].locked = false;
+            let id = self.state.design_studio.doc.layers[idx].id.clone();
+            self.state.design_studio.set_single_selection(Some(id));
+        } else {
+            let node = DesignNode::new(
+                practice_name,
+                NodeKind::Raster {
+                    bitmap: TiledBitmap::new(),
+                },
+            );
+            let id = node.id.clone();
+            self.state.design_studio.doc.layers.push(node);
+            self.state.design_studio.set_single_selection(Some(id));
+        }
+    }
+
+    pub(super) fn handle_coach_toggle_demo(&mut self) -> Task<Message> {
+        let demo_name = self.state.design_studio.coach.demo_layer_name.clone();
+        self.state.design_studio.reveal_anim = None;
+        if let Some(idx) = self
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .rposition(|n| n.name == demo_name)
+        {
+            let next_vis = !self.state.design_studio.doc.layers[idx].visible;
+            self.state.design_studio.doc.layers[idx].visible = next_vis;
+            if next_vis {
+                self.state.design_studio.doc.layers[idx].opacity = 1.0;
+                self.state.design_studio.coach.phase = "show_demo".into();
+                self.state.design_studio.notice = Some("已显示 AI 示范层".into());
+            } else {
+                self.state.design_studio.coach.phase = "practice".into();
+                self.ensure_practice_layer_selected();
+                self.state.design_studio.notice =
+                    Some("已收起示范层并选中「学员练习层」，现在由你亲手试画！".into());
+            }
+            self.state.design_studio.dirty = true;
+            self.state.design_studio.mark_changed(false);
+        } else {
+            self.state.design_studio.notice = Some("当前画布尚未生成「AI 示范层」".into());
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_coach_toggle_ghost(&mut self) -> Task<Message> {
+        let demo_name = self.state.design_studio.coach.demo_layer_name.clone();
+        self.state.design_studio.reveal_anim = None;
+        if let Some(idx) = self
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .rposition(|n| n.name == demo_name)
+        {
+            let is_ghost = self.state.design_studio.doc.layers[idx].visible
+                && self.state.design_studio.doc.layers[idx].opacity <= 0.35;
+            if is_ghost {
+                self.state.design_studio.doc.layers[idx].visible = false;
+                self.state.design_studio.doc.layers[idx].opacity = 1.0;
+                self.state.design_studio.notice = Some("已关闭淡影描红，进入纯自由手绘".into());
+            } else {
+                self.state.design_studio.doc.layers[idx].visible = true;
+                self.state.design_studio.doc.layers[idx].opacity = 0.18;
+                self.state.design_studio.doc.layers[idx].locked = true;
+                self.ensure_practice_layer_selected();
+                self.state.design_studio.notice =
+                    Some("已开启 18% 淡影描红参考，请在「学员练习层」临摹练习".into());
+            }
+            self.state.design_studio.dirty = true;
+            self.state.design_studio.mark_changed(false);
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_coach_toggle_critique(&mut self) -> Task<Message> {
+        let critique_name = self.state.design_studio.coach.critique_layer_name.clone();
+        if let Some(idx) = self
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .rposition(|n| n.name == critique_name)
+        {
+            let next_vis = !self.state.design_studio.doc.layers[idx].visible;
+            self.state.design_studio.doc.layers[idx].visible = next_vis;
+            self.state.design_studio.dirty = true;
+            self.state.design_studio.mark_changed(false);
+            self.state.design_studio.notice = Some(if next_vis {
+                "已显示 AI 红笔批注层".into()
+            } else {
+                "已隐藏红笔批注，可继续修改练习".into()
+            });
+        } else {
+            self.state.design_studio.notice = Some("当前暂无 AI 红笔批注层".into());
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_coach_start_quick_lesson(&mut self) -> Task<Message> {
+        self.state.design_studio.coach.active = true;
+        if self.state.design_studio.coach.step_title.trim().is_empty() {
+            self.state.design_studio.coach.step_title = "等待设定课程主题".into();
+            self.state.design_studio.coach.instruction =
+                "在右侧 AI 聊天输入想练的内容（或拖入素描教学 PDF），AI 将手把手示范并批改。".into();
+        }
+        self.state.code_chat.open = true;
+        Task::none()
+    }
+
+    pub(super) fn handle_coach_submit_homework(&mut self) -> Task<Message> {
+        let saved = self.flush_dirty_design_canvas_sync();
+        let file_label = saved
+            .as_deref()
+            .unwrap_or("当前画布");
+        let step = if self.state.design_studio.coach.step_title.trim().is_empty() {
+            "当前练习步骤".to_owned()
+        } else {
+            self.state.design_studio.coach.step_title.clone()
+        };
+        let prompt = format!(
+            "我画完这一步了（{step}），最新画布已保存到 `{file_label}`。请用 `design__export_png` + `analyze_images`（如是矢量曲线也请 `design__inspect` 检查锚点）认真检查我画的「学员练习层」，对照「AI 示范层」或教学要求告诉我具体差在哪，并在「AI 红笔批注层」圈出需要修改的位置，调用 `design__coach_step(action: \"critique\")` 给我反馈。"
+        );
+        self.state.code_chat.open = true;
+        self.state.set_code_chat_draft(prompt);
+        self.send_composer(PermissionTarget::CodeChat)
+    }
+
+    pub(super) fn spawn_coach_step_reload(
+        resolved: PathBuf,
+        display: String,
+        params: &serde_json::Value,
+    ) -> Task<Message> {
+        let action = params["action"].as_str().unwrap_or("practice").to_owned();
+        let step_title = params["step_title"]
+            .as_str()
+            .unwrap_or("AI 绘画私教")
+            .to_owned();
+        let instruction = params["instruction"].as_str().unwrap_or("").to_owned();
+        let demo_layer_name = params["demo_layer_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("AI 示范层")
+            .to_owned();
+        let practice_layer_name = params["practice_layer_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("学员练习层")
+            .to_owned();
+        let critique_layer_name = params["critique_layer_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("AI 红笔批注层")
+            .to_owned();
+        let recommended_tool = params["recommended_tool"]
+            .as_str()
+            .and_then(parse_coach_tool);
+        let recommended_preset = params["recommended_preset"]
+            .as_str()
+            .and_then(BrushPresetId::from_name);
+        let recommended_color = params["recommended_color"]
+            .as_str()
+            .and_then(Rgba8::from_hex);
+        let recommended_radius = params["recommended_radius"]
+            .as_f64()
+            .map(|v| (v as f32).clamp(1.0, 96.0));
+
+        Task::future(async move {
+            let path_str = resolved.to_string_lossy().into_owned();
+            tokio::task::spawn_blocking(move || load_design_doc_sync(path_str))
+                .await
+                .ok()
+                .flatten()
+        })
+        .then(move |loaded| match loaded {
+            Some(doc) => Task::done(Message::Design(DesignMessage::CoachSynced {
+                path: display.clone(),
+                doc,
+                action: action.clone(),
+                step_title: step_title.clone(),
+                instruction: instruction.clone(),
+                demo_layer_name: demo_layer_name.clone(),
+                practice_layer_name: practice_layer_name.clone(),
+                critique_layer_name: critique_layer_name.clone(),
+                recommended_tool,
+                recommended_preset,
+                recommended_color,
+                recommended_radius,
+            })),
+            None => Task::none(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_coach_synced(
+        &mut self,
+        path: String,
+        doc: DesignDocument,
+        action: String,
+        step_title: String,
+        instruction: String,
+        demo_layer_name: String,
+        practice_layer_name: String,
+        critique_layer_name: String,
+        recommended_tool: Option<DesignTool>,
+        recommended_preset: Option<BrushPresetId>,
+        recommended_color: Option<Rgba8>,
+        recommended_radius: Option<f32>,
+    ) -> Task<Message> {
+        self.state.active_dock = ActiveDock::Design;
+        self.state.design_studio.push_undo();
+        self.state.design_studio.current_path = Some(path.clone());
+        self.state.design_studio.doc = doc;
+        self.state.design_studio.dirty = false;
+        self.state.design_studio.error = None;
+        self.state.design_studio.pen_draft.clear();
+        self.state.design_studio.rebuild_raster_textures();
+
+        let coach = &mut self.state.design_studio.coach;
+        coach.active = true;
+        coach.phase = action.clone();
+        coach.step_title = step_title.clone();
+        coach.instruction = instruction.clone();
+        coach.demo_layer_name = demo_layer_name.clone();
+        coach.practice_layer_name = practice_layer_name.clone();
+        coach.critique_layer_name = critique_layer_name.clone();
+
+        if let Some(t) = recommended_tool {
+            self.state.design_studio.tool = t;
+        }
+        if let Some(preset) = recommended_preset {
+            self.state.design_studio.apply_brush_preset(preset);
+        }
+        if let Some(c) = recommended_color {
+            self.state.design_studio.brush_color = c;
+            self.state.design_studio.active_stroke = c;
+        }
+        if let Some(r) = recommended_radius {
+            self.state.design_studio.brush_radius = r;
+            self.state.design_studio.brush.radius = r;
+        }
+
+        let target_layer_name = match action.as_str() {
+            "practice" | "next_step" => &practice_layer_name,
+            "critique" => &critique_layer_name,
+            _ => &demo_layer_name,
+        };
+        if let Some(node) = self
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .rev()
+            .find(|n| &n.name == target_layer_name)
+        {
+            self.state.design_studio.set_single_selection(Some(node.id.clone()));
+        }
+
+        if action == "practice" {
+            self.state.design_studio.reveal_anim = None;
+        } else if self.state.design_studio.doc.layers.len() > 1 && action == "critique" {
+            let total = self.state.design_studio.doc.layers.len();
+            self.state.design_studio.reveal_anim =
+                DesignRevealAnim::start(total.saturating_sub(1), total, false);
+        }
+
+        self.state.design_studio.ensure_valid_selection();
+        self.state.design_studio.mark_changed(true);
+        let name = workspace_basename(&path);
+        let note = match action.as_str() {
+            "practice" => format!("轮到你画了：{step_title}（已选中「{practice_layer_name}」）"),
+            "critique" => format!("AI 红笔批改已就绪：{step_title}"),
+            _ => format!("私教示范：{step_title} · {name}"),
+        };
+        self.state.design_studio.notice = Some(note.clone());
+        self.notify_toast(note, false)
+    }
+
+    pub(super) fn load_brush_library_task(&self) -> Task<Message> {
+        let dir = design_brushes_dir();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || rust_design::load_brushes_from_dir(&dir))
+                    .await
+                    .unwrap_or_default()
+            },
+            |brushes| Message::Design(DesignMessage::BrushLibraryLoaded(brushes)),
+        )
+    }
+
+    pub(super) fn handle_import_brush_pack(&self) -> Task<Message> {
+        let dir = design_brushes_dir();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || -> Result<(usize, Vec<rust_design::ImportedBrush>), String> {
+                    let picked = pick_local_files_dialog();
+                    if picked.is_empty() {
+                        return Ok((0, rust_design::load_brushes_from_dir(&dir)));
+                    }
+                    std::fs::create_dir_all(&dir)
+                        .map_err(|e| format!("创建笔刷目录失败：{e}"))?;
+                    let mut imported_count = 0usize;
+                    for raw in picked {
+                        let src = PathBuf::from(strip_verbatim_prefix(&raw));
+                        let ext = src
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        if !matches!(ext.as_str(), "bundle" | "kpp" | "gbr" | "gih" | "abr") {
+                            continue;
+                        }
+                        let parsed = rust_design::load_brush_file(&src)
+                            .map_err(|e| format!("解析笔刷文件失败：{e:#}"))?;
+                        if let Some(fname) = src.file_name() {
+                            let dst = dir.join(fname);
+                            if src != dst {
+                                std::fs::copy(&src, &dst)
+                                    .map_err(|e| format!("安装笔刷文件失败：{e}"))?;
+                            }
+                        }
+                        imported_count += parsed.len();
+                    }
+                    let all = rust_design::load_brushes_from_dir(&dir);
+                    Ok((imported_count, all))
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("导入笔刷异常：{e}")))
+            },
+            |res| Message::Design(DesignMessage::BrushPackImported(res)),
+        )
+    }
+
+    pub(super) fn handle_select_imported_brush(&mut self, id: String) -> Task<Message> {
+        if let Some(imp) = self
+            .state
+            .design_studio
+            .imported_brushes
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+        {
+            self.state.design_studio.active_imported_brush_id = Some(imp.id.clone());
+            self.state.design_studio.brush = imp.settings;
+            self.state.design_studio.brush_radius = imp.settings.radius;
+            self.state.design_studio.brush_hardness = imp.settings.hardness;
+            self.state.design_studio.tool = if imp.is_eraser {
+                DesignTool::Eraser
+            } else {
+                DesignTool::Brush
+            };
+            self.state.design_studio.notice = Some(format!("已切换笔刷：{}", imp.name));
+        }
+        Task::none()
+    }
+}
+
+fn parse_coach_tool(raw: &str) -> Option<DesignTool> {
+    parse_design_tool_name(raw)
+}
+
+pub(super) fn parse_design_tool_name(raw: &str) -> Option<DesignTool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "select" => Some(DesignTool::Select),
+        "direct_select" | "anchor" => Some(DesignTool::DirectSelect),
+        "crop" => Some(DesignTool::Crop),
+        "pen" => Some(DesignTool::Pen),
+        "pencil" => Some(DesignTool::Pencil),
+        "rect" => Some(DesignTool::Rect),
+        "ellipse" => Some(DesignTool::Ellipse),
+        "line" => Some(DesignTool::Line),
+        "text" => Some(DesignTool::Text),
+        "brush" => Some(DesignTool::Brush),
+        "eraser" => Some(DesignTool::Eraser),
+        "hand" => Some(DesignTool::Hand),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_design_inspector_tab(raw: &str) -> Option<crate::state::DesignInspectorTab> {
+    use crate::state::DesignInspectorTab;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "properties" | "props" => Some(DesignInspectorTab::Properties),
+        "brushes" | "brush" => Some(DesignInspectorTab::Brushes),
+        "svg" | "source" => Some(DesignInspectorTab::SvgSource),
+        _ => None,
+    }
+}
+
+pub(super) fn apply_design_focus_options_ext(
+    st: &mut crate::state::DesignStudioState,
+    layer_id: Option<String>,
+    tool: Option<DesignTool>,
+    zoom: Option<f32>,
+    inspector_tab: Option<crate::state::DesignInspectorTab>,
+    show_left_panel: Option<bool>,
+    show_inspector: Option<bool>,
+) {
+    if let Some(id) = layer_id
+        && st.doc.find_node(&id).is_some()
+    {
+        st.set_single_selection(Some(id));
+    }
+    if let Some(t) = tool {
+        st.tool = t;
+    }
+    if let Some(z) = zoom {
+        st.zoom = z.clamp(0.25, 4.0);
+    }
+    if let Some(tab) = inspector_tab {
+        st.inspector_tab = tab;
+    }
+    if let Some(v) = show_left_panel {
+        st.show_left_panel = v;
+    }
+    if let Some(v) = show_inspector {
+        st.show_inspector = v;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_ai_design_reload_ext(
+    resolved: PathBuf,
+    display: String,
+    layer_id: Option<String>,
+    tool: Option<DesignTool>,
+    zoom: Option<f32>,
+    inspector_tab: Option<crate::state::DesignInspectorTab>,
+    show_left_panel: Option<bool>,
+    show_inspector: Option<bool>,
+    source_tool: String,
+    message: Option<String>,
+    bitmap_strokes: Vec<AnimatedBitmapStroke>,
+) -> Task<Message> {
+    Task::future(async move {
+        let path_str = resolved.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || load_design_doc_sync(path_str))
+            .await
+            .ok()
+            .flatten()
+    })
+    .then(move |loaded| match loaded {
+        Some(doc) => Task::done(Message::Design(DesignMessage::AiSyncedReload {
+            path: display.clone(),
+            doc,
+            layer_id: layer_id.clone(),
+            tool,
+            zoom,
+            inspector_tab,
+            show_left_panel,
+            show_inspector,
+            source_tool: source_tool.clone(),
+            message: message.clone(),
+            bitmap_strokes: bitmap_strokes.clone(),
+        })),
+        None => Task::none(),
+    })
+}

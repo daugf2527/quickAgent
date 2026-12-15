@@ -3308,6 +3308,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "flate2",
  "image",
  "png 0.17.16",
  "roxmltree",

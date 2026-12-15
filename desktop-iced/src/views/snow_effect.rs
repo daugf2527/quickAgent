@@ -307,6 +307,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn software_cadence_preserves_motion_and_frost_duration() {
+        let mut full = SnowState::new(false);
+        let mut light = SnowState::new(false);
+        assert!(frame_period(true) > frame_period(false));
+        for (snow, software) in [(&mut full, false), (&mut light, true)] {
+            let step = frame_period(software).as_secs_f32();
+            while snow.elapsed < 1.0 {
+                snow.tick(step, false, false);
+            }
+        }
+        assert!((full.elapsed - light.elapsed).abs() < 0.081);
+        assert!((full.frost_progress - light.frost_progress).abs() < 0.04);
+        assert!((full.flakes[0].y - light.flakes[0].y).abs() < 0.03);
+    }
+
+    #[test]
     fn snow_tick_accumulates_and_bounds_drift() {
         let mut snow = SnowState::new(true);
         snow.prewarm(180);
@@ -657,6 +673,39 @@ fn ori_snow_sprites(dark: bool, scale_factor: f32) -> &'static OriSnowSprites {
     })
 }
 
+// Keep wall-clock motion independent of the renderer's animation budget.
+pub(crate) fn frame_period(software: bool) -> std::time::Duration {
+    std::time::Duration::from_millis(if software { 80 } else { 33 })
+}
+
+// tiny-skia computes damage per image and visits intersecting layers for each
+// region. Batch the silhouettes in two paths instead of rotating 88 bitmaps.
+fn software_flakes(snow: &SnowState, dark: bool, w: f32, h: f32, frame: &mut Frame) {
+    use iced::widget::canvas::path::Builder;
+    let mut powder = Builder::new();
+    let mut near = Builder::new();
+    for f in snow.flakes.iter().step_by(3) {
+        let (x, y) = flake_position(snow.elapsed, f, w, h);
+        let fade = (y.min(h - y) / 24.0).clamp(0.0, 1.0);
+        if fade <= 0.0 { continue; }
+        let radius = (f.size * 0.23).clamp(0.8, 3.2) * fade;
+        let path = if f.layer < 2 { &mut powder } else { &mut near };
+        path.circle(Point::new(x, y), radius);
+    }
+    let color = |alpha| if dark {
+        Color::from_rgba(0.88, 0.95, 1.0, alpha)
+    } else {
+        Color::from_rgba(0.60, 0.77, 0.90, alpha)
+    };
+    frame.fill(&powder.build(), color(0.36));
+    frame.fill(&near.build(), color(0.68));
+}
+
+fn flake_position(elapsed: f32, f: &SnowFlake, w: f32, h: f32) -> (f32, f32) {
+    let sway = (elapsed * f.sway_freq + f.phase).sin() * (f.sway_amp * w * 0.42);
+    ((f.x * w + sway).rem_euclid(w), f.y * h)
+}
+
 struct SnowfallProgram<'a> {
     snow: &'a SnowState,
     dark: bool,
@@ -677,13 +726,13 @@ impl<'a> canvas::Program<Message> for SnowfallProgram<'a> {
         let mut frame = Frame::new(renderer, bounds.size());
         let w = bounds.width.max(1.0);
         let h = bounds.height.max(1.0);
+        if matches!(renderer, Renderer::Secondary(_)) {
+            software_flakes(self.snow, self.dark, w, h, &mut frame);
+            return vec![frame.into_geometry()];
+        }
         let sprites = ori_snow_sprites(self.dark, self.scale_factor);
-
         for f in &self.snow.flakes {
-            let sway_px =
-                (self.snow.elapsed * f.sway_freq + f.phase).sin() * (f.sway_amp * w * 0.42);
-            let x = (f.x * w + sway_px).rem_euclid(w);
-            let y = f.y * h;
+            let (x, y) = flake_position(self.snow.elapsed, f, w, h);
 
             // Fade smoothly near top and bottom edges so flakes never pop abruptly.
             let edge_fade = (y / 30.0).min(1.0) * ((h - y) / 40.0).clamp(0.0, 1.0);
@@ -897,9 +946,8 @@ impl<'a> canvas::Program<Message> for SnowdriftProgram<'a> {
                 if w < 48.0 || h < 4.0 {
                     return;
                 }
-                // 2x physical supersampling (2x SSAA): each screen pixel bilinearly integrates
-                // 2x2 independent supersampled texels -> zero jaggies & zero fractional-DPI blur.
-                let ss_scale = (self.scale_factor.clamp(1.0, 3.0) * 2.0).min(5.0);
+                // Software only: rasterize at display resolution, not twice the physical DPI.
+                let ss_scale = self.scale_factor.clamp(1.0, 2.0);
                 let w_px = (w * ss_scale).round().clamp(32.0, 3840.0) as u32;
                 let h_px = (h * ss_scale).round().clamp(8.0, 120.0) as u32;
                 let rgba =

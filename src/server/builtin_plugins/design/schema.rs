@@ -215,8 +215,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "preset": {
                                     "type": "string",
-                                    "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "marker_chisel", "watercolor", "calligraphy", "sparkle_scatter", "soft_eraser"],
-                                    "description": "Krita 风格笔刷预设（可选，默认 ink_pen）"
+                                    "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "smudge_blender", "marker_chisel", "watercolor", "calligraphy", "sparkle_scatter", "soft_eraser"],
+                                    "description": "Krita 风格笔刷预设（可选，默认 ink_pen；素描排线用 charcoal_pencil，揉匀明暗交界线用 smudge_blender）"
                                 },
                                 "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
                                 "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
@@ -264,6 +264,38 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "show_inspector": { "type": "boolean" },
                     "message": { "type": "string", "description": "可选在界面右下角弹出的状态提示文案" }
                 }
+            }
+        }),
+        json!({
+            "name": "design__coach_step",
+            "description": "交互式绘画私教控制台：自动管理「AI 示范层 / 学员练习层 / AI 红笔批注层」三层结构，驱动桌面端显示当前教学步骤提示条，实现「现场示范（播放动画）→ 收起示范/切淡淡描红交由学员自己画 → 红笔批注点评」手把手教学闭环。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "教学画稿路径（素描/笔刷教学推荐 .qdesign，纯矢量曲线教学可用 .svg）" },
+                    "action": {
+                        "type": "string",
+                        "enum": ["start_lesson", "show_demo", "practice", "critique", "next_step"],
+                        "description": "教学阶段：start_lesson/show_demo 显示示范层；practice 收起示范(或按 demo_opacity 留淡影)并选中练习层让学员画；critique 显示红笔批注层；next_step 进入下一步"
+                    },
+                    "step_title": { "type": "string", "description": "当前微步骤标题（如：第 2 步：铺球体明暗交界线）" },
+                    "instruction": { "type": "string", "description": "给学员的精简操作要领（显示在画布顶部私教提示条）" },
+                    "demo_layer_name": { "type": "string", "description": "示范层名称（默认 AI 示范层）" },
+                    "practice_layer_name": { "type": "string", "description": "练习层名称（默认 学员练习层）" },
+                    "critique_layer_name": { "type": "string", "description": "红笔批注层名称（默认 AI 红笔批注层）" },
+                    "demo_opacity": { "type": "number", "description": "practice 阶段示范层不透明度：0.0=完全撤回隐藏（默认），0.15~0.25=淡影描红参考" },
+                    "recommended_tool": {
+                        "type": "string",
+                        "enum": ["select", "direct_select", "pen", "pencil", "brush", "eraser"]
+                    },
+                    "recommended_preset": {
+                        "type": "string",
+                        "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "smudge_blender", "marker_chisel", "watercolor", "calligraphy", "soft_eraser"]
+                    },
+                    "recommended_color": { "type": "string", "description": "推荐给学员的画笔/描边 Hex 色值（如 #2B2F36）" },
+                    "recommended_radius": { "type": "number", "description": "推荐给学员的画笔半径 px" }
+                },
+                "required": ["path", "action"]
             }
         }),
         json!({

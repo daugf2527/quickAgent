@@ -48,7 +48,13 @@ impl HeadlessSession {
             })?;
         let backend_name = renderer.name();
 
-        let app = QuickAgentApp::boot_headless(size, scale);
+        let mut app = QuickAgentApp::boot_headless(size, scale);
+        app.state.graphics.backend = if matches!(renderer, iced::Renderer::Secondary(_)) {
+            "tiny-skia".into()
+        } else {
+            "离屏渲染".into()
+        };
+        app.state.graphics.adapter = "未查询窗口设备".into();
         let mut session = Self {
             app,
             renderer,

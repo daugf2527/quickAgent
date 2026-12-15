@@ -1,7 +1,7 @@
 //! Krita-inspired sparse `64x64` tiled RGBA8 bitmap engine.
 //! Blank regions allocate zero memory; brush & eraser strokes only touch affected tiles.
 
-use crate::brush::BrushSettings;
+use crate::brush::{BrushPresetId, BrushSettings};
 use crate::model::{BlendMode, Rgba8};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -126,6 +126,232 @@ impl TiledBitmap {
         }
     }
 
+    /// Paint an entire polyline stroke using an imported Krita / Photoshop brush
+    /// (real multi-frame alpha stamp tips + world-space tiled paper grain texture + smudge/eraser support).
+    pub fn stroke_path_with_imported(
+        &mut self,
+        points: &[[f32; 2]],
+        imported: &crate::brush_pack::ImportedBrush,
+        override_settings: &BrushSettings,
+        color: Rgba8,
+        force_erase: bool,
+    ) {
+        if points.is_empty() {
+            return;
+        }
+        let erase = force_erase || imported.is_eraser;
+        if !erase && imported.is_smudge {
+            self.stroke_path_smudge(points, override_settings);
+            return;
+        }
+        if !erase && imported.is_watercolor && imported.tips.is_empty() {
+            self.stroke_path_watercolor(
+                points,
+                override_settings,
+                color,
+                imported.paper_texture.as_ref(),
+            );
+            return;
+        }
+        if imported.tips.is_empty() {
+            self.stroke_path_with_brush(points, override_settings, color, erase);
+            return;
+        }
+
+        let base_r = override_settings.radius.clamp(1.0, 128.0);
+        let spacing = (base_r * override_settings.spacing.clamp(0.08, 2.5)).max(1.0);
+        let mut total_len = 0.0f32;
+        for w in points.windows(2) {
+            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        }
+        let mut walked = 0.0f32;
+        let mut dab_idx: u32 = 0;
+
+        if points.len() == 1 {
+            let cx = points[0][0] - self.offset[0];
+            let cy = points[0][1] - self.offset[1];
+            self.dab_tip_stamp(
+                cx,
+                cy,
+                base_r,
+                override_settings,
+                &imported.tips[0],
+                imported.paper_texture.as_ref(),
+                color,
+                erase,
+                0.0,
+            );
+        } else {
+            for w in points.windows(2) {
+                let fx = w[0][0] - self.offset[0];
+                let fy = w[0][1] - self.offset[1];
+                let tx = w[1][0] - self.offset[0];
+                let ty = w[1][1] - self.offset[1];
+                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
+                let seg_angle = (ty - fy).atan2(tx - fx);
+                let steps = ((seg_len / spacing).ceil() as usize).max(1);
+                for i in 0..=steps {
+                    let frac = i as f32 / steps as f32;
+                    let cx = fx + (tx - fx) * frac;
+                    let cy = fy + (ty - fy) * frac;
+                    let prog = if total_len > 1e-3 {
+                        ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let taper_mul = if override_settings.taper {
+                        (prog.min(1.0 - prog) / 0.14).clamp(0.32, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let mut sx = cx;
+                    let mut sy = cy;
+                    if override_settings.scatter > 0.01 {
+                        let h1 = hash_u32(dab_idx.wrapping_mul(73856093) ^ 0x9E3779B9);
+                        let h2 = hash_u32(dab_idx.wrapping_mul(19349663) ^ 0x85EBCA6B);
+                        let jx = (h1 as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                        let jy = (h2 as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                        let spread = base_r * override_settings.scatter.clamp(0.0, 2.0);
+                        sx += jx * spread;
+                        sy += jy * spread;
+                    }
+                    let tip = &imported.tips[(dab_idx as usize) % imported.tips.len()];
+                    let jitter_rot = ((hash_u32(dab_idx.wrapping_mul(2654435761)) & 0xFF) as f32 / 255.0 - 0.5) * 0.35;
+                    self.dab_tip_stamp(
+                        sx,
+                        sy,
+                        (base_r * taper_mul).max(1.0),
+                        override_settings,
+                        tip,
+                        imported.paper_texture.as_ref(),
+                        color,
+                        erase,
+                        seg_angle + jitter_rot,
+                    );
+                    dab_idx = dab_idx.wrapping_add(1);
+                }
+                walked += seg_len;
+            }
+        }
+        if erase {
+            self.prune_empty_tiles();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dab_tip_stamp(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        brush: &BrushSettings,
+        tip: &crate::brush_pack::BrushTipMask,
+        paper: Option<&crate::brush_pack::BrushTipMask>,
+        color: Rgba8,
+        erase: bool,
+        stroke_angle_rad: f32,
+    ) {
+        let min_x = (cx - radius - 1.0).floor() as i32;
+        let max_x = (cx + radius + 1.0).ceil() as i32;
+        let min_y = (cy - radius - 1.0).floor() as i32;
+        let max_y = (cy + radius + 1.0).ceil() as i32;
+        let min_tx = min_x.div_euclid(TILE_SIZE);
+        let max_tx = max_x.div_euclid(TILE_SIZE);
+        let min_ty = min_y.div_euclid(TILE_SIZE);
+        let max_ty = max_y.div_euclid(TILE_SIZE);
+
+        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0);
+        let angle = brush.angle_deg.to_radians() + stroke_angle_rad * 0.25;
+        let cos_a = angle.cos();
+        let sin_a = angle.sin();
+        let inv_2r = 1.0 / (radius * 2.0).max(1.0);
+        let grain = brush.grain.clamp(0.0, 1.0);
+
+        for ty in min_ty..=max_ty {
+            for tx in min_tx..=max_tx {
+                let tile = if erase {
+                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                        continue;
+                    };
+                    t
+                } else {
+                    self.tiles
+                        .entry((tx, ty))
+                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                };
+                let tile_x0 = tx * TILE_SIZE;
+                let tile_y0 = ty * TILE_SIZE;
+                let lx0 = (min_x - tile_x0).max(0);
+                let lx1 = (max_x - tile_x0).min(TILE_SIZE - 1);
+                let ly0 = (min_y - tile_y0).max(0);
+                let ly1 = (max_y - tile_y0).min(TILE_SIZE - 1);
+
+                for ly in ly0..=ly1 {
+                    let gy_i = tile_y0 + ly;
+                    let dy = gy_i as f32 + 0.5 - cy;
+                    for lx in lx0..=lx1 {
+                        let gx_i = tile_x0 + lx;
+                        let dx = gx_i as f32 + 0.5 - cx;
+                        let rx = dx * cos_a + dy * sin_a;
+                        let ry = -dx * sin_a + dy * cos_a;
+                        let u = rx * inv_2r + 0.5;
+                        let v = ry * inv_2r + 0.5;
+                        let mut mask = tip.sample_uv(u, v);
+                        if mask <= 0.004 {
+                            continue;
+                        }
+                        if let Some(pat) = paper
+                            && grain > 0.01
+                        {
+                            let pv = pat.sample_tiled(gx_i, gy_i);
+                            mask *= (1.0 - grain) + grain * pv;
+                        }
+                        let alpha = (mask * src_a).clamp(0.0, 1.0);
+                        if alpha <= 0.002 {
+                            continue;
+                        }
+                        let idx = ((ly as usize) * (TILE_SIZE as usize) + (lx as usize)) * 4;
+                        if erase {
+                            let da = tile[idx + 3] as f32 / 255.0;
+                            let out_a = (da * (1.0 - alpha)).clamp(0.0, 1.0);
+                            tile[idx + 3] = (out_a * 255.0).round() as u8;
+                            if tile[idx + 3] == 0 {
+                                tile[idx] = 0;
+                                tile[idx + 1] = 0;
+                                tile[idx + 2] = 0;
+                            }
+                        } else {
+                            let dr = tile[idx] as f32 / 255.0;
+                            let dg = tile[idx + 1] as f32 / 255.0;
+                            let db = tile[idx + 2] as f32 / 255.0;
+                            let da = tile[idx + 3] as f32 / 255.0;
+                            let sr = color.r as f32 / 255.0;
+                            let sg = color.g as f32 / 255.0;
+                            let sb = color.b as f32 / 255.0;
+                            let out_a = alpha + da * (1.0 - alpha);
+                            if out_a > 1e-5 {
+                                let inv = 1.0 / out_a;
+                                tile[idx] = (((sr * alpha + dr * da * (1.0 - alpha)) * inv)
+                                    .clamp(0.0, 1.0)
+                                    * 255.0)
+                                    .round() as u8;
+                                tile[idx + 1] = (((sg * alpha + dg * da * (1.0 - alpha)) * inv)
+                                    .clamp(0.0, 1.0)
+                                    * 255.0)
+                                    .round() as u8;
+                                tile[idx + 2] = (((sb * alpha + db * da * (1.0 - alpha)) * inv)
+                                    .clamp(0.0, 1.0)
+                                    * 255.0)
+                                    .round() as u8;
+                                tile[idx + 3] = (out_a * 255.0).round() as u8;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Paint an entire polyline stroke using Krita-style `BrushSettings`
     /// (elliptical/calligraphic nib, paper grain, scatter jitter, flow & endpoint taper).
     pub fn stroke_path_with_brush(
@@ -136,6 +362,14 @@ impl TiledBitmap {
         erase: bool,
     ) {
         if points.is_empty() {
+            return;
+        }
+        if !erase && brush.preset == BrushPresetId::SmudgeBlender {
+            self.stroke_path_smudge(points, brush);
+            return;
+        }
+        if !erase && brush.preset == BrushPresetId::Watercolor {
+            self.stroke_path_watercolor(points, brush, color, None);
             return;
         }
         let base_r = brush.radius.clamp(1.0, 128.0);
@@ -199,6 +433,340 @@ impl TiledBitmap {
         }
         if erase {
             self.prune_empty_tiles();
+        }
+    }
+
+    /// Authentic watercolor wash engine:
+    /// 1) Translucent multiply-tinted glazing so overlapping washes build luminous color
+    /// 2) Wet-edge pigment pooling (subtle darker rim along the drying boundary)
+    /// 3) Cold-press watercolor paper tooth (real Torchon texture or two-scale procedural grain)
+    fn stroke_path_watercolor(
+        &mut self,
+        points: &[[f32; 2]],
+        brush: &BrushSettings,
+        color: Rgba8,
+        paper: Option<&crate::brush_pack::BrushTipMask>,
+    ) {
+        if points.is_empty() {
+            return;
+        }
+        let base_r = brush.radius.clamp(2.0, 128.0);
+        let spacing = (base_r * brush.spacing.clamp(0.14, 1.5)).max(1.2);
+        let grain = brush.grain.clamp(0.15, 0.95);
+        let src_a = (color.a as f32 / 255.0) * (brush.opacity.clamp(0.08, 0.75) * 0.65);
+
+        let mut stroke_pts: Vec<[f32; 2]> = Vec::new();
+        if points.len() == 1 {
+            stroke_pts.push([points[0][0] - self.offset[0], points[0][1] - self.offset[1]]);
+        } else {
+            for w in points.windows(2) {
+                let fx = w[0][0] - self.offset[0];
+                let fy = w[0][1] - self.offset[1];
+                let tx = w[1][0] - self.offset[0];
+                let ty = w[1][1] - self.offset[1];
+                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
+                let steps = ((seg_len / spacing).ceil() as usize).max(1);
+                for i in 0..=steps {
+                    let frac = i as f32 / steps as f32;
+                    stroke_pts.push([fx + (tx - fx) * frac, fy + (ty - fy) * frac]);
+                }
+            }
+        }
+
+        // Accumulate a per-stroke wash coverage field over touched bounding box so wet-edge
+        // pooling forms cleanly around the WHOLE stroke perimeter (not around every single circle dab!).
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for &[cx, cy] in &stroke_pts {
+            min_x = min_x.min((cx - base_r - 2.0).floor() as i32);
+            max_x = max_x.max((cx + base_r + 2.0).ceil() as i32);
+            min_y = min_y.min((cy - base_r - 2.0).floor() as i32);
+            max_y = max_y.max((cy + base_r + 2.0).ceil() as i32);
+        }
+        let bw = (max_x - min_x + 1).max(0) as usize;
+        let bh = (max_y - min_y + 1).max(0) as usize;
+        if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
+            // Safety fallback for gigantic canvas-wide strokes
+            for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
+                self.dab_advanced(cx, cy, base_r, brush, color, false, idx as u32);
+            }
+            return;
+        }
+        let mut field = vec![0.0f32; bw * bh];
+        for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
+            let mut sx = cx;
+            let mut sy = cy;
+            if brush.scatter > 0.05 {
+                let h1 = hash_u32((idx as u32).wrapping_mul(73856093) ^ 0x9E3779B9);
+                let h2 = hash_u32((idx as u32).wrapping_mul(19349663) ^ 0x85EBCA6B);
+                let jx = (h1 as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let jy = (h2 as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                sx += jx * base_r * brush.scatter.clamp(0.0, 1.5);
+                sy += jy * base_r * brush.scatter.clamp(0.0, 1.5);
+            }
+            let x0 = ((sx - base_r).floor() as i32).max(min_x);
+            let x1 = ((sx + base_r).ceil() as i32).min(max_x);
+            let y0 = ((sy - base_r).floor() as i32).max(min_y);
+            let y1 = ((sy + base_r).ceil() as i32).min(max_y);
+            for gy in y0..=y1 {
+                let dy = gy as f32 + 0.5 - sy;
+                let row = (gy - min_y) as usize * bw;
+                for gx in x0..=x1 {
+                    let dx = gx as f32 + 0.5 - sx;
+                    let d = (dx * dx + dy * dy).sqrt() / base_r;
+                    if d < 1.0 {
+                        let cov = (1.0 - d * d).clamp(0.0, 1.0);
+                        let cell = &mut field[row + (gx - min_x) as usize];
+                        if cov > *cell {
+                            *cell = cov;
+                        }
+                    }
+                }
+            }
+        }
+
+        let sr = color.r as f32 / 255.0;
+        let sg = color.g as f32 / 255.0;
+        let sb = color.b as f32 / 255.0;
+
+        for gy in min_y..=max_y {
+            let row = (gy - min_y) as usize * bw;
+            let ty = gy.div_euclid(TILE_SIZE);
+            let ly = gy.rem_euclid(TILE_SIZE) as usize;
+            for gx in min_x..=max_x {
+                let cov = field[row + (gx - min_x) as usize];
+                if cov <= 0.015 {
+                    continue;
+                }
+                // Wet-edge fringe: pigment pools along the 0.08..0.42 outer drying band!
+                let fringe = if cov < 0.45 {
+                    let peak = 1.0 - ((cov - 0.22).abs() / 0.23).clamp(0.0, 1.0);
+                    1.0 + peak * 0.55
+                } else {
+                    0.88 + cov * 0.12
+                };
+                // Paper grain modulation (real Torchon paper if present, else procedural cold-press)
+                let tooth = if let Some(pat) = paper {
+                    pat.sample_tiled(gx, gy)
+                } else {
+                    paper_grain_noise(gx, gy, 0x5741_5452)
+                };
+                let grain_mul = (1.0 - grain * 0.58) + grain * 0.58 * tooth;
+                let edge_feather = (cov / 0.14).clamp(0.0, 1.0);
+                let alpha = (src_a * edge_feather * fringe * grain_mul).clamp(0.0, 0.92);
+                if alpha <= 0.003 {
+                    continue;
+                }
+                // Slight pigment darkening at the wet rim
+                let rim_dark = if fringe > 1.05 { 0.86 } else { 1.0 };
+                let pr = (sr * rim_dark).clamp(0.0, 1.0);
+                let pg = (sg * rim_dark).clamp(0.0, 1.0);
+                let pb = (sb * rim_dark).clamp(0.0, 1.0);
+
+                let tx = gx.div_euclid(TILE_SIZE);
+                let lx = gx.rem_euclid(TILE_SIZE) as usize;
+                let tile = self
+                    .tiles
+                    .entry((tx, ty))
+                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
+                let dr = tile[idx] as f32 / 255.0;
+                let dg = tile[idx + 1] as f32 / 255.0;
+                let db = tile[idx + 2] as f32 / 255.0;
+                let da = tile[idx + 3] as f32 / 255.0;
+
+                // Translucent watercolor multiply-glazing where washes overlap
+                let glaze_r = if da > 0.02 { pr * (1.0 - da * 0.45) + (pr * dr) * (da * 0.45) } else { pr };
+                let glaze_g = if da > 0.02 { pg * (1.0 - da * 0.45) + (pg * dg) * (da * 0.45) } else { pg };
+                let glaze_b = if da > 0.02 { pb * (1.0 - da * 0.45) + (pb * db) * (da * 0.45) } else { pb };
+
+                let out_a = (alpha + da * (1.0 - alpha)).clamp(0.0, 1.0);
+                if out_a > 1e-5 {
+                    let inv = 1.0 / out_a;
+                    tile[idx] = (((glaze_r * alpha + dr * da * (1.0 - alpha)) * inv)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    tile[idx + 1] = (((glaze_g * alpha + dg * da * (1.0 - alpha)) * inv)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    tile[idx + 2] = (((glaze_b * alpha + db * da * (1.0 - alpha)) * inv)
+                        .clamp(0.0, 1.0)
+                        * 255.0)
+                        .round() as u8;
+                    tile[idx + 3] = (out_a * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+
+    /// Paper-stump / charcoal smudge brush: samples underlying RGBA around the brush
+    /// and drags/blends pigment along the stroke path for smooth terminator shading.
+    fn stroke_path_smudge(&mut self, points: &[[f32; 2]], brush: &BrushSettings) {
+        if points.len() < 2 || self.tiles.is_empty() {
+            return;
+        }
+        let base_r = brush.radius.clamp(2.0, 128.0);
+        let spacing = (base_r * brush.spacing.clamp(0.10, 0.65)).max(1.2);
+        let strength = (brush.opacity.clamp(0.1, 1.0) * 0.72).clamp(0.08, 0.85);
+        let hardness = brush.hardness.clamp(0.0, 0.95);
+        let grain = brush.grain.clamp(0.0, 1.0);
+
+        let p0 = [points[0][0] - self.offset[0], points[0][1] - self.offset[1]];
+        let mut pickup = self.sample_disc_premul(p0[0], p0[1], (base_r * 0.65).max(1.5));
+        let mut dab_idx: u32 = 0;
+
+        for w in points.windows(2) {
+            let fx = w[0][0] - self.offset[0];
+            let fy = w[0][1] - self.offset[1];
+            let tx = w[1][0] - self.offset[0];
+            let ty = w[1][1] - self.offset[1];
+            let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
+            let steps = ((seg_len / spacing).ceil() as usize).max(1);
+            for i in 1..=steps {
+                let frac = i as f32 / steps as f32;
+                let cx = fx + (tx - fx) * frac;
+                let cy = fy + (ty - fy) * frac;
+                let under = self.sample_disc_premul(cx, cy, (base_r * 0.65).max(1.5));
+                // Smear existing pigment while gently picking up new color under the stump
+                self.dab_smudge(cx, cy, base_r, hardness, grain, strength, pickup, dab_idx);
+                for c in 0..4 {
+                    pickup[c] = pickup[c] * 0.64 + under[c] * 0.36;
+                }
+                dab_idx = dab_idx.wrapping_add(1);
+            }
+        }
+    }
+
+    fn sample_disc_premul(&self, cx: f32, cy: f32, radius: f32) -> [f32; 4] {
+        let min_x = (cx - radius).floor() as i32;
+        let max_x = (cx + radius).ceil() as i32;
+        let min_y = (cy - radius).floor() as i32;
+        let max_y = (cy + radius).ceil() as i32;
+        let step = ((radius / 6.0).floor() as i32).max(1);
+        let mut acc = [0.0f32; 4];
+        let mut wsum = 0.0f32;
+        let mut y = min_y;
+        while y <= max_y {
+            let dy = (y as f32 + 0.5) - cy;
+            let ty = y.div_euclid(TILE_SIZE);
+            let ly = y.rem_euclid(TILE_SIZE) as usize;
+            let mut x = min_x;
+            while x <= max_x {
+                let dx = (x as f32 + 0.5) - cx;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= radius * radius {
+                    let w = (1.0 - (d2.sqrt() / radius)).max(0.05);
+                    wsum += w;
+                    let tx = x.div_euclid(TILE_SIZE);
+                    if let Some(tile) = self.tiles.get(&(tx, ty)) {
+                        let lx = x.rem_euclid(TILE_SIZE) as usize;
+                        let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
+                        let a = tile[idx + 3] as f32 / 255.0;
+                        acc[0] += (tile[idx] as f32 / 255.0) * a * w;
+                        acc[1] += (tile[idx + 1] as f32 / 255.0) * a * w;
+                        acc[2] += (tile[idx + 2] as f32 / 255.0) * a * w;
+                        acc[3] += a * w;
+                    }
+                }
+                x += step;
+            }
+            y += step;
+        }
+        if wsum > 1e-5 {
+            [acc[0] / wsum, acc[1] / wsum, acc[2] / wsum, acc[3] / wsum]
+        } else {
+            [0.0; 4]
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dab_smudge(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        hardness: f32,
+        grain: f32,
+        strength: f32,
+        pickup: [f32; 4],
+        seed: u32,
+    ) {
+        if pickup[3] <= 0.002 {
+            return;
+        }
+        let min_x = (cx - radius - 1.0).floor() as i32;
+        let max_x = (cx + radius + 1.0).ceil() as i32;
+        let min_y = (cy - radius - 1.0).floor() as i32;
+        let max_y = (cy + radius + 1.0).ceil() as i32;
+        let min_tx = min_x.div_euclid(TILE_SIZE);
+        let max_tx = max_x.div_euclid(TILE_SIZE);
+        let min_ty = min_y.div_euclid(TILE_SIZE);
+        let max_ty = max_y.div_euclid(TILE_SIZE);
+        let inner = radius * hardness;
+        let feather = (radius - inner).max(0.75);
+
+        for ty in min_ty..=max_ty {
+            for tx in min_tx..=max_tx {
+                let tile = self
+                    .tiles
+                    .entry((tx, ty))
+                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile_x0 = tx * TILE_SIZE;
+                let tile_y0 = ty * TILE_SIZE;
+                let lx0 = (min_x - tile_x0).max(0);
+                let lx1 = (max_x - tile_x0).min(TILE_SIZE - 1);
+                let ly0 = (min_y - tile_y0).max(0);
+                let ly1 = (max_y - tile_y0).min(TILE_SIZE - 1);
+
+                for ly in ly0..=ly1 {
+                    let py = (tile_y0 + ly) as f32 + 0.5;
+                    let dy = py - cy;
+                    let gy_i = tile_y0 + ly;
+                    for lx in lx0..=lx1 {
+                        let px = (tile_x0 + lx) as f32 + 0.5;
+                        let dx = px - cx;
+                        let d = (dx * dx + dy * dy).sqrt();
+                        if d >= radius {
+                            continue;
+                        }
+                        let mut falloff = if d <= inner {
+                            1.0
+                        } else {
+                            let u = ((d - inner) / feather).clamp(0.0, 1.0);
+                            1.0 - (u * u * (3.0 - 2.0 * u))
+                        };
+                        if grain > 0.01 {
+                            let n = paper_grain_noise(tile_x0 + lx, gy_i, seed);
+                            falloff *= (1.0 - grain) + grain * n;
+                        }
+                        let m = (falloff * strength).clamp(0.0, 0.88);
+                        if m <= 0.002 {
+                            continue;
+                        }
+                        let idx = ((ly as usize) * (TILE_SIZE as usize) + (lx as usize)) * 4;
+                        let da = tile[idx + 3] as f32 / 255.0;
+                        let dr = (tile[idx] as f32 / 255.0) * da;
+                        let dg = (tile[idx + 1] as f32 / 255.0) * da;
+                        let db = (tile[idx + 2] as f32 / 255.0) * da;
+
+                        let out_a = (da * (1.0 - m) + pickup[3] * m).clamp(0.0, 1.0);
+                        let out_r = (dr * (1.0 - m) + pickup[0] * m).clamp(0.0, 1.0);
+                        let out_g = (dg * (1.0 - m) + pickup[1] * m).clamp(0.0, 1.0);
+                        let out_b = (db * (1.0 - m) + pickup[2] * m).clamp(0.0, 1.0);
+                        if out_a > 1e-4 {
+                            let inv = 1.0 / out_a;
+                            tile[idx] = ((out_r * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 1] = ((out_g * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 2] = ((out_b * inv).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            tile[idx + 3] = (out_a * 255.0).round() as u8;
+                        }
+                    }
+                }
+            }
         }
     }
 

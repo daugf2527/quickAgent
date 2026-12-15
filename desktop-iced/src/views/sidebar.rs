@@ -150,48 +150,13 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         p,
     );
 
-    let snow_on = app.snow.enabled;
-    let snow_icon_color = if snow_on {
-        if dark {
-            Color::from_rgb(0.60, 0.80, 1.0)
-        } else {
-            Color::from_rgb(0.32, 0.58, 0.88)
-        }
-    } else {
-        ink3
-    };
-    let snow_bg = if snow_on {
-        if dark {
-            Color::from_rgba(0.36, 0.58, 0.86, 0.22)
-        } else {
-            Color::from_rgba(0.45, 0.70, 0.96, 0.16)
-        }
-    } else {
-        Color::TRANSPARENT
-    };
-    let snow_btn = paper_tooltip(
-        button(
-            container(crate::views::snow_effect::snowflake_rail_icon(18.0, snow_icon_color))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .padding(0)
-        .style(flat_button(
-            snow_bg,
-            p.bg_tint_solid,
-            ink1,
-            leaf_stamp_radius(),
-        ))
-        .on_press(Message::ToggleSnowEffect),
-        if snow_on { "关闭冬季飘雪" } else { "开启冬季飘雪" },
+    let weather_btn = paper_tooltip(
+        crate::views::weather::rail(app, p),
+        "天气预报与背景 · 飘雪、细雨",
         p,
     );
 
-    let bottom_group = column![snow_btn, settings_btn, theme_btn]
+    let bottom_group = column![weather_btn, settings_btn, theme_btn]
         .spacing(8)
         .align_x(Alignment::Center)
         .width(Length::Fill);

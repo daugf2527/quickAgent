@@ -219,7 +219,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     let live_preview = container(
         column![
             row![
-                text(st.brush.preset.label())
+                text(st.active_brush_display_name())
                     .size(12.0)
                     .font(bold_font())
                     .shaping(text::Shaping::Advanced)
@@ -264,7 +264,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     for pair in BrushPresetId::ALL.chunks(2) {
         let mut r = row![].spacing(6).width(Length::Fill);
         for &preset in pair {
-            let active = st.brush.preset == preset;
+            let active = st.active_imported_brush_id.is_none() && st.brush.preset == preset;
             let p_settings = preset.default_settings();
             let card_border = if active { brand } else { border_c };
             let card_bg = if active { p.brand_mist } else { p.bg_paper };
@@ -450,10 +450,111 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     ]
     .spacing(6);
 
+    // 2b. Imported Krita / Photoshop Brush Library (`.bundle` / `.kpp` / `.gbr` / `.gih` / `.abr`)
+    let mut imported_section = column![
+        row![
+            text(format!("Krita / PS 笔刷库（{} 支）", st.imported_brushes.len()))
+                .size(11.0)
+                .font(bold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+            button(
+                text("+ 导入笔刷包")
+                    .size(10.5)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 8])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 6.0.into()))
+            .on_press(Message::Design(DesignMessage::ImportBrushPack)),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+
+    if st.imported_brushes.is_empty() {
+        imported_section = imported_section.push(
+            container(
+                text("支持直接导入 Krita (.bundle / .kpp / .gbr / .gih) 与 Photoshop (.abr) 笔刷包")
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_panel, 8.0.into())),
+        );
+    } else {
+        for pair in st.imported_brushes.chunks(2) {
+            let mut r = row![].spacing(6).width(Length::Fill);
+            for b in pair {
+                let active = st.active_imported_brush_id.as_deref() == Some(b.id.as_str());
+                let card_border = if active { brand } else { border_c };
+                let card_bg = if active { p.brand_mist } else { p.bg_paper };
+                let role = if b.is_eraser {
+                    "橡皮"
+                } else if b.is_smudge {
+                    "涂抹擦笔"
+                } else if b.is_watercolor {
+                    "水彩湿边"
+                } else if b.paper_texture.is_some() {
+                    "纸纹笔尖"
+                } else {
+                    "贴图笔尖"
+                };
+                let sub = format!("{} · {}", b.pack_name, role);
+                let id_clone = b.id.clone();
+                let card = button(
+                    column![
+                        text(b.name.clone())
+                            .size(10.8)
+                            .font(if active { bold_font() } else { semibold_font() })
+                            .shaping(text::Shaping::Advanced)
+                            .color(if active { brand_deep } else { ink1 }),
+                        text(sub)
+                            .size(9.3)
+                            .font(ui_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([6, 7])
+                .style(move |_, status| {
+                    let hovered = matches!(status, button::Status::Hovered);
+                    button::Style {
+                        background: Some(
+                            if hovered && !active { p.bg_tint_hover } else { card_bg }.into(),
+                        ),
+                        text_color: ink1,
+                        border: Border {
+                            color: if hovered { brand } else { card_border },
+                            width: if active { 1.6 } else { 1.0 },
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }
+                })
+                .on_press(Message::Design(DesignMessage::SelectImportedBrush(id_clone)));
+                r = r.push(card);
+            }
+            if pair.len() == 1 {
+                r = r.push(space::horizontal().width(Length::Fill));
+            }
+            imported_section = imported_section.push(r);
+        }
+    }
+
     paper_scroll(
         column![
             live_preview,
-            text("Krita 笔刷预设（8 款）")
+            imported_section,
+            text(format!("内置笔刷预设（{} 款）", BrushPresetId::ALL.len()))
                 .size(11.0)
                 .font(bold_font())
                 .shaping(text::Shaping::Advanced)

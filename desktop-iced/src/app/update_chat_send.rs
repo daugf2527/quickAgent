@@ -329,6 +329,9 @@ impl QuickAgentApp {
         if self.composer_busy(target) || !self.state.composer_has_content(target) {
             return Task::none();
         }
+        if self.state.active_dock == ActiveDock::Design {
+            let _ = self.flush_dirty_design_canvas_sync();
+        }
         if self.state.permission_saving(target) {
             return self.notify_toast("正在保存会话权限，请稍后再发送", false);
         }

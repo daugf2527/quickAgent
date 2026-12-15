@@ -13,14 +13,14 @@ const BOTTOM_REATTACH_PX: f32 = 8.0;
 pub(super) fn preserve_chat_viewport<'a>(
     scrollable: ScrollWidget<'a, Message>,
     disclosure_revision: u64,
-    history_start: usize,
+    history_anchor: (usize, Option<i64>),
     scrolled_away: bool,
     task_id: Option<String>,
 ) -> Element<'a, Message> {
     Element::new(ChatViewport {
         scrollable,
         disclosure_revision,
-        history_start,
+        history_anchor,
         scrolled_away,
         task_key: task_id,
         side_task: None,
@@ -30,13 +30,13 @@ pub(super) fn preserve_chat_viewport<'a>(
 pub(super) fn preserve_side_chat_viewport<'a>(
     scrollable: ScrollWidget<'a, Message>,
     disclosure_revision: u64,
-    history_start: usize,
+    history_anchor: (usize, Option<i64>),
     task_id: String,
 ) -> Element<'a, Message> {
     Element::new(ChatViewport {
         scrollable,
         disclosure_revision,
-        history_start,
+        history_anchor,
         scrolled_away: false,
         task_key: Some(task_id.clone()),
         side_task: Some(task_id),
@@ -46,7 +46,7 @@ pub(super) fn preserve_side_chat_viewport<'a>(
 struct ChatViewport<'a> {
     scrollable: ScrollWidget<'a, Message>,
     disclosure_revision: u64,
-    history_start: usize,
+    history_anchor: (usize, Option<i64>),
     scrolled_away: bool,
     task_key: Option<String>,
     side_task: Option<String>,
@@ -56,7 +56,7 @@ struct ChatViewport<'a> {
 struct State {
     task_key: Option<String>,
     revision: Option<u64>,
-    history_start: Option<usize>,
+    history_anchor: Option<(usize, Option<i64>)>,
     top: f32,
     pinned_top: bool,
 }
@@ -160,18 +160,20 @@ impl Widget<Message, Theme, Renderer> for ChatViewport<'_> {
             .revision
             .is_some_and(|r| r != self.disclosure_revision);
         let history_changed = state
-            .history_start
-            .is_some_and(|prev| prev != self.history_start);
+            .history_anchor
+            .is_some_and(|prev| prev != self.history_anchor);
         // When the user scrolled up to read earlier messages, hold their exact top-relative
         // reading position as new AI output appends at the bottom (instead of letting
-        // `anchor_bottom` pull the viewport downward). Only skip holding when earlier turns
-        // are prepended at the top (`history_changed`), where `anchor_bottom` keeps rows still.
+        // `anchor_bottom` pull the viewport downward). Skip holding whenever earlier turns
+        // are prepended at the top — either locally (`history_start` decreases) OR via
+        // server `before_seq` pagination (`events.head` moves earlier while `history_start`
+        // stays `0`), where `anchor_bottom` keeps existing visible rows locked in place!
         let hold_reading_position = initialized
             && (disclosure_changed
                 || ((self.scrolled_away || state.pinned_top) && !history_changed));
         let restore_top = hold_reading_position.then_some(state.top);
         state.revision = Some(self.disclosure_revision);
-        state.history_start = Some(self.history_start);
+        state.history_anchor = Some(self.history_anchor);
         let node = self
             .scrollable
             .layout(&mut tree.children[0], renderer, limits);

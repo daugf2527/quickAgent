@@ -229,7 +229,7 @@ pub(super) fn view_conversation<'a>(
     // Right-edge persistent Blueprint Observer small Tab:
     // Visible ONLY when Observer is switched ON for this session (and not currently showing the Observer tab in right panel).
     // Disappears completely when the top-right Observer toggle switch is turned OFF.
-    // Kept as a constant 3rd child inside `stack!` so `scroll_pane` stays at `Child[0]` and never resets scroll.
+    // Kept at a constant index inside `stack!` so `scroll_pane` stays at `Child[0]` and never resets scroll.
     let observer_slot: Element<'a, Message> = if app.observer_enabled_for_active()
         && !(app.right_open && app.inspector_tab == InspectorTab::Observer)
     {
@@ -320,7 +320,8 @@ pub(super) fn view_conversation<'a>(
             .into()
     };
 
-    let transcript_area: Element<'a, Message> = stack![scroll_pane, jump_slot, observer_slot]
+    let rain = crate::views::weather::ambience::rainfall(app);
+    let transcript_area: Element<'a, Message> = stack![scroll_pane, rain, jump_slot, observer_slot]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();

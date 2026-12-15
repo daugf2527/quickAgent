@@ -445,4 +445,93 @@ impl QuickAgentApp {
         }
         Task::none()
     }
+
+    pub(super) fn design_pen_cut_last_handle_out(&mut self) -> Task<Message> {
+        if let Some(last) = self.state.design_studio.pen_draft.last_mut()
+            && last.handle_out.take().is_some()
+        {
+            self.state.design_studio.canvas_revision =
+                self.state.design_studio.canvas_revision.wrapping_add(1);
+            self.state.design_studio.notice =
+                Some("已切断出杆把点，下一段将从尖角出发".to_owned());
+        }
+        Task::none()
+    }
+
+    pub(super) fn design_insert_bezier_point(
+        &mut self,
+        id: String,
+        seg_index: usize,
+        t: f32,
+    ) -> Task<Message> {
+        let can_edit = self
+            .state
+            .design_studio
+            .doc
+            .find_node(&id)
+            .is_some_and(|n| !n.locked && matches!(n.kind, rust_design::NodeKind::Path { .. }));
+        if !can_edit {
+            return Task::none();
+        }
+        self.state.design_studio.push_undo();
+        let mut inserted = None;
+        if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+            && let rust_design::NodeKind::Path { points, closed, .. } = &mut node.kind
+        {
+            inserted = rust_design::insert_point_on_path(points, *closed, seg_index, t);
+        }
+        if let Some(idx) = inserted {
+            self.state.design_studio.selected_anchor = Some((id, idx));
+            self.state.design_studio.mark_changed(false);
+            self.state.design_studio.notice = Some("已在曲线上精确插入新锚点".to_owned());
+        }
+        Task::none()
+    }
+
+    pub(super) fn design_delete_bezier_point(&mut self, id: String, index: usize) -> Task<Message> {
+        let can_del = self
+            .state
+            .design_studio
+            .doc
+            .find_node(&id)
+            .is_some_and(|n| {
+                !n.locked
+                    && matches!(&n.kind, rust_design::NodeKind::Path { points, .. } if points.len() > 2 && index < points.len())
+            });
+        if !can_del {
+            self.state.design_studio.notice = Some("路径至少需要保留 2 个锚点".to_owned());
+            return Task::none();
+        }
+        self.state.design_studio.push_undo();
+        if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+            && let rust_design::NodeKind::Path { points, .. } = &mut node.kind
+            && rust_design::remove_point_from_path(points, index)
+        {
+            self.state.design_studio.selected_anchor = None;
+            self.state.design_studio.mark_changed(false);
+            self.state.design_studio.notice = Some("已删除锚点（Ctrl+Z 可撤销）".to_owned());
+        }
+        Task::none()
+    }
+
+    pub(super) fn design_bend_bezier_segment(
+        &mut self,
+        id: String,
+        seg_index: usize,
+        t: f32,
+        delta: [f32; 2],
+        commit_undo: bool,
+    ) -> Task<Message> {
+        if commit_undo {
+            self.state.design_studio.push_undo();
+        }
+        if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+            && !node.locked
+            && let rust_design::NodeKind::Path { points, closed, .. } = &mut node.kind
+        {
+            rust_design::bend_path_segment(points, *closed, seg_index, t, delta);
+        }
+        self.state.design_studio.mark_changed(false);
+        Task::none()
+    }
 }

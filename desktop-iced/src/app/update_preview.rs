@@ -20,7 +20,7 @@ impl QuickAgentApp {
         }
         match msg {
             Message::LoadWorkspaceFiles => {
-                let workspace = self.state.active_workspace();
+                let workspace = self.state.active_session_workspace();
                 if self.state.workspace_files_root.as_deref() != Some(workspace.as_str()) {
                     self.state.workspace_files.clear();
                     self.state.workspace_files_root = Some(workspace.clone());
@@ -40,7 +40,7 @@ impl QuickAgentApp {
             }
             Message::WorkspaceFilesLoaded { workspace, files } => {
                 if self.state.workspace_files_root.as_deref() == Some(workspace.as_str()) {
-                    if self.state.active_workspace() == workspace {
+                    if self.state.active_session_workspace() == workspace {
                         self.state.workspace_files = files;
                     } else {
                         self.state.workspace_files_root = None;
@@ -50,7 +50,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::PreviewFile(raw) => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let parsed = parse_local_file_link(&raw, &ws).unwrap_or(ParsedFileLink {
                     path: strip_verbatim_prefix(&raw).replace('\\', "/"),
                     lines: None,
@@ -61,7 +61,7 @@ impl QuickAgentApp {
                 })
             }
             Message::PreviewFileAt { path, lines } => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let norm_path = strip_verbatim_prefix(&path).replace('\\', "/");
 
                 // Unified React-aligned click routing:
@@ -172,7 +172,7 @@ impl QuickAgentApp {
                 self.ensure_preview_catalog()
             }
             Message::RefreshActivePreviewTab => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 if let Some(tab) = self.state.active_preview_tab_mut() {
                     let path = tab.path.clone();
                     if tab.is_image {
@@ -293,7 +293,7 @@ impl QuickAgentApp {
                 self.reveal_preview_cursor()
             }
             Message::PreviewSaveActiveFile => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let Some(tab) = self.state.active_preview_tab_mut() else {
                     return Task::none();
                 };
@@ -493,7 +493,7 @@ impl QuickAgentApp {
         let (Some(client), Some(tid)) =
             (self.state.client.clone(), self.state.active_task_id.clone())
         else {
-            let ws = self.state.active_workspace();
+            let ws = self.state.active_session_workspace();
             let req_path = path.clone();
             return Task::perform(
                 async move {

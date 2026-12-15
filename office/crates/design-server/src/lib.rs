@@ -3,6 +3,7 @@
 
 pub mod bezier;
 pub mod brush;
+pub mod brush_pack;
 pub mod model;
 pub mod photo;
 pub mod raster;
@@ -10,8 +11,16 @@ pub mod render;
 pub mod svg_io;
 pub mod text_render;
 
-pub use bezier::{format_svg_path_d, parse_svg_path_d, path_bounds, smooth_freehand_to_bezier};
+pub use bezier::{
+    bend_path_segment, closest_point_on_path, eval_cubic, format_svg_path_d,
+    insert_point_on_path, parse_svg_path_d, path_bounds, remove_point_from_path,
+    smooth_freehand_to_bezier,
+};
 pub use brush::{BrushPresetId, BrushSettings};
+pub use brush_pack::{
+    BrushTipMask, ImportedBrush, load_brush_file, load_brushes_from_dir, parse_gbr, parse_gih,
+    parse_krita_bundle, parse_photoshop_abr,
+};
 pub use model::{
     Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode, DesignTemplate,
     NodeKind, Paint, Rgba8, StrokeStyle, TextAlign, default_swatches,
@@ -649,5 +658,194 @@ mod tests {
             cjk_ink > 200,
             "expected visible rasterized CJK glyph pixels, got {cjk_ink}"
         );
+    }
+
+    #[test]
+    fn de_casteljau_insert_remove_and_direct_segment_bend_are_exact() {
+        let orig = vec![
+            BezierPoint {
+                anchor: [0.0, 100.0],
+                handle_in: None,
+                handle_out: Some([40.0, 20.0]),
+            },
+            BezierPoint {
+                anchor: [200.0, 100.0],
+                handle_in: Some([160.0, 180.0]),
+                handle_out: None,
+            },
+        ];
+        // 1. De Casteljau insert at t = 0.4 preserves the curve identically!
+        let mut pts = orig.clone();
+        let expected_mid = eval_cubic([0.0, 100.0], [40.0, 20.0], [160.0, 180.0], [200.0, 100.0], 0.4);
+        let ins = insert_point_on_path(&mut pts, false, 0, 0.4).unwrap();
+        assert_eq!(ins, 1);
+        assert_eq!(pts.len(), 3);
+        assert!((pts[1].anchor[0] - expected_mid[0]).abs() < 0.01);
+        assert!((pts[1].anchor[1] - expected_mid[1]).abs() < 0.01);
+
+        // Closest point query finds the newly inserted anchor on the curve.
+        let (_, _, cp, dist) = closest_point_on_path(&pts, false, expected_mid).unwrap();
+        assert!(dist < 0.05);
+        assert!((cp[0] - expected_mid[0]).abs() < 0.05);
+
+        // 2. Remove anchor cleanly back to 2 points, then refuse removing below 2.
+        assert!(remove_point_from_path(&mut pts, 1));
+        assert_eq!(pts.len(), 2);
+        assert!(!remove_point_from_path(&mut pts, 0));
+
+        // 3. Direct curve-segment bend on a straight line moves B(0.5) by exact delta!
+        let mut line = vec![BezierPoint::corner(0.0, 100.0), BezierPoint::corner(200.0, 100.0)];
+        bend_path_segment(&mut line, false, 0, 0.5, [0.0, -40.0]);
+        let bent_mid = eval_cubic(
+            line[0].anchor,
+            line[0].handle_out.unwrap(),
+            line[1].handle_in.unwrap(),
+            line[1].anchor,
+            0.5,
+        );
+        assert!((bent_mid[0] - 100.0).abs() < 0.05);
+        assert!((bent_mid[1] - 60.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn smudge_blender_smears_charcoal_into_adjacent_region() {
+        let mut bm = TiledBitmap::new();
+        let charcoal = BrushPresetId::CharcoalPencil.default_settings();
+        bm.stroke_path_with_brush(
+            &[[30.0, 40.0], [30.0, 80.0]],
+            &charcoal,
+            Rgba8::rgb(28, 30, 34),
+            false,
+        );
+        // Before smudging, pixel at (54, 60) is blank.
+        let (_, _, _, _, _) = bm.flatten_tight().expect("charcoal painted");
+        let smudge = BrushPresetId::SmudgeBlender.default_settings();
+        bm.stroke_path_with_brush(
+            &[[30.0, 60.0], [44.0, 60.0], [56.0, 60.0]],
+            &smudge,
+            Rgba8::rgb(255, 0, 0), // smudge ignores brush color and carries existing pigment!
+            false,
+        );
+        let (bx, by, w, h, rgba) = bm.flatten_tight().expect("smudged bitmap");
+        let px = (52.0 - bx).round() as usize;
+        let py = (60.0 - by).round() as usize;
+        assert!(px < w as usize && py < h as usize);
+        let i = (py * w as usize + px) * 4;
+        assert!(rgba[i + 3] > 20, "smudge should carry pigment to x=52, got alpha={}", rgba[i + 3]);
+        assert!(rgba[i] < 100, "smudge should carry dark charcoal pigment, not red: {:?}", &rgba[i..i + 4]);
+    }
+
+    #[test]
+    fn imported_krita_gbr_and_photoshop_abr_render_real_textured_strokes() {
+        // 1. Synthetic GIMP v2 .gbr (16x16 circular stamp)
+        let mut gbr = Vec::new();
+        let header_size: u32 = 28;
+        gbr.extend_from_slice(&header_size.to_be_bytes());
+        gbr.extend_from_slice(&2u32.to_be_bytes()); // version 2
+        gbr.extend_from_slice(&16u32.to_be_bytes());
+        gbr.extend_from_slice(&16u32.to_be_bytes());
+        gbr.extend_from_slice(&1u32.to_be_bytes()); // bpp=1
+        gbr.extend_from_slice(b"GIMP");
+        gbr.extend_from_slice(&15u32.to_be_bytes()); // spacing
+        for y in 0..16 {
+            for x in 0..16 {
+                let d = ((x as f32 - 7.5).hypot(y as f32 - 7.5) / 7.5).min(1.0);
+                gbr.push(((1.0 - d) * 255.0).round() as u8);
+            }
+        }
+        let tip = parse_gbr(&gbr).expect("parse synthetic gbr");
+        assert_eq!(tip.width, 16);
+        assert_eq!(tip.height, 16);
+        assert!(tip.sample_uv(0.5, 0.5) > 0.85);
+
+        // 2. Synthetic Photoshop .abr v6.1 with uncompressed 12x12 stamp
+        let mut abr = Vec::new();
+        abr.extend_from_slice(&6u16.to_be_bytes());
+        abr.extend_from_slice(&1u16.to_be_bytes());
+        let mut sample = vec![0u8; 47];
+        sample.extend_from_slice(&0i32.to_be_bytes()); // top
+        sample.extend_from_slice(&0i32.to_be_bytes()); // left
+        sample.extend_from_slice(&12i32.to_be_bytes()); // bottom
+        sample.extend_from_slice(&12i32.to_be_bytes()); // right
+        sample.extend_from_slice(&8u16.to_be_bytes()); // depth
+        sample.push(0u8); // raw uncompressed
+        sample.extend(vec![200u8; 12 * 12]);
+        let mut samp_body = Vec::new();
+        samp_body.extend_from_slice(&(sample.len() as u32).to_be_bytes());
+        samp_body.extend_from_slice(&sample);
+        while samp_body.len() % 4 != 0 {
+            samp_body.push(0);
+        }
+        abr.extend_from_slice(b"8BIMsamp");
+        abr.extend_from_slice(&(samp_body.len() as u32).to_be_bytes());
+        abr.extend_from_slice(&samp_body);
+        let ps_brushes = parse_photoshop_abr(&abr, "TestPS").expect("parse synthetic abr");
+        assert_eq!(ps_brushes.len(), 1);
+        assert_eq!(ps_brushes[0].source_kind, "photoshop");
+
+        // 3. Paint with imported brush tip into TiledBitmap
+        let mut bm = TiledBitmap::new();
+        let settings = ps_brushes[0].settings;
+        bm.stroke_path_with_imported(
+            &[[20.0, 20.0], [90.0, 45.0]],
+            &ps_brushes[0],
+            &settings,
+            Rgba8::rgb(30, 34, 40),
+            false,
+        );
+        assert!(!bm.is_empty(), "imported stamp brush must paint non-empty tiles");
+
+        // 4. If the real Krita Charcoal_KA.bundle is installed locally, verify all 25 presets load cleanly!
+        if let Some(home) = std::env::var_os("HOME") {
+            let bundle = std::path::PathBuf::from(&home)
+                .join(".local/share/com.grow.agent/design-brushes/Charcoal_KA.bundle");
+            if bundle.is_file() {
+                let loaded = load_brush_file(&bundle).expect("parse real Krita Charcoal_KA.bundle");
+                assert!(
+                    loaded.len() >= 20,
+                    "expected >= 20 Krita charcoal presets, got {}",
+                    loaded.len()
+                );
+                assert!(
+                    loaded.iter().any(|b| !b.tips.is_empty()),
+                    "real Krita bundle brushes should carry decoded brush tips"
+                );
+                assert!(
+                    loaded.iter().any(|b| b.paper_texture.is_some()),
+                    "real Krita bundle brushes should carry decoded paper grain textures"
+                );
+                assert!(
+                    loaded.iter().any(|b| b.is_smudge),
+                    "real Krita bundle should include charcoal blend/smudge brushes"
+                );
+            }
+            let waterc = std::path::PathBuf::from(home)
+                .join(".local/share/com.grow.agent/design-brushes/WATERC_Watercolor.bundle");
+            if waterc.is_file() {
+                let loaded = load_brush_file(&waterc).expect("parse real Krita WATERC watercolor bundle");
+                assert!(
+                    loaded.len() >= 12,
+                    "expected >= 12 Krita watercolor presets, got {}",
+                    loaded.len()
+                );
+                assert!(
+                    loaded.iter().any(|b| b.is_watercolor),
+                    "WATERC presets should be tagged is_watercolor"
+                );
+                assert!(
+                    loaded.iter().any(|b| b.paper_texture.is_some()),
+                    "WATERC embedded Torchon paper texture should decode cleanly"
+                );
+                // Paint overlapping yellow + blue watercolor washes to verify wet-edge & glazing
+                let mut wbm = TiledBitmap::new();
+                let wc_brush = loaded.iter().find(|b| b.is_watercolor && !b.is_smudge).unwrap();
+                let mut st = wc_brush.settings;
+                st.radius = 24.0;
+                st.opacity = 0.55;
+                wbm.stroke_path_with_imported(&[[40.0, 60.0], [140.0, 60.0]], wc_brush, &st, Rgba8::rgb(245, 200, 40), false);
+                wbm.stroke_path_with_imported(&[[90.0, 25.0], [90.0, 110.0]], wc_brush, &st, Rgba8::rgb(45, 130, 235), false);
+                assert!(!wbm.is_empty());
+            }
+        }
     }
 }

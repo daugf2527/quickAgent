@@ -46,6 +46,9 @@ use std::time::{Duration, Instant};
 
 pub const BUILTIN_PRESETS: &[&str] = &[
     "hero",
+    "weather",
+    "rain_glass",
+    "rain_drying",
     "winter_snow",
     "composer_multiline",
     "search",
@@ -475,11 +478,12 @@ pub(super) fn parse_tone(raw: &str) -> Result<PaperTone> {
 
 pub(super) fn parse_modal(raw: &str) -> Result<ModalKind> {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "weather" => Ok(ModalKind::Weather),
         "settings" => Ok(ModalKind::Settings),
         "history" => Ok(ModalKind::History),
         "add_project" | "workspace" => Ok(ModalKind::Workspace),
         "shell_setup" | "shell" => Ok(ModalKind::ShellSetup),
-        other => bail!("unknown modal `{other}` (expected settings|history|workspace|shell_setup)"),
+        other => bail!("unknown modal `{other}` (expected weather|settings|history|workspace|shell_setup)"),
     }
 }
 

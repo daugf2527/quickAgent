@@ -224,6 +224,8 @@ pub struct AppRuntime {
     pub art_intensity: ArtIntensity,
     pub stamp_layout: StampLayout,
     pub veined_logo: bool,
+    pub graphics: crate::gpu_guard::Graphics,
+    pub weather: crate::weather::Weather,
     pub snow: crate::views::snow_effect::SnowState,
 
     // Navigation & overlays
@@ -530,15 +532,44 @@ impl AppRuntime {
             .unwrap_or_else(|_| ".".into())
     }
 
+    /// Workspace directory where the currently active session stores its files:
+    /// - Bound code sessions return their task workspace;
+    /// - General `chat` sessions (`kind == "chat"` with `workspace == None`) return
+    ///   the cross-platform `chat-assets` directory instead of leaking the last code repo.
+    pub fn active_session_workspace(&self) -> String {
+        if let Some(t) = self.active_task() {
+            if let Some(ws) = t.workspace.as_deref().filter(|w| !w.trim().is_empty()) {
+                return ws.to_owned();
+            }
+            if t.kind.as_deref() == Some("chat") {
+                return crate::kernel::strip_verbatim_prefix(
+                    &crate::kernel::chat_assets_dir().to_string_lossy(),
+                )
+                .replace('\\', "/");
+            }
+        }
+        self.active_workspace()
+    }
+
     /// The side transcript must never resolve a relative link against the main task.
     pub fn transcript_workspace(&self, target: PermissionTarget) -> String {
         match target {
-            PermissionTarget::Main => self.active_workspace(),
-            PermissionTarget::CodeChat => self.composer_task(target)
-                .and_then(|task| task.workspace.as_deref())
-                .filter(|ws| !ws.trim().is_empty())
-                .unwrap_or_default()
-                .to_owned(),
+            PermissionTarget::Main => self.active_session_workspace(),
+            PermissionTarget::CodeChat => self
+                .composer_task(target)
+                .map(|task| {
+                    if let Some(ws) = task.workspace.as_deref().filter(|ws| !ws.trim().is_empty()) {
+                        ws.to_owned()
+                    } else if task.kind.as_deref() == Some("chat") {
+                        crate::kernel::strip_verbatim_prefix(
+                            &crate::kernel::chat_assets_dir().to_string_lossy(),
+                        )
+                        .replace('\\', "/")
+                    } else {
+                        String::new()
+                    }
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -793,6 +824,15 @@ impl AppRuntime {
         self.active_task()
             .map(|t| matches!(t.status.as_str(), "running" | "queued" | "in_progress" | "cancelling"))
             .unwrap_or(false)
+    }
+
+    pub fn any_task_running(&self) -> bool {
+        self.tasks.iter().any(|t| {
+            matches!(
+                t.status.as_str(),
+                "running" | "queued" | "in_progress" | "cancelling"
+            )
+        })
     }
 
     pub fn reset_chat_history(&mut self) {

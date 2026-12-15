@@ -9,6 +9,7 @@ mod update_chat_stream;
 mod update_db;
 mod update_db_diagnosis;
 mod update_design;
+mod update_design_coach;
 mod update_design_transform;
 mod update_editor;
 mod update_excel;
@@ -25,6 +26,7 @@ mod update_shell;
 mod session_switch;
 mod update_ssh;
 mod update_word;
+mod update_weather;
 #[cfg(test)]
 mod tests;
 
@@ -55,7 +57,7 @@ impl QuickAgentApp {
         prefs.active_workspace = self.state.selected_workspace.clone();
         let dl = self.state.download_dir.trim();
         prefs.download_dir = (!dl.is_empty()).then(|| strip_verbatim_prefix(dl));
-        prefs.snow_enabled = self.state.snow.enabled;
+        prefs.snow_enabled = self.state.weather.scene == crate::weather::Scene::Snow;
         save_ui_prefs(&prefs);
     }
 
@@ -201,8 +203,8 @@ impl QuickAgentApp {
 
 
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
-        crate::gpu_guard::note_update_pumped(desktop_data_dir);
         match msg {
+            Message::Weather(action) => self.update_weather(action),
             Message::Import(message) => self.update_import(message),
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
@@ -232,6 +234,10 @@ impl QuickAgentApp {
                 | Message::ResetPanelWidth(..)
                 | Message::ToggleTheme
                 | Message::SetTone(..)
+                | Message::FirstFrame
+                | Message::RendererDetected(..)
+                | Message::SetRenderer(..)
+                | Message::WindowFocus(..)
                 | Message::ToggleSnowEffect
                 | Message::SnowTick
                 | Message::ToggleSidebarCollapsed

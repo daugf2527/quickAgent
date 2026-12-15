@@ -250,7 +250,26 @@ pub enum DesignMessage {
     },
     PenAddPoint {
         anchor: [f32; 2],
+        handle_in: Option<[f32; 2]>,
         handle_out: Option<[f32; 2]>,
+    },
+    PenCutLastHandleOut,
+    InsertBezierPoint {
+        id: String,
+        seg_index: usize,
+        t: f32,
+    },
+    DeleteBezierPoint {
+        id: String,
+        index: usize,
+    },
+    SelectBezierAnchor(Option<(String, usize)>),
+    BendBezierSegment {
+        id: String,
+        seg_index: usize,
+        t: f32,
+        delta: [f32; 2],
+        commit_undo: bool,
     },
     PenFinish {
         closed: bool,
@@ -283,8 +302,13 @@ pub enum DesignMessage {
     SetTextAlign(TextAlign),
     AlignSelected(DesignAlign),
 
-    // Brush settings & Krita brush presets
+    // Brush settings & Krita/Photoshop brush library
     SelectBrushPreset(BrushPresetId),
+    LoadBrushLibrary,
+    BrushLibraryLoaded(Vec<rust_design::ImportedBrush>),
+    ImportBrushPack,
+    BrushPackImported(Result<(usize, Vec<rust_design::ImportedBrush>), String>),
+    SelectImportedBrush(String),
     SetBrushColor(Rgba8),
     SetBrushRadius(f32),
     SetBrushHardness(f32),
@@ -319,10 +343,35 @@ pub enum DesignMessage {
     SetPhotoAdjustment(PhotoAdjField, f32),
     ResetPhotoAdjustments,
 
-    // History
+    // History & AI stroke reveal / replay animation
     Undo,
     Redo,
     DismissNotice,
+    ReplayDrawing,
+    RevealTick,
+    SkipReveal,
+
+    // Interactive AI Drawing Coach (demo / ghost trace / red-pen critique / homework submit)
+    CoachToggleDemo,
+    CoachToggleGhost,
+    CoachToggleCritique,
+    CoachSubmitHomework,
+    CoachStartQuickLesson,
+    CoachDismiss,
+    CoachSynced {
+        path: String,
+        doc: DesignDocument,
+        action: String,
+        step_title: String,
+        instruction: String,
+        demo_layer_name: String,
+        practice_layer_name: String,
+        critique_layer_name: String,
+        recommended_tool: Option<DesignTool>,
+        recommended_preset: Option<BrushPresetId>,
+        recommended_color: Option<Rgba8>,
+        recommended_radius: Option<f32>,
+    },
 
     // Live AI studio-actions bridge
     ActionPoll(Result<serde_json::Value, String>),
@@ -337,7 +386,43 @@ pub enum DesignMessage {
         show_inspector: Option<bool>,
         source_tool: String,
         message: Option<String>,
+        bitmap_strokes: Vec<AnimatedBitmapStroke>,
     },
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimatedBitmapStroke {
+    pub points: Vec<[f32; 2]>,
+    pub color: Rgba8,
+    pub radius: f32,
+    pub opacity: f32,
+    pub smudge: bool,
+    pub erase: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DesignCoachState {
+    pub active: bool,
+    pub phase: String,
+    pub step_title: String,
+    pub instruction: String,
+    pub demo_layer_name: String,
+    pub practice_layer_name: String,
+    pub critique_layer_name: String,
+}
+
+impl Default for DesignCoachState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: String::new(),
+            step_title: String::new(),
+            instruction: String::new(),
+            demo_layer_name: "AI 示范层".into(),
+            practice_layer_name: "学员练习层".into(),
+            critique_layer_name: "AI 红笔批注层".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -347,6 +432,115 @@ pub struct CachedRasterTexture {
     pub width: f32,
     pub height: f32,
     pub handle: image::Handle,
+}
+
+#[derive(Debug, Clone)]
+pub struct DesignRevealAnim {
+    pub visible_layers: usize,
+    pub layer_progress: f32,
+    pub target_layers: usize,
+    pub seconds_per_layer: f32,
+    pub is_replay: bool,
+    pub last_tick: std::time::Instant,
+    /// Optional bitmap brush strokes painted by AI (e.g. charcoal/smudge demo)
+    /// played smoothly with the live glowing pen tip on top of the canvas.
+    pub bitmap_strokes: Vec<AnimatedBitmapStroke>,
+    pub bitmap_stroke_idx: usize,
+    pub bitmap_stroke_progress: f32,
+}
+
+impl DesignRevealAnim {
+    pub fn start(from_layer: usize, target_layers: usize, is_replay: bool) -> Option<Self> {
+        let clamped_from = from_layer.min(target_layers);
+        let delta = target_layers.saturating_sub(clamped_from);
+        if delta == 0 {
+            return None;
+        }
+        let seconds_per_layer = Self::pace_for(delta, is_replay);
+        Some(Self {
+            visible_layers: clamped_from,
+            layer_progress: 0.0,
+            target_layers,
+            seconds_per_layer,
+            is_replay,
+            last_tick: std::time::Instant::now(),
+            bitmap_strokes: Vec::new(),
+            bitmap_stroke_idx: 0,
+            bitmap_stroke_progress: 0.0,
+        })
+    }
+
+    pub fn start_bitmap_strokes(total_layers: usize, strokes: Vec<AnimatedBitmapStroke>) -> Option<Self> {
+        if strokes.is_empty() {
+            return None;
+        }
+        let seconds_per_layer = (2.6 / strokes.len() as f32).clamp(0.08, 0.36);
+        Some(Self {
+            visible_layers: total_layers,
+            layer_progress: 1.0,
+            target_layers: total_layers,
+            seconds_per_layer,
+            is_replay: false,
+            last_tick: std::time::Instant::now(),
+            bitmap_strokes: strokes,
+            bitmap_stroke_idx: 0,
+            bitmap_stroke_progress: 0.0,
+        })
+    }
+
+    pub fn extend_to(&mut self, new_target: usize) {
+        self.target_layers = new_target;
+        self.visible_layers = self.visible_layers.min(new_target);
+        let remaining = new_target.saturating_sub(self.visible_layers).max(1);
+        self.seconds_per_layer = Self::pace_for(remaining, self.is_replay);
+    }
+
+    fn pace_for(delta: usize, is_replay: bool) -> f32 {
+        if is_replay {
+            if delta <= 12 {
+                0.15
+            } else if delta <= 40 {
+                (3.6 / delta as f32).clamp(0.06, 0.14)
+            } else {
+                (6.0 / delta as f32).clamp(0.018, 0.075)
+            }
+        } else if delta <= 6 {
+            0.13
+        } else if delta <= 30 {
+            (2.2 / delta as f32).clamp(0.055, 0.13)
+        } else {
+            (3.2 / delta as f32).clamp(0.022, 0.065)
+        }
+    }
+
+    /// Advance using elapsed wall-clock seconds (`dt`). Returns `true` when finished.
+    pub fn advance(&mut self, dt_secs: f32) -> bool {
+        let dt = dt_secs.clamp(0.001, 0.085);
+        if !self.bitmap_strokes.is_empty() {
+            let step = dt / self.seconds_per_layer.max(0.04);
+            self.bitmap_stroke_progress += step;
+            while self.bitmap_stroke_progress >= 1.0
+                && self.bitmap_stroke_idx < self.bitmap_strokes.len()
+            {
+                self.bitmap_stroke_progress -= 1.0;
+                self.bitmap_stroke_idx += 1;
+            }
+            return self.bitmap_stroke_idx >= self.bitmap_strokes.len();
+        }
+        let step = dt / self.seconds_per_layer.max(0.008);
+        self.layer_progress += step;
+        while self.layer_progress >= 1.0 && self.visible_layers < self.target_layers {
+            self.layer_progress -= 1.0;
+            self.visible_layers += 1;
+        }
+        if self.visible_layers >= self.target_layers {
+            self.visible_layers = self.target_layers;
+            self.layer_progress = 1.0;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub struct DesignStudioState {
@@ -371,6 +565,7 @@ pub struct DesignStudioState {
     pub tool: DesignTool,
     pub selected_id: Option<String>,
     pub selected_ids: Vec<String>,
+    pub selected_anchor: Option<(String, usize)>,
     pub clipboard: Vec<DesignNode>,
     pub crop_rect_draft: Option<[f32; 4]>,
     pub lock_aspect_ratio: bool,
@@ -401,9 +596,14 @@ pub struct DesignStudioState {
     pub redo_stack: Vec<DesignDocument>,
     pub canvas_revision: u64,
 
-    // Live AI studio-actions poll cursor
+    // Live AI studio-actions poll cursor, reveal animation, drawing coach & imported brush library
     pub action_seq: u64,
     pub action_polling: bool,
+    pub reveal_anim: Option<DesignRevealAnim>,
+    pub coach: DesignCoachState,
+    pub imported_brushes: Vec<rust_design::ImportedBrush>,
+    pub active_imported_brush_id: Option<String>,
+    pub brushes_loaded: bool,
 }
 
 impl Default for DesignStudioState {
@@ -431,6 +631,7 @@ impl Default for DesignStudioState {
             tool: DesignTool::Select,
             selected_id,
             selected_ids,
+            selected_anchor: None,
             clipboard: Vec::new(),
             crop_rect_draft: None,
             lock_aspect_ratio: false,
@@ -458,6 +659,11 @@ impl Default for DesignStudioState {
             canvas_revision: 1,
             action_seq: 0,
             action_polling: false,
+            reveal_anim: None,
+            coach: DesignCoachState::default(),
+            imported_brushes: Vec::new(),
+            active_imported_brush_id: None,
+            brushes_loaded: false,
         };
         st.sync_inspector_inputs();
         st.rebuild_raster_textures();
@@ -482,6 +688,7 @@ impl DesignStudioState {
         self.redo_stack.push(std::mem::replace(&mut self.doc, prev));
         self.dirty = true;
         self.pen_draft.clear();
+        self.selected_anchor = None;
         self.ensure_valid_selection();
         self.mark_changed(true);
         true
@@ -494,6 +701,7 @@ impl DesignStudioState {
         self.undo_stack.push(std::mem::replace(&mut self.doc, next));
         self.dirty = true;
         self.pen_draft.clear();
+        self.selected_anchor = None;
         self.ensure_valid_selection();
         self.mark_changed(true);
         true
@@ -513,6 +721,7 @@ impl DesignStudioState {
         self.current_path = path;
         self.dirty = false;
         self.error = None;
+        self.reveal_anim = None;
         self.pen_draft.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -798,7 +1007,21 @@ impl DesignStudioState {
         }
     }
 
+    pub fn active_imported_brush(&self) -> Option<&rust_design::ImportedBrush> {
+        let id = self.active_imported_brush_id.as_deref()?;
+        self.imported_brushes.iter().find(|b| b.id == id)
+    }
+
+    pub fn active_brush_display_name(&self) -> String {
+        if let Some(imp) = self.active_imported_brush() {
+            imp.name.clone()
+        } else {
+            self.brush.preset.label().to_owned()
+        }
+    }
+
     pub fn apply_brush_preset(&mut self, preset: BrushPresetId) {
+        self.active_imported_brush_id = None;
         let s = preset.default_settings();
         self.brush = s;
         self.brush_radius = s.radius;

@@ -41,7 +41,7 @@ impl QuickAgentApp {
     }
 
     pub(super) fn ensure_editor_tree_loaded(&mut self) -> Task<Message> {
-        let ws = self.state.active_workspace();
+        let ws = self.state.active_session_workspace();
         if ws.trim().is_empty() {
             return Task::none();
         }
@@ -86,7 +86,7 @@ impl QuickAgentApp {
         use EditorMessage::*;
         match msg {
             RefreshTree => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 if ws.trim().is_empty() {
                     return Task::none();
                 }
@@ -105,7 +105,7 @@ impl QuickAgentApp {
                 Task::batch(tasks)
             }
             ToggleDir(rel) => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 self.state.editor.selected_tree_path = Some(rel.clone());
                 self.state.editor.selected_tree_is_dir = true;
                 if self.state.editor.expanded_dirs.contains(&rel) {
@@ -126,14 +126,14 @@ impl QuickAgentApp {
                 entries,
             } => {
                 self.state.editor.loading_dirs.remove(&rel_dir);
-                if self.state.active_workspace() == workspace {
+                if self.state.active_session_workspace() == workspace {
                     self.state.editor.tree_root = Some(workspace);
                     self.state.editor.dir_children.insert(rel_dir, entries);
                 }
                 Task::none()
             }
             GitStatusLoaded { workspace, status } => {
-                if self.state.active_workspace() == workspace {
+                if self.state.active_session_workspace() == workspace {
                     self.state.editor.git_status = status;
                 }
                 Task::none()
@@ -149,7 +149,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             RevealPathInTree(rel_path) => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let norm = rel_path.trim_matches('/').replace('\\', "/");
                 if norm.is_empty() {
                     return Task::none();
@@ -196,7 +196,7 @@ impl QuickAgentApp {
                     self.state.editor.tree_filter_hits.clear();
                     return Task::none();
                 }
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 Task::perform(
                     async move {
                         let ws_c = ws.clone();
@@ -220,7 +220,7 @@ impl QuickAgentApp {
                 query,
                 hits,
             } => {
-                if self.state.active_workspace() == workspace
+                if self.state.active_session_workspace() == workspace
                     && self.state.editor.tree_filter == query
                 {
                     self.state.editor.tree_filter_hits = hits;
@@ -280,7 +280,7 @@ impl QuickAgentApp {
                 let Some(op) = self.state.editor.inline_fs_op.take() else {
                     return Task::none();
                 };
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 match op {
                     InlineFsOp::NewFile { parent_dir, draft } => {
                         let clean = draft.trim().replace('\\', "/");
@@ -367,7 +367,7 @@ impl QuickAgentApp {
                 }))
             }
             RevealInSystemExplorer(rel_path) => {
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 if let Ok((abs, _)) = resolve_workspace_rel(&ws, &rel_path, true) {
                     let target = if abs.is_dir() {
                         abs
@@ -400,7 +400,7 @@ impl QuickAgentApp {
                     self.state.editor.global_searching = false;
                     return Task::none();
                 }
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 let cs = self.state.editor.global_case_sensitive;
                 self.state.editor.global_searching = true;
                 Task::perform(
@@ -426,7 +426,7 @@ impl QuickAgentApp {
                 query,
                 groups,
             } => {
-                if self.state.active_workspace() == workspace
+                if self.state.active_session_workspace() == workspace
                     && self.state.editor.global_query.trim() == query
                 {
                     self.state.editor.global_searching = false;
@@ -439,7 +439,7 @@ impl QuickAgentApp {
                 self.state.editor.quick_open_visible = true;
                 self.state.editor.quick_open_selected = 0;
                 let query = self.state.editor.quick_open_query.clone();
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 Task::perform(
                     async move {
                         let ws_c = ws.clone();
@@ -465,7 +465,7 @@ impl QuickAgentApp {
             QuickOpenQueryChanged(query) => {
                 self.state.editor.quick_open_query = query.clone();
                 self.state.editor.quick_open_selected = 0;
-                let ws = self.state.active_workspace();
+                let ws = self.state.active_session_workspace();
                 Task::perform(
                     async move {
                         let ws_c = ws.clone();
@@ -489,7 +489,7 @@ impl QuickAgentApp {
                 query,
                 results,
             } => {
-                if self.state.active_workspace() == workspace
+                if self.state.active_session_workspace() == workspace
                     && self.state.editor.quick_open_query == query
                 {
                     self.state.editor.quick_open_results = results;

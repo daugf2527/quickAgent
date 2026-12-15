@@ -265,6 +265,7 @@ pub enum HistoryScope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalKind {
+    Weather,
     Settings,
     History,
     Workspace,

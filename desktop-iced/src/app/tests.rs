@@ -1231,6 +1231,37 @@ mod chat_continuation_tests {
             assert_eq!(points[0].handle_out, Some([70.0, 80.0]));
             assert_eq!(points[0].handle_in, Some([30.0, 120.0]));
         }
+
+        // 4. Pen mid-draw cut out-handle + insert anchor + direct segment bend + Delete selected anchor!
+        let _ = app.update(Message::Design(DesignMessage::PenAddPoint {
+            anchor: [100.0, 100.0],
+            handle_in: Some([80.0, 100.0]),
+            handle_out: Some([120.0, 100.0]),
+        }));
+        let _ = app.update(Message::Design(DesignMessage::PenCutLastHandleOut));
+        assert_eq!(app.state.design_studio.pen_draft[0].handle_out, None);
+        assert_eq!(app.state.design_studio.pen_draft[0].handle_in, Some([80.0, 100.0]));
+
+        let _ = app.update(Message::Design(DesignMessage::InsertBezierPoint {
+            id: id.clone(),
+            seg_index: 1,
+            t: 0.5,
+        }));
+        let _ = app.update(Message::Design(DesignMessage::BendBezierSegment {
+            id: id.clone(),
+            seg_index: 0,
+            t: 0.5,
+            delta: [0.0, -25.0],
+            commit_undo: true,
+        }));
+        app.state.design_studio.tool = DesignTool::DirectSelect;
+        assert_eq!(app.state.design_studio.selected_anchor, Some((id.clone(), 2)));
+        let _ = app.update(Message::Design(DesignMessage::DeleteSelected));
+        if let rust_design::NodeKind::Path { points, .. } =
+            &app.state.design_studio.doc.find_node(&id).unwrap().kind
+        {
+            assert_eq!(points.len(), 3, "Delete in DirectSelect removes only the selected anchor");
+        }
     }
 
     #[test]
@@ -1573,6 +1604,39 @@ mod architecture_guard_tests {
         assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
         assert_eq!(app.state.design_studio.doc.layers.len(), 1);
 
+        // General chat session (`kind == "chat"`, `workspace == None`) resolves files in `chat-assets`
+        // rather than leaking the last selected code repository.
+        app.state.selected_workspace = Some("/nonexistent/code-repo".into());
+        app.state.tasks = vec![
+            crate::TaskItem {
+                task_id: "chat_draw".into(),
+                kind: Some("chat".into()),
+                workspace: None,
+                status: "completed".into(),
+                ..Default::default()
+            },
+            crate::TaskItem {
+                task_id: "mcp_bg_draw".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+        ];
+        app.state.active_task_id = Some("chat_draw".into());
+        assert!(!app.state.is_active_running());
+        assert!(app.state.any_task_running());
+        assert!(
+            app.state.active_session_workspace().ends_with("/chat-assets")
+                || app.state.active_session_workspace() == crate::kernel::strip_verbatim_prefix(
+                    &crate::kernel::chat_assets_dir().to_string_lossy()
+                ).replace('\\', "/"),
+            "chat session must resolve active_session_workspace to chat-assets, got: {}",
+            app.state.active_session_workspace()
+        );
+        assert_eq!(
+            crate::kernel::classify_file_open_kind("demo/turtle.qdesign"),
+            crate::kernel::FileOpenKind::Plugin { slot_id: "design" }
+        );
+
         // Live AI studio-action focus_view + AiSyncedReload + Undo AI edit
         let _ = app.update(Message::SelectDock(ActiveDock::Office));
         assert_eq!(app.state.active_dock, ActiveDock::Office);
@@ -1611,13 +1675,105 @@ mod architecture_guard_tests {
             show_inspector: None,
             source_tool: "design__compose_svg".into(),
             message: Some("AI 已生成移动端界面".into()),
+            bitmap_strokes: Vec::new(),
         }));
         assert_eq!(app.state.design_studio.doc.artboard.width, 390.0);
         assert_eq!(app.state.design_studio.selected_id, target_layer);
         assert_eq!(app.state.design_studio.tool, DesignTool::DirectSelect);
-        // User can undo the AI edit with Ctrl+Z
+        // AI reload automatically starts stroke-by-stroke reveal animation & seamlessly extends across bursts
+        let expected_layers = app.state.design_studio.doc.layers.len();
+        let anim = app
+            .state
+            .design_studio
+            .reveal_anim
+            .as_ref()
+            .expect("multi-layer AI reload should start reveal animation");
+        assert_eq!(anim.visible_layers, 0);
+        assert_eq!(anim.target_layers, expected_layers);
+        let mut doc_more = app.state.design_studio.doc.clone();
+        doc_more.layers.push(doc_more.layers[0].clone());
+        let _ = app.update(Message::Design(DesignMessage::AiSyncedReload {
+            path: "designs/ai-mobile.svg".into(),
+            doc: doc_more,
+            layer_id: None,
+            tool: None,
+            zoom: None,
+            inspector_tab: None,
+            show_left_panel: None,
+            show_inspector: None,
+            source_tool: "design__add_layer".into(),
+            message: None,
+            bitmap_strokes: Vec::new(),
+        }));
+        assert_eq!(
+            app.state.design_studio.reveal_anim.as_ref().map(|a| a.target_layers),
+            Some(expected_layers + 1)
+        );
+        let _ = app.update(Message::Design(DesignMessage::SkipReveal));
+        assert!(app.state.design_studio.reveal_anim.is_none());
+        let _ = app.update(Message::Design(DesignMessage::ReplayDrawing));
+        assert!(app.state.design_studio.reveal_anim.as_ref().is_some_and(|a| a.is_replay));
+        // User can undo the AI edit with Ctrl+Z (which also cancels any running replay)
+        let _ = app.update(Message::Design(DesignMessage::Undo));
+        assert!(app.state.design_studio.reveal_anim.is_none());
         let _ = app.update(Message::Design(DesignMessage::Undo));
         assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
+
+        // Interactive AI Drawing Coach: CoachSynced -> Ghost Trace -> Toggle Demo -> Context Bezier coordinates
+        let mut coach_doc = rust_design::DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        coach_doc.layers.push(rust_design::DesignNode::new(
+            "AI 示范层",
+            rust_design::NodeKind::Raster {
+                bitmap: rust_design::TiledBitmap::new(),
+            },
+        ));
+        coach_doc.layers.push(rust_design::DesignNode::new(
+            "学员练习层",
+            rust_design::NodeKind::Raster {
+                bitmap: rust_design::TiledBitmap::new(),
+            },
+        ));
+        let _ = app.update(Message::Design(DesignMessage::CoachSynced {
+            path: "coach/sphere.qdesign".into(),
+            doc: coach_doc,
+            action: "practice".into(),
+            step_title: "第 2 步：明暗交界线涂抹".into(),
+            instruction: "用涂抹擦笔顺着球体弧度柔化边缘".into(),
+            demo_layer_name: "AI 示范层".into(),
+            practice_layer_name: "学员练习层".into(),
+            critique_layer_name: "AI 红笔批注层".into(),
+            recommended_tool: Some(DesignTool::Brush),
+            recommended_preset: Some(rust_design::BrushPresetId::SmudgeBlender),
+            recommended_color: Some(rust_design::Rgba8::rgb(43, 47, 54)),
+            recommended_radius: Some(14.0),
+        }));
+        assert!(app.state.design_studio.coach.active);
+        assert_eq!(app.state.design_studio.tool, DesignTool::Brush);
+        assert_eq!(
+            app.state.design_studio.brush.preset,
+            rust_design::BrushPresetId::SmudgeBlender
+        );
+        let _ = app.update(Message::Design(DesignMessage::CoachToggleGhost));
+        let demo_after_ghost = app
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .find(|n| n.name == "AI 示范层")
+            .unwrap();
+        assert!(demo_after_ghost.visible);
+        assert!((demo_after_ghost.opacity - 0.18).abs() < 0.01);
+        let _ = app.update(Message::Design(DesignMessage::CoachToggleDemo));
+        let demo_after_hide = app
+            .state
+            .design_studio
+            .doc
+            .layers
+            .iter()
+            .find(|n| n.name == "AI 示范层")
+            .unwrap();
+        assert!(!demo_after_hide.visible);
 
         // Multi-selection + joint group scaling + layer crop + clipping mask + copy/paste
         let _ = app.update(Message::Design(DesignMessage::LoadTemplate(

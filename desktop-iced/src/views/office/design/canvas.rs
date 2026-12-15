@@ -2,8 +2,9 @@
 //! (Vector Shapes + Cubic Bezier Pen/DirectSelect + Pencil Smoothing + Sparse Tiled Raster).
 
 use super::canvas_draw::{
-    build_canvas_bezier, draw_bezier_handles, draw_design_node, draw_pixel_rulers,
-    ellipse_canvas_path, to_color,
+    ResizeHandle, build_canvas_bezier, compute_resized_bounds, constrain_shape_end,
+    draw_animated_bitmap_strokes, draw_bezier_handles, draw_design_node, draw_design_node_animated,
+    draw_pen_action_badge, draw_pixel_rulers, ellipse_canvas_path, to_color,
 };
 use crate::state::{
     BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, Message,
@@ -14,16 +15,11 @@ use iced::widget::canvas;
 use iced::{Color, Event, Pixels, Point, Rectangle, Renderer, Size, Theme, keyboard, mouse};
 use rust_design::{DesignNode, NodeKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResizeHandle {
-    TopLeft,
-    Top,
-    TopRight,
-    Right,
-    BottomRight,
-    Bottom,
-    BottomLeft,
-    Left,
+#[derive(Debug, Clone)]
+enum PenHoverHint {
+    CutLastHandle(Point),
+    DeleteAnchor(Point),
+    InsertPoint(Point),
 }
 
 #[derive(Debug, Default)]
@@ -31,6 +27,8 @@ pub(super) struct CanvasInteraction {
     cursor_screen: Option<Point>,
     drag: Option<DragMode>,
     hovered_bezier: Option<(usize, BezierHandleKind)>,
+    hovered_segment: Option<Point>,
+    pen_hover: Option<PenHoverHint>,
     snap_x: Option<f32>,
     snap_y: Option<f32>,
     shift_held: bool,
@@ -93,6 +91,13 @@ enum DragMode {
         handle: BezierHandleKind,
         moved: bool,
     },
+    SegmentBend {
+        id: String,
+        seg_index: usize,
+        t: f32,
+        last_doc: [f32; 2],
+        moved: bool,
+    },
     ShapeCreate {
         tool: DesignTool,
         start_doc: [f32; 2],
@@ -100,7 +105,9 @@ enum DragMode {
     },
     PenHandleDrag {
         anchor: [f32; 2],
+        handle_in: Option<[f32; 2]>,
         cur_doc: [f32; 2],
+        broken: bool,
     },
     PencilDraw {
         points: Vec<[f32; 2]>,
@@ -209,6 +216,25 @@ impl<'a> DesignCanvas<'a> {
         best_anchor.map(|(_, idx)| (idx, BezierHandleKind::Anchor))
     }
 
+    fn hit_path_segment(
+        &self,
+        p: Point,
+        node: &DesignNode,
+        r: Rectangle,
+        s: f32,
+    ) -> Option<(usize, f32, Point)> {
+        let NodeKind::Path { points, closed, .. } = &node.kind else {
+            return None;
+        };
+        let doc_q = [(p.x - r.x) / s, (p.y - r.y) / s];
+        let (seg, t, cp, dist_doc) = rust_design::closest_point_on_path(points, *closed, doc_q)?;
+        if dist_doc * s <= 9.0 && (0.05..=0.95).contains(&t) {
+            Some((seg, t, self.doc_to_screen(cp, r, s)))
+        } else {
+            None
+        }
+    }
+
     fn compute_snap_bounds(
         &self,
         bounds: [f32; 4],
@@ -273,106 +299,6 @@ impl<'a> DesignCanvas<'a> {
             }
         }
         (best_dx, best_dy, snap_x, snap_y)
-    }
-}
-
-/// Compute resized rectangle `[x, y, w, h]` with optional `Shift` aspect-ratio preservation
-/// and `Alt` center-symmetric scaling (matching Photoshop / Illustrator Free Transform).
-fn compute_resized_bounds(
-    orig: [f32; 4],
-    handle: ResizeHandle,
-    dx: f32,
-    dy: f32,
-    keep_aspect: bool,
-    from_center: bool,
-) -> [f32; 4] {
-    let [ox, oy, ow, oh] = orig;
-    let ow = ow.max(4.0);
-    let oh = oh.max(4.0);
-    let aspect = ow / oh;
-    let mult = if from_center { 2.0 } else { 1.0 };
-
-    let (mut w, mut h) = match handle {
-        ResizeHandle::TopLeft => (ow - dx * mult, oh - dy * mult),
-        ResizeHandle::Top => (ow, oh - dy * mult),
-        ResizeHandle::TopRight => (ow + dx * mult, oh - dy * mult),
-        ResizeHandle::Right => (ow + dx * mult, oh),
-        ResizeHandle::BottomRight => (ow + dx * mult, oh + dy * mult),
-        ResizeHandle::Bottom => (ow, oh + dy * mult),
-        ResizeHandle::BottomLeft => (ow - dx * mult, oh + dy * mult),
-        ResizeHandle::Left => (ow - dx * mult, oh),
-    };
-    w = w.max(8.0);
-    h = h.max(8.0);
-
-    if keep_aspect {
-        match handle {
-            ResizeHandle::TopLeft
-            | ResizeHandle::TopRight
-            | ResizeHandle::BottomRight
-            | ResizeHandle::BottomLeft => {
-                // Follow whichever axis changed proportionally more
-                let rw = w / ow;
-                let rh = h / oh;
-                if (rw - 1.0).abs() >= (rh - 1.0).abs() {
-                    h = (w / aspect).max(8.0);
-                    w = h * aspect;
-                } else {
-                    w = (h * aspect).max(8.0);
-                    h = w / aspect;
-                }
-            }
-            ResizeHandle::Left | ResizeHandle::Right => {
-                h = (w / aspect).max(8.0);
-            }
-            ResizeHandle::Top | ResizeHandle::Bottom => {
-                w = (h * aspect).max(8.0);
-            }
-        }
-    }
-
-    let (x, y) = if from_center {
-        (ox + (ow - w) * 0.5, oy + (oh - h) * 0.5)
-    } else {
-        let x = match handle {
-            ResizeHandle::TopLeft | ResizeHandle::Left | ResizeHandle::BottomLeft => ox + ow - w,
-            ResizeHandle::Top | ResizeHandle::Bottom if keep_aspect => ox + (ow - w) * 0.5,
-            _ => ox,
-        };
-        let y = match handle {
-            ResizeHandle::TopLeft | ResizeHandle::Top | ResizeHandle::TopRight => oy + oh - h,
-            ResizeHandle::Left | ResizeHandle::Right if keep_aspect => oy + (oh - h) * 0.5,
-            _ => oy,
-        };
-        (x, y)
-    };
-    [x, y, w, h]
-}
-
-fn constrain_shape_end(tool: DesignTool, start: [f32; 2], cur: [f32; 2], shift: bool) -> [f32; 2] {
-    if !shift {
-        return cur;
-    }
-    let dx = cur[0] - start[0];
-    let dy = cur[1] - start[1];
-    match tool {
-        DesignTool::Line => {
-            let len = dx.hypot(dy);
-            if len < 1.0 {
-                return cur;
-            }
-            let step = std::f32::consts::FRAC_PI_4;
-            let angle = (dy.atan2(dx) / step).round() * step;
-            [start[0] + angle.cos() * len, start[1] + angle.sin() * len]
-        }
-        DesignTool::Rect | DesignTool::Ellipse => {
-            let side = dx.abs().max(dy.abs());
-            [
-                start[0] + if dx >= 0.0 { side } else { -side },
-                start[1] + if dy >= 0.0 { side } else { -side },
-            ]
-        }
-        _ => cur,
     }
 }
 
@@ -621,16 +547,32 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     DesignTool::DirectSelect => {
                         if let Some(sel) = self.state.selected_node()
                             && !sel.locked
-                            && let Some((index, handle)) = self.hit_bezier_handle(pos, sel, ab, scale)
                         {
-                            interaction.hovered_bezier = Some((index, handle));
-                            interaction.drag = Some(DragMode::BezierDrag {
-                                id: sel.id.clone(),
-                                index,
-                                handle,
-                                moved: false,
-                            });
-                            return Some(canvas::Action::capture());
+                            if let Some((index, handle)) = self.hit_bezier_handle(pos, sel, ab, scale) {
+                                interaction.hovered_bezier = Some((index, handle));
+                                interaction.drag = Some(DragMode::BezierDrag {
+                                    id: sel.id.clone(),
+                                    index,
+                                    handle,
+                                    moved: false,
+                                });
+                                return Some(
+                                    canvas::Action::publish(Message::Design(
+                                        DesignMessage::SelectBezierAnchor(Some((sel.id.clone(), index))),
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                            if let Some((seg_index, t, _)) = self.hit_path_segment(pos, sel, ab, scale) {
+                                interaction.drag = Some(DragMode::SegmentBend {
+                                    id: sel.id.clone(),
+                                    seg_index,
+                                    t,
+                                    last_doc: doc_pt,
+                                    moved: false,
+                                });
+                                return Some(canvas::Action::capture());
+                            }
                         }
                         if let Some(hit_id) = self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]) {
                             let is_unlocked = self
@@ -654,10 +596,15 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                                 .and_capture(),
                             );
                         }
-                        None
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::SelectBezierAnchor(None),
+                            ))
+                            .and_capture(),
+                        )
                     }
                     DesignTool::Pen => {
-                        // Clicking near first anchor closes the path!
+                        // 1. Clicking near first anchor closes the path!
                         if self.state.pen_draft.len() >= 2 {
                             let first = self.doc_to_screen(self.state.pen_draft[0].anchor, ab, scale);
                             if (pos.x - first.x).hypot(pos.y - first.y) <= 10.0 {
@@ -669,9 +616,58 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                                 );
                             }
                         }
+                        // 2. Clicking the last placed anchor cuts its out-handle for a sharp corner!
+                        if let Some(last) = self.state.pen_draft.last()
+                            && last.handle_out.is_some()
+                        {
+                            let sl = self.doc_to_screen(last.anchor, ab, scale);
+                            if (pos.x - sl.x).hypot(pos.y - sl.y) <= 11.0 {
+                                return Some(
+                                    canvas::Action::publish(Message::Design(
+                                        DesignMessage::PenCutLastHandleOut,
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                        }
+                        // 3. When idle on a selected path: click anchor to delete (-), click curve to insert (+)
+                        if self.state.pen_draft.is_empty()
+                            && let Some(sel) = self.state.selected_node()
+                            && !sel.locked
+                            && let NodeKind::Path { points, .. } = &sel.kind
+                        {
+                            for (idx, pt) in points.iter().enumerate() {
+                                let sa = self.doc_to_screen(pt.anchor, ab, scale);
+                                if (pos.x - sa.x).hypot(pos.y - sa.y) <= 11.0 {
+                                    return Some(
+                                        canvas::Action::publish(Message::Design(
+                                            DesignMessage::DeleteBezierPoint {
+                                                id: sel.id.clone(),
+                                                index: idx,
+                                            },
+                                        ))
+                                        .and_capture(),
+                                    );
+                                }
+                            }
+                            if let Some((seg_index, t, _)) = self.hit_path_segment(pos, sel, ab, scale) {
+                                return Some(
+                                    canvas::Action::publish(Message::Design(
+                                        DesignMessage::InsertBezierPoint {
+                                            id: sel.id.clone(),
+                                            seg_index,
+                                            t,
+                                        },
+                                    ))
+                                    .and_capture(),
+                                );
+                            }
+                        }
                         interaction.drag = Some(DragMode::PenHandleDrag {
                             anchor: doc_pt,
+                            handle_in: None,
                             cur_doc: doc_pt,
+                            broken: false,
                         });
                         Some(canvas::Action::capture())
                     }
@@ -705,23 +701,58 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 let pos = local?;
                 let doc_pt = self.screen_to_doc(pos, bounds.size());
                 let Some(drag) = interaction.drag.as_mut() else {
+                    interaction.pen_hover = None;
                     if self.state.tool == DesignTool::DirectSelect {
                         let next_hov = self
                             .state
                             .selected_node()
                             .filter(|n| !n.locked)
                             .and_then(|sel| self.hit_bezier_handle(pos, sel, ab, scale));
-                        if interaction.hovered_bezier != next_hov {
+                        let next_seg = if next_hov.is_none() {
+                            self.state
+                                .selected_node()
+                                .filter(|n| !n.locked)
+                                .and_then(|sel| self.hit_path_segment(pos, sel, ab, scale))
+                                .map(|(_, _, sp)| sp)
+                        } else {
+                            None
+                        };
+                        if interaction.hovered_bezier != next_hov
+                            || interaction.hovered_segment != next_seg
+                        {
                             interaction.hovered_bezier = next_hov;
+                            interaction.hovered_segment = next_seg;
                             return Some(canvas::Action::request_redraw());
                         }
                         return None;
                     }
                     interaction.hovered_bezier = None;
-                    return if matches!(
-                        self.state.tool,
-                        DesignTool::Pen | DesignTool::Brush | DesignTool::Eraser
-                    ) {
+                    interaction.hovered_segment = None;
+                    if self.state.tool == DesignTool::Pen {
+                        if let Some(last) = self.state.pen_draft.last()
+                            && last.handle_out.is_some()
+                        {
+                            let sl = self.doc_to_screen(last.anchor, ab, scale);
+                            if (pos.x - sl.x).hypot(pos.y - sl.y) <= 11.0 {
+                                interaction.pen_hover = Some(PenHoverHint::CutLastHandle(sl));
+                            }
+                        } else if self.state.pen_draft.is_empty()
+                            && let Some(sel) = self.state.selected_node()
+                            && !sel.locked
+                            && let NodeKind::Path { points, .. } = &sel.kind
+                        {
+                            if let Some(sa) = points.iter().find_map(|pt| {
+                                let p = self.doc_to_screen(pt.anchor, ab, scale);
+                                ((pos.x - p.x).hypot(pos.y - p.y) <= 11.0).then_some(p)
+                            }) {
+                                interaction.pen_hover = Some(PenHoverHint::DeleteAnchor(sa));
+                            } else if let Some((_, _, sp)) = self.hit_path_segment(pos, sel, ab, scale) {
+                                interaction.pen_hover = Some(PenHoverHint::InsertPoint(sp));
+                            }
+                        }
+                        return Some(canvas::Action::request_redraw());
+                    }
+                    return if matches!(self.state.tool, DesignTool::Brush | DesignTool::Eraser) {
                         Some(canvas::Action::request_redraw())
                     } else {
                         None
@@ -978,11 +1009,40 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             .and_capture(),
                         )
                     }
+                    DragMode::SegmentBend { id, seg_index, t, last_doc, moved } => {
+                        let dx = doc_pt[0] - last_doc[0];
+                        let dy = doc_pt[1] - last_doc[1];
+                        if dx.abs() < 0.2 && dy.abs() < 0.2 {
+                            return Some(canvas::Action::capture());
+                        }
+                        let first_move = !*moved;
+                        *moved = true;
+                        *last_doc = doc_pt;
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::BendBezierSegment {
+                                    id: id.clone(),
+                                    seg_index: *seg_index,
+                                    t: *t,
+                                    delta: [dx, dy],
+                                    commit_undo: first_move,
+                                },
+                            ))
+                            .and_capture(),
+                        )
+                    }
                     DragMode::ShapeCreate { tool, start_doc, cur_doc } => {
                         *cur_doc = constrain_shape_end(*tool, *start_doc, doc_pt, interaction.shift_held);
                         Some(canvas::Action::request_redraw().and_capture())
                     }
-                    DragMode::PenHandleDrag { cur_doc, .. } => {
+                    DragMode::PenHandleDrag { anchor, handle_in, cur_doc, broken } => {
+                        if interaction.alt_held && !*broken {
+                            *handle_in = Some([
+                                2.0 * anchor[0] - cur_doc[0],
+                                2.0 * anchor[1] - cur_doc[1],
+                            ]);
+                            *broken = true;
+                        }
                         *cur_doc = doc_pt;
                         Some(canvas::Action::request_redraw().and_capture())
                     }
@@ -1044,12 +1104,18 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         ))
                         .and_capture(),
                     ),
-                    DragMode::PenHandleDrag { anchor, cur_doc } => {
+                    DragMode::PenHandleDrag { anchor, handle_in, cur_doc, broken } => {
                         let dist = (cur_doc[0] - anchor[0]).hypot(cur_doc[1] - anchor[1]);
                         let handle_out = (dist >= 4.0).then_some(cur_doc);
+                        let resolved_in = if broken {
+                            handle_in
+                        } else {
+                            handle_out.map(|ho| [2.0 * anchor[0] - ho[0], 2.0 * anchor[1] - ho[1]])
+                        };
                         Some(
                             canvas::Action::publish(Message::Design(DesignMessage::PenAddPoint {
                                 anchor,
+                                handle_in: resolved_in,
                                 handle_out,
                             }))
                             .and_capture(),
@@ -1123,12 +1189,25 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         );
 
         // 3. Render all visible layers clipped cleanly to artboard (+ optional layer clip_rect / Clipping Mask)
+        let reveal_state = self
+            .state
+            .reveal_anim
+            .as_ref()
+            .map(|a| (a.visible_layers, a.layer_progress));
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
         content_frame.with_clip(ab, |clipped| {
             for (idx, node) in self.state.doc.layers.iter().enumerate() {
+                if let Some((vis_count, _)) = reveal_state
+                    && idx > vis_count
+                {
+                    break;
+                }
                 if !node.visible || node.opacity <= 0.001 {
                     continue;
                 }
+                let entering_progress = reveal_state
+                    .filter(|(vis_count, _)| idx == *vis_count)
+                    .map(|(_, p)| p);
                 let mut eff_clip = ab;
                 if let Some(bi) = self.state.doc.clip_base_index(idx)
                     && let Some(base) = self.state.doc.layers.get(bi)
@@ -1159,25 +1238,32 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         continue;
                     }
                 }
+                let tex = self.state.raster_textures.get(&node.id);
                 if eff_clip != ab {
                     clipped.with_clip(eff_clip, |sub| {
-                        draw_design_node(
-                            sub,
-                            node,
-                            ab,
-                            scale,
-                            self.state.raster_textures.get(&node.id),
-                        );
+                        if let Some(p) = entering_progress {
+                            let _ = draw_design_node_animated(sub, node, ab, scale, tex, p);
+                        } else {
+                            draw_design_node(sub, node, ab, scale, tex);
+                        }
                     });
+                } else if let Some(p) = entering_progress {
+                    let _ = draw_design_node_animated(clipped, node, ab, scale, tex, p);
                 } else {
-                    draw_design_node(
-                        clipped,
-                        node,
-                        ab,
-                        scale,
-                        self.state.raster_textures.get(&node.id),
-                    );
+                    draw_design_node(clipped, node, ab, scale, tex);
                 }
+            }
+            if let Some(anim) = &self.state.reveal_anim
+                && !anim.bitmap_strokes.is_empty()
+            {
+                draw_animated_bitmap_strokes(
+                    clipped,
+                    &anim.bitmap_strokes,
+                    anim.bitmap_stroke_idx,
+                    anim.bitmap_stroke_progress,
+                    ab,
+                    scale,
+                );
             }
 
             // Live raster stroke preview while painting (WYSIWYG exact brush color & opacity)
@@ -1296,7 +1382,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
 
         // 5. Selection (single or multi-layer group), Crop overlay & DirectSelect Bezier handles
         let sel_ids = self.state.effective_selected_ids();
-        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() {
+        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() && reveal_state.is_none() {
             // Subtle outline around each member when multi-selected
             if sel_ids.len() > 1 {
                 for id in &sel_ids {
@@ -1417,6 +1503,12 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     && let Some(sel) = self.state.doc.find_node(&sel_ids[0])
                     && let NodeKind::Path { points, closed, .. } = &sel.kind
                 {
+                    let sel_anchor_idx = self
+                        .state
+                        .selected_anchor
+                        .as_ref()
+                        .filter(|(aid, _)| aid == &sel.id)
+                        .map(|(_, idx)| *idx);
                     draw_bezier_handles(
                         &mut frame,
                         points,
@@ -1425,7 +1517,16 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         scale,
                         accent,
                         interaction.hovered_bezier,
+                        sel_anchor_idx,
                     );
+                    if let Some(sp) = interaction.hovered_segment {
+                        frame.fill(&canvas::Path::circle(sp, 7.0), accent.scale_alpha(0.24));
+                        frame.fill(&canvas::Path::circle(sp, 3.8), Color::WHITE);
+                        frame.stroke(
+                            &canvas::Path::circle(sp, 3.8),
+                            canvas::Stroke::default().with_color(accent).with_width(1.6),
+                        );
+                    }
                 }
             }
         }
@@ -1549,7 +1650,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     .with_line_cap(canvas::LineCap::Round)
                     .with_line_join(canvas::LineJoin::Round),
             );
-            draw_bezier_handles(&mut frame, &self.state.pen_draft, true, ab, scale, accent, None);
+            draw_bezier_handles(&mut frame, &self.state.pen_draft, true, ab, scale, accent, None, None);
             if !matches!(interaction.drag, Some(DragMode::PenHandleDrag { .. }))
                 && let Some(cur) = interaction.cursor_screen
                 && let Some(last) = self.state.pen_draft.last()
@@ -1573,10 +1674,14 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 );
             }
         }
-        if let Some(DragMode::PenHandleDrag { anchor, cur_doc }) = &interaction.drag {
+        if let Some(DragMode::PenHandleDrag { anchor, handle_in, cur_doc, broken }) = &interaction.drag {
             let sa = self.doc_to_screen(*anchor, ab, scale);
             let so = self.doc_to_screen(*cur_doc, ab, scale);
-            let si = Point::new(2.0 * sa.x - so.x, 2.0 * sa.y - so.y);
+            let si = if *broken {
+                handle_in.map(|h| self.doc_to_screen(h, ab, scale)).unwrap_or(sa)
+            } else {
+                Point::new(2.0 * sa.x - so.x, 2.0 * sa.y - so.y)
+            };
             // Show live curved Bezier segment bending in real time as user drags the tangent handle!
             if let Some(prev) = self.state.pen_draft.last() {
                 let p0 = self.doc_to_screen(prev.anchor, ab, scale);
@@ -1597,8 +1702,14 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 );
             }
             frame.stroke(
-                &canvas::Path::line(si, so),
+                &canvas::Path::line(sa, si),
                 canvas::Stroke::default().with_color(accent).with_width(1.3),
+            );
+            frame.stroke(
+                &canvas::Path::line(sa, so),
+                canvas::Stroke::default()
+                    .with_color(if *broken { Color::from_rgb8(0xF5, 0x9E, 0x0B) } else { accent })
+                    .with_width(1.4),
             );
             frame.fill(&canvas::Path::circle(sa, 4.5), accent);
             for hpt in [si, so] {
@@ -1607,6 +1718,16 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     &canvas::Path::circle(hpt, 4.2),
                     canvas::Stroke::default().with_color(accent).with_width(1.5),
                 );
+            }
+        }
+        if self.state.tool == DesignTool::Pen
+            && interaction.drag.is_none()
+            && let Some(hint) = &interaction.pen_hover
+        {
+            match *hint {
+                PenHoverHint::InsertPoint(p) => draw_pen_action_badge(&mut frame, p, 0, accent),
+                PenHoverHint::DeleteAnchor(p) => draw_pen_action_badge(&mut frame, p, 1, accent),
+                PenHoverHint::CutLastHandle(p) => draw_pen_action_badge(&mut frame, p, 2, accent),
             }
         }
 
@@ -1716,6 +1837,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 | DragMode::Move { .. }
                 | DragMode::MultiMove { .. }
                 | DragMode::BezierDrag { .. }
+                | DragMode::SegmentBend { .. }
                 | DragMode::CropMove { .. },
             ) => return mouse::Interaction::Grabbing,
             Some(
@@ -1760,7 +1882,8 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             DesignTool::DirectSelect => {
                 if let Some(sel) = self.state.selected_node()
                     && !sel.locked
-                    && self.hit_bezier_handle(pos, sel, ab, scale).is_some()
+                    && (self.hit_bezier_handle(pos, sel, ab, scale).is_some()
+                        || self.hit_path_segment(pos, sel, ab, scale).is_some())
                 {
                     return mouse::Interaction::Grab;
                 }
@@ -1770,6 +1893,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     mouse::Interaction::Pointer
                 }
             }
+            DesignTool::Pen if interaction.pen_hover.is_some() => mouse::Interaction::Pointer,
             DesignTool::Crop => {
                 if let Some(cr) = self.state.crop_rect_draft {
                     if let Some(h) = self.hit_rect_handle(pos, cr, ab, scale) {

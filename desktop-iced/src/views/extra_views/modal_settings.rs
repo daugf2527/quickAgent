@@ -23,6 +23,75 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 const SETTINGS_MODAL_RADIUS: f32 = 22.0;
 
+fn graphics_section(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
+    use crate::gpu_guard::Mode;
+    let g = &app.graphics;
+    let active = if app.tone.is_dark() { rgba(p.brand) } else { rgba(p.brand_deep) };
+    let ink = rgba(p.ink_1);
+    let choice = |label: &'static str, mode| {
+        let selected = g.mode == mode;
+        let fg = if selected { active } else { ink };
+        let bg = if selected { p.brand_soft } else { p.bg_tint_hover };
+        button(text(label).size(12).font(semibold_font()).shaping(text::Shaping::Advanced).color(fg))
+            .padding([6, 12])
+            .style(flat_button(bg, p.bg_tint_hover, fg, capsule_cut_radius()))
+            .on_press_maybe((!g.external && !selected).then_some(Message::SetRenderer(mode)))
+    };
+    let details = if g.backend.is_empty() {
+        "正在读取渲染设备…".to_owned()
+    } else if g.software() {
+        "tiny-skia  ·  CPU 软件渲染  ·  轻量飘雪".to_owned()
+    } else {
+        let api = match g.backend.as_str() {
+            "Dx12" => "DirectX 12",
+            "Gl" => "OpenGL",
+            name => name,
+        };
+        format!("wgpu  ·  {api}  ·  {}", g.adapter)
+    };
+    let mut actions = row![
+        choice("自动选择", Mode::Auto),
+        choice("GPU 优先", Mode::Gpu),
+        choice("CPU 兼容", Mode::Cpu),
+    ].spacing(7).align_y(Alignment::Center);
+    if !g.external {
+        let (label, action) = if g.restart {
+            ("立即重启", Message::RelaunchApp)
+        } else {
+            ("重新检测", Message::SetRenderer(Mode::Auto))
+        };
+        actions = actions.push(space::horizontal()).push(
+            button(text(label).size(12).font(semibold_font()).shaping(text::Shaping::Advanced).color(active))
+                .padding([6, 10])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, active, capsule_cut_radius()))
+                .on_press(action),
+        );
+    }
+    let help = if g.external {
+        "启动环境指定了渲染器。移除 ICED_BACKEND / WGPU_BACKEND 后重启可切换。"
+    } else if g.restart {
+        "选择已保存。请先保存工作，重启后生效。"
+    } else if g.mode == Mode::Gpu {
+        "每次启动优先尝试 GPU，不可用时临时使用软件渲染。"
+    } else if g.mode == Mode::Cpu {
+        "已手动选择软件渲染。重新检测将恢复自动选择，重启后生效。"
+    } else {
+        "自动选择可用的图形接口。切换或重新检测将在重启后生效。"
+    };
+    let mut section = column![
+        typo::title("渲染与性能", TitleLevel::H5, p),
+        text(details).size(12).font(ui_font()).shaping(text::Shaping::Advanced).color(rgba(p.ink_2)),
+        actions,
+    ].spacing(8);
+    if let Some(reason) = &g.reason && !g.restart {
+        section = section.push(text(reason.as_str()).size(12).shaping(text::Shaping::Advanced).color(rgba(p.coral)));
+    }
+    container(section.push(typo::caption(help, p).color(rgba(p.ink_2))))
+        .padding([12, 14]).width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())).into()
+}
+
+
 
 pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
@@ -474,6 +543,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             .spacing(10),
                         ]
                         .spacing(8),
+                        graphics_section(app, p),
                         // Botanical Watermark Controls
                         container(
                             column![

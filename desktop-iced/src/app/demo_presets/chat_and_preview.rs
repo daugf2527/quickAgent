@@ -25,6 +25,24 @@ impl QuickAgentApp {
         tasks_out: &mut Vec<Task<Message>>,
     ) -> bool {
         match shot_state {
+                    Some(name @ ("rain_glass" | "rain_drying")) => {
+                        self.state.hero_mode = true;
+                        self.state.active_task_id = None;
+                        let drying = name == "rain_drying";
+                        self.state.weather.scene = if drying {
+                            crate::weather::Scene::Clear
+                        } else {
+                            crate::weather::Scene::Rain
+                        };
+                        self.state.weather.ui.glass = crate::weather::WetGlass {
+                            seconds: 1.2,
+                            moisture: if drying { 0.22 } else { 1.0 },
+                        };
+                    }
+                    Some("weather") => {
+                        self.state.weather = crate::weather::Weather::sample();
+                        self.state.active_modal = Some(ModalKind::Weather);
+                    }
                     Some("hero") => {
                         self.state.hero_mode = true;
                         self.state.active_task_id = None;

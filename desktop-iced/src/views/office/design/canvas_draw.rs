@@ -7,6 +7,122 @@ use iced::widget::canvas;
 use iced::{Color, Pixels, Point, Rectangle, Size, alignment};
 use rust_design::{BezierPoint, DesignNode, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResizeHandle {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+/// Compute resized rectangle `[x, y, w, h]` with optional `Shift` aspect-ratio preservation
+/// and `Alt` center-symmetric scaling (matching Photoshop / Illustrator Free Transform).
+pub(super) fn compute_resized_bounds(
+    orig: [f32; 4],
+    handle: ResizeHandle,
+    dx: f32,
+    dy: f32,
+    keep_aspect: bool,
+    from_center: bool,
+) -> [f32; 4] {
+    let [ox, oy, ow, oh] = orig;
+    let ow = ow.max(4.0);
+    let oh = oh.max(4.0);
+    let aspect = ow / oh;
+    let mult = if from_center { 2.0 } else { 1.0 };
+
+    let (mut w, mut h) = match handle {
+        ResizeHandle::TopLeft => (ow - dx * mult, oh - dy * mult),
+        ResizeHandle::Top => (ow, oh - dy * mult),
+        ResizeHandle::TopRight => (ow + dx * mult, oh - dy * mult),
+        ResizeHandle::Right => (ow + dx * mult, oh),
+        ResizeHandle::BottomRight => (ow + dx * mult, oh + dy * mult),
+        ResizeHandle::Bottom => (ow, oh + dy * mult),
+        ResizeHandle::BottomLeft => (ow - dx * mult, oh + dy * mult),
+        ResizeHandle::Left => (ow - dx * mult, oh),
+    };
+    w = w.max(8.0);
+    h = h.max(8.0);
+
+    if keep_aspect {
+        match handle {
+            ResizeHandle::TopLeft
+            | ResizeHandle::TopRight
+            | ResizeHandle::BottomRight
+            | ResizeHandle::BottomLeft => {
+                let rw = w / ow;
+                let rh = h / oh;
+                if (rw - 1.0).abs() >= (rh - 1.0).abs() {
+                    h = (w / aspect).max(8.0);
+                    w = h * aspect;
+                } else {
+                    w = (h * aspect).max(8.0);
+                    h = w / aspect;
+                }
+            }
+            ResizeHandle::Left | ResizeHandle::Right => {
+                h = (w / aspect).max(8.0);
+            }
+            ResizeHandle::Top | ResizeHandle::Bottom => {
+                w = (h * aspect).max(8.0);
+            }
+        }
+    }
+
+    let (x, y) = if from_center {
+        (ox + (ow - w) * 0.5, oy + (oh - h) * 0.5)
+    } else {
+        let x = match handle {
+            ResizeHandle::TopLeft | ResizeHandle::Left | ResizeHandle::BottomLeft => ox + ow - w,
+            ResizeHandle::Top | ResizeHandle::Bottom if keep_aspect => ox + (ow - w) * 0.5,
+            _ => ox,
+        };
+        let y = match handle {
+            ResizeHandle::TopLeft | ResizeHandle::Top | ResizeHandle::TopRight => oy + oh - h,
+            ResizeHandle::Left | ResizeHandle::Right if keep_aspect => oy + (oh - h) * 0.5,
+            _ => oy,
+        };
+        (x, y)
+    };
+    [x, y, w, h]
+}
+
+pub(super) fn constrain_shape_end(
+    tool: crate::state::DesignTool,
+    start: [f32; 2],
+    cur: [f32; 2],
+    shift: bool,
+) -> [f32; 2] {
+    if !shift {
+        return cur;
+    }
+    let dx = cur[0] - start[0];
+    let dy = cur[1] - start[1];
+    match tool {
+        crate::state::DesignTool::Line => {
+            let len = dx.hypot(dy);
+            if len < 1.0 {
+                return cur;
+            }
+            let step = std::f32::consts::FRAC_PI_4;
+            let angle = (dy.atan2(dx) / step).round() * step;
+            [start[0] + angle.cos() * len, start[1] + angle.sin() * len]
+        }
+        crate::state::DesignTool::Rect | crate::state::DesignTool::Ellipse => {
+            let side = dx.abs().max(dy.abs());
+            [
+                start[0] + if dx >= 0.0 { side } else { -side },
+                start[1] + if dy >= 0.0 { side } else { -side },
+            ]
+        }
+        _ => cur,
+    }
+}
+
 pub(super) fn to_color(c: Rgba8, opacity: f32) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, (c.alpha_f32() * opacity).clamp(0.0, 1.0))
 }
@@ -147,6 +263,7 @@ pub(super) fn draw_bezier_handles(
     scale: f32,
     accent: Color,
     hovered: Option<(usize, crate::state::BezierHandleKind)>,
+    selected_anchor: Option<usize>,
 ) {
     use crate::state::BezierHandleKind;
     let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
@@ -180,16 +297,86 @@ pub(super) fn draw_bezier_handles(
             );
         }
         let is_anchor_hov = hovered == Some((idx, BezierHandleKind::Anchor));
-        if is_anchor_hov {
-            frame.fill(&canvas::Path::circle(sa, 9.5), accent.scale_alpha(0.22));
+        let is_anchor_sel = selected_anchor == Some(idx);
+        if is_anchor_hov || is_anchor_sel {
+            frame.fill(
+                &canvas::Path::circle(sa, if is_anchor_hov { 9.5 } else { 8.5 }),
+                accent.scale_alpha(if is_anchor_sel { 0.28 } else { 0.20 }),
+            );
         }
-        let half = if is_anchor_hov { 5.2 } else { 4.2 };
+        let half = if is_anchor_hov || is_anchor_sel { 5.2 } else { 4.2 };
         let box_r = Rectangle::new(Point::new(sa.x - half, sa.y - half), Size::new(half * 2.0, half * 2.0));
-        frame.fill_rectangle(box_r.position(), box_r.size(), accent);
+        frame.fill_rectangle(box_r.position(), box_r.size(), if is_anchor_sel { Color::WHITE } else { accent });
         frame.stroke(
             &canvas::Path::rectangle(box_r.position(), box_r.size()),
-            canvas::Stroke::default().with_color(Color::WHITE).with_width(1.4),
+            canvas::Stroke::default()
+                .with_color(if is_anchor_sel { accent } else { Color::WHITE })
+                .with_width(if is_anchor_sel { 2.0 } else { 1.4 }),
         );
+    }
+}
+
+/// Crisp Illustrator-style circular `+` (add anchor) / `-` (delete anchor) / `^` (cut corner) badge.
+pub(super) fn draw_pen_action_badge(
+    frame: &mut canvas::Frame,
+    pos: Point,
+    kind: u8, // 0 = add (+), 1 = delete (-), 2 = cut corner (^)
+    accent: Color,
+) {
+    let badge_pos = Point::new(pos.x + 11.0, pos.y - 11.0);
+    let fill = match kind {
+        1 => Color::from_rgb8(0xEF, 0x44, 0x44),
+        2 => Color::from_rgb8(0xF5, 0x9E, 0x0B),
+        _ => accent,
+    };
+    frame.fill(&canvas::Path::circle(pos, 5.2), fill.scale_alpha(0.28));
+    frame.stroke(
+        &canvas::Path::circle(pos, 5.2),
+        canvas::Stroke::default().with_color(fill).with_width(1.6),
+    );
+    frame.fill(&canvas::Path::circle(badge_pos, 7.2), fill);
+    frame.stroke(
+        &canvas::Path::circle(badge_pos, 7.2),
+        canvas::Stroke::default().with_color(Color::WHITE).with_width(1.2),
+    );
+    let st = canvas::Stroke::default()
+        .with_color(Color::WHITE)
+        .with_width(1.6)
+        .with_line_cap(canvas::LineCap::Round);
+    match kind {
+        0 => {
+            frame.stroke(
+                &canvas::Path::line(
+                    Point::new(badge_pos.x - 3.2, badge_pos.y),
+                    Point::new(badge_pos.x + 3.2, badge_pos.y),
+                ),
+                st,
+            );
+            frame.stroke(
+                &canvas::Path::line(
+                    Point::new(badge_pos.x, badge_pos.y - 3.2),
+                    Point::new(badge_pos.x, badge_pos.y + 3.2),
+                ),
+                st,
+            );
+        }
+        1 => {
+            frame.stroke(
+                &canvas::Path::line(
+                    Point::new(badge_pos.x - 3.4, badge_pos.y),
+                    Point::new(badge_pos.x + 3.4, badge_pos.y),
+                ),
+                st,
+            );
+        }
+        _ => {
+            let v = canvas::Path::new(|b| {
+                b.move_to(Point::new(badge_pos.x - 3.0, badge_pos.y + 2.2));
+                b.line_to(Point::new(badge_pos.x, badge_pos.y - 2.4));
+                b.line_to(Point::new(badge_pos.x + 3.0, badge_pos.y + 2.2));
+            });
+            frame.stroke(&v, st);
+        }
     }
 }
 
@@ -275,6 +462,239 @@ pub(super) fn draw_design_node(
             }
         }
     }
+}
+
+fn draw_pen_tip_glow(frame: &mut canvas::Frame, tip: Point) {
+    let accent = Color::from_rgb8(0x1D, 0x9E, 0x75);
+    frame.fill(&canvas::Path::circle(tip, 11.0), accent.scale_alpha(0.20));
+    frame.fill(&canvas::Path::circle(tip, 6.2), accent.scale_alpha(0.45));
+    frame.fill(&canvas::Path::circle(tip, 3.2), Color::WHITE);
+    frame.stroke(
+        &canvas::Path::circle(tip, 3.6),
+        canvas::Stroke::default().with_color(accent).with_width(1.6),
+    );
+}
+
+fn build_partial_bezier_with_tip(
+    points: &[BezierPoint],
+    closed: bool,
+    ab: Rectangle,
+    scale: f32,
+    t_total: f32,
+) -> (canvas::Path, Option<Point>) {
+    let mut tip = None;
+    let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
+    let path = canvas::Path::new(|p| {
+        if points.is_empty() {
+            return;
+        }
+        let segs = if closed {
+            points.len()
+        } else {
+            points.len().saturating_sub(1)
+        };
+        let p0 = map(points[0].anchor);
+        p.move_to(p0);
+        tip = Some(p0);
+        if segs == 0 {
+            return;
+        }
+        let progress_segs = (t_total.clamp(0.0, 1.0) * segs as f32).min(segs as f32);
+        let full_segs = (progress_segs.floor() as usize).min(segs);
+        let frac = progress_segs - full_segs as f32;
+        for i in 0..full_segs {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            if a.handle_out.is_some() || b.handle_in.is_some() {
+                p.bezier_curve_to(
+                    map(a.handle_out.unwrap_or(a.anchor)),
+                    map(b.handle_in.unwrap_or(b.anchor)),
+                    map(b.anchor),
+                );
+            } else {
+                p.line_to(map(b.anchor));
+            }
+            tip = Some(map(b.anchor));
+        }
+        if full_segs < segs && frac > 0.001 {
+            let a = points[full_segs];
+            let b = points[(full_segs + 1) % points.len()];
+            let p_a = a.anchor;
+            let c1 = a.handle_out.unwrap_or(p_a);
+            let c2 = b.handle_in.unwrap_or(b.anchor);
+            let steps = 10usize;
+            for k in 1..=steps {
+                let u = frac * (k as f32 / steps as f32);
+                let pt = map(rust_design::eval_cubic(p_a, c1, c2, b.anchor, u));
+                p.line_to(pt);
+                tip = Some(pt);
+            }
+        }
+    });
+    (path, tip)
+}
+
+/// Draw a single entering layer during AI stroke-by-stroke reveal / timelapse playback.
+/// Returns the screen-space pen-tip position so the overlay can render the live pen cursor cleanly.
+pub(super) fn draw_design_node_animated(
+    frame: &mut canvas::Frame,
+    node: &DesignNode,
+    ab: Rectangle,
+    scale: f32,
+    raster_tex: Option<&CachedRasterTexture>,
+    progress: f32,
+) -> Option<Point> {
+    let t = progress.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(3);
+    let fill_alpha = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
+    let stroke_t = (t / 0.80).clamp(0.0, 1.0);
+    let stroke_ease = 1.0 - (1.0 - stroke_t).powi(2);
+
+    let [bx, by, bw, bh] = node.bounds();
+    let sr = Rectangle {
+        x: ab.x + bx * scale,
+        y: ab.y + by * scale,
+        width: bw * scale,
+        height: bh * scale,
+    };
+
+    let pen_tip = match &node.kind {
+        NodeKind::Path { points, closed, fill, stroke } => {
+            if fill_alpha > 0.01 {
+                let full_path = build_canvas_bezier(points, *closed, ab, scale);
+                fill_canvas_path(frame, &full_path, fill, sr, node.opacity * fill_alpha);
+            }
+            let (partial, tip) = build_partial_bezier_with_tip(points, *closed, ab, scale, stroke_ease);
+            if let Some(st) = stroke {
+                stroke_canvas_path(frame, &partial, Some(st), scale, node.opacity);
+            } else {
+                let sketch_color = match fill {
+                    Paint::Solid { color } => *color,
+                    Paint::LinearGradient { from, .. } => *from,
+                    Paint::None => Rgba8::rgb(29, 158, 117),
+                };
+                let sketch = StrokeStyle::new(sketch_color, 2.0);
+                stroke_canvas_path(
+                    frame,
+                    &partial,
+                    Some(&sketch),
+                    scale,
+                    (1.0 - fill_alpha * 0.65) * 0.85,
+                );
+            }
+            tip
+        }
+        NodeKind::Line { x1, y1, x2, y2, stroke } => {
+            let p0 = Point::new(ab.x + *x1 * scale, ab.y + *y1 * scale);
+            let p1 = Point::new(
+                ab.x + (*x1 + (*x2 - *x1) * ease) * scale,
+                ab.y + (*y1 + (*y2 - *y1) * ease) * scale,
+            );
+            let path = canvas::Path::line(p0, p1);
+            stroke_canvas_path(frame, &path, Some(stroke), scale, node.opacity);
+            Some(p1)
+        }
+        NodeKind::Ellipse { fill, stroke, .. } => {
+            let s = 0.88 + 0.12 * ease;
+            let er = Rectangle {
+                x: sr.center_x() - sr.width * 0.5 * s,
+                y: sr.center_y() - sr.height * 0.5 * s,
+                width: sr.width * s,
+                height: sr.height * s,
+            };
+            let path = ellipse_canvas_path(er);
+            fill_canvas_path(frame, &path, fill, er, node.opacity * ease);
+            stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity * ease);
+            let angle = -std::f32::consts::FRAC_PI_2 + ease * std::f32::consts::TAU;
+            Some(Point::new(
+                er.center_x() + angle.cos() * er.width * 0.5,
+                er.center_y() + angle.sin() * er.height * 0.5,
+            ))
+        }
+        NodeKind::Rect { radius, fill, stroke, .. } => {
+            let s = 0.90 + 0.10 * ease;
+            let rr = Rectangle {
+                x: sr.center_x() - sr.width * 0.5 * s,
+                y: sr.center_y() - sr.height * 0.5 * s,
+                width: sr.width * s,
+                height: sr.height * s,
+            };
+            let path = rounded_rect_canvas_path(rr, *radius * scale);
+            fill_canvas_path(frame, &path, fill, rr, node.opacity * ease);
+            stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity * ease);
+            Some(Point::new(rr.x + rr.width * ease, rr.y))
+        }
+        NodeKind::Text { .. } | NodeKind::Raster { .. } | NodeKind::Image { .. } => {
+            let mut faded = node.clone();
+            faded.opacity *= ease;
+            draw_design_node(frame, &faded, ab, scale, raster_tex);
+            Some(Point::new(sr.x + sr.width * ease, sr.center_y()))
+        }
+    };
+    if let Some(tip) = pen_tip {
+        draw_pen_tip_glow(frame, tip);
+    }
+    pen_tip
+}
+
+/// Overlay playback of AI bitmap brush strokes (e.g. charcoal/smudge coaching demo),
+/// tracing each polyline smoothly with a live pen-tip spark.
+pub(super) fn draw_animated_bitmap_strokes(
+    frame: &mut canvas::Frame,
+    strokes: &[crate::state::AnimatedBitmapStroke],
+    cur_idx: usize,
+    cur_progress: f32,
+    ab: Rectangle,
+    scale: f32,
+) {
+    let Some(st) = strokes.get(cur_idx) else {
+        return;
+    };
+    if st.points.is_empty() {
+        return;
+    }
+    let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
+    let t = cur_progress.clamp(0.0, 1.0);
+    let segs = st.points.len().saturating_sub(1);
+    let mut tip = map(st.points[0]);
+    let trail = canvas::Path::new(|p| {
+        p.move_to(tip);
+        if segs == 0 {
+            return;
+        }
+        let prog = t * segs as f32;
+        let full = (prog.floor() as usize).min(segs);
+        let frac = prog - full as f32;
+        for i in 0..full {
+            let b = map(st.points[i + 1]);
+            p.line_to(b);
+            tip = b;
+        }
+        if full < segs && frac > 0.001 {
+            let a = st.points[full];
+            let b = st.points[full + 1];
+            let pt = map([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+            p.line_to(pt);
+            tip = pt;
+        }
+    });
+    let width = (st.radius * 2.0 * scale).clamp(2.5, 48.0);
+    let trail_color = if st.smudge {
+        Color::from_rgba8(29, 158, 117, 0.24)
+    } else if st.erase {
+        Color::from_rgba8(255, 255, 255, 0.55)
+    } else {
+        to_color(st.color, (st.opacity * 0.45).clamp(0.18, 0.65))
+    };
+    frame.stroke(
+        &trail,
+        canvas::Stroke::default()
+            .with_color(trail_color)
+            .with_width(width)
+            .with_line_cap(canvas::LineCap::Round)
+            .with_line_join(canvas::LineJoin::Round),
+    );
+    draw_pen_tip_glow(frame, tip);
 }
 
 pub(super) fn draw_pixel_rulers(

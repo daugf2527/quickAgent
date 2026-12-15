@@ -1,173 +1,313 @@
-//! Windows GPU compatibility guard for `desktop-iced`.
-//!
-//! On Windows 10 machines with older Intel/AMD/NVIDIA drivers or 3rd-party Vulkan ICD hooks,
-//! `wgpu::Backends::PRIMARY` (`VULKAN | DX12`) can deadlock inside the Vulkan driver before
-//! the first frame is presented, leaving a pure-white `QuickAgent (未响应)` window.
-//!
-//! Strategy:
-//! 1. On Windows, default `WGPU_BACKEND=dx12` when neither `WGPU_BACKEND` nor `ICED_BACKEND`
-//!    is explicitly set (skips flaky third-party Vulkan ICD layers on Win10).
-//! 2. Persist a lightweight state marker (`gpu-probe.state`) in `desktop_data_dir()`:
-//!    - If a previous GPU launch wedged before completing Frame 1, switch automatically to
-//!      `ICED_BACKEND=tiny-skia` on the next launch.
-//!    - During a GPU launch on Windows, arm a 7-second startup watchdog thread: if the UI
-//!      event loop fails to complete its first frame + update cycle in time, persist
-//!      `"fallback"`, relaunch cleanly with `ICED_BACKEND=tiny-skia`, and exit the wedged
-//!      process so the user never gets stuck on a white `(未响应)` window.
+//! The user preference is separate from the expiring startup circuit breaker.
+//! Never probe from headless sessions or treat an idle update loop as a GPU hang.
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+const PROBE: &str = "gpu-probe.state";
+const PREF: &str = "renderer-mode.json";
+const RETRY: &str = "QUICKAGENT_RENDER_RETRY";
+const COOLDOWN: u64 = 24 * 3600;
+static STARTUP: OnceLock<Startup> = OnceLock::new();
+static FINISHED: AtomicBool = AtomicBool::new(false);
 
-const PROBE_FILE: &str = "gpu-probe.state";
-#[cfg(windows)]
-const RECOVERED_ENV: &str = "QUICKAGENT_GPU_RECOVERED";
-
-static FIRST_VIEW_SEEN: AtomicBool = AtomicBool::new(false);
-static POST_VIEW_UPDATES: AtomicU32 = AtomicU32::new(0);
-static HEALTHY_MARKED: AtomicBool = AtomicBool::new(false);
-
-fn probe_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(PROBE_FILE)
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
 }
 
-fn read_probe_state(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
+#[derive(Clone, Debug, Default)]
+pub struct Graphics {
+    pub mode: Mode,
+    pub backend: String,
+    pub adapter: String,
+    pub reason: Option<String>,
+    pub external: bool,
+    pub restart: bool,
+    pub first_frame: bool,
+    pub paused: bool,
+}
+
+impl Graphics {
+    pub fn current() -> Self {
+        let Some(start) = STARTUP.get() else {
+            return Self::default();
+        };
+        Self {
+            mode: start.mode,
+            reason: start.failure.as_ref().map(|f| f.reason.clone()),
+            external: start.external,
+            ..Self::default()
+        }
+    }
+
+    pub fn software(&self) -> bool {
+        self.backend == "tiny-skia" || self.adapter == "CPU"
+    }
+
+    pub fn set_mode(&mut self, dir: &Path, mode: Mode) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        // Re-selecting Auto is an explicit request to retry, even during cooldown.
+        if mode != Mode::Cpu {
+            match std::fs::remove_file(dir.join(PROBE)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        std::fs::write(dir.join(PREF), serde_json::to_vec(&mode)?)?;
+        self.mode = mode;
+        self.restart = true;
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Failure {
+    build: String,
+    time: u64,
+    reason: String,
+    // Skip only DX12 on the next attempt if Vulkan hasn't failed.
+    try_vulkan: bool,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn build_id() -> String {
+    // Desktop package version alone is not bumped for every installer release.
+    let stamp = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .and_then(|m| m.modified())
         .ok()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    format!("{}:{}", env!("CARGO_PKG_VERSION"), stamp.as_secs())
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn decide_windows_backend(
-    user_iced_backend: Option<&str>,
-    user_wgpu_backend: Option<&str>,
-    saved_probe: Option<&str>,
-) -> (Option<&'static str>, Option<&'static str>, bool) {
-    if user_iced_backend.is_some_and(|v| !v.trim().is_empty()) {
-        return (None, None, false);
+fn recent(bytes: &[u8], build: &str, time: u64) -> Option<Failure> {
+    // Old plain-text pending/fallback markers had no expiry. Re-probe them once.
+    let f: Failure = serde_json::from_slice(bytes).ok()?;
+    (f.build == build && time.checked_sub(f.time)? < COOLDOWN).then_some(f)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    External,
+    Native,
+    Dx12,
+    Vulkan,
+    Software,
+}
+
+fn choose(
+    windows: bool,
+    mode: Mode,
+    external: bool,
+    retry: Option<&str>,
+    saved: Option<&Failure>,
+) -> Target {
+    if external {
+        return Target::External;
     }
-    if matches!(saved_probe, Some("fallback") | Some("pending")) {
-        return (Some("tiny-skia"), None, false);
+    if mode == Mode::Cpu || retry == Some("cpu") {
+        return Target::Software;
     }
-    let wgpu_default = if user_wgpu_backend.is_some_and(|v| !v.trim().is_empty()) {
-        None
+    if windows && retry == Some("vulkan") {
+        return Target::Vulkan;
+    }
+    if mode == Mode::Auto
+        && let Some(f) = saved
+    {
+        return if windows && f.try_vulkan {
+            Target::Vulkan
+        } else {
+            Target::Software
+        };
+    }
+    if windows {
+        Target::Dx12
     } else {
-        Some("dx12")
-    };
-    (None, wgpu_default, true)
+        Target::Native
+    }
 }
 
-/// Configure Windows GPU defaults & arm the self-healing startup watchdog before `iced::run()`.
-/// Must be called on the main thread before spawning threads or initializing `iced`.
-pub(crate) fn prepare_gui_backend(data_dir: &Path) {
-    #[cfg(not(windows))]
-    {
-        let _ = data_dir;
+struct Startup {
+    mode: Mode,
+    target: Target,
+    external: bool,
+    failure: Option<Failure>,
+}
+
+fn record(dir: &Path, reason: &str, try_vulkan: bool) {
+    let failure = Failure {
+        build: build_id(),
+        time: now(),
+        reason: reason.into(),
+        try_vulkan,
+    };
+    save_failure(dir, &failure);
+}
+
+fn save_failure(dir: &Path, failure: &Failure) {
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(data) = serde_json::to_vec(failure) {
+        let _ = std::fs::write(dir.join(PROBE), data);
     }
+}
 
+pub(crate) fn prepare_gui_backend(dir: &Path) {
+    let mode = std::fs::read(dir.join(PREF))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let failure = std::fs::read(dir.join(PROBE))
+        .ok()
+        .and_then(|b| recent(&b, &build_id(), now()));
+    let external = ["ICED_BACKEND", "WGPU_BACKEND"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
+    let retry = std::env::var(RETRY).ok();
+    let target = choose(
+        cfg!(windows),
+        mode,
+        external,
+        retry.as_deref(),
+        failure.as_ref(),
+    );
+    let failure = failure.filter(|_| {
+        !external && mode != Mode::Cpu && matches!(target, Target::Software | Target::Vulkan)
+    });
+    let _ = STARTUP.set(Startup {
+        mode,
+        target,
+        external,
+        failure,
+    });
+    // SAFETY: main calls us before starting the application or any worker threads.
+    unsafe {
+        std::env::remove_var(RETRY);
+        match target {
+            Target::Software => std::env::set_var("ICED_BACKEND", "tiny-skia"),
+            Target::Dx12 | Target::Vulkan => {
+                // Surface an init error instead of iced silently choosing CPU before Vulkan.
+                std::env::set_var("ICED_BACKEND", "wgpu");
+                std::env::set_var(
+                    "WGPU_BACKEND",
+                    if target == Target::Dx12 {
+                        "dx12"
+                    } else {
+                        "vulkan"
+                    },
+                );
+            }
+            // Native wgpu adapter selection (Metal on macOS, Vulkan/GL on Linux),
+            // with iced's own tiny-skia fallback on adapter creation failure.
+            Target::Native | Target::External => {}
+        }
+    }
     #[cfg(windows)]
-    {
-        let path = probe_path(data_dir);
-        let user_iced = std::env::var("ICED_BACKEND").ok();
-        let user_wgpu = std::env::var("WGPU_BACKEND").ok();
-        let saved = read_probe_state(&path);
-
-        let (set_iced, set_wgpu, arm_watchdog) = decide_windows_backend(
-            user_iced.as_deref(),
-            user_wgpu.as_deref(),
-            saved.as_deref(),
+    if matches!(target, Target::Dx12 | Target::Vulkan) {
+        record(
+            dir,
+            &format!("{target:?} 上次启动中断"),
+            target == Target::Dx12,
         );
-
-        if let Some(val) = set_iced {
-            // SAFETY: invoked at process startup on the main thread before Iced/Tokio threads start.
-            unsafe {
-                std::env::set_var("ICED_BACKEND", val);
-            }
-            // Keep persisted `"fallback"` so subsequent launches open immediately without waiting.
-            if saved.as_deref() == Some("pending") {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&path, "fallback\n");
-            }
-            return;
-        }
-
-        if let Some(val) = set_wgpu {
-            // SAFETY: invoked at process startup on the main thread before Iced/Tokio threads start.
-            unsafe {
-                std::env::set_var("WGPU_BACKEND", val);
-            }
-        }
-
-        if !arm_watchdog || std::env::var_os(RECOVERED_ENV).is_some() {
-            return;
-        }
-
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&path, "pending\n");
-
-        let watch_path = path.clone();
-        let log_path = data_dir.join("iced-crash.log");
+        let dir = dir.to_owned();
         let _ = std::thread::Builder::new()
             .name("gpu-startup-watchdog".into())
             .spawn(move || {
-                for _ in 0..70 {
-                    if HEALTHY_MARKED.load(Ordering::Acquire) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                if recover(&dir, "首帧超时（15 秒）") {
+                    std::process::exit(0);
                 }
-                if HEALTHY_MARKED.load(Ordering::Acquire) {
-                    return;
-                }
-                // GPU initialization / first-frame presentation wedged on this Windows host.
-                let _ = std::fs::write(&watch_path, "fallback\n");
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log_path)
-                {
-                    use std::io::Write;
-                    let _ = writeln!(
-                        file,
-                        "=== quickagent-iced GPU startup watchdog triggered (>7s without first frame); switching to tiny-skia ==="
-                    );
-                }
-                if let Ok(exe) = std::env::current_exe() {
-                    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-                    let _ = std::process::Command::new(exe)
-                        .args(args)
-                        .env("ICED_BACKEND", "tiny-skia")
-                        .env(RECOVERED_ENV, "1")
-                        .spawn();
-                }
-                std::process::exit(0);
             });
     }
 }
 
-/// Record that `QuickAgentApp::view()` ran at least once.
-pub(crate) fn note_view_rendered() {
-    FIRST_VIEW_SEEN.store(true, Ordering::Release);
+/// Do not inherit our own process-local overrides on an in-app restart.
+pub(crate) fn reset_command(cmd: &mut std::process::Command) {
+    if STARTUP.get().is_some_and(|s| !s.external) {
+        cmd.env_remove("ICED_BACKEND")
+            .env_remove("WGPU_BACKEND")
+            .env_remove(RETRY);
+    }
 }
 
-/// Record an `update()` pump after `view()` has rendered; once the event loop keeps pumping
-/// past the first frame, clear the pending GPU probe marker.
-pub(crate) fn note_update_pumped(data_dir: impl FnOnce() -> PathBuf) {
-    if HEALTHY_MARKED.load(Ordering::Relaxed) || !FIRST_VIEW_SEEN.load(Ordering::Acquire) {
+/// A redraw notification reaches update on the UI loop, not during construction of view().
+pub(crate) fn first_frame(dir: &Path) {
+    if FINISHED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let count = POST_VIEW_UPDATES.fetch_add(1, Ordering::AcqRel) + 1;
-    if count >= 2 && !HEALTHY_MARKED.swap(true, Ordering::AcqRel) {
-        let dir = data_dir();
-        let path = probe_path(&dir);
-        if read_probe_state(&path).as_deref() == Some("pending") {
-            let _ = std::fs::remove_file(&path);
+    if let Some(start) = STARTUP.get() {
+        match start.target {
+            Target::Dx12 | Target::Native => {
+                let _ = std::fs::remove_file(dir.join(PROBE));
+            }
+            Target::Vulkan => {
+                // Restore the original DX12 failure, not a new 24h window per launch.
+                if let Some(failure) = &start.failure {
+                    save_failure(dir, failure);
+                } else {
+                    record(dir, "DX12 不可用", true);
+                }
+            }
+            Target::Software | Target::External => {}
         }
     }
+}
+
+pub(crate) fn detected(dir: &Path, graphics: &mut Graphics) {
+    if STARTUP.get().is_some_and(|s| s.target == Target::Native)
+        && graphics.software()
+        && !graphics.restart
+    {
+        let reason = "wgpu 未能初始化，已使用软件渲染";
+        record(dir, reason, false);
+        graphics.reason = Some(reason.into());
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn recover(dir: &Path, reason: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(start) = STARTUP.get() else {
+        return false;
+    };
+    let next = match start.target {
+        Target::Dx12 => "vulkan",
+        Target::Vulkan => "cpu",
+        _ => return false,
+    };
+    if FINISHED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let message = format!("{:?} {reason}", start.target);
+    record(dir, &message, next == "vulkan");
+    record_run_error(dir, &format!("{message}; retry={next}"));
+    let result = std::env::current_exe().and_then(|exe| {
+        let mut cmd = std::process::Command::new(exe);
+        reset_command(&mut cmd);
+        cmd.args(std::env::args_os().skip(1))
+            .env(RETRY, next)
+            .creation_flags(0x08000000)
+            .spawn()
+    });
+    if let Err(err) = result {
+        record_run_error(dir, &err);
+        return false;
+    }
+    true
 }
 
 /// Persist any fatal error returned from `iced::application(...).run()` so GUI subsystem
@@ -192,23 +332,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_gpu_guard_defaults_to_dx12_and_falls_back_to_tiny_skia_after_hang() {
-        assert_eq!(decide_windows_backend(None, None, None), (None, Some("dx12"), true));
+    fn legacy_and_expired_markers_do_not_lock_software() {
+        for marker in ["pending\n", "fallback", "{bad"] {
+            assert!(recent(marker.as_bytes(), "v1", 100).is_none());
+        }
+        let f = Failure {
+            build: "v1".into(),
+            time: 100,
+            reason: "timeout".into(),
+            try_vulkan: false,
+        };
+        let data = serde_json::to_vec(&f).unwrap();
+        assert!(recent(&data, "v1", 100 + COOLDOWN - 1).is_some());
+        assert!(recent(&data, "v1", 100 + COOLDOWN).is_none());
+        assert!(recent(&data, "v2", 110).is_none());
+        assert!(recent(&data, "v1", 90).is_none());
+    }
+
+    #[test]
+    fn vulkan_success_does_not_extend_dx12_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Failure {
+            build: "test".into(),
+            time: 42,
+            reason: "dx12".into(),
+            try_vulkan: true,
+        };
+        record(dir.path(), "Vulkan pending", false);
+        save_failure(dir.path(), &f);
+        let bytes = std::fs::read(dir.path().join(PROBE)).unwrap();
+        assert_eq!(recent(&bytes, "test", 99).unwrap().time, 42);
+        assert!(recent(&bytes, "test", 42 + COOLDOWN).is_none());
+    }
+
+    #[test]
+    fn renderer_preferences_do_not_change_the_live_renderer() {
+        let mut app = crate::QuickAgentApp::boot_headless(iced::Size::new(1280., 800.), 1.0);
+        let _ = app.update(crate::state::Message::RendererDetected(
+            "tiny-skia".into(),
+            "CPU".into(),
+        ));
+        let _ = app.update(crate::state::Message::SetRenderer(Mode::Gpu));
+        assert!(app.state.graphics.software());
+        assert!(app.state.graphics.restart);
+        let _ = app.update(crate::state::Message::WindowFocus(false));
+        app.state.snow.set_enabled(true);
+        let t = app.state.snow.elapsed;
+        let _ = app.update(crate::state::Message::SnowTick);
+        assert_eq!(app.state.snow.elapsed, t);
+        let _ = app.update(crate::state::Message::WindowFocus(true));
+        let _ = app.update(crate::state::Message::SnowTick);
+        assert!(app.state.snow.elapsed > t);
+    }
+
+    #[test]
+    fn windows_retries_are_bounded_and_overrides_win() {
+        use Target::*;
+        let mut f = Failure {
+            build: String::new(),
+            time: 0,
+            reason: String::new(),
+            try_vulkan: true,
+        };
+        assert_eq!(choose(true, Mode::Auto, false, None, None), Dx12);
+        assert_eq!(choose(true, Mode::Auto, false, None, Some(&f)), Vulkan);
+        f.try_vulkan = false;
+        assert_eq!(choose(true, Mode::Auto, false, None, Some(&f)), Software);
+        assert_eq!(choose(true, Mode::Gpu, false, None, Some(&f)), Dx12);
+        assert_eq!(choose(true, Mode::Gpu, false, Some("vulkan"), None), Vulkan);
+        assert_eq!(choose(true, Mode::Gpu, false, Some("cpu"), None), Software);
+        assert_eq!(choose(true, Mode::Auto, true, None, Some(&f)), External);
+    }
+
+    #[test]
+    fn mac_and_linux_keep_native_selection_and_support_manual_retry() {
+        assert_eq!(choose(false, Mode::Auto, false, None, None), Target::Native);
         assert_eq!(
-            decide_windows_backend(None, Some("vulkan"), None),
-            (None, None, true)
+            choose(false, Mode::Cpu, false, None, None),
+            Target::Software
         );
-        assert_eq!(
-            decide_windows_backend(None, None, Some("pending")),
-            (Some("tiny-skia"), None, false)
-        );
-        assert_eq!(
-            decide_windows_backend(None, None, Some("fallback")),
-            (Some("tiny-skia"), None, false)
-        );
-        assert_eq!(
-            decide_windows_backend(Some("wgpu"), None, Some("fallback")),
-            (None, None, false)
-        );
+        let tmp = tempfile::tempdir().unwrap();
+        let mut g = Graphics::default();
+        g.set_mode(tmp.path(), Mode::Cpu).unwrap();
+        record(tmp.path(), "timeout", false);
+        g.set_mode(tmp.path(), Mode::Auto).unwrap();
+        assert!(!tmp.path().join(PROBE).exists());
+        let pref = std::fs::read(tmp.path().join(PREF)).unwrap();
+        assert_eq!(serde_json::from_slice::<Mode>(&pref).unwrap(), Mode::Auto);
+        assert!(g.restart);
     }
 }

@@ -143,7 +143,7 @@ rsync -a --delete \
 
 | 问题类别 | 现象 / 根因 | 已有机制 / 开发红线 |
 | :--- | :--- | :--- |
-| **Win10 启动纯白 `(未响应)`** | `iced_wgpu` 默认优先探 Vulkan，在部分 Win10 显卡驱动上初始化永久阻塞 | 已由 [`desktop-iced/src/gpu_guard.rs`](../desktop-iced/src/gpu_guard.rs) 兜底：Windows 未显式指定后端时默认 `WGPU_BACKEND=dx12`，并配 7 秒首帧看门狗，卡死后自动写入 `%APPDATA%\com.grow.agent\gpu-probe.state` 并以 `ICED_BACKEND=tiny-skia` 自动重启。崩溃日志位于 `%APPDATA%\com.grow.agent\iced-crash.log`。手动应急：`$env:ICED_BACKEND="tiny-skia"; Start-Process .\quickagent-iced.exe` |
+| **Windows 启动白屏 / 软件渲染** | 图形驱动初始化超时或失败 | [启动保护](../desktop-iced/src/gpu_guard.rs) 默认按 DX12 → Vulkan → tiny-skia 有界重启，每个 GPU 后端等待首帧最多 15 秒。自动模式的故障记录在 24 小时后或构建标识变化后的下次启动失效，旧版纯文本 `fallback` 不再锁定 CPU。通用设置 → 渲染与性能 → 重新检测 → 重启。数据目录内 `renderer-mode.json` 保存用户偏好，`gpu-probe.state` 保存故障，`iced-crash.log` 记录启动错误。手动设置 `ICED_BACKEND` / `WGPU_BACKEND` 优先于应用设置并绕过自动保护。 |
 | **Linux 专属依赖污染 Windows** | 把 `rfd`（`xdg-portal`）放进公共 `[dependencies]` 会拖累或破坏 Windows 编译 | 平台专属依赖必须严格放进 `[target.'cfg(target_os = "linux")'.dependencies]` / `[target.'cfg(windows)'.dependencies]` |
 | **Windows `\\?\` 长路径前缀与盘符大小写** | `std::fs::canonicalize` 在 Windows 返回 `\\?\C:\...`，直接做 `strip_prefix`、比对或传给外部命令会失败 | 统一用 `crate::tools::file_edit::strip_verbatim_prefix` / `display_path` 剥离前缀；相对路径统一归一化为 POSIX `/`；路径比较兼容大小写盘符 |
 | **Windows 子进程闪黑框 / 杀软拦截** | `Command::new` 启动后台进程在 Windows 弹出控制台黑框，或用可疑 `pwsh` 命令行被火绒拦截 | 所有后台子进程在 `#[cfg(windows)]` 必须加 `creation_flags(0x08000000)`（`CREATE_NO_WINDOW`）；尽量用原生 Rust 库与静态 argv，不依赖单平台 shell 命令（`df`/`ss`/`ps`/`xdg-open` 等） |

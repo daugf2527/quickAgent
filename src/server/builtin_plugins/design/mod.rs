@@ -18,9 +18,9 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
-    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, NodeKind, Paint, Rgba8,
-    StrokeStyle, TextAlign, TiledBitmap, export_png, export_svg, import_svg, load_qdesign,
-    parse_svg_path_d, save_qdesign,
+    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, ImportedBrush, NodeKind,
+    Paint, Rgba8, StrokeStyle, TextAlign, TiledBitmap, export_png, export_svg, format_svg_path_d,
+    import_svg, load_brushes_from_dir, load_qdesign, parse_svg_path_d, save_qdesign,
 };
 use serde_json::{Value, json};
 use std::{
@@ -97,6 +97,7 @@ fn dispatch(workspace: &Workspace, name: &str, args: &Value) -> Result<Value> {
         "design__perspective_warp" => photo_pro_tools::handle_perspective_warp(workspace, args),
         "design__export_png" => handle_export_png(workspace, args),
         "design__focus_view" => handle_focus_view(workspace, args),
+        "design__coach_step" => handle_coach_step(workspace, args),
         other => bail!("unknown design tool: {other}"),
     }
 }
@@ -220,6 +221,22 @@ fn node_summary(index: usize, node: &DesignNode) -> Value {
             NodeKind::Path { points, closed, fill, stroke } => {
                 map.insert("points_count".into(), json!(points.len()));
                 map.insert("closed".into(), json!(closed));
+                map.insert("d".into(), json!(format_svg_path_d(points, *closed)));
+                if points.len() <= 32 {
+                    let anchors: Vec<Value> = points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, pt)| {
+                            json!({
+                                "index": i,
+                                "anchor": pt.anchor,
+                                "handle_in": pt.handle_in,
+                                "handle_out": pt.handle_out,
+                            })
+                        })
+                        .collect();
+                    map.insert("anchors".into(), json!(anchors));
+                }
                 map.insert("fill".into(), paint_summary(fill));
                 if let Some(st) = stroke {
                     map.insert("stroke".into(), stroke_summary(st));
@@ -380,6 +397,63 @@ pub(super) fn find_layer_index(doc: &DesignDocument, args: &Value) -> Result<usi
     bail!("either layer_id or layer_name is required")
 }
 
+fn installed_design_brushes_dir() -> Option<PathBuf> {
+    if let Some(env_dir) = std::env::var_os("GROW_DATA_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(env_dir).join("design-brushes"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|base| PathBuf::from(base).join("com.grow.agent").join("design-brushes"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("com.grow.agent")
+                .join("design-brushes")
+        })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("com.grow.agent").join("design-brushes"));
+        }
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("com.grow.agent")
+                .join("design-brushes")
+        })
+    }
+}
+
+fn load_installed_brushes() -> Vec<ImportedBrush> {
+    installed_design_brushes_dir()
+        .filter(|d| d.is_dir())
+        .map(|d| load_brushes_from_dir(&d))
+        .unwrap_or_default()
+}
+
+fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
+    let q = raw.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    brushes
+        .iter()
+        .find(|b| b.id.eq_ignore_ascii_case(&q) || b.name.eq_ignore_ascii_case(&q))
+        .or_else(|| {
+            brushes.iter().find(|b| {
+                b.id.to_ascii_lowercase().contains(&q) || b.name.to_ascii_lowercase().contains(&q)
+            })
+        })
+}
+
 fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
     let raw_path = args["path"].as_str().unwrap_or("");
     let path = resolve_design_path(workspace, raw_path, true)?;
@@ -390,6 +464,10 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         .iter()
         .enumerate()
         .map(|(i, n)| node_summary(i, n))
+        .collect();
+    let installed_brushes: Vec<String> = load_installed_brushes()
+        .into_iter()
+        .map(|b| b.name)
         .collect();
     let mut out = json!({
         "path": relative_or_display(workspace, &path),
@@ -403,6 +481,7 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         "layer_count": doc.layers.len(),
         "layers": layers,
         "swatches": doc.swatches.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
+        "installed_brushes": installed_brushes,
     });
     if include_svg && let Some(obj) = out.as_object_mut() {
         obj.insert("svg".into(), json!(export_svg(&doc)));
@@ -925,17 +1004,24 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
     };
 
     let mut total_segments = 0usize;
+    let mut animated_strokes: Vec<Value> = Vec::new();
+    let installed_brushes = load_installed_brushes();
     if let NodeKind::Raster { bitmap } = &mut doc.layers[raster_idx].kind {
         for stroke in strokes {
             let color = stroke["color"]
                 .as_str()
                 .and_then(Rgba8::from_hex)
                 .unwrap_or_else(|| Rgba8::rgb(29, 158, 117));
-            let preset = stroke["preset"]
-                .as_str()
-                .and_then(BrushPresetId::from_name)
-                .unwrap_or(BrushPresetId::InkPen);
-            let mut settings = preset.default_settings();
+            let preset_raw = stroke["preset"].as_str().unwrap_or("");
+            let matched_imported = if !preset_raw.is_empty() && BrushPresetId::from_name(preset_raw).is_none() {
+                find_installed_brush(&installed_brushes, preset_raw)
+            } else {
+                None
+            };
+            let preset = BrushPresetId::from_name(preset_raw).unwrap_or(BrushPresetId::InkPen);
+            let mut settings = matched_imported
+                .map(|b| b.settings)
+                .unwrap_or_else(|| preset.default_settings());
             if let Some(r) = stroke["radius"].as_f64() {
                 settings.radius = (r as f32).clamp(1.0, 128.0);
             }
@@ -945,14 +1031,35 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
             if let Some(o) = stroke["opacity"].as_f64() {
                 settings.opacity = (o as f32).clamp(0.05, 1.0);
             }
-            let erase = stroke["erase"].as_bool().unwrap_or(preset == BrushPresetId::SoftEraser);
+            let erase = stroke["erase"].as_bool().unwrap_or(
+                matched_imported
+                    .map(|b| b.is_eraser)
+                    .unwrap_or(preset == BrushPresetId::SoftEraser),
+            );
             let pts: Vec<[f32; 2]> = stroke["points"]
                 .as_array()
                 .map(|arr| arr.iter().filter_map(|v| parse_vec2(Some(v))).collect())
                 .unwrap_or_default();
             if !pts.is_empty() {
-                bitmap.stroke_path_with_brush(&pts, &settings, color, erase);
+                if let Some(imp) = matched_imported {
+                    bitmap.stroke_path_with_imported(&pts, imp, &settings, color, erase);
+                } else {
+                    bitmap.stroke_path_with_brush(&pts, &settings, color, erase);
+                }
                 total_segments += pts.len().saturating_sub(1).max(1);
+                if animated_strokes.len() < 48 {
+                    let is_smudge = matched_imported
+                        .map(|b| b.is_smudge)
+                        .unwrap_or(preset == BrushPresetId::SmudgeBlender);
+                    animated_strokes.push(json!({
+                        "points": pts,
+                        "color": color.to_hex(),
+                        "radius": settings.radius,
+                        "opacity": settings.opacity,
+                        "smudge": is_smudge,
+                        "erase": erase,
+                    }));
+                }
             }
         }
         bitmap.prune_empty_tiles();
@@ -971,6 +1078,7 @@ fn handle_paint_stroke(workspace: &Workspace, args: &Value) -> Result<Value> {
         "layer_id": layer_id,
         "segments_painted": total_segments,
         "tiles_allocated": tiles_count,
+        "animated_strokes": animated_strokes,
     }))
 }
 
@@ -1034,6 +1142,131 @@ fn handle_focus_view(workspace: &Workspace, args: &Value) -> Result<Value> {
         "show_left_panel": args["show_left_panel"],
         "show_inspector": args["show_inspector"],
         "message": args["message"],
+    }))
+}
+
+fn ensure_named_raster_layer(doc: &mut DesignDocument, name: &str) -> usize {
+    if let Some(idx) = doc.layers.iter().rposition(|n| n.name == name) {
+        idx
+    } else {
+        doc.layers.push(DesignNode::new(
+            name,
+            NodeKind::Raster {
+                bitmap: TiledBitmap::new(),
+            },
+        ));
+        doc.layers.len() - 1
+    }
+}
+
+fn handle_coach_step(workspace: &Workspace, args: &Value) -> Result<Value> {
+    let raw_path = args["path"].as_str().unwrap_or("");
+    let path = resolve_design_path(workspace, raw_path, true)?;
+    let action = args["action"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("action is required"))?;
+    ensure!(
+        matches!(
+            action,
+            "start_lesson" | "show_demo" | "practice" | "critique" | "next_step"
+        ),
+        "unsupported coach action `{action}`"
+    );
+
+    let mut doc = if path.is_file() {
+        read_doc(&path)?
+    } else {
+        let mut d = DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        d.artboard.width = 640.0;
+        d.artboard.height = 640.0;
+        d.artboard.background = Rgba8::rgb(248, 247, 243);
+        d.artboard.name = "绘画私教画板".into();
+        d
+    };
+
+    let demo_name = args["demo_layer_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("AI 示范层");
+    let practice_name = args["practice_layer_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("学员练习层");
+    let critique_name = args["critique_layer_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("AI 红笔批注层");
+
+    let demo_idx = ensure_named_raster_layer(&mut doc, demo_name);
+    let practice_idx = ensure_named_raster_layer(&mut doc, practice_name);
+    let critique_idx = ensure_named_raster_layer(&mut doc, critique_name);
+
+    let demo_opacity = args["demo_opacity"]
+        .as_f64()
+        .map(|v| (v as f32).clamp(0.0, 1.0))
+        .unwrap_or(match action {
+            "start_lesson" | "show_demo" => 1.0,
+            _ => 0.0,
+        });
+
+    match action {
+        "start_lesson" | "show_demo" => {
+            doc.layers[demo_idx].visible = true;
+            doc.layers[demo_idx].opacity = demo_opacity.max(0.05);
+            doc.layers[demo_idx].locked = true;
+            doc.layers[practice_idx].visible = true;
+            doc.layers[practice_idx].locked = false;
+            doc.layers[critique_idx].visible = false;
+        }
+        "practice" => {
+            doc.layers[demo_idx].visible = demo_opacity > 0.01;
+            doc.layers[demo_idx].opacity = if demo_opacity > 0.01 { demo_opacity } else { 1.0 };
+            doc.layers[demo_idx].locked = true;
+            doc.layers[practice_idx].visible = true;
+            doc.layers[practice_idx].locked = false;
+            doc.layers[critique_idx].visible = false;
+        }
+        "critique" => {
+            doc.layers[demo_idx].visible = demo_opacity > 0.01;
+            if demo_opacity > 0.01 {
+                doc.layers[demo_idx].opacity = demo_opacity;
+            }
+            doc.layers[practice_idx].visible = true;
+            doc.layers[critique_idx].visible = true;
+            doc.layers[critique_idx].opacity = 1.0;
+        }
+        "next_step" => {
+            doc.layers[critique_idx].visible = false;
+            doc.layers[practice_idx].visible = true;
+            doc.layers[practice_idx].locked = false;
+        }
+        _ => {}
+    }
+
+    let demo_layer_id = doc.layers[demo_idx].id.clone();
+    let practice_layer_id = doc.layers[practice_idx].id.clone();
+    let critique_layer_id = doc.layers[critique_idx].id.clone();
+    write_doc(&path, &doc)?;
+
+    Ok(json!({
+        "path": relative_or_display(workspace, &path),
+        "abs_path": display_path(&path).replace('\\', "/"),
+        "action": action,
+        "step_title": args["step_title"].as_str().unwrap_or("绘画私教练习"),
+        "instruction": args["instruction"].as_str().unwrap_or(""),
+        "demo_layer_id": demo_layer_id,
+        "practice_layer_id": practice_layer_id,
+        "critique_layer_id": critique_layer_id,
+        "demo_layer_name": demo_name,
+        "practice_layer_name": practice_name,
+        "critique_layer_name": critique_name,
+        "demo_opacity": demo_opacity,
+        "recommended_tool": args["recommended_tool"],
+        "recommended_preset": args["recommended_preset"],
+        "recommended_color": args["recommended_color"],
+        "recommended_radius": args["recommended_radius"],
     }))
 }
 
@@ -1211,7 +1444,7 @@ mod tests {
             .unwrap();
         tools
             .execute(
-                ws,
+                ws.clone(),
                 "design__focus_view",
                 json!({ "path": "live/logo.svg", "tool": "pen", "message": "AI 聚焦" }),
             )
@@ -1220,10 +1453,72 @@ mod tests {
 
         let (latest, actions) = crate::server::ai_proxy::poll_studio_actions("design", base_seq);
         assert!(latest > base_seq);
-        assert!(actions.iter().any(|a| a["action"] == "doc_updated"));
-        assert!(actions
+        let doc_act = actions
             .iter()
-            .any(|a| a["action"] == "focus_view" && a["params"]["tool"] == "pen"));
+            .find(|a| a["action"] == "doc_updated")
+            .expect("doc_updated studio action must be emitted");
+        let doc_path = doc_act["params"]["path"]
+            .as_str()
+            .expect("doc_updated path must be a string");
+        assert!(
+            Path::new(doc_path).is_absolute() && Path::new(doc_path).is_file(),
+            "doc_updated must broadcast canonical absolute path, got: {doc_path}"
+        );
+        let focus_act = actions
+            .iter()
+            .find(|a| a["action"] == "focus_view" && a["params"]["tool"] == "pen")
+            .expect("focus_view studio action must be emitted");
+        let focus_path = focus_act["params"]["path"]
+            .as_str()
+            .expect("focus_view path must be a string");
+        assert!(
+            Path::new(focus_path).is_absolute() && Path::new(focus_path).is_file(),
+            "focus_view must overwrite relative args.path with resolved absolute path, got: {focus_path}"
+        );
+
+        // Interactive Drawing Coach loop: show_demo -> practice (retract demo) -> critique
+        let coach_demo = tools
+            .execute(
+                ws.clone(),
+                "design__coach_step",
+                json!({
+                    "path": "live/sketch_lesson.qdesign",
+                    "action": "show_demo",
+                    "step_title": "第 1 步：铺明暗交界线",
+                    "instruction": "用炭笔轻压中重两头虚，再用涂抹擦笔往暗部揉开"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(coach_demo["demo_layer_id"].as_str().is_some());
+        assert!(coach_demo["practice_layer_id"].as_str().is_some());
+        assert!(coach_demo["critique_layer_id"].as_str().is_some());
+
+        let coach_practice = tools
+            .execute(
+                ws.clone(),
+                "design__coach_step",
+                json!({
+                    "path": "live/sketch_lesson.qdesign",
+                    "action": "practice",
+                    "step_title": "第 1 步：铺明暗交界线",
+                    "demo_opacity": 0.0,
+                    "recommended_tool": "brush",
+                    "recommended_preset": "smudge_blender",
+                    "recommended_color": "#2B2F36",
+                    "recommended_radius": 14.0
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(coach_practice["action"], "practice");
+        let (_, coach_actions) = crate::server::ai_proxy::poll_studio_actions("design", latest);
+        assert!(
+            coach_actions
+                .iter()
+                .any(|a| a["action"] == "coach_step" && a["params"]["action"] == "practice"),
+            "coach_step studio action must be broadcast"
+        );
         runtime.shutdown().unwrap();
     }
 

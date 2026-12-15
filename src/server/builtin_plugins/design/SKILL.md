@@ -17,8 +17,8 @@ description: 矢量绘图、SVG 插画、UI 界面原型与 Krita 风格分块�
    - `design.add_layer`：精准新增单个矩形、椭圆、直线、贝塞尔路径、文本或稀疏位图图层；
    - `design.update_layer`：按 `layer_id` 或 `layer_name` 局部修改位置、尺寸、填充/线性渐变、描边/虚线、圆角、文字内容/字号/对齐、不透明度、混合模式（`normal`/`multiply`/`screen`/`overlay`）、可见性或贝塞尔路径；
    - `design.reorder_layer` / `design.delete_layer` / `design.align_layers`：调整图层层级、删除冗余元素或一键对齐/等距分布。
-4. **Krita 风格位图笔刷手绘**：
-   - 需叠加油画/水彩/光影/手绘笔触时，调用 `design.paint_stroke({ path, strokes: [{ preset, points, color, radius, hardness, erase }] })`（支持 8 款预设：`ink_pen`/`soft_airbrush`/`charcoal_pencil`/`marker_chisel`/`watercolor`/`calligraphy`/`sparkle_scatter`/`soft_eraser`）。
+4. **Krita 风格位图笔刷手绘（含素描炭笔与涂抹擦笔）**：
+   - 需叠加油画/素描/水彩/光影/手绘笔触时，调用 `design.paint_stroke({ path, strokes: [{ preset, points, color, radius, hardness, opacity, erase }] })`（支持 9 款预设：`ink_pen` / `soft_airbrush` / `charcoal_pencil`（素描炭笔） / `smudge_blender`（素描涂抹擦笔，沿运笔方向揉匀明暗交界线） / `marker_chisel` / `watercolor` / `calligraphy` / `sparkle_scatter` / `soft_eraser`）。
 5. **纯 Rust 确定性 PS + 局部 AI 创成式填充混合修图闭环（主体 100% 原始像素不走样）**：
    - 把照片修成专业单反效果时，采用 **「看图 → 抠主体锁像素 → 确定性工具/局部 AI 补全背景 → 视觉检查 → 迭代精修」** 闭环：
      1. `design.import_image` 导入原图（`.qdesign` 保留无损像素与遮罩）；
@@ -38,3 +38,18 @@ description: 矢量绘图、SVG 插画、UI 界面原型与 Krita 风格分块�
 6. **导出与视觉自检**：
    - 调用 `design.export_png({ path, output_path, scale: 2.0 })` 渲染高清透明/带底色 PNG，必要时配合视觉工具核对构图与排版；
    - 最后调用 `design.focus_view({ path, layer_id, tool, message })` 将用户视角聚焦到完成的作品上。
+
+## 交互式绘画私教模式（素描 / 矢量手把手教学）
+
+当用户要求「教我画素描 / 一步步教我画 / 按这份教学 PDF 带我练 / 检查我画的明暗交界线或曲线」时，**严禁一口气替用户画完整幅画**，必须执行以下私教闭环：
+
+1. **读教材拆微步骤**：若用户上传了教学 PDF，先用 `attachments.read_attachment` 读目录与关键页并视觉核对示范图，把整课拆为 4～6 个单一动作的微步骤（如：① 定外轮廓比例 → ② 铺明暗交界线 → ③ 涂抹揉匀灰面与反光 → ④ 压投影）。素描/涂抹教学一律创建 `.qdesign` 工程以无损保留分块位图。
+2. **先示范（播动画给学员看）**：
+   - 调用 `design.coach_step({ path, action: "show_demo", step_title, instruction })` 自动建好「`AI 示范层` / `学员练习层` / `AI 红笔批注层`」；
+   - 在 `layer_name: "AI 示范层"` 上用 `design.paint_stroke`（`charcoal_pencil` 排线 + `smudge_blender` 揉匀明暗交界处）或 `design.add_layer` 现场示范本步动作——桌面端会自动播放逐笔涂抹动画。
+3. **示范完收起 → 交由学员自己画**：
+   - 示范结束后，调用 `design.coach_step({ path, action: "practice", step_title, instruction, demo_opacity: 0.0, recommended_tool: "brush", recommended_preset: "charcoal_pencil", recommended_color: "#2B2F36", recommended_radius: 10 })` 把 `AI 示范层` 收起（不删除，留作批改对照，学员也可随时在顶栏切「15% 描红」或「重看示范」），并自动选中 `学员练习层`、切好对应笔刷，邀请学员动手试画并点「交作业请 AI 检查」。
+4. **交作业批改（真实看图 + 红笔圈错）**：
+   - 学员交作业后，先调 `design.export_png` 导出当前画布（并可对矢量曲线调 `design.inspect` 读取精确锚点与切线手柄坐标），再调 `register_image` + `analyze_images` **认真看图找出具体差距**（如明暗交界线位置偏亮部、线条过硬像铁丝、反光区涂脏、或某号贝塞尔锚点切线过长），绝不敷衍夸奖；
+   - 在 `AI 红笔批注层`（或用半透明 `#EF4444` 路径/椭圆/文字标注）圈出问题区域并指示修改方向，调用 `design.coach_step({ path, action: "critique", step_title, instruction: "简明修改建议" })`；
+   - 等学员修改复查达标后，再调 `design.coach_step({ path, action: "next_step", ... })` 进入下一微步骤。

@@ -4,7 +4,7 @@
 
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{
-    DiffLineKind, compute_diff_render_lines, workspace_basename,
+    DiffLineKind, compute_diff_render_lines, strip_verbatim_prefix, workspace_basename,
 };
 use crate::markdown_view::{MarkdownMedia, render_markdown};
 use crate::preview_syntax;
@@ -80,7 +80,7 @@ pub fn view_right_inspector<'a>(
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
-    let ws = app.active_workspace();
+    let ws = app.active_session_workspace();
     let project_name = if ws.trim().is_empty() {
         "工作区".to_string()
     } else {
@@ -493,7 +493,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             }
         } else {
             crate::kernel::DownloadAssetSource::WorkspaceFile {
-                workspace_root: app.active_workspace(),
+                workspace_root: app.active_session_workspace(),
                 task_id: app.active_task_id.clone(),
                 path: tab.path.clone(),
                 suggested_name: Some(workspace_basename(&tab.path)),
@@ -622,22 +622,40 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                         .content_fit(ContentFit::Contain)
                         .into()
                 };
-                column![
-                    container(img_el)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .padding(12)
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center)
-                        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
-                    row![
-                        text(workspace_basename(&tab.path))
-                            .size(11.5)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                        space::horizontal(),
+                let mut action_row = row![
+                    text(workspace_basename(&tab.path))
+                        .size(11.5)
+                        .font(semibold_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink2),
+                    space::horizontal(),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if tab.is_svg {
+                    let design_path = strip_verbatim_prefix(&img_path.to_string_lossy())
+                        .replace('\\', "/");
+                    action_row = action_row.push(
+                        button(
+                            text("在绘图工作台打开")
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([5, 11])
+                        .style(flat_button(
+                            p.brand_soft,
+                            p.bg_tint_hover,
+                            brand_deep,
+                            capsule_cut_radius(),
+                        ))
+                        .on_press(Message::Design(DesignMessage::Enter(Some(design_path)))),
+                    );
+                }
+                action_row = action_row
+                    .push(
                         button(
                             row![
                                 ui_icon(UiIcon::Download, 12.0, brand_deep),
@@ -663,6 +681,8 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                                 suggested_name: Some(workspace_basename(&tab.path)),
                             },
                         )),
+                    )
+                    .push(
                         button(
                             text("在灯箱中放大")
                                 .size(11.0)
@@ -681,9 +701,16 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                             items: vec![lb_item],
                             index: 0,
                         }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                    );
+                column![
+                    container(img_el)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .padding(12)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
+                    action_row,
                 ]
                 .spacing(10)
                 .height(Length::Fill)
@@ -782,7 +809,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                             ))
                             .on_press(Message::DownloadAsset(
                                 crate::kernel::DownloadAssetSource::WorkspaceFile {
-                                    workspace_root: app.active_workspace(),
+                                    workspace_root: app.active_session_workspace(),
                                     task_id: app.active_task_id.clone(),
                                     path: tab.path.clone(),
                                     suggested_name: Some(workspace_basename(&tab.path)),
@@ -805,7 +832,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     (panel_width - 54.0).max(180.0),
                     p,
                     cache,
-                    MarkdownMedia { workspace: &app.active_workspace(), document: Some(&tab.path), visual_cache: None, task_id: None },
+                    MarkdownMedia { workspace: &app.active_session_workspace(), document: Some(&tab.path), visual_cache: None, task_id: None },
                     |code| Message::CopyToClipboard(code, "已复制代码".into()),
                     Message::OpenLink,
                 );
@@ -1283,7 +1310,7 @@ fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Bin
 }
 
 pub fn view_editor_overview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache) -> Element<'a, Message> {
-    let ws = app.active_workspace();
+    let ws = app.active_session_workspace();
     let ws_name = if ws.trim().is_empty() {
         "编辑器".to_string()
     } else {

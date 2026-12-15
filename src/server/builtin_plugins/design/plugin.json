@@ -29,6 +29,7 @@
     "design__frequency_separation",
     "design__perspective_warp",
     "design__export_png",
-    "design__focus_view"
+    "design__focus_view",
+    "design__coach_step"
   ]
 }
