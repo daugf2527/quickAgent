@@ -40,17 +40,27 @@ fn write_design_doc_sync(path: &str, doc: &DesignDocument) -> Result<String, Str
 
 fn load_design_doc_sync(path: String) -> Option<DesignDocument> {
     let clean = strip_verbatim_prefix(&path).replace('\\', "/");
-    let raw = std::fs::read_to_string(&clean).ok()?;
     let ext = Path::new(&clean)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    if ext == "qdesign" {
-        load_qdesign(&raw).ok()
-    } else {
-        import_svg(&raw).ok()
+    for attempt in 0..3 {
+        if let Ok(raw) = std::fs::read_to_string(&clean) {
+            let parsed = if ext == "qdesign" {
+                load_qdesign(&raw).ok()
+            } else {
+                import_svg(&raw).ok()
+            };
+            if parsed.is_some() {
+                return parsed;
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
+    None
 }
 
 pub(super) fn parse_animated_bitmap_strokes(val: &serde_json::Value) -> Vec<AnimatedBitmapStroke> {

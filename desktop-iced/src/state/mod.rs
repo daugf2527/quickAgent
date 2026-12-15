@@ -835,6 +835,43 @@ impl AppRuntime {
         })
     }
 
+    /// Pick the best currently running top-level task for the side AI drawer to follow live.
+    /// Inside Creative/Office Studios, prioritizes running `chat` sessions (e.g. live drawing/MCP)
+    /// over unrelated background code sessions.
+    pub fn preferred_live_side_task_id(&self) -> Option<String> {
+        let prefer_chat = matches!(
+            self.active_dock,
+            ActiveDock::Design
+                | ActiveDock::Word
+                | ActiveDock::Excel
+                | ActiveDock::Pdf
+                | ActiveDock::Ppt
+                | ActiveDock::Markdown
+                | ActiveDock::Office
+        );
+        let is_live = |t: &&TaskItem| {
+            matches!(t.status.as_str(), "running" | "queued" | "in_progress")
+                && t.parent_task_id.is_none()
+                && !matches!(t.kind.as_deref(), Some("archivist" | "observer"))
+        };
+        if prefer_chat {
+            if let Some(t) = self
+                .tasks
+                .iter()
+                .filter(is_live)
+                .filter(|t| t.kind.as_deref() == Some("chat") || t.workspace.is_none())
+                .max_by_key(|t| t.updated_at)
+            {
+                return Some(t.task_id.clone());
+            }
+        }
+        self.tasks
+            .iter()
+            .filter(is_live)
+            .max_by_key(|t| t.updated_at)
+            .map(|t| t.task_id.clone())
+    }
+
     pub fn reset_chat_history(&mut self) {
         self.events = EventIndex::default();
         self.main_stream_cursor

@@ -249,7 +249,13 @@ impl QuickAgentApp {
             Message::ToggleCodeChatDock => {
                 self.state.code_chat.open = !self.state.code_chat.open;
                 if self.state.code_chat.open {
-                    if let Some(tid) = self.state.code_chat.task_id.clone() {
+                    let target_tid = self
+                        .state
+                        .code_chat
+                        .task_id
+                        .clone()
+                        .or_else(|| self.state.preferred_live_side_task_id());
+                    if let Some(tid) = target_tid {
                         return self.update(Message::CodeChatSelectTask(tid));
                     }
                 }
@@ -257,7 +263,13 @@ impl QuickAgentApp {
             }
             Message::OpenCodeChatDock => {
                 self.state.code_chat.open = true;
-                if let Some(tid) = self.state.code_chat.task_id.clone() {
+                let target_tid = self
+                    .state
+                    .code_chat
+                    .task_id
+                    .clone()
+                    .or_else(|| self.state.preferred_live_side_task_id());
+                if let Some(tid) = target_tid {
                     return self.update(Message::CodeChatSelectTask(tid));
                 }
                 Task::none()

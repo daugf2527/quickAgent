@@ -156,16 +156,39 @@ pub(super) fn read_doc(path: &Path) -> Result<DesignDocument> {
 }
 
 pub(super) fn write_doc(path: &Path, doc: &DesignDocument) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
-    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
     let content = if is_qdesign(path) {
         save_qdesign(doc)?
     } else {
         export_svg(doc)
     };
-    fs::write(path, content).with_context(|| format!("failed to write {}", display_path(path)))
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("design");
+    let tmp = parent.join(format!(".{fname}.qa-tmp-{}-{seq}", std::process::id()));
+    fs::write(&tmp, content.as_bytes())
+        .with_context(|| format!("failed to write temp file {}", display_path(&tmp)))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        // Windows `MoveFile` cannot overwrite an existing target without removing it first.
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(err)
+            .with_context(|| format!("failed to atomically commit {}", display_path(path)));
+    }
+    Ok(())
 }
 
 pub(super) fn relative_or_display(workspace: &Workspace, path: &Path) -> String {
@@ -432,11 +455,67 @@ fn installed_design_brushes_dir() -> Option<PathBuf> {
     }
 }
 
-fn load_installed_brushes() -> Vec<ImportedBrush> {
-    installed_design_brushes_dir()
-        .filter(|d| d.is_dir())
-        .map(|d| load_brushes_from_dir(&d))
-        .unwrap_or_default()
+#[derive(Clone)]
+struct InstalledBrushCache {
+    dir: PathBuf,
+    fingerprint: Vec<(String, u64, u128)>,
+    brushes: Arc<Vec<ImportedBrush>>,
+}
+
+fn design_brushes_fingerprint(dir: &Path) -> Vec<(String, u64, u128)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut fp = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        fp.push((name, meta.len(), mtime_nanos));
+    }
+    fp.sort();
+    fp
+}
+
+fn load_installed_brushes_from_cached(dir: &Path) -> Arc<Vec<ImportedBrush>> {
+    use std::sync::{OnceLock, RwLock};
+
+    static CACHE: OnceLock<RwLock<Option<InstalledBrushCache>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| RwLock::new(None));
+    let fp = design_brushes_fingerprint(dir);
+    if let Ok(guard) = lock.read()
+        && let Some(entry) = guard.as_ref()
+        && entry.dir == dir
+        && entry.fingerprint == fp
+    {
+        return Arc::clone(&entry.brushes);
+    }
+    let loaded = Arc::new(load_brushes_from_dir(dir));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(InstalledBrushCache {
+            dir: dir.to_path_buf(),
+            fingerprint: fp,
+            brushes: Arc::clone(&loaded),
+        });
+    }
+    loaded
+}
+
+fn load_installed_brushes() -> Arc<Vec<ImportedBrush>> {
+    match installed_design_brushes_dir().filter(|d| d.is_dir()) {
+        Some(dir) => load_installed_brushes_from_cached(&dir),
+        None => Arc::new(Vec::new()),
+    }
 }
 
 fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
@@ -466,8 +545,8 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         .map(|(i, n)| node_summary(i, n))
         .collect();
     let installed_brushes: Vec<String> = load_installed_brushes()
-        .into_iter()
-        .map(|b| b.name)
+        .iter()
+        .map(|b| b.name.clone())
         .collect();
     let mut out = json!({
         "path": relative_or_display(workspace, &path),
@@ -1601,5 +1680,36 @@ mod tests {
         .unwrap();
         assert_eq!(persp["width"], 96);
         assert_eq!(persp["height"], 96);
+    }
+
+    #[test]
+    fn installed_brushes_cache_reuses_arc_and_invalidates_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = load_installed_brushes_from_cached(dir.path());
+        let second = load_installed_brushes_from_cached(dir.path());
+        assert!(Arc::ptr_eq(&first, &second), "unchanged dir must reuse cached Arc");
+
+        // Write a tiny valid GIMP .gbr v2 brush (4x4 alpha mask) to trigger invalidation.
+        let mut gbr = Vec::new();
+        let name = b"CacheTestTip\0";
+        let header_size = 28u32 + name.len() as u32;
+        gbr.extend_from_slice(&header_size.to_be_bytes());
+        gbr.extend_from_slice(&2u32.to_be_bytes());
+        gbr.extend_from_slice(&4u32.to_be_bytes());
+        gbr.extend_from_slice(&4u32.to_be_bytes());
+        gbr.extend_from_slice(&1u32.to_be_bytes());
+        gbr.extend_from_slice(b"GIMP");
+        gbr.extend_from_slice(&25u32.to_be_bytes());
+        gbr.extend_from_slice(name);
+        gbr.extend_from_slice(&[255u8; 16]);
+        std::fs::write(dir.path().join("cache_test.gbr"), &gbr).unwrap();
+
+        let third = load_installed_brushes_from_cached(dir.path());
+        assert!(!Arc::ptr_eq(&second, &third), "new brush file must invalidate cache");
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].name, "cache test");
+
+        let fourth = load_installed_brushes_from_cached(dir.path());
+        assert!(Arc::ptr_eq(&third, &fourth), "post-refresh call must hit cache");
     }
 }

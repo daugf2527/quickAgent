@@ -153,6 +153,23 @@ pub fn view_code_chat_dock<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
+    if let Some(live_tid) = app.preferred_live_side_task_id()
+        && app.code_chat.task_id.as_deref() != Some(live_tid.as_str())
+    {
+        header_row = header_row.push(
+            button(
+                text("● 跟随直播")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(p.brand_ink),
+            )
+            .padding([4, 9])
+            .style(flat_button(brand, brand_deep, p.brand_ink, 999.0.into()))
+            .on_press(Message::CodeChatSelectTask(live_tid)),
+        );
+    }
+
     if let Some(tid) = app.code_chat.task_id.clone() {
         header_row = header_row.push(
             button(
