@@ -77,6 +77,13 @@ pub fn design_tool_icon<'a, M: 'a>(tool: DesignTool, size: f32, color: Color) ->
             size,
             color,
         ),
+        // Freehand Lasso Region Fill (W)
+        DesignTool::LassoFill => tinted_svg_icon(
+            "dt_lasso",
+            r#"<path d="M5.5 11.5C4.5 7.5 8 4.5 13 4.8C17.8 5.1 20 8.2 18.8 11.8C17.6 15.2 13.4 16.4 9.5 15.4C7.2 14.8 6 13.4 5.5 11.5Z" stroke-dasharray="3.2 2.2"/><circle cx="11.2" cy="15.8" r="1.9"/><path d="M11.2 17.7C11.2 19.6 13.2 20.6 15.2 19.8"/>"#,
+            size,
+            color,
+        ),
         // Angled Eraser (E)
         DesignTool::Eraser => tinted_svg_icon(
             "dt_eraser",

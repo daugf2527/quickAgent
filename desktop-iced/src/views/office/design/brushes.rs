@@ -396,6 +396,15 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             |v| Message::Design(DesignMessage::SetBrushOpacity(v)),
         ),
         slider_row(
+            "拉绳防抖（鼠标平滑）",
+            format!("{:.0}%", st.brush_stabilizer * 100.0),
+            0.0..=1.0,
+            st.brush_stabilizer,
+            0.05,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushStabilizer(v)),
+        ),
+        slider_row(
             "边缘硬度",
             format!("{:.0}%", st.brush_hardness * 100.0),
             0.0..=1.0,

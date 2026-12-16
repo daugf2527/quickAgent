@@ -27,12 +27,13 @@ pub enum DesignTool {
     Line,
     Text,
     Brush,
+    LassoFill,
     Eraser,
     Hand,
 }
 
 impl DesignTool {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Select,
         Self::DirectSelect,
         Self::Crop,
@@ -43,6 +44,7 @@ impl DesignTool {
         Self::Line,
         Self::Text,
         Self::Brush,
+        Self::LassoFill,
         Self::Eraser,
         Self::Hand,
     ];
@@ -59,6 +61,7 @@ impl DesignTool {
             Self::Line => "直线",
             Self::Text => "文字",
             Self::Brush => "画笔",
+            Self::LassoFill => "套索铺调",
             Self::Eraser => "橡皮",
             Self::Hand => "抓手",
         }
@@ -76,6 +79,7 @@ impl DesignTool {
             Self::Line => "L",
             Self::Text => "T",
             Self::Brush => "B",
+            Self::LassoFill => "W",
             Self::Eraser => "E",
             Self::Hand => "H",
         }
@@ -418,6 +422,14 @@ pub enum DesignMessage {
         points: Vec<[f32; 2]>,
         erase: bool,
     },
+    CommitLassoFill(Vec<[f32; 2]>),
+    PickColorAt([f32; 2]),
+    ConvertSelectedToPath,
+    SubtractTopShape,
+    ToggleBezierAnchorSmooth {
+        id: String,
+        index: usize,
+    },
 
     // Property inspector
     SetFillColor(Rgba8),
@@ -456,7 +468,17 @@ pub enum DesignMessage {
     SetBrushAngle(f32),
     SetBrushGrain(f32),
     SetBrushScatter(f32),
+    SetBrushStabilizer(f32),
     ToggleBrushTaper,
+    ToggleMirrorView,
+    PickReferenceImage,
+    ReferenceImageLoaded(Result<(String, u32, u32, Vec<u8>, Vec<u8>), String>),
+    ToggleReferencePanel,
+    ToggleReferenceGrayscale,
+    ToggleReferenceGrid,
+    SetReferenceOpacity(f32),
+    AdjustReferenceWidth(f32),
+    ClearReferenceImage,
     SetRegionFillStyle(RegionFillStyleKind),
     SetRegionFillShading(RegionFillShadingKind),
     SetRegionFillLight(RegionLightPreset),
@@ -567,6 +589,37 @@ impl Default for DesignCoachState {
 }
 
 #[derive(Debug, Clone)]
+pub struct DesignRefImageState {
+    pub open: bool,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub color_handle: Option<image::Handle>,
+    pub gray_handle: Option<image::Handle>,
+    pub grayscale: bool,
+    pub show_grid: bool,
+    pub opacity: f32,
+    pub panel_width: f32,
+}
+
+impl Default for DesignRefImageState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            label: String::new(),
+            width: 0,
+            height: 0,
+            color_handle: None,
+            gray_handle: None,
+            grayscale: false,
+            show_grid: true,
+            opacity: 0.96,
+            panel_width: 220.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CachedRasterTexture {
     pub x: f32,
     pub y: f32,
@@ -610,6 +663,10 @@ pub struct DesignStudioState {
     pub brush_color: Rgba8,
     pub brush_radius: f32,
     pub brush_hardness: f32,
+    pub brush_stabilizer: f32,
+    pub last_brush_doc_pt: Option<[f32; 2]>,
+    pub mirror_view: bool,
+    pub ref_image: DesignRefImageState,
     pub hsv: [f32; 3],
     pub active_fill: Rgba8,
     pub active_stroke: Rgba8,
@@ -626,6 +683,7 @@ pub struct DesignStudioState {
 
     // Cached textures & history
     pub raster_textures: HashMap<String, CachedRasterTexture>,
+    pub mirrored_raster_textures: HashMap<String, CachedRasterTexture>,
     pub undo_stack: Vec<DesignDocument>,
     pub redo_stack: Vec<DesignDocument>,
     pub canvas_revision: u64,
@@ -683,6 +741,10 @@ impl Default for DesignStudioState {
             brush_color: Rgba8::rgb(0x1D, 0x9E, 0x75),
             brush_radius: 4.5,
             brush_hardness: 0.92,
+            brush_stabilizer: 0.35,
+            last_brush_doc_pt: None,
+            mirror_view: false,
+            ref_image: DesignRefImageState::default(),
             hsv: rgb_to_hsv(Rgba8::rgb(0x1D, 0x9E, 0x75)),
             active_fill: Rgba8::rgb(0x1D, 0x9E, 0x75),
             active_stroke: Rgba8::rgb(0x11, 0x18, 0x27),
@@ -695,6 +757,7 @@ impl Default for DesignStudioState {
             artboard_bg_input: bg_hex,
             svg_source_draft,
             raster_textures: HashMap::new(),
+            mirrored_raster_textures: HashMap::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             canvas_revision: 1,
@@ -924,6 +987,7 @@ impl DesignStudioState {
 
     pub fn rebuild_raster_textures(&mut self) {
         self.raster_textures.clear();
+        self.mirrored_raster_textures.clear();
         let ids: Vec<String> = self
             .doc
             .layers
@@ -939,11 +1003,28 @@ impl DesignStudioState {
     pub fn rebuild_single_raster_texture(&mut self, id: &str) {
         let Some(node) = self.doc.find_node(id) else {
             self.raster_textures.remove(id);
+            self.mirrored_raster_textures.remove(id);
             return;
         };
+        let want_mirror = self.mirror_view;
         match &node.kind {
             NodeKind::Raster { bitmap } => {
                 if let Some((x, y, w, h, rgba)) = bitmap.flatten_tight() {
+                    if want_mirror {
+                        let flipped = flip_rgba_horizontal(&rgba, w as usize, h as usize);
+                        self.mirrored_raster_textures.insert(
+                            id.to_owned(),
+                            CachedRasterTexture {
+                                x,
+                                y,
+                                width: w as f32,
+                                height: h as f32,
+                                handle: image::Handle::from_rgba(w, h, flipped),
+                            },
+                        );
+                    } else {
+                        self.mirrored_raster_textures.remove(id);
+                    }
                     self.raster_textures.insert(
                         id.to_owned(),
                         CachedRasterTexture {
@@ -956,6 +1037,7 @@ impl DesignStudioState {
                     );
                 } else {
                     self.raster_textures.remove(id);
+                    self.mirrored_raster_textures.remove(id);
                 }
             }
             NodeKind::Image {
@@ -969,6 +1051,29 @@ impl DesignStudioState {
             } => {
                 if let Ok(raw) = rust_design::RgbaImageBuf::from_png_base64(png_base64) {
                     let graded = rust_design::apply_photo_adjustments(&raw, adjustments, None);
+                    if want_mirror {
+                        let flipped = flip_rgba_horizontal(
+                            &graded.data,
+                            graded.width as usize,
+                            graded.height as usize,
+                        );
+                        self.mirrored_raster_textures.insert(
+                            id.to_owned(),
+                            CachedRasterTexture {
+                                x: *x,
+                                y: *y,
+                                width: *width,
+                                height: *height,
+                                handle: image::Handle::from_rgba(
+                                    graded.width,
+                                    graded.height,
+                                    flipped,
+                                ),
+                            },
+                        );
+                    } else {
+                        self.mirrored_raster_textures.remove(id);
+                    }
                     self.raster_textures.insert(
                         id.to_owned(),
                         CachedRasterTexture {
@@ -1111,6 +1216,22 @@ impl DesignStudioState {
             self.tool = DesignTool::Brush;
         }
     }
+}
+
+pub fn flip_rgba_horizontal(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return rgba.to_vec();
+    }
+    let mut out = vec![0u8; width * height * 4];
+    for y in 0..height {
+        let row_off = y * width * 4;
+        for x in 0..width {
+            let src = row_off + x * 4;
+            let dst = row_off + (width - 1 - x) * 4;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    out
 }
 
 pub fn rgb_to_hsv(c: Rgba8) -> [f32; 3] {

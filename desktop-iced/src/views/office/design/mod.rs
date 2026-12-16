@@ -3,10 +3,12 @@
 mod brushes;
 mod canvas;
 mod canvas_draw;
+mod canvas_hit;
 mod coach_bar;
 mod color_picker;
 mod inspector;
 mod layers;
+mod ref_panel;
 mod region_panel;
 mod step_bar;
 pub(crate) mod svg_code;
@@ -15,13 +17,16 @@ mod tool_icons;
 use crate::icons::material_studio_icon;
 use crate::state::{
     ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool, Message,
+    RegionFillStyleKind,
 };
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use canvas::DesignCanvas;
-use iced::widget::{button, canvas as canvas_widget, column, container, row, slider, space, text, tooltip};
+use iced::widget::{
+    button, canvas as canvas_widget, column, container, row, slider, space, stack, text, tooltip,
+};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
-use rust_design::{BrushPresetId, DesignTemplate};
+use rust_design::{BrushPresetId, DesignTemplate, NodeKind};
 use tool_icons::{StudioChromeIcon, chrome_icon, design_tool_icon};
 
 fn top_btn<'a>(label: &'a str, accent: bool, p: Palette, msg: Message) -> Element<'a, Message> {
@@ -117,17 +122,18 @@ fn compact_slider<'a>(
 fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
     match tool {
         DesignTool::Select => "选择 (V)：框选/Shift+点击多选 · Shift 等比缩放/正交移动 · Alt 中心缩放/克隆 · 空格抓手 · 方向键微调".into(),
-        DesignTool::DirectSelect => "锚点 (A)：拖圆点转切线杆(Alt折断) · 拖曲线中段直接拽弯 · 点锚点按Del删点 · Alt+拖方块拉把点".into(),
+        DesignTool::DirectSelect => "锚点 (A)：双击折角切换尖角↔圆滑曲线 · 拖线段中段直接拽弯 · Alt+拖方块拉手柄 · Del 删点".into(),
         DesignTool::Crop => "裁剪 (C)：拖拽裁剪框边缘调整（Shift 等比），按 Enter 裁剪选中图层或画板，Esc 取消".into(),
-        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：拖拉曲线时按Alt折断尖角 · 单击末点切出杆 · 点起点闭合 · 右键/Enter完成".into(),
-        DesignTool::Pen => "钢笔 (P)：空白处画路径 · 悬停选中路径线段点一下(+)插锚点 · 点已有锚点(-)删锚点".into(),
+        DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击点折线 · 拖拽拉弧线(Alt折断尖角) · 点起点闭合 · 右键/Enter完成".into(),
+        DesignTool::Pen => "钢笔 (P)：空白处点折线/弧线 · 悬停线段点(+)插点 · 点已有锚点(-)删点".into(),
         DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
-        DesignTool::Rect => "矩形 (R)：拖拽创建圆角 UI 卡片或矩形".into(),
-        DesignTool::Ellipse => "椭圆 (O)：拖拽创建正圆或椭圆".into(),
+        DesignTool::Rect => "矩形 (R)：拖拽圈定范围，选中后可点「转为路径」削角雕形状".into(),
+        DesignTool::Ellipse => "椭圆 (O)：拖拽创建圆/椭圆，选中后可点「转为路径」自由调弧度".into(),
         DesignTool::Line => "直线 (L)：拖拽绘制矢量直线".into(),
         DesignTool::Text => "文字 (T)：点击画板放置可编辑排版文字".into(),
-        DesignTool::Brush => format!("画笔 (B) · {brush_label}：Krita 64×64 稀疏分块绘制，按需分配内存"),
-        DesignTool::Eraser => "橡皮 (E)：柔和擦除位图图层像素，空白分块自动回收内存".into(),
+        DesignTool::Brush => format!("画笔 (B) · {brush_label}：Shift 两点直排线 · [ ] 调大小 · Alt 吸色 · 顶部可调防抖"),
+        DesignTool::LassoFill => "套索铺调 (W)：鼠标随手圈选区域，松手即按当前炭笔/柔炭/水彩参数一键铺调 · Alt 吸色".into(),
+        DesignTool::Eraser => "橡皮 (E)：柔和擦除位图图层 · Shift 拉直擦除 · [ ] 调大小 · 顶部可调防抖".into(),
         DesignTool::Hand => "抓手 (H)：拖拽平移画布，滚轮缩放视口".into(),
     }
 }
@@ -219,6 +225,18 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 st.coach.active,
                 p,
                 Message::Design(DesignMessage::CoachStartQuickLesson),
+            ),
+            top_btn(
+                if st.mirror_view { "镜像:开(M)" } else { "镜像(M)" },
+                st.mirror_view,
+                p,
+                Message::Design(DesignMessage::ToggleMirrorView),
+            ),
+            top_btn(
+                if st.ref_image.open { "参考图:开" } else { "参考图" },
+                st.ref_image.open,
+                p,
+                Message::Design(DesignMessage::ToggleReferencePanel),
             ),
             top_btn("-", false, p, Message::Design(DesignMessage::ZoomOut)),
             button(
@@ -354,7 +372,71 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             )
             .push(compact_slider(0.05..=1.0, st.brush.opacity, 0.02, 74.0, p, |v| {
                 Message::Design(DesignMessage::SetBrushOpacity(v))
+            }))
+            .push(
+                text(format!("防抖 {:.0}%", st.brush_stabilizer * 100.0))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(0.0..=1.0, st.brush_stabilizer, 0.05, 68.0, p, |v| {
+                Message::Design(DesignMessage::SetBrushStabilizer(v))
             }));
+    } else if st.tool == DesignTool::LassoFill {
+        let cfg = st.region_fill;
+        for kind in RegionFillStyleKind::ALL {
+            let active = cfg.style == kind;
+            ctx_row = ctx_row.push(
+                button(
+                    text(kind.label())
+                        .size(10.5)
+                        .font(if active { semibold_font() } else { ui_font() })
+                        .shaping(text::Shaping::Advanced)
+                        .color(if active { brand_deep } else { ink2 }),
+                )
+                .padding([3, 7])
+                .style(flat_button(
+                    if active { p.brand_soft } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    6.0.into(),
+                ))
+                .on_press(Message::Design(DesignMessage::SetRegionFillStyle(kind))),
+            );
+        }
+        ctx_row = ctx_row
+            .push(top_btn(
+                if cfg.alpha_lock { "锁定像素:开" } else { "锁定像素" },
+                cfg.alpha_lock,
+                p,
+                Message::Design(DesignMessage::ToggleRegionFillAlphaLock),
+            ))
+            .push(
+                text(format!("透明 {:.0}%", cfg.opacity * 100.0))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(0.05..=1.0, cfg.opacity, 0.05, 68.0, p, |v| {
+                Message::Design(DesignMessage::SetRegionFillOpacity(v))
+            }))
+            .push(
+                text(format!("羽化 {:.0}px", cfg.feather_px))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(0.0..=32.0, cfg.feather_px, 1.0, 62.0, p, |v| {
+                Message::Design(DesignMessage::SetRegionFillFeather(v))
+            }))
+            .push(top_btn(
+                "铺调参数",
+                st.inspector_tab == DesignInspectorTab::RegionFill,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(
+                    DesignInspectorTab::RegionFill,
+                )),
+            ));
     } else {
         // Illustrator-style quick alignment icons + brush drawer shortcut + stroke readout
         ctx_row = ctx_row
@@ -429,8 +511,42 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 false,
                 p,
                 Message::Design(DesignMessage::StartLayerCrop),
-            ))
-            .push(
+            ));
+        // Vector mouse-sculpting quick actions: Convert Rect/Ellipse to Path, Subtract Top Shape, Smooth Anchor
+        let sel_ids = st.effective_selected_ids();
+        if sel_ids.len() == 1
+            && let Some(sel) = st.selected_node()
+            && matches!(sel.kind, NodeKind::Rect { .. } | NodeKind::Ellipse { .. })
+        {
+            ctx_row = ctx_row.push(top_btn(
+                "转为路径",
+                true,
+                p,
+                Message::Design(DesignMessage::ConvertSelectedToPath),
+            ));
+        }
+        if sel_ids.len() >= 2 {
+            ctx_row = ctx_row.push(top_btn(
+                "削切减法",
+                true,
+                p,
+                Message::Design(DesignMessage::SubtractTopShape),
+            ));
+        }
+        if st.tool == DesignTool::DirectSelect
+            && let Some((ref aid, aidx)) = st.selected_anchor
+        {
+            ctx_row = ctx_row.push(top_btn(
+                "折角↔圆滑",
+                true,
+                p,
+                Message::Design(DesignMessage::ToggleBezierAnchorSmooth {
+                    id: aid.clone(),
+                    index: aidx,
+                }),
+            ));
+        }
+        ctx_row = ctx_row.push(
                 button(
                     row![
                         chrome_icon(StudioChromeIcon::BrushSmall, 13.0, brand_deep),
@@ -494,7 +610,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             DesignTool::Line,
             DesignTool::Text,
         ],
-        &[DesignTool::Brush, DesignTool::Eraser],
+        &[DesignTool::Brush, DesignTool::LassoFill, DesignTool::Eraser],
         &[DesignTool::Hand],
     ];
     for (gi, grp) in groups.iter().enumerate() {
@@ -626,10 +742,19 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         .padding(Padding::from([8, 4]))
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
-    // 4. Center Canvas + Bottom Status Bar
-    let stage = canvas_widget(DesignCanvas { state: st, palette: p })
+    // 4. Center Canvas (with optional floating Reference Photo card) + Bottom Status Bar
+    let canvas_view: Element<'a, Message> = canvas_widget(DesignCanvas { state: st, palette: p })
         .width(Length::Fill)
-        .height(Length::Fill);
+        .height(Length::Fill)
+        .into();
+    let stage: Element<'a, Message> = if let Some(ref_card) = ref_panel::view_reference_overlay(st, p) {
+        stack![canvas_view, ref_card]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        canvas_view
+    };
 
     let mut status_row = row![
         text(tool_hint(st.tool, st.pen_draft.len(), st.brush.preset.label()))

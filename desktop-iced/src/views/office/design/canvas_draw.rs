@@ -221,17 +221,40 @@ pub(super) fn ellipse_canvas_path(r: Rectangle) -> canvas::Path {
     })
 }
 
+fn map_doc_pt(d: [f32; 2], ab: Rectangle, scale: f32, mirror_w: Option<f32>) -> Point {
+    let x = match mirror_w {
+        Some(aw) => aw - d[0],
+        None => d[0],
+    };
+    Point::new(ab.x + x * scale, ab.y + d[1] * scale)
+}
+
+fn map_doc_rect(bounds: [f32; 4], ab: Rectangle, scale: f32, mirror_w: Option<f32>) -> Rectangle {
+    let [bx, by, bw, bh] = bounds;
+    let sx = match mirror_w {
+        Some(aw) => ab.x + (aw - (bx + bw)) * scale,
+        None => ab.x + bx * scale,
+    };
+    Rectangle {
+        x: sx,
+        y: ab.y + by * scale,
+        width: bw * scale,
+        height: bh * scale,
+    }
+}
+
 pub(super) fn build_canvas_bezier(
     points: &[BezierPoint],
     closed: bool,
     ab: Rectangle,
     scale: f32,
+    mirror_w: Option<f32>,
 ) -> canvas::Path {
     canvas::Path::new(|p| {
         if points.is_empty() {
             return;
         }
-        let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
+        let map = |d: [f32; 2]| map_doc_pt(d, ab, scale, mirror_w);
         p.move_to(map(points[0].anchor));
         let segs = if closed {
             points.len()
@@ -261,12 +284,13 @@ pub(super) fn draw_bezier_handles(
     closed: bool,
     ab: Rectangle,
     scale: f32,
+    mirror_w: Option<f32>,
     accent: Color,
     hovered: Option<(usize, crate::state::BezierHandleKind)>,
     selected_anchor: Option<usize>,
 ) {
     use crate::state::BezierHandleKind;
-    let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
+    let map = |d: [f32; 2]| map_doc_pt(d, ab, scale, mirror_w);
     let last_idx = points.len().saturating_sub(1);
     for (idx, pt) in points.iter().enumerate() {
         let sa = map(pt.anchor);
@@ -385,15 +409,10 @@ pub(super) fn draw_design_node(
     node: &DesignNode,
     ab: Rectangle,
     scale: f32,
+    mirror_w: Option<f32>,
     raster_tex: Option<&CachedRasterTexture>,
 ) {
-    let [bx, by, bw, bh] = node.bounds();
-    let sr = Rectangle {
-        x: ab.x + bx * scale,
-        y: ab.y + by * scale,
-        width: bw * scale,
-        height: bh * scale,
-    };
+    let sr = map_doc_rect(node.bounds(), ab, scale, mirror_w);
     match &node.kind {
         NodeKind::Rect { radius, fill, stroke, .. } => {
             let path = rounded_rect_canvas_path(sr, *radius * scale);
@@ -406,13 +425,13 @@ pub(super) fn draw_design_node(
             stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
         }
         NodeKind::Line { x1, y1, x2, y2, stroke } => {
-            let p0 = Point::new(ab.x + *x1 * scale, ab.y + *y1 * scale);
-            let p1 = Point::new(ab.x + *x2 * scale, ab.y + *y2 * scale);
+            let p0 = map_doc_pt([*x1, *y1], ab, scale, mirror_w);
+            let p1 = map_doc_pt([*x2, *y2], ab, scale, mirror_w);
             let path = canvas::Path::line(p0, p1);
             stroke_canvas_path(frame, &path, Some(stroke), scale, node.opacity);
         }
         NodeKind::Path { points, closed, fill, stroke } => {
-            let path = build_canvas_bezier(points, *closed, ab, scale);
+            let path = build_canvas_bezier(points, *closed, ab, scale, mirror_w);
             fill_canvas_path(frame, &path, fill, sr, node.opacity);
             stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
         }
@@ -435,12 +454,7 @@ pub(super) fn draw_design_node(
         }
         NodeKind::Raster { .. } => {
             if let Some(tex) = raster_tex {
-                let dst = Rectangle {
-                    x: ab.x + tex.x * scale,
-                    y: ab.y + tex.y * scale,
-                    width: tex.width * scale,
-                    height: tex.height * scale,
-                };
+                let dst = map_doc_rect([tex.x, tex.y, tex.width, tex.height], ab, scale, mirror_w);
                 frame.draw_image(
                     dst,
                     iced::advanced::image::Image::new(tex.handle.clone()).opacity(node.opacity),
@@ -449,12 +463,7 @@ pub(super) fn draw_design_node(
         }
         NodeKind::Image { x, y, width, height, .. } => {
             if let Some(tex) = raster_tex {
-                let dst = Rectangle {
-                    x: ab.x + *x * scale,
-                    y: ab.y + *y * scale,
-                    width: *width * scale,
-                    height: *height * scale,
-                };
+                let dst = map_doc_rect([*x, *y, *width, *height], ab, scale, mirror_w);
                 frame.draw_image(
                     dst,
                     iced::advanced::image::Image::new(tex.handle.clone()).opacity(node.opacity),
@@ -480,10 +489,11 @@ fn build_partial_bezier_with_tip(
     closed: bool,
     ab: Rectangle,
     scale: f32,
+    mirror_w: Option<f32>,
     t_total: f32,
 ) -> (canvas::Path, Option<Point>) {
     let mut tip = None;
-    let map = |d: [f32; 2]| Point::new(ab.x + d[0] * scale, ab.y + d[1] * scale);
+    let map = |d: [f32; 2]| map_doc_pt(d, ab, scale, mirror_w);
     let path = canvas::Path::new(|p| {
         if points.is_empty() {
             return;
@@ -541,6 +551,7 @@ pub(super) fn draw_design_node_animated(
     node: &DesignNode,
     ab: Rectangle,
     scale: f32,
+    mirror_w: Option<f32>,
     raster_tex: Option<&CachedRasterTexture>,
     progress: f32,
 ) -> Option<Point> {
@@ -550,21 +561,16 @@ pub(super) fn draw_design_node_animated(
     let stroke_t = (t / 0.80).clamp(0.0, 1.0);
     let stroke_ease = 1.0 - (1.0 - stroke_t).powi(2);
 
-    let [bx, by, bw, bh] = node.bounds();
-    let sr = Rectangle {
-        x: ab.x + bx * scale,
-        y: ab.y + by * scale,
-        width: bw * scale,
-        height: bh * scale,
-    };
+    let sr = map_doc_rect(node.bounds(), ab, scale, mirror_w);
 
     let pen_tip = match &node.kind {
         NodeKind::Path { points, closed, fill, stroke } => {
             if fill_alpha > 0.01 {
-                let full_path = build_canvas_bezier(points, *closed, ab, scale);
+                let full_path = build_canvas_bezier(points, *closed, ab, scale, mirror_w);
                 fill_canvas_path(frame, &full_path, fill, sr, node.opacity * fill_alpha);
             }
-            let (partial, tip) = build_partial_bezier_with_tip(points, *closed, ab, scale, stroke_ease);
+            let (partial, tip) =
+                build_partial_bezier_with_tip(points, *closed, ab, scale, mirror_w, stroke_ease);
             if let Some(st) = stroke {
                 stroke_canvas_path(frame, &partial, Some(st), scale, node.opacity);
             } else {
@@ -585,10 +591,12 @@ pub(super) fn draw_design_node_animated(
             tip
         }
         NodeKind::Line { x1, y1, x2, y2, stroke } => {
-            let p0 = Point::new(ab.x + *x1 * scale, ab.y + *y1 * scale);
-            let p1 = Point::new(
-                ab.x + (*x1 + (*x2 - *x1) * ease) * scale,
-                ab.y + (*y1 + (*y2 - *y1) * ease) * scale,
+            let p0 = map_doc_pt([*x1, *y1], ab, scale, mirror_w);
+            let p1 = map_doc_pt(
+                [*x1 + (*x2 - *x1) * ease, *y1 + (*y2 - *y1) * ease],
+                ab,
+                scale,
+                mirror_w,
             );
             let path = canvas::Path::line(p0, p1);
             stroke_canvas_path(frame, &path, Some(stroke), scale, node.opacity);
@@ -627,7 +635,7 @@ pub(super) fn draw_design_node_animated(
         NodeKind::Text { .. } | NodeKind::Raster { .. } | NodeKind::Image { .. } => {
             let mut faded = node.clone();
             faded.opacity *= ease;
-            draw_design_node(frame, &faded, ab, scale, raster_tex);
+            draw_design_node(frame, &faded, ab, scale, mirror_w, raster_tex);
             Some(Point::new(sr.x + sr.width * ease, sr.center_y()))
         }
     };

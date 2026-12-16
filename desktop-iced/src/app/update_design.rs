@@ -426,6 +426,10 @@ impl QuickAgentApp {
                     self.state.design_studio.ensure_active_raster_layer();
                     self.state.design_studio.inspector_tab = DesignInspectorTab::Brushes;
                     self.state.design_studio.show_inspector = true;
+                } else if tool == DesignTool::LassoFill {
+                    self.state.design_studio.ensure_active_raster_layer();
+                    self.state.design_studio.inspector_tab = DesignInspectorTab::RegionFill;
+                    self.state.design_studio.show_inspector = true;
                 }
                 Task::none()
             }
@@ -929,6 +933,7 @@ impl QuickAgentApp {
                 if points.is_empty() {
                     return Task::none();
                 }
+                self.state.design_studio.last_brush_doc_pt = points.last().copied();
                 self.state.design_studio.push_undo();
                 let layer_id = self.state.design_studio.ensure_active_raster_layer();
                 let mut brush = self.state.design_studio.brush;
@@ -1277,6 +1282,51 @@ impl QuickAgentApp {
             }
             SetBrushScatter(sc) => {
                 self.state.design_studio.brush.scatter = sc.clamp(0.0, 2.5);
+                Task::none()
+            }
+            CommitLassoFill(points) => self.handle_commit_lasso_fill(points),
+            PickColorAt(pt) => self.handle_pick_color_at(pt),
+            ConvertSelectedToPath => self.handle_convert_selected_to_path(),
+            SubtractTopShape => self.handle_subtract_top_shape(),
+            ToggleBezierAnchorSmooth { id, index } => {
+                self.handle_toggle_bezier_anchor_smooth(id, index)
+            }
+            SetBrushStabilizer(v) => {
+                self.state.design_studio.brush_stabilizer = v.clamp(0.0, 1.0);
+                Task::none()
+            }
+            ToggleMirrorView => self.handle_toggle_mirror_view(),
+            PickReferenceImage => self.handle_pick_reference_image(),
+            ReferenceImageLoaded(res) => self.handle_reference_image_loaded(res),
+            ToggleReferencePanel => {
+                let r = &mut self.state.design_studio.ref_image;
+                if r.color_handle.is_none() {
+                    return self.handle_pick_reference_image();
+                }
+                r.open = !r.open;
+                Task::none()
+            }
+            ToggleReferenceGrayscale => {
+                self.state.design_studio.ref_image.grayscale =
+                    !self.state.design_studio.ref_image.grayscale;
+                Task::none()
+            }
+            ToggleReferenceGrid => {
+                self.state.design_studio.ref_image.show_grid =
+                    !self.state.design_studio.ref_image.show_grid;
+                Task::none()
+            }
+            SetReferenceOpacity(v) => {
+                self.state.design_studio.ref_image.opacity = v.clamp(0.2, 1.0);
+                Task::none()
+            }
+            AdjustReferenceWidth(delta) => {
+                let r = &mut self.state.design_studio.ref_image;
+                r.panel_width = (r.panel_width + delta).clamp(140.0, 440.0);
+                Task::none()
+            }
+            ClearReferenceImage => {
+                self.state.design_studio.ref_image = crate::state::DesignRefImageState::default();
                 Task::none()
             }
             ToggleBrushTaper => {

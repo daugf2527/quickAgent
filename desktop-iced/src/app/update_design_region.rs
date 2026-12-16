@@ -11,7 +11,7 @@ use rust_design::{
     TiledBitmap, paint_region,
 };
 
-fn build_style(cfg: &RegionFillConfig) -> RegionStyle {
+pub(super) fn build_style(cfg: &RegionFillConfig) -> RegionStyle {
     match cfg.style {
         RegionFillStyleKind::CharcoalHatch => RegionStyle::CharcoalHatch {
             angle_deg: cfg.hatch_angle_deg,
@@ -40,7 +40,7 @@ fn lighten(col: Rgba8, factor: f32) -> Rgba8 {
     Rgba8::rgb(mix(col.r), mix(col.g), mix(col.b))
 }
 
-fn build_shading(cfg: &RegionFillConfig, bounds: [f32; 4]) -> RegionShading {
+pub(super) fn build_shading(cfg: &RegionFillConfig, bounds: [f32; 4]) -> RegionShading {
     let [x, y, w, h] = bounds;
     let cx = x + w * 0.5;
     let cy = y + h * 0.5;
