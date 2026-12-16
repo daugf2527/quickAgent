@@ -231,38 +231,97 @@ fn sample_palette_4(pal: &[Rgba8; 4], lit: f32) -> Rgba8 {
     }
 }
 
-/// Directional charcoal hatching density (`0..1`) with 30° cross-hatching in deep shadows.
+/// Directional charcoal hatching density (`0..1`) with crisp fine-arts 2.4px
+/// 30° diamond cross-hatching, flowing stroke taper, and breathable paper tooth.
 #[inline]
 fn charcoal_hatch_val(px: f32, py: f32, angle_rad: f32, darkness: f32, seed: u32) -> f32 {
     if darkness <= 0.015 {
         return 0.0;
     }
-    let pass = |ang: f32, spacing: f32, s: u32| -> f32 {
+    let pass = |ang: f32, spacing: f32, intensity: f32, s: u32| -> f32 {
         let (sa, ca) = ang.sin_cos();
         let u = px * ca + py * sa;
         let v = -px * sa + py * ca;
-        let wobble = (value_noise(u * 0.05, v * 0.05, s) - 0.5) * 1.4;
-        let line_id = ((v + wobble) / spacing).floor() as i32;
-        let frac = ((v + wobble) / spacing).fract().abs();
-        let dist = (frac - 0.5).abs() * spacing;
-        let jitter = hash2d(line_id, 17, s);
-        let half_w = 0.55 + darkness * 1.25;
-        let core = smoothstep(half_w + 0.5, (half_w - 0.35).max(0.0), dist);
-        let pressure = 0.72 + 0.28 * value_noise(u * 0.09, line_id as f32 * 0.7, s ^ 0x91);
-        core * pressure * (0.78 + 0.22 * jitter)
+        // Gentle low-frequency organic hand wobble (keeps strokes long and flowing, never fabric-noisy).
+        let wobble = (value_noise(u * 0.020, v * 0.032, s) - 0.5) * spacing * 0.36;
+        let v_shifted = v + wobble;
+        let line_id = (v_shifted / spacing).floor() as i32;
+        let local_v = (v_shifted / spacing - line_id as f32 - 0.5).abs() * spacing;
+        let line_var = hash2d(line_id, 17, s ^ 0x3C6E);
+        // Keep pencil tips fine so breathable paper gaps remain visible between strokes.
+        let half_w = ((0.44 + intensity * 0.36) * (0.72 + 0.48 * line_var)).clamp(0.32, spacing * 0.44);
+        let stroke_profile = smoothstep(half_w + 0.52, (half_w - 0.36).max(0.0), local_v);
+        if stroke_profile <= 0.001 {
+            return 0.0;
+        }
+        // Natural long flowing pencil stroke rhythm (entry/exit taper along stroke direction).
+        let seg_len = 56.0 + line_var * 84.0;
+        let seg_phase = (u + line_var * 97.0).rem_euclid(seg_len) / seg_len;
+        let seg_taper = (smoothstep(0.0, 0.14, seg_phase) * smoothstep(1.0, 0.86, seg_phase)).max(0.32);
+        let along_grain = 0.58 + 0.42 * value_noise(u * 0.15, line_id as f32 * 1.6, s ^ 0x7711);
+        // Sparse lines drop out cleanly in light halftones so tonal density scales organically.
+        let line_threshold = (1.0 - intensity).clamp(0.0, 0.90) * 0.62;
+        let visibility = smoothstep(line_threshold - 0.12, line_threshold + 0.18, line_var);
+        (stroke_profile * seg_taper * along_grain * visibility).clamp(0.0, 1.0)
     };
-    let p1 = pass(angle_rad, 4.4, seed);
-    let p2 = if darkness > 0.36 {
-        let k = smoothstep(0.36, 0.74, darkness);
-        pass(angle_rad + 0.54, 4.8, seed ^ 0x5A3C) * k * 0.85
+    // Primary fine pencil pass (~2.5px spacing) + 30° (0.5236 rad) diamond cross-hatching in shadows.
+    let p1 = pass(angle_rad, 2.5, darkness, seed);
+    let p2 = if darkness > 0.24 {
+        let k = smoothstep(0.24, 0.64, darkness);
+        pass(angle_rad + 0.5236, 2.6, darkness, seed ^ 0x5A3C) * k * 0.86
     } else {
         0.0
     };
-    let hatch = (p1 + p2 * (1.0 - p1 * 0.4)).clamp(0.0, 1.0);
+    let p3 = if darkness > 0.64 {
+        let k = smoothstep(0.64, 0.92, darkness);
+        pass(angle_rad - 0.48, 2.4, darkness, seed ^ 0x91B7) * k * 0.52
+    } else {
+        0.0
+    };
+    let h12 = (p1 + p2 * (1.0 - p1 * 0.45)).clamp(0.0, 1.0);
+    let hatch = (h12 + p3 * (1.0 - h12 * 0.45)).clamp(0.0, 1.0);
     let tooth = paper_tooth(px, py, seed);
-    let body = (0.34 + 0.66 * hatch) * darkness;
-    let grain_mod = 0.70 + 0.30 * smoothstep(0.15, 0.85, tooth);
+    // Hatch-dominant shading with a light graphite undertone so every 30° stroke reads crisply.
+    let body = (0.18 + 0.82 * hatch) * darkness;
+    let grain_mod = 0.72 + 0.28 * smoothstep(0.15, 0.85, tooth);
     (body * grain_mod).clamp(0.0, 1.0)
+}
+
+/// Fast 2-pass separable box blur for softening 3D cast-shadow penumbra masks while
+/// keeping individual 30° charcoal pencil strokes razor-sharp inside the shadow.
+fn blur_scalar_field(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let mut tmp = vec![0.0f32; w * h];
+    let mut dst = vec![0.0f32; w * h];
+    let r = radius as isize;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut sum = 0.0f32;
+            let mut cnt = 0.0f32;
+            for dx in -r..=r {
+                let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                sum += src[row + xx];
+                cnt += 1.0;
+            }
+            tmp[row + x] = sum / cnt;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0.0f32;
+            let mut cnt = 0.0f32;
+            for dy in -r..=r {
+                let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                sum += tmp[yy * w + x];
+                cnt += 1.0;
+            }
+            dst[y * w + x] = sum / cnt;
+        }
+    }
+    dst
 }
 
 #[derive(Clone, Copy)]
@@ -270,6 +329,7 @@ struct GPixel {
     depth: f32,
     normal: Vec3,
     world_pos: Vec3,
+    #[allow(dead_code)]
     face_id: u32,
     material: u16,
     hit: bool,
@@ -291,6 +351,7 @@ impl Default for GPixel {
 struct TriData {
     v: [Vec3; 3],
     n: [Vec3; 3],
+    #[allow(dead_code)]
     face_id: u32,
     material: u16,
 }
@@ -1285,24 +1346,26 @@ pub fn render_scene3d_to_doc(
             );
 
             if build_pencil_creases {
-                // Average adjacent face lighting to give hand-drawn rhythm: darker on shadow turns, lighter on lit planes!
+                // Academy lighting-modulated pencil edges: bright sunlit borders dissolve into the
+                // hatched background (never cartoon cel-shaded outlines!), while shadow-side turns
+                // retain crisp delicate graphite accents.
                 let avg_lit = adj
                     .iter()
                     .map(|(fn_, _)| (fn_.dot(key_dir) * 0.5 + 0.5).clamp(0.0, 1.0))
                     .sum::<f32>()
                     / adj.len().max(1) as f32;
-                let shadow_boost = 1.0 - avg_lit * 0.62;
+                let shadow_boost = (1.0 - avg_lit).clamp(0.0, 1.0);
                 if scene.style == Render3DStyle::CharcoalPlanar {
                     let sharp = ((0.96 - dihedral) / 0.55).clamp(0.15, 1.0);
                     let pa = if is_silhouette {
-                        (0.32 + 0.42 * shadow_boost).clamp(0.18, 0.78)
+                        (0.04 + 0.38 * shadow_boost * shadow_boost).clamp(0.03, 0.42)
                     } else if dihedral < 0.945 {
-                        (0.16 + 0.40 * sharp * shadow_boost).clamp(0.12, 0.62)
+                        (0.06 + 0.32 * sharp * shadow_boost).clamp(0.04, 0.38)
                     } else {
                         0.0
                     };
                     if pa > 0.05 {
-                        let pt = if is_silhouette { 1.25 } else { 0.95 };
+                        let pt = if is_silhouette { 0.95 } else { 0.82 };
                         draw_aa_line_ztested(
                             &mut pencil_crease_rgba,
                             w,
@@ -1320,23 +1383,25 @@ pub fn render_scene3d_to_doc(
                         );
                     }
                 } else if is_silhouette {
-                    // Subtle graphite silhouette contour for smooth realistic charcoal busts.
-                    let pa = (0.16 + 0.30 * shadow_boost).clamp(0.10, 0.46);
-                    draw_aa_line_ztested(
-                        &mut pencil_crease_rgba,
-                        w,
-                        h,
-                        s0,
-                        s1,
-                        p0[2],
-                        p1[2],
-                        &gbuf_hi,
-                        sw,
-                        sh,
-                        graphite_col,
-                        pa,
-                        1.0,
-                    );
+                    // Ultra-subtle graphite contour only on shadow-side silhouette of realistic plaster.
+                    let pa = (0.02 + 0.28 * shadow_boost * shadow_boost).clamp(0.0, 0.30);
+                    if pa > 0.05 {
+                        draw_aa_line_ztested(
+                            &mut pencil_crease_rgba,
+                            w,
+                            h,
+                            s0,
+                            s1,
+                            p0[2],
+                            p1[2],
+                            &gbuf_hi,
+                            sw,
+                            sh,
+                            graphite_col,
+                            pa,
+                            0.85,
+                        );
+                    }
                 }
             }
         }
@@ -1380,14 +1445,14 @@ pub fn render_scene3d_to_doc(
             let wall_pt = center3d + cam_fwd * (ext_r * 0.55);
             let wall_n = -cam_fwd;
 
-            for y in 0..h {
-                let ny = y as f32 / h as f32;
-                let ndc_y = 1.0 - 2.0 * (y as f32 + 0.5) / h as f32;
-                for x in 0..w {
-                    let nx = x as f32 / w as f32;
-                    let idx = (y * w + x) * 4;
-                    let mut wall_shadow = 0.0f32;
-                    if scene.shadow_catcher && !tris.is_empty() && scene.light.shadow_strength > 0.01 {
+            // Pre-evaluate raw 3D wall cast shadow scalar mask and apply a fast 2-pass
+            // separable penumbra blur so cast shadow edges fade softly like real charcoal
+            // while preserving razor-sharp 30° pencil strokes inside the shadow.
+            let mut raw_wall_shadow = vec![0.0f32; w * h];
+            if scene.shadow_catcher && !tris.is_empty() && scene.light.shadow_strength > 0.01 {
+                for y in 0..h {
+                    let ndc_y = 1.0 - 2.0 * (y as f32 + 0.5) / h as f32;
+                    for x in 0..w {
                         let ndc_x = 2.0 * (x as f32 + 0.5) / w as f32 - 1.0;
                         let ray_dir = (cam_fwd
                             + cam_right * (ndc_x * aspect * tan_half)
@@ -1406,13 +1471,29 @@ pub fn render_scene3d_to_doc(
                                     wall_n,
                                     key_dir,
                                 );
-                                // Soft distance vignette so cast wall shadow fades gracefully like real plaster sketches.
-                                let dist_fade = (1.0 - ((hit - wall_pt).len() / (ext_r * 1.85)).powi(2))
+                                let dist_fade = (1.0 - ((hit - wall_pt).len() / (ext_r * 1.75)).powi(2))
                                     .clamp(0.0, 1.0);
-                                wall_shadow = ((1.0 - lit_s) * dist_fade * 0.42).clamp(0.0, 0.44);
+                                raw_wall_shadow[y * w + x] =
+                                    ((1.0 - lit_s) * dist_fade * 0.46).clamp(0.0, 0.48);
                             }
                         }
                     }
+                }
+            }
+            let penumbra_r = ((w.min(h) as f32 * 0.012).round() as usize).clamp(3, 10);
+            let soft_wall_shadow = if scene.shadow_catcher && !tris.is_empty() {
+                let pass1 = blur_scalar_field(&raw_wall_shadow, w, h, penumbra_r);
+                blur_scalar_field(&pass1, w, h, (penumbra_r / 2).max(2))
+            } else {
+                raw_wall_shadow
+            };
+
+            for y in 0..h {
+                let ny = y as f32 / h as f32;
+                for x in 0..w {
+                    let nx = x as f32 / w as f32;
+                    let idx = (y * w + x) * 4;
+                    let wall_shadow = soft_wall_shadow[y * w + x];
 
                     if is_clay {
                         let grad = (0.07 + 0.07 * ny + wall_shadow * 0.55).clamp(0.0, 0.45);
@@ -1421,13 +1502,18 @@ pub fn render_scene3d_to_doc(
                         bg_rgba[idx + 2] = 198;
                         bg_rgba[idx + 3] = (grad * 255.0) as u8;
                     } else {
-                        let lit_side = (1.0 - nx * 1.12).clamp(0.0, 1.0) * (1.0 - ny * 0.58).clamp(0.0, 1.0);
-                        let radial = (1.0 - ((nx - 0.45).hypot(ny - 0.45) * 1.4)).clamp(0.0, 1.0);
-                        let ambient = (lit_side * 0.14 + radial * 0.05).clamp(0.0, 0.18);
-                        let strength = (ambient + wall_shadow).clamp(0.0, 0.52);
+                        // Academy background tonal wash: stronger crisp 30° hatching behind the
+                        // upper-left sunlit side so bright white plaster edges pop without outlines!
+                        let border_fade = smoothstep(0.02, 0.14, nx)
+                            * smoothstep(0.98, 0.84, nx)
+                            * smoothstep(0.02, 0.12, ny)
+                            * smoothstep(0.98, 0.82, ny);
+                        let lit_side = (1.0 - nx * 1.05).clamp(0.0, 1.0) * (1.0 - ny * 0.62).clamp(0.0, 1.0);
+                        let ambient = (lit_side * 0.34 * border_fade).clamp(0.0, 0.34);
+                        let strength = (ambient + wall_shadow).clamp(0.0, 0.56);
                         let tooth = paper_tooth(x as f32, y as f32, scene.seed ^ 0xBB);
                         let hval = charcoal_hatch_val(x as f32, y as f32, -0.74, strength, scene.seed ^ 0xBB);
-                        let soft_bg = ((hval * 0.56 + strength * 0.44) * (0.74 + 0.26 * tooth)).clamp(0.0, 0.48);
+                        let soft_bg = ((hval * 0.84 + strength * 0.16) * (0.76 + 0.24 * tooth)).clamp(0.0, 0.54);
                         bg_rgba[idx] = bg_charcoal.r;
                         bg_rgba[idx + 1] = bg_charcoal.g;
                         bg_rgba[idx + 2] = bg_charcoal.b;
@@ -1488,29 +1574,36 @@ pub fn render_scene3d_to_doc(
                         body_hi[idx + 2] = (base.b as f32 * k).round().clamp(0.0, 255.0) as u8;
                         body_hi[idx + 3] = 255;
                     } else {
-                        let hatch_ang = -0.78 + (g.normal.x * 0.22 - g.normal.y * 0.12);
-                        // In `CharcoalRealistic`, emphasize the academic core-shadow terminator (`ndotl ≈ 0.05`)
-                        // while letting shadow-side bounce light breathe softly!
-                        let core_boost = if is_realistic {
-                            (-((ndotl - 0.06) / 0.22).powi(2)).exp() * 0.14
-                        } else {
-                            0.0
-                        };
-                        let darkness = (((0.88 - lit) / 0.88).clamp(0.0, 1.0).powf(1.20) * 0.90 + core_boost)
-                            .clamp(0.0, 0.96);
+                        let hatch_ang = -0.78 + (g.normal.x * 0.20 - g.normal.y * 0.10);
+                        // Emphasize the academic core-shadow terminator (`ndotl ≈ 0.05`) while
+                        // letting shadow-side bounce light breathe softly.
+                        let core_boost = (-((ndotl - 0.06) / 0.22).powi(2)).exp()
+                            * if is_realistic { 0.14 } else { 0.08 };
+                        let darkness = (((0.88 - lit) / 0.88).clamp(0.0, 1.0).powf(1.22) * 0.88 + core_boost)
+                            .clamp(0.0, 0.94);
                         let tooth = paper_tooth(ax, ay, scene.seed ^ 0x4123);
+                        // Use continuous plane-coherent seed (never per-triangle confetti!) so long
+                        // 30° pencil strokes flow seamlessly across coplanar cube faces & smooth spheres.
+                        let plane_seed = if is_realistic {
+                            scene.seed ^ 0x31
+                        } else {
+                            let qx = (g.normal.x * 3.0).round() as i32 as u32;
+                            let qy = (g.normal.y * 3.0).round() as i32 as u32;
+                            let qz = (g.normal.z * 3.0).round() as i32 as u32;
+                            scene.seed ^ qx.wrapping_mul(374761393) ^ qy.wrapping_mul(668265263) ^ qz.wrapping_mul(2147483647)
+                        };
                         let hval = charcoal_hatch_val(
                             ax,
                             ay,
                             hatch_ang,
                             darkness,
-                            scene.seed ^ (if is_realistic { 0x31 } else { g.face_id.wrapping_mul(17) }),
+                            plane_seed,
                         );
-                        let chamois = darkness * (0.78 + 0.22 * tooth);
+                        let chamois = darkness * (0.76 + 0.24 * tooth);
                         let tone = if is_realistic {
-                            (hval * 0.54 + chamois * 0.46).clamp(0.0, 0.96)
+                            (hval * 0.72 + chamois * 0.28).clamp(0.0, 0.94)
                         } else {
-                            (hval * 0.64 + chamois * 0.36).clamp(0.0, 0.96)
+                            (hval * 0.82 + chamois * 0.18).clamp(0.0, 0.94)
                         };
                         let ink = lerp_rgb(charcoal_mid, charcoal_dark, smoothstep(0.32, 0.84, darkness));
                         let final_col = lerp_rgb(paper, ink, tone);
