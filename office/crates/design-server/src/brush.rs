@@ -11,6 +11,8 @@ pub enum BrushPresetId {
     InkPen,
     SoftAirbrush,
     CharcoalPencil,
+    PencilHatch,
+    CrossHatch,
     SmudgeBlender,
     MarkerChisel,
     Watercolor,
@@ -20,10 +22,12 @@ pub enum BrushPresetId {
 }
 
 impl BrushPresetId {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::InkPen,
         Self::SoftAirbrush,
         Self::CharcoalPencil,
+        Self::PencilHatch,
+        Self::CrossHatch,
         Self::SmudgeBlender,
         Self::MarkerChisel,
         Self::Watercolor,
@@ -32,11 +36,17 @@ impl BrushPresetId {
         Self::SoftEraser,
     ];
 
+    pub fn is_hatch(self) -> bool {
+        matches!(self, Self::PencilHatch | Self::CrossHatch)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::InkPen => "勾线硬笔",
             Self::SoftAirbrush => "柔边喷枪",
             Self::CharcoalPencil => "素描炭笔",
+            Self::PencilHatch => "素描排线",
+            Self::CrossHatch => "交叉排线",
             Self::SmudgeBlender => "涂抹擦笔",
             Self::MarkerChisel => "扁头马克笔",
             Self::Watercolor => "水彩晕染",
@@ -51,6 +61,8 @@ impl BrushPresetId {
             Self::InkPen => "锐利收尖 · 线稿",
             Self::SoftAirbrush => "羽化过渡 · 体积光",
             Self::CharcoalPencil => "纸纹颗粒 · 素描",
+            Self::PencilHatch => "世界坐标 · 平行排线",
+            Self::CrossHatch => "60° 菱形 · 暗部叠线",
             Self::SmudgeBlender => "揉匀明暗 · 擦笔",
             Self::MarkerChisel => "斜角扁头 · 叠色",
             Self::Watercolor => "柔边低流量 · 晕染",
@@ -65,6 +77,8 @@ impl BrushPresetId {
             "ink_pen" | "ink" | "pen" => Some(Self::InkPen),
             "soft_airbrush" | "airbrush" => Some(Self::SoftAirbrush),
             "charcoal_pencil" | "charcoal" | "pencil" => Some(Self::CharcoalPencil),
+            "pencil_hatch" | "hatch" | "hatching" | "sketch_hatch" => Some(Self::PencilHatch),
+            "cross_hatch" | "crosshatch" | "diamond_hatch" => Some(Self::CrossHatch),
             "smudge_blender" | "smudge" | "blender" | "rub" => Some(Self::SmudgeBlender),
             "marker_chisel" | "marker" => Some(Self::MarkerChisel),
             "watercolor" | "water" => Some(Self::Watercolor),
@@ -111,6 +125,30 @@ impl BrushPresetId {
                 angle_deg: 25.0,
                 grain: 0.68,
                 scatter: 0.14,
+                taper: true,
+            },
+            Self::PencilHatch => BrushSettings {
+                preset: self,
+                radius: 26.0,
+                hardness: 0.36,
+                opacity: 0.72,
+                spacing: 0.24,
+                roundness: 0.88,
+                angle_deg: -45.0,
+                grain: 0.65,
+                scatter: 0.18,
+                taper: true,
+            },
+            Self::CrossHatch => BrushSettings {
+                preset: self,
+                radius: 24.0,
+                hardness: 0.34,
+                opacity: 0.76,
+                spacing: 0.26,
+                roundness: 0.88,
+                angle_deg: -45.0,
+                grain: 0.68,
+                scatter: 0.20,
                 taper: true,
             },
             Self::SmudgeBlender => BrushSettings {

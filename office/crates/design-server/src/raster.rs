@@ -96,6 +96,111 @@ impl TiledBitmap {
         ])
     }
 
+    /// O(1) sparse pixel alpha lookup in artboard document coordinates.
+    pub fn alpha_at(&self, doc_x: f32, doc_y: f32) -> u8 {
+        if self.tiles.is_empty() {
+            return 0;
+        }
+        let gx = (doc_x - self.offset[0]).floor() as i32;
+        let gy = (doc_y - self.offset[1]).floor() as i32;
+        let tx = gx.div_euclid(TILE_SIZE);
+        let ty = gy.div_euclid(TILE_SIZE);
+        let Some(tile) = self.tiles.get(&(tx, ty)) else {
+            return 0;
+        };
+        let lx = gx.rem_euclid(TILE_SIZE) as usize;
+        let ly = gy.rem_euclid(TILE_SIZE) as usize;
+        tile[(ly * (TILE_SIZE as usize) + lx) * 4 + 3]
+    }
+
+    /// Pixel-accurate hit test for the Select tool: returns true if any pixel within
+    /// `radius` px around `(doc_x, doc_y)` has alpha >= `min_alpha`.
+    /// Transparent pixels fall straight through to layers below (Photoshop/Procreate behavior).
+    pub fn has_opaque_near(&self, doc_x: f32, doc_y: f32, radius: i32, min_alpha: u8) -> bool {
+        let Some([bx, by, bw, bh]) = self.bounds() else {
+            return false;
+        };
+        let r_f = radius.max(0) as f32;
+        if doc_x < bx - r_f || doc_x > bx + bw + r_f || doc_y < by - r_f || doc_y > by + bh + r_f {
+            return false;
+        }
+        let cx = (doc_x - self.offset[0]).floor() as i32;
+        let cy = (doc_y - self.offset[1]).floor() as i32;
+        for dy in -radius..=radius {
+            let gy = cy + dy;
+            let ty = gy.div_euclid(TILE_SIZE);
+            let ly = gy.rem_euclid(TILE_SIZE) as usize;
+            for dx in -radius..=radius {
+                let gx = cx + dx;
+                let tx = gx.div_euclid(TILE_SIZE);
+                if let Some(tile) = self.tiles.get(&(tx, ty)) {
+                    let lx = gx.rem_euclid(TILE_SIZE) as usize;
+                    if tile[(ly * (TILE_SIZE as usize) + lx) * 4 + 3] >= min_alpha {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Marquee hit test: returns true if any painted pixel (alpha >= `min_alpha`) lies
+    /// inside document rectangle `[rx, ry, rw, rh]`.
+    pub fn intersects_opaque_rect(
+        &self,
+        rx: f32,
+        ry: f32,
+        rw: f32,
+        rh: f32,
+        min_alpha: u8,
+    ) -> bool {
+        let Some([bx, by, bw, bh]) = self.bounds() else {
+            return false;
+        };
+        let rx1 = rx + rw;
+        let ry1 = ry + rh;
+        if bx > rx1 || bx + bw < rx || by > ry1 || by + bh < ry {
+            return false;
+        }
+        let x0 = (rx.max(bx) - self.offset[0]).floor() as i32;
+        let y0 = (ry.max(by) - self.offset[1]).floor() as i32;
+        let x1 = (rx1.min(bx + bw) - self.offset[0]).ceil() as i32;
+        let y1 = (ry1.min(by + bh) - self.offset[1]).ceil() as i32;
+        if x1 < x0 || y1 < y0 {
+            return false;
+        }
+        let tx0 = x0.div_euclid(TILE_SIZE);
+        let tx1 = x1.div_euclid(TILE_SIZE);
+        let ty0 = y0.div_euclid(TILE_SIZE);
+        let ty1 = y1.div_euclid(TILE_SIZE);
+        for ty in ty0..=ty1 {
+            let tile_y0 = ty * TILE_SIZE;
+            let ly_start = (y0 - tile_y0).clamp(0, TILE_SIZE - 1) as usize;
+            let ly_end = (y1 - tile_y0).clamp(0, TILE_SIZE - 1) as usize;
+            for tx in tx0..=tx1 {
+                let Some(tile) = self.tiles.get(&(tx, ty)) else {
+                    continue;
+                };
+                let tile_x0 = tx * TILE_SIZE;
+                let lx_start = (x0 - tile_x0).clamp(0, TILE_SIZE - 1) as usize;
+                let lx_end = (x1 - tile_x0).clamp(0, TILE_SIZE - 1) as usize;
+                let mut ly = ly_start;
+                while ly <= ly_end {
+                    let row = ly * (TILE_SIZE as usize);
+                    let mut lx = lx_start;
+                    while lx <= lx_end {
+                        if tile[(row + lx) * 4 + 3] >= min_alpha {
+                            return true;
+                        }
+                        lx += 2;
+                    }
+                    ly += 2;
+                }
+            }
+        }
+        false
+    }
+
     /// Interpolated round soft/hard brush or eraser stroke between two artboard points.
     pub fn stroke_segment(
         &mut self,
@@ -416,6 +521,16 @@ impl TiledBitmap {
             self.stroke_path_watercolor(points, brush, color, None);
             return;
         }
+        if !erase && brush.preset.is_hatch() {
+            self.stroke_path_pencil_hatch(
+                points,
+                brush,
+                color,
+                alpha_lock,
+                brush.preset == BrushPresetId::CrossHatch,
+            );
+            return;
+        }
         let base_r = brush.radius.clamp(1.0, 128.0);
         let spacing = (base_r * brush.spacing.clamp(0.08, 2.5)).max(0.9);
         let mut total_len = 0.0f32;
@@ -636,6 +751,214 @@ impl TiledBitmap {
                     tile[idx + 2] = (((glaze_b * alpha + db * da * (1.0 - alpha)) * inv)
                         .clamp(0.0, 1.0)
                         * 255.0)
+                        .round() as u8;
+                    tile[idx + 3] = (out_a * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+
+    /// World-space organic pencil hatching & 60° diamond cross-hatching brush:
+    /// Because line coordinates are anchored in canvas world space, sweeping over the
+    /// same shadow region repeatedly aligns seamlessly without turning into flat grey mud;
+    /// switching `angle_deg` (or using `CrossHatch`) layers crisp cross-hatched dark tones.
+    fn stroke_path_pencil_hatch(
+        &mut self,
+        points: &[[f32; 2]],
+        brush: &BrushSettings,
+        color: Rgba8,
+        alpha_lock: bool,
+        cross_hatch: bool,
+    ) {
+        if points.is_empty() {
+            return;
+        }
+        let base_r = brush.radius.clamp(2.0, 128.0);
+        let step_dist = (base_r * 0.22).clamp(1.2, 10.0);
+        let hardness = brush.hardness.clamp(0.05, 0.95);
+        let grain = brush.grain.clamp(0.0, 1.0);
+        let wobble_amp = 0.42 + brush.scatter.clamp(0.0, 2.0) * 0.48;
+        let pitch = (2.8 + brush.spacing.clamp(0.08, 1.8) * 11.0).clamp(3.2, 22.0);
+        let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0);
+
+        let mut total_len = 0.0f32;
+        for w in points.windows(2) {
+            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+        }
+        let mut dabs: Vec<([f32; 2], f32, f32)> = Vec::new();
+        if points.len() == 1 {
+            dabs.push((
+                [points[0][0] - self.offset[0], points[0][1] - self.offset[1]],
+                base_r,
+                1.0,
+            ));
+        } else {
+            let mut walked = 0.0f32;
+            for (seg_idx, w) in points.windows(2).enumerate() {
+                let fx = w[0][0] - self.offset[0];
+                let fy = w[0][1] - self.offset[1];
+                let tx = w[1][0] - self.offset[0];
+                let ty = w[1][1] - self.offset[1];
+                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
+                let steps = ((seg_len / step_dist).ceil() as usize).max(1);
+                let start_i = if seg_idx == 0 { 0 } else { 1 };
+                for i in start_i..=steps {
+                    let frac = i as f32 / steps as f32;
+                    let prog = if total_len > 1e-3 {
+                        ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    let (tr, ta) = stroke_taper_factors(prog, brush, false);
+                    dabs.push((
+                        [fx + (tx - fx) * frac, fy + (ty - fy) * frac],
+                        (base_r * (0.45 + 0.55 * tr)).max(1.5),
+                        ta,
+                    ));
+                }
+                walked += seg_len;
+            }
+        }
+
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for &([cx, cy], r, _) in &dabs {
+            min_x = min_x.min((cx - r - 2.0).floor() as i32);
+            max_x = max_x.max((cx + r + 2.0).ceil() as i32);
+            min_y = min_y.min((cy - r - 2.0).floor() as i32);
+            max_y = max_y.max((cy + r + 2.0).ceil() as i32);
+        }
+        let bw = (max_x - min_x + 1).max(0) as usize;
+        let bh = (max_y - min_y + 1).max(0) as usize;
+        if bw == 0 || bh == 0 || bw * bh > 4_194_304 {
+            return;
+        }
+
+        let mut field = vec![0.0f32; bw * bh];
+        for &([cx, cy], r, ta) in &dabs {
+            let x0 = ((cx - r).floor() as i32).max(min_x);
+            let x1 = ((cx + r).ceil() as i32).min(max_x);
+            let y0 = ((cy - r).floor() as i32).max(min_y);
+            let y1 = ((cy + r).ceil() as i32).min(max_y);
+            let inv_r = 1.0 / r.max(1.0);
+            for gy in y0..=y1 {
+                let dy = gy as f32 + 0.5 - cy;
+                let row = (gy - min_y) as usize * bw;
+                for gx in x0..=x1 {
+                    let dx = gx as f32 + 0.5 - cx;
+                    let d = (dx * dx + dy * dy).sqrt() * inv_r;
+                    if d < 1.0 {
+                        let falloff = if d <= hardness {
+                            1.0
+                        } else {
+                            let t = ((d - hardness) / (1.0 - hardness).max(0.05)).clamp(0.0, 1.0);
+                            1.0 - t * t * (3.0 - 2.0 * t)
+                        };
+                        let cov = falloff * ta;
+                        let cell = &mut field[row + (gx - min_x) as usize];
+                        if cov > *cell {
+                            *cell = cov;
+                        }
+                    }
+                }
+            }
+        }
+
+        let ang1 = brush.angle_deg.to_radians();
+        let (sin1, cos1) = ang1.sin_cos();
+        // Classic fine-arts 58° diamond cross-hatching (avoids sterile 90° plaid)
+        let ang2 = (brush.angle_deg + 58.0).to_radians();
+        let (sin2, cos2) = ang2.sin_cos();
+        let sr = color.r as f32 / 255.0;
+        let sg = color.g as f32 / 255.0;
+        let sb = color.b as f32 / 255.0;
+
+        for gy in min_y..=max_y {
+            let row = (gy - min_y) as usize * bw;
+            let ty = gy.div_euclid(TILE_SIZE);
+            let ly = gy.rem_euclid(TILE_SIZE) as usize;
+            let wy = gy as f32 + 0.5 + self.offset[1];
+            for gx in min_x..=max_x {
+                let cov = field[row + (gx - min_x) as usize];
+                if cov <= 0.012 {
+                    continue;
+                }
+                let wx = gx as f32 + 0.5 + self.offset[0];
+                let tooth = paper_grain_noise(gx, gy, 0x4841_5443);
+                let grain_mul = (1.0 - grain * 0.56) + grain * 0.56 * tooth;
+
+                let primary = eval_world_pencil_hatch(
+                    wx,
+                    wy,
+                    cos1,
+                    sin1,
+                    pitch,
+                    wobble_amp,
+                    cov,
+                    0x5048_4131,
+                );
+                let hatch = if cross_hatch {
+                    let secondary = eval_world_pencil_hatch(
+                        wx,
+                        wy,
+                        cos2,
+                        sin2,
+                        pitch * 1.12,
+                        wobble_amp,
+                        cov,
+                        0x4352_4F53,
+                    ) * 0.80;
+                    1.0 - (1.0 - primary) * (1.0 - secondary)
+                } else {
+                    primary
+                };
+
+                // Soft graphite smudge bed underneath crisp lines so shadow regions feel cohesive
+                let smudge_bed = cov * if cross_hatch { 0.16 } else { 0.10 } * tooth;
+                let signal = (hatch * cov + smudge_bed * (1.0 - hatch)).clamp(0.0, 1.0);
+                let alpha = (src_a * signal * grain_mul).clamp(0.0, 0.96);
+                if alpha <= 0.004 {
+                    continue;
+                }
+
+                let tx = gx.div_euclid(TILE_SIZE);
+                let lx = gx.rem_euclid(TILE_SIZE) as usize;
+                let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
+                if alpha_lock {
+                    let Some(tile) = self.tiles.get_mut(&(tx, ty)) else {
+                        continue;
+                    };
+                    let da = tile[idx + 3] as f32 / 255.0;
+                    if da <= 0.004 {
+                        continue;
+                    }
+                    let dr = tile[idx] as f32 / 255.0;
+                    let dg = tile[idx + 1] as f32 / 255.0;
+                    let db = tile[idx + 2] as f32 / 255.0;
+                    tile[idx] = ((sr * alpha + dr * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    tile[idx + 1] = ((sg * alpha + dg * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    tile[idx + 2] = ((sb * alpha + db * (1.0 - alpha)).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    continue;
+                }
+
+                let tile = self
+                    .tiles
+                    .entry((tx, ty))
+                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let dr = tile[idx] as f32 / 255.0;
+                let dg = tile[idx + 1] as f32 / 255.0;
+                let db = tile[idx + 2] as f32 / 255.0;
+                let da = tile[idx + 3] as f32 / 255.0;
+                let out_a = (alpha + da * (1.0 - alpha)).clamp(0.0, 1.0);
+                if out_a > 1e-5 {
+                    let inv = 1.0 / out_a;
+                    tile[idx] = (((sr * alpha + dr * da * (1.0 - alpha)) * inv).clamp(0.0, 1.0) * 255.0)
+                        .round() as u8;
+                    tile[idx + 1] = (((sg * alpha + dg * da * (1.0 - alpha)) * inv).clamp(0.0, 1.0) * 255.0)
+                        .round() as u8;
+                    tile[idx + 2] = (((sb * alpha + db * da * (1.0 - alpha)) * inv).clamp(0.0, 1.0) * 255.0)
                         .round() as u8;
                     tile[idx + 3] = (out_a * 255.0).round() as u8;
                 }
@@ -1202,7 +1525,10 @@ fn stroke_taper_factors(prog: f32, brush: &BrushSettings, is_imported: bool) -> 
         || brush.grain > 0.05
         || matches!(
             brush.preset,
-            BrushPresetId::CharcoalPencil | BrushPresetId::SmudgeBlender
+            BrushPresetId::CharcoalPencil
+                | BrushPresetId::PencilHatch
+                | BrushPresetId::CrossHatch
+                | BrushPresetId::SmudgeBlender
         );
     let min_alpha = if soft_pencil { 0.05 } else { 0.18 };
     let opacity_mul = min_alpha + (1.0 - min_alpha) * smooth;
@@ -1217,4 +1543,66 @@ fn paper_grain_noise(x: i32, y: i32, seed: u32) -> f32 {
     let n1 = (h1 & 0xFFFF) as f32 / 65535.0;
     let n2 = (h2 & 0xFFFF) as f32 / 65535.0;
     (n1 * 0.55 + n2 * 0.45).clamp(0.0, 1.0)
+}
+
+/// Evaluate an organic hand-drawn parallel graphite line field anchored in world space.
+/// Checks adjacent cells `(line_id - 1..=line_id + 1)` so per-line jitter never clips,
+/// adds gentle wrist wobble + per-line thickness/pressure variation + tapered longitudinal rhythm.
+#[inline]
+fn eval_world_pencil_hatch(
+    wx: f32,
+    wy: f32,
+    cos_a: f32,
+    sin_a: f32,
+    pitch: f32,
+    wobble_amp: f32,
+    cov: f32,
+    seed: u32,
+) -> f32 {
+    let u = wx * cos_a + wy * sin_a;
+    let v = -wx * sin_a + wy * cos_a;
+    let wobble = (u * 0.028 + v * 0.015).sin() * wobble_amp
+        + (u * 0.073 - v * 0.037).sin() * (wobble_amp * 0.35);
+    let vf = (v + wobble) / pitch;
+    let base_id = vf.floor() as i32;
+    let mut best = 0.0f32;
+    for offset in -1..=1 {
+        let line_id = base_id + offset;
+        let h1 = hash_u32((line_id as u32).wrapping_mul(0x9E37_79B1) ^ seed);
+        let h2 = hash_u32(h1 ^ 0x85EB_CA77);
+        let f1 = (h1 & 0xFFFF) as f32 / 65535.0;
+        let f2 = ((h1 >> 16) & 0xFFFF) as f32 / 65535.0;
+        let f3 = (h2 & 0xFFFF) as f32 / 65535.0;
+        let f4 = ((h2 >> 16) & 0xFFFF) as f32 / 65535.0;
+
+        // Per-line slight center jitter & gentle micro-drift along `u`
+        let drift = (u * (0.014 + f2 * 0.010) + f3 * 6.283).sin() * 0.14;
+        let center = line_id as f32 + 0.5 + (f1 - 0.5) * 0.28 + drift;
+        let dist = (vf - center).abs();
+
+        // Pencil stroke half-width responds to brush envelope (lighter at outer stroke edge)
+        let half_w = 0.13 + 0.09 * f2 + cov * 0.08;
+        let feather = 0.12;
+        if dist >= half_w + feather {
+            continue;
+        }
+        let cross_profile = if dist <= half_w {
+            1.0
+        } else {
+            let t = ((dist - half_w) / feather).clamp(0.0, 1.0);
+            1.0 - t * t * (3.0 - 2.0 * t)
+        };
+
+        // Hand-drawn longitudinal pencil rhythm: natural ~44..88px pencil lift/re-entry
+        let seg_len = 44.0 + f3 * 44.0;
+        let seg_pos = ((u + f4 * 256.0) / seg_len).rem_euclid(1.0);
+        let end_t = (seg_pos.min(1.0 - seg_pos) / 0.16).clamp(0.0, 1.0);
+        let rhythm = 0.36 + 0.64 * (end_t * end_t * (3.0 - 2.0 * end_t));
+        let pressure = 0.68 + 0.32 * f4;
+        let v_hit = cross_profile * rhythm * pressure;
+        if v_hit > best {
+            best = v_hit;
+        }
+    }
+    best
 }

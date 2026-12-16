@@ -640,6 +640,9 @@ impl DesignNode {
         if !self.visible || self.locked {
             return false;
         }
+        if let NodeKind::Raster { bitmap } = &self.kind {
+            return bitmap.has_opaque_near(px, py, 3, 12);
+        }
         let [x, y, w, h] = self.bounds();
         let pad = match &self.kind {
             NodeKind::Line { stroke, .. } => (stroke.width * 0.5).max(6.0),
@@ -1043,19 +1046,23 @@ impl DesignDocument {
         self.layers
             .iter()
             .rev()
-            .find(|n| !n.is_raster() && n.hit_test(px, py))
+            .find(|n| n.hit_test(px, py))
             .map(|n| n.id.clone())
     }
 
-    /// Return all unlocked visible non-raster layer IDs intersecting the marquee rect `[x, y, w, h]`.
+    /// Return all unlocked visible layer IDs intersecting the marquee rect `[x, y, w, h]`
+    /// (raster layers use pixel-alpha intersection so transparent margins never steal selection).
     pub fn hit_test_rect(&self, rx: f32, ry: f32, rw: f32, rh: f32) -> Vec<String> {
         let rx1 = rx + rw;
         let ry1 = ry + rh;
         self.layers
             .iter()
             .filter(|n| {
-                if !n.visible || n.locked || n.is_raster() {
+                if !n.visible || n.locked {
                     return false;
+                }
+                if let NodeKind::Raster { bitmap } = &n.kind {
+                    return bitmap.intersects_opaque_rect(rx, ry, rw, rh, 12);
                 }
                 let [x, y, w, h] = n.bounds();
                 x <= rx1 && x + w >= rx && y <= ry1 && y + h >= ry

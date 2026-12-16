@@ -808,6 +808,7 @@ pub(super) fn parse_design_inspector_tab(raw: &str) -> Option<crate::state::Desi
     match raw.trim().to_ascii_lowercase().as_str() {
         "properties" | "props" => Some(DesignInspectorTab::Properties),
         "brushes" | "brush" => Some(DesignInspectorTab::Brushes),
+        "region" | "region_fill" | "shading" => Some(DesignInspectorTab::RegionFill),
         "svg" | "source" => Some(DesignInspectorTab::SvgSource),
         _ => None,
     }

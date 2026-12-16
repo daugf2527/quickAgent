@@ -7,6 +7,7 @@ mod coach_bar;
 mod color_picker;
 mod inspector;
 mod layers;
+mod region_panel;
 mod step_bar;
 pub(crate) mod svg_code;
 mod tool_icons;
@@ -309,6 +310,8 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             BrushPresetId::InkPen,
             BrushPresetId::SoftAirbrush,
             BrushPresetId::CharcoalPencil,
+            BrushPresetId::PencilHatch,
+            BrushPresetId::CrossHatch,
             BrushPresetId::SmudgeBlender,
             BrushPresetId::Watercolor,
             BrushPresetId::Calligraphy,

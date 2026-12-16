@@ -48,18 +48,21 @@ impl QuickAgentApp {
         if commit_undo {
             self.state.design_studio.push_undo();
         }
-        let mut rebuild_raster = false;
         for id in &ids {
             if let Some(node) = self.state.design_studio.doc.find_node_mut(id)
                 && !node.locked
             {
-                if node.is_raster() {
-                    rebuild_raster = true;
-                }
+                let shift_cached = node.is_raster() || node.is_image();
                 node.translate(dx, dy);
+                if shift_cached
+                    && let Some(tex) = self.state.design_studio.raster_textures.get_mut(id)
+                {
+                    tex.x += dx;
+                    tex.y += dy;
+                }
             }
         }
-        self.state.design_studio.mark_changed(rebuild_raster);
+        self.state.design_studio.mark_changed(false);
         Task::none()
     }
 

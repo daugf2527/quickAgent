@@ -94,7 +94,136 @@ pub enum DesignInspectorTab {
     #[default]
     Properties,
     Brushes,
+    RegionFill,
     SvgSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RegionFillStyleKind {
+    #[default]
+    CharcoalHatch,
+    CharcoalTone,
+    WatercolorWash,
+    GlowBloom,
+    SoftErase,
+}
+
+impl RegionFillStyleKind {
+    pub const ALL: [Self; 5] = [
+        Self::CharcoalHatch,
+        Self::CharcoalTone,
+        Self::WatercolorWash,
+        Self::GlowBloom,
+        Self::SoftErase,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CharcoalHatch => "炭笔排线",
+            Self::CharcoalTone => "柔炭粉",
+            Self::WatercolorWash => "湿边水彩",
+            Self::GlowBloom => "自发光",
+            Self::SoftErase => "柔橡皮",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RegionFillShadingKind {
+    #[default]
+    SphereForm,
+    Linear,
+    Radial,
+    Flat,
+}
+
+impl RegionFillShadingKind {
+    pub const ALL: [Self; 4] = [Self::SphereForm, Self::Linear, Self::Radial, Self::Flat];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SphereForm => "3D五大调",
+            Self::Linear => "线性渐变",
+            Self::Radial => "径向渐变",
+            Self::Flat => "纯色平铺",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RegionLightPreset {
+    #[default]
+    TopLeft,
+    TopRight,
+    TopCenter,
+    LeftSide,
+}
+
+impl RegionLightPreset {
+    pub const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::TopCenter,
+        Self::LeftSide,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "左上45°",
+            Self::TopRight => "右上45°",
+            Self::TopCenter => "顶光",
+            Self::LeftSide => "左侧光",
+        }
+    }
+
+    pub fn light_dir(self) -> [f32; 3] {
+        match self {
+            Self::TopLeft => [-0.62, -0.58, 0.53],
+            Self::TopRight => [0.62, -0.58, 0.53],
+            Self::TopCenter => [0.0, -0.82, 0.57],
+            Self::LeftSide => [-0.88, -0.18, 0.44],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionFillTarget {
+    SelectedShape,
+    FullCanvas,
+    DemoSphere,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RegionFillConfig {
+    pub style: RegionFillStyleKind,
+    pub shading: RegionFillShadingKind,
+    pub light: RegionLightPreset,
+    pub color: Rgba8,
+    pub opacity: f32,
+    pub hatch_angle_deg: f32,
+    pub spacing: f32,
+    pub feather_px: f32,
+    pub reflected_strength: f32,
+    pub grain: f32,
+    pub alpha_lock: bool,
+}
+
+impl Default for RegionFillConfig {
+    fn default() -> Self {
+        Self {
+            style: RegionFillStyleKind::CharcoalHatch,
+            shading: RegionFillShadingKind::SphereForm,
+            light: RegionLightPreset::TopLeft,
+            color: Rgba8::rgb(0x26, 0x24, 0x21),
+            opacity: 0.85,
+            hatch_angle_deg: -45.0,
+            spacing: 4.0,
+            feather_px: 0.0,
+            reflected_strength: 0.40,
+            grain: 0.48,
+            alpha_lock: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,6 +457,17 @@ pub enum DesignMessage {
     SetBrushGrain(f32),
     SetBrushScatter(f32),
     ToggleBrushTaper,
+    SetRegionFillStyle(RegionFillStyleKind),
+    SetRegionFillShading(RegionFillShadingKind),
+    SetRegionFillLight(RegionLightPreset),
+    SetRegionFillColor(Rgba8),
+    SetRegionFillOpacity(f32),
+    SetRegionFillAngle(f32),
+    SetRegionFillSpacing(f32),
+    SetRegionFillFeather(f32),
+    SetRegionFillReflected(f32),
+    ToggleRegionFillAlphaLock,
+    ApplyRegionFill(RegionFillTarget),
     AdjustBrushRadius(f32),
     AdjustBrushHardness(f32),
 
@@ -503,6 +643,7 @@ pub struct DesignStudioState {
     pub imported_brushes: Vec<rust_design::ImportedBrush>,
     pub active_imported_brush_id: Option<String>,
     pub brushes_loaded: bool,
+    pub region_fill: RegionFillConfig,
 }
 
 impl Default for DesignStudioState {
@@ -569,6 +710,7 @@ impl Default for DesignStudioState {
             imported_brushes: Vec::new(),
             active_imported_brush_id: None,
             brushes_loaded: false,
+            region_fill: RegionFillConfig::default(),
         };
         st.sync_inspector_inputs();
         st.rebuild_raster_textures();

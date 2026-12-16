@@ -165,6 +165,8 @@ mod tests {
             BrushPresetId::InkPen,
             BrushPresetId::SoftAirbrush,
             BrushPresetId::CharcoalPencil,
+            BrushPresetId::PencilHatch,
+            BrushPresetId::CrossHatch,
             BrushPresetId::Calligraphy,
             BrushPresetId::SparkleScatter,
         ] {
@@ -182,6 +184,154 @@ mod tests {
                 preset
             );
         }
+    }
+
+    #[test]
+    fn pencil_hatch_and_cross_hatch_brushes_render_world_space_lines() {
+        let mut single = TiledBitmap::new();
+        let mut hatch = BrushPresetId::PencilHatch.default_settings();
+        hatch.radius = 28.0;
+        hatch.angle_deg = -45.0;
+        single.stroke_path_with_brush(
+            &[[40.0, 60.0], [140.0, 60.0]],
+            &hatch,
+            Rgba8::rgb(42, 40, 38),
+            false,
+        );
+
+        let mut cross = TiledBitmap::new();
+        let mut ch = BrushPresetId::CrossHatch.default_settings();
+        ch.radius = 28.0;
+        ch.angle_deg = -45.0;
+        cross.stroke_path_with_brush(
+            &[[40.0, 60.0], [140.0, 60.0]],
+            &ch,
+            Rgba8::rgb(42, 40, 38),
+            false,
+        );
+
+        // Measure pixel alpha contrast along the horizontal midline (must have distinct
+        // dark pencil peaks and light paper valleys, not flat grey mud!).
+        let sample_stats = |bm: &TiledBitmap| -> (u8, u8, u64) {
+            let mut min_a = 255u8;
+            let mut max_a = 0u8;
+            let mut sum_a = 0u64;
+            for x in 55i32..125 {
+                let tx = x.div_euclid(64);
+                let ty = 60i32.div_euclid(64);
+                let lx = x.rem_euclid(64) as usize;
+                let ly = 60i32.rem_euclid(64) as usize;
+                let a = bm
+                    .tiles
+                    .get(&(tx, ty))
+                    .map(|t| t[(ly * 64 + lx) * 4 + 3])
+                    .unwrap_or(0);
+                min_a = min_a.min(a);
+                max_a = max_a.max(a);
+                sum_a += a as u64;
+            }
+            (min_a, max_a, sum_a)
+        };
+        let (s_min, s_max, s_sum) = sample_stats(&single);
+        let (_, c_max, c_sum) = sample_stats(&cross);
+        assert!(
+            s_max >= 70 && (s_max - s_min) >= 45,
+            "PencilHatch must show distinct line-to-paper tonal contrast, got min={s_min}, max={s_max}"
+        );
+        assert!(
+            c_max >= 80 && c_sum > s_sum,
+            "CrossHatch should layer denser ink than single PencilHatch ({c_sum} vs {s_sum})"
+        );
+
+        // Respect alpha_lock: hatching onto an empty region must paint 0 pixels.
+        let mut locked = TiledBitmap::new();
+        locked.stroke_path_with_brush_opts(
+            &[[40.0, 60.0], [120.0, 60.0]],
+            &hatch,
+            Rgba8::rgb(42, 40, 38),
+            false,
+            true,
+        );
+        assert!(locked.is_empty(), "alpha_lock must not paint on empty canvas");
+    }
+
+    #[test]
+    fn raster_pixel_hit_test_selects_painted_pixels_and_falls_through_transparent_space() {
+        let mut doc = DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        let mut bg_bm = TiledBitmap::new();
+        paint_region(
+            &mut bg_bm,
+            512.0,
+            512.0,
+            &RegionPaintParams {
+                shape: RegionShape::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 400.0,
+                    height: 400.0,
+                    radius: 0.0,
+                },
+                shading: RegionShading::Flat {
+                    color: Rgba8::rgb(180, 175, 168),
+                    opacity: 1.0,
+                },
+                style: RegionStyle::CharcoalTone { grain: 0.2 },
+                feather_px: 0.0,
+                fade: None,
+                alpha_lock: false,
+                seed: 1,
+            },
+            None,
+        );
+        let bg_node = DesignNode::new("背景", NodeKind::Raster { bitmap: bg_bm });
+        let bg_id = bg_node.id.clone();
+
+        let mut sphere_bm = TiledBitmap::new();
+        paint_region(
+            &mut sphere_bm,
+            512.0,
+            512.0,
+            &RegionPaintParams {
+                shape: RegionShape::Ellipse {
+                    cx: 220.0,
+                    cy: 220.0,
+                    rx: 60.0,
+                    ry: 60.0,
+                    rotation_deg: 0.0,
+                },
+                shading: RegionShading::Flat {
+                    color: Rgba8::rgb(40, 38, 36),
+                    opacity: 1.0,
+                },
+                style: RegionStyle::CharcoalTone { grain: 0.2 },
+                feather_px: 0.0,
+                fade: None,
+                alpha_lock: false,
+                seed: 2,
+            },
+            None,
+        );
+        let sphere_node = DesignNode::new("石膏球", NodeKind::Raster { bitmap: sphere_bm });
+        let sphere_id = sphere_node.id.clone();
+
+        doc.layers.push(bg_node);
+        doc.layers.push(sphere_node);
+
+        // Clicking on the sphere hits the top sphere raster layer
+        assert_eq!(doc.hit_test_top(220.0, 220.0).as_deref(), Some(sphere_id.as_str()));
+        // Clicking outside the sphere's painted pixels falls through to the background raster layer!
+        assert_eq!(doc.hit_test_top(60.0, 60.0).as_deref(), Some(bg_id.as_str()));
+        // Clicking outside both returns None
+        assert_eq!(doc.hit_test_top(480.0, 480.0), None);
+        // Marquee over the sphere includes both sphere and background
+        let hits = doc.hit_test_rect(180.0, 180.0, 80.0, 80.0);
+        assert!(hits.contains(&sphere_id));
+        assert!(hits.contains(&bg_id));
+
+        // Translating the sphere shifts its hit region cleanly
+        doc.find_node_mut(&sphere_id).unwrap().translate(150.0, 0.0);
+        assert_eq!(doc.hit_test_top(220.0, 220.0).as_deref(), Some(bg_id.as_str()));
+        assert_eq!(doc.hit_test_top(370.0, 220.0).as_deref(), Some(sphere_id.as_str()));
     }
 
     #[test]

@@ -84,6 +84,39 @@ impl canvas::Program<Message> for BrushStrokePreview {
         let sin_a = ang.sin();
         let round = self.settings.roundness.clamp(0.18, 1.0);
 
+        if self.settings.preset.is_hatch() {
+            // Render crisp angled parallel (or 60° diamond cross) pencil hatch lines along the S-curve!
+            let is_cross = self.settings.preset == BrushPresetId::CrossHatch;
+            let band_r = if self.compact { 7.0 } else { (self.settings.radius * 0.44).clamp(7.0, 15.0) };
+            let line_step = if self.compact { 3.6 } else { (3.2 + self.settings.spacing * 6.5).clamp(3.2, 8.5) };
+            let draw_pass = |frame: &mut canvas::Frame, deg: f32, alpha: f32, step: f32| {
+                let rad = deg.to_radians();
+                let (sa, ca) = rad.sin_cos();
+                let count = ((w / step).ceil() as usize).max(6);
+                for k in 0..=count {
+                    let t = k as f32 / count as f32;
+                    let cx = pad_x + t * w;
+                    let cy = mid_y - (t * std::f32::consts::TAU).sin() * amp;
+                    let taper_mul = (t.min(1.0 - t) / 0.18).clamp(0.28, 1.0);
+                    let half = band_r * taper_mul;
+                    let p0 = Point::new(cx - ca * half, cy - sa * half);
+                    let p1 = Point::new(cx + ca * half, cy + sa * half);
+                    frame.stroke(
+                        &canvas::Path::line(p0, p1),
+                        canvas::Stroke::default()
+                            .with_color(draw_col.scale_alpha(alpha * taper_mul))
+                            .with_width(if self.compact { 1.0 } else { 1.25 }),
+                    );
+                }
+            };
+            let base_a = (self.settings.opacity * 0.85).clamp(0.25, 0.92);
+            draw_pass(&mut frame, self.settings.angle_deg, base_a, line_step);
+            if is_cross {
+                draw_pass(&mut frame, self.settings.angle_deg + 58.0, base_a * 0.72, line_step * 1.15);
+            }
+            return vec![frame.into_geometry()];
+        }
+
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let mut x = pad_x + t * w;
@@ -381,7 +414,11 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             |v| Message::Design(DesignMessage::SetBrushRoundness(v)),
         ),
         slider_row(
-            "笔尖角度",
+            if st.brush.preset.is_hatch() {
+                "排线角度"
+            } else {
+                "笔尖角度"
+            },
             format!("{:.0}°", st.brush.angle_deg),
             -90.0..=90.0,
             st.brush.angle_deg,
@@ -389,6 +426,32 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             p,
             |v| Message::Design(DesignMessage::SetBrushAngle(v)),
         ),
+        row![
+            text("快捷角度")
+                .size(10.0)
+                .font(ui_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+            button(text("-45°").size(10.0).font(mono_font()).color(if (st.brush.angle_deg + 45.0).abs() < 2.0 { brand_deep } else { ink2 }))
+                .padding([2, 6])
+                .style(flat_button(if (st.brush.angle_deg + 45.0).abs() < 2.0 { p.brand_soft } else { p.bg_tint_solid }, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Design(DesignMessage::SetBrushAngle(-45.0))),
+            button(text("+45°").size(10.0).font(mono_font()).color(if (st.brush.angle_deg - 45.0).abs() < 2.0 { brand_deep } else { ink2 }))
+                .padding([2, 6])
+                .style(flat_button(if (st.brush.angle_deg - 45.0).abs() < 2.0 { p.brand_soft } else { p.bg_tint_solid }, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Design(DesignMessage::SetBrushAngle(45.0))),
+            button(text("0°").size(10.0).font(mono_font()).color(if st.brush.angle_deg.abs() < 2.0 { brand_deep } else { ink2 }))
+                .padding([2, 6])
+                .style(flat_button(if st.brush.angle_deg.abs() < 2.0 { p.brand_soft } else { p.bg_tint_solid }, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Design(DesignMessage::SetBrushAngle(0.0))),
+            button(text("90°").size(10.0).font(mono_font()).color(if (st.brush.angle_deg - 90.0).abs() < 2.0 { brand_deep } else { ink2 }))
+                .padding([2, 6])
+                .style(flat_button(if (st.brush.angle_deg - 90.0).abs() < 2.0 { p.brand_soft } else { p.bg_tint_solid }, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Design(DesignMessage::SetBrushAngle(90.0))),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
         slider_row(
             "纸纹颗粒",
             format!("{:.0}%", st.brush.grain * 100.0),

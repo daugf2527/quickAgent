@@ -764,15 +764,20 @@ impl QuickAgentApp {
                 if commit_undo {
                     self.state.design_studio.push_undo();
                 }
-                let mut is_raster = false;
                 if let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
                     && !node.locked
                 {
-                    is_raster = node.is_raster();
+                    let shift_cached = node.is_raster() || node.is_image();
                     node.translate(dx, dy);
+                    if shift_cached
+                        && let Some(tex) = self.state.design_studio.raster_textures.get_mut(&id)
+                    {
+                        tex.x += dx;
+                        tex.y += dy;
+                    }
                 }
                 self.state.design_studio.dirty = true;
-                self.state.design_studio.mark_changed(is_raster);
+                self.state.design_studio.mark_changed(false);
                 Task::none()
             }
             ResizeNode { id, bounds, commit_undo } => {
@@ -1278,6 +1283,48 @@ impl QuickAgentApp {
                 self.state.design_studio.brush.taper = !self.state.design_studio.brush.taper;
                 Task::none()
             }
+            SetRegionFillStyle(style) => {
+                self.state.design_studio.region_fill.style = style;
+                Task::none()
+            }
+            SetRegionFillShading(shading) => {
+                self.state.design_studio.region_fill.shading = shading;
+                Task::none()
+            }
+            SetRegionFillLight(light) => {
+                self.state.design_studio.region_fill.light = light;
+                Task::none()
+            }
+            SetRegionFillColor(color) => {
+                self.state.design_studio.region_fill.color = color;
+                Task::none()
+            }
+            SetRegionFillOpacity(op) => {
+                self.state.design_studio.region_fill.opacity = op.clamp(0.05, 1.0);
+                Task::none()
+            }
+            SetRegionFillAngle(ang) => {
+                self.state.design_studio.region_fill.hatch_angle_deg = ang.clamp(-90.0, 90.0);
+                Task::none()
+            }
+            SetRegionFillSpacing(sp) => {
+                self.state.design_studio.region_fill.spacing = sp.clamp(2.5, 10.0);
+                Task::none()
+            }
+            SetRegionFillFeather(f) => {
+                self.state.design_studio.region_fill.feather_px = f.clamp(0.0, 48.0);
+                Task::none()
+            }
+            SetRegionFillReflected(r) => {
+                self.state.design_studio.region_fill.reflected_strength = r.clamp(0.0, 0.8);
+                Task::none()
+            }
+            ToggleRegionFillAlphaLock => {
+                self.state.design_studio.region_fill.alpha_lock =
+                    !self.state.design_studio.region_fill.alpha_lock;
+                Task::none()
+            }
+            ApplyRegionFill(target) => self.handle_apply_region_fill(target),
             AdjustBrushRadius(delta) => {
                 let clamped = (self.state.design_studio.brush_radius + delta).clamp(1.0, 96.0);
                 self.state.design_studio.brush_radius = clamped;

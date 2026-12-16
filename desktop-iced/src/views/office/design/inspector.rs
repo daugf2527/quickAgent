@@ -4,6 +4,7 @@
 
 use super::brushes::view_brushes_panel;
 use super::color_picker::view_hsv_color_picker;
+use super::region_panel::view_region_fill_panel;
 use super::svg_code::view_svg_source_panel;
 use super::tool_icons::{StudioChromeIcon, chrome_icon};
 use crate::state::{
@@ -162,6 +163,12 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
             Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Brushes)),
         ),
         mini_pill(
+            "铺调",
+            st.inspector_tab == DesignInspectorTab::RegionFill,
+            p,
+            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::RegionFill)),
+        ),
+        mini_pill(
             "SVG 源码",
             st.inspector_tab == DesignInspectorTab::SvgSource,
             p,
@@ -172,6 +179,7 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
 
     let content: Element<'a, Message> = match st.inspector_tab {
         DesignInspectorTab::Brushes => view_brushes_panel(st, p),
+        DesignInspectorTab::RegionFill => view_region_fill_panel(st, p),
         DesignInspectorTab::SvgSource => view_svg_source_panel(st, p),
         DesignInspectorTab::Properties => {
             let mut col = column![].spacing(9).width(Length::Fill);

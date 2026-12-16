@@ -217,8 +217,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "preset": {
                                     "type": "string",
-                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / smudge_blender / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
+                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
                                 },
+                                "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90，默认 -45°，适用于 pencil_hatch / cross_hatch / calligraphy）" },
+                                "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0，默认 0.24；值越小排线越密）" },
                                 "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
                                 "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
                                 "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },

@@ -1200,6 +1200,12 @@ fn handle_paint_stroke(
             if let Some(o) = stroke["opacity"].as_f64() {
                 settings.opacity = (o as f32).clamp(0.05, 1.0);
             }
+            if let Some(ang) = stroke["angle_deg"].as_f64() {
+                settings.angle_deg = (ang as f32).clamp(-90.0, 90.0);
+            }
+            if let Some(sp) = stroke["spacing"].as_f64() {
+                settings.spacing = (sp as f32).clamp(0.08, 2.0);
+            }
             if let Some(t) = stroke["taper"].as_bool() {
                 settings.taper = t;
             }
