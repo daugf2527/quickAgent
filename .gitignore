@@ -9,6 +9,10 @@
 /desktop/gen
 /bundled_plugins/*
 !/bundled_plugins/.gitkeep
+!/bundled_plugins/*/
+/bundled_plugins/*/*
+!/bundled_plugins/*/plugin.json
+!/bundled_plugins/*/SKILL.md
 /ai_proxy_config.json
 /.codex-workspace-mcp/
 

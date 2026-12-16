@@ -1,0 +1,1793 @@
+{
+  "version": 1,
+  "id": "word",
+  "library": "word",
+  "title": "Word 编辑器",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "Word 编辑器",
+      "entry": "page/index.html",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "Word 编辑器（原生）",
+      "entry": "bin/word-iced",
+      "renderer": "iced"
+    }
+  ],
+  "local_service": {
+    "program": "bin/word-server"
+  },
+  "tools": [
+    "word__get_outline",
+    "word__read_blocks",
+    "word__replace_block",
+    "word__insert_blocks",
+    "word__delete_blocks",
+    "word__update_table_cell",
+    "word__search_replace",
+    "word__create_docx"
+  ],
+  "command_tools": [
+    {
+      "name": "word__get_outline",
+      "description": "分页读取 Word 的标题大纲和全篇字数、块数、表格数。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "start_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "分页起始索引（从 0 开始）"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 50
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "仅在上页返回 next_fragment_offset 时，按该字节偏移续读同一项"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "word__read_blocks",
+      "description": "分页读取 Word 结构化块。超长项返回 fragment.text；按 next_fragment_offset 续读并拼接为 JSON。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "start_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "分页起始索引（从 0 开始）"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 50
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "仅在上页返回 next_fragment_offset 时，按该字节偏移续读同一项"
+          },
+          "block_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "word__replace_block",
+      "description": "按 ID 替换正文、标题或列表项的文字和样式，保留块的类型。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "block_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "text": {
+            "type": "string",
+            "description": "与 runs 二选一；采用原先首个文字片段的样式"
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "bold": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "italic": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "underline": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "strike": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$"
+                },
+                "fontSizePt": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 1638,
+                  "multipleOf": 0.5
+                },
+                "fontFamily": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "path",
+          "block_id"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "required": [
+              "runs"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "word__insert_blocks",
+      "description": "在目标块后插入结构化块。未指定 after_block_id 或传入 null 时插在文首。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "after_block_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "paragraph"
+                    },
+                    "align": {
+                      "type": "string",
+                      "enum": [
+                        "left",
+                        "center",
+                        "right",
+                        "justify"
+                      ],
+                      "default": "left"
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "heading"
+                    },
+                    "align": {
+                      "type": "string",
+                      "enum": [
+                        "left",
+                        "center",
+                        "right",
+                        "justify"
+                      ],
+                      "default": "left"
+                    },
+                    "level": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "level",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "list_item"
+                    },
+                    "ordered": {
+                      "type": "boolean"
+                    },
+                    "level": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 8
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "ordered",
+                    "level",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "table"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "cells": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "blocks": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "const": "paragraph"
+                                      },
+                                      "align": {
+                                        "type": "string",
+                                        "enum": [
+                                          "left",
+                                          "center",
+                                          "right",
+                                          "justify"
+                                        ],
+                                        "default": "left"
+                                      },
+                                      "runs": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "text": {
+                                              "type": "string"
+                                            },
+                                            "bold": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "italic": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "underline": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "strike": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "color": {
+                                              "type": "string",
+                                              "pattern": "^#[0-9a-fA-F]{6}$"
+                                            },
+                                            "fontSizePt": {
+                                              "type": "number",
+                                              "minimum": 1,
+                                              "maximum": 1638,
+                                              "multipleOf": 0.5
+                                            },
+                                            "fontFamily": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "text"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "type",
+                                      "runs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 1
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "blocks"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "cells"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "rows"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "image"
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "description": "引用文档 media 字典中的资源"
+                    },
+                    "widthPx": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "heightPx": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "alt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "mediaId",
+                    "widthPx",
+                    "heightPx",
+                    "alt"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "page_break"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "path",
+          "blocks"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "word__delete_blocks",
+      "description": "按 ID 删除指定块；任意 ID 不存在时不写回。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "block_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "required": [
+          "path",
+          "block_ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "word__update_table_cell",
+      "description": "按表格 ID 及零基行列索引，编辑单元格的首个段落。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "table_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "零基行索引"
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "零基列索引"
+          },
+          "text": {
+            "type": "string",
+            "description": "与 runs 二选一；采用原先首个文字片段的样式"
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "bold": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "italic": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "underline": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "strike": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "color": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$"
+                },
+                "fontSizePt": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 1638,
+                  "multipleOf": 0.5
+                },
+                "fontFamily": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "path",
+          "table_id",
+          "row",
+          "col"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "required": [
+              "runs"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "word__search_replace",
+      "description": "字面查找替换（包括表格）。设置 dry_run 只预览命中数量，不写回。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "query",
+          "replacement"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "word__create_docx",
+      "description": "创建 Word 文件，可传入标题和结构化块，或传入完整 AST。默认不覆盖。",
+      "program": "bin/word-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .docx 路径，优先使用相对路径"
+          },
+          "title": {
+            "type": "string"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "paragraph"
+                    },
+                    "align": {
+                      "type": "string",
+                      "enum": [
+                        "left",
+                        "center",
+                        "right",
+                        "justify"
+                      ],
+                      "default": "left"
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "heading"
+                    },
+                    "align": {
+                      "type": "string",
+                      "enum": [
+                        "left",
+                        "center",
+                        "right",
+                        "justify"
+                      ],
+                      "default": "left"
+                    },
+                    "level": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "level",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "list_item"
+                    },
+                    "ordered": {
+                      "type": "boolean"
+                    },
+                    "level": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 8
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "text": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "italic": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "strike": {
+                            "type": "boolean",
+                            "default": false
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^#[0-9a-fA-F]{6}$"
+                          },
+                          "fontSizePt": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 1638,
+                            "multipleOf": 0.5
+                          },
+                          "fontFamily": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "text"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "ordered",
+                    "level",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "table"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "cells": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128
+                                },
+                                "blocks": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 128
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "const": "paragraph"
+                                      },
+                                      "align": {
+                                        "type": "string",
+                                        "enum": [
+                                          "left",
+                                          "center",
+                                          "right",
+                                          "justify"
+                                        ],
+                                        "default": "left"
+                                      },
+                                      "runs": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "text": {
+                                              "type": "string"
+                                            },
+                                            "bold": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "italic": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "underline": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "strike": {
+                                              "type": "boolean",
+                                              "default": false
+                                            },
+                                            "color": {
+                                              "type": "string",
+                                              "pattern": "^#[0-9a-fA-F]{6}$"
+                                            },
+                                            "fontSizePt": {
+                                              "type": "number",
+                                              "minimum": 1,
+                                              "maximum": 1638,
+                                              "multipleOf": 0.5
+                                            },
+                                            "fontFamily": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "text"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "type",
+                                      "runs"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 1
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "blocks"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "cells"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "rows"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "image"
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "description": "引用文档 media 字典中的资源"
+                    },
+                    "widthPx": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "heightPx": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "alt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type",
+                    "mediaId",
+                    "widthPx",
+                    "heightPx",
+                    "alt"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "type": {
+                      "type": "string",
+                      "const": "page_break"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "type"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "document": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "title": {
+                "type": "string"
+              },
+              "page": {
+                "type": "object",
+                "properties": {
+                  "widthMm": {
+                    "type": "number"
+                  },
+                  "heightMm": {
+                    "type": "number"
+                  },
+                  "marginsMm": {
+                    "type": "object",
+                    "properties": {
+                      "top": {
+                        "type": "number"
+                      },
+                      "right": {
+                        "type": "number"
+                      },
+                      "bottom": {
+                        "type": "number"
+                      },
+                      "left": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "top",
+                      "right",
+                      "bottom",
+                      "left"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "widthMm",
+                  "heightMm",
+                  "marginsMm"
+                ],
+                "additionalProperties": false
+              },
+              "blocks": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "paragraph"
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "center",
+                            "right",
+                            "justify"
+                          ],
+                          "default": "left"
+                        },
+                        "runs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "bold": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "italic": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "underline": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "strike": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "color": {
+                                "type": "string",
+                                "pattern": "^#[0-9a-fA-F]{6}$"
+                              },
+                              "fontSizePt": {
+                                "type": "number",
+                                "minimum": 1,
+                                "maximum": 1638,
+                                "multipleOf": 0.5
+                              },
+                              "fontFamily": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "runs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "heading"
+                        },
+                        "align": {
+                          "type": "string",
+                          "enum": [
+                            "left",
+                            "center",
+                            "right",
+                            "justify"
+                          ],
+                          "default": "left"
+                        },
+                        "level": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 3
+                        },
+                        "runs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "bold": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "italic": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "underline": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "strike": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "color": {
+                                "type": "string",
+                                "pattern": "^#[0-9a-fA-F]{6}$"
+                              },
+                              "fontSizePt": {
+                                "type": "number",
+                                "minimum": 1,
+                                "maximum": 1638,
+                                "multipleOf": 0.5
+                              },
+                              "fontFamily": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "level",
+                        "runs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "list_item"
+                        },
+                        "ordered": {
+                          "type": "boolean"
+                        },
+                        "level": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 8
+                        },
+                        "runs": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "bold": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "italic": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "underline": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "strike": {
+                                "type": "boolean",
+                                "default": false
+                              },
+                              "color": {
+                                "type": "string",
+                                "pattern": "^#[0-9a-fA-F]{6}$"
+                              },
+                              "fontSizePt": {
+                                "type": "number",
+                                "minimum": 1,
+                                "maximum": 1638,
+                                "multipleOf": 0.5
+                              },
+                              "fontFamily": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "ordered",
+                        "level",
+                        "runs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "table"
+                        },
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "cells": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "blocks": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 128
+                                          },
+                                          "type": {
+                                            "type": "string",
+                                            "const": "paragraph"
+                                          },
+                                          "align": {
+                                            "type": "string",
+                                            "enum": [
+                                              "left",
+                                              "center",
+                                              "right",
+                                              "justify"
+                                            ],
+                                            "default": "left"
+                                          },
+                                          "runs": {
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "text": {
+                                                  "type": "string"
+                                                },
+                                                "bold": {
+                                                  "type": "boolean",
+                                                  "default": false
+                                                },
+                                                "italic": {
+                                                  "type": "boolean",
+                                                  "default": false
+                                                },
+                                                "underline": {
+                                                  "type": "boolean",
+                                                  "default": false
+                                                },
+                                                "strike": {
+                                                  "type": "boolean",
+                                                  "default": false
+                                                },
+                                                "color": {
+                                                  "type": "string",
+                                                  "pattern": "^#[0-9a-fA-F]{6}$"
+                                                },
+                                                "fontSizePt": {
+                                                  "type": "number",
+                                                  "minimum": 1,
+                                                  "maximum": 1638,
+                                                  "multipleOf": 0.5
+                                                },
+                                                "fontFamily": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "text"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "type",
+                                          "runs"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "minItems": 1
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "blocks"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 1
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "cells"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 1
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "rows"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "image"
+                        },
+                        "mediaId": {
+                          "type": "string",
+                          "description": "引用文档 media 字典中的资源"
+                        },
+                        "widthPx": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "heightPx": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "alt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type",
+                        "mediaId",
+                        "widthPx",
+                        "heightPx",
+                        "alt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "type": {
+                          "type": "string",
+                          "const": "page_break"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "media": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "mime": {
+                      "type": "string"
+                    },
+                    "dataBase64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "mime",
+                    "dataBase64"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "version",
+              "title",
+              "page",
+              "blocks",
+              "media"
+            ],
+            "additionalProperties": false
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

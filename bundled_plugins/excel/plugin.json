@@ -1,0 +1,788 @@
+{
+  "version": 1,
+  "id": "excel",
+  "library": "excel",
+  "title": "Excel 表格",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "Excel 表格",
+      "entry": "page/index.html",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "Excel 表格（原生）",
+      "entry": "bin/excel-iced",
+      "renderer": "iced"
+    }
+  ],
+  "local_service": {
+    "program": "bin/excel-server"
+  },
+  "attachment_extensions": [
+    "xlsx"
+  ],
+  "tools": [
+    "excel__inspect",
+    "excel__read_range",
+    "excel__write_cells",
+    "excel__manage_rows_cols",
+    "excel__manage_sheets",
+    "excel__format_range",
+    "excel__search",
+    "excel__create_xlsx",
+    "excel__focus_view"
+  ],
+  "command_tools": [
+    {
+      "name": "excel__inspect",
+      "description": "分页查看工作表名称、尺寸、合并数、公式数及前 3 行预览。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "start_index": {
+            "type": "integer",
+            "description": "分页起始位置（从 0 开始）",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "返回项上限（默认 100）",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "description": "超长项的 JSON 字符串续传 UTF-8 字节位置",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__read_range",
+      "description": "按行优先分页读取 A1 范围，返回 raw、formula、value、display 和样式。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 区域，如 A1:H40"
+          },
+          "start_index": {
+            "type": "integer",
+            "description": "分页起始位置（从 0 开始）",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "返回项上限（默认 100）",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "description": "超长项的 JSON 字符串续传 UTF-8 字节位置",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path",
+          "sheet",
+          "range"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__write_cells",
+      "description": "批量写入单元格，重算跨表依赖，保存并返回写入值及部分公式结果。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "description": "文本或以 = 起始的公式；用单引号前缀保留文本类型"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "A1 地址到数值、布尔、文本或公式的映射"
+          }
+        },
+        "required": [
+          "path",
+          "sheet",
+          "cells"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__manage_rows_cols",
+      "description": "插入、删除行列，设置列宽或冻结首行；同步调整公式引用。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "change": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "insert_rows"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "description": "起始行或列（从 1 开始）",
+                    "minimum": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "description": "数量，默认 1",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "action",
+                  "at"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "delete_rows"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "description": "起始行或列（从 1 开始）",
+                    "minimum": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "description": "数量，默认 1",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "action",
+                  "at"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "insert_columns"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "description": "起始行或列（从 1 开始）",
+                    "minimum": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "description": "数量，默认 1",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "action",
+                  "at"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "delete_columns"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "description": "起始行或列（从 1 开始）",
+                    "minimum": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "description": "数量，默认 1",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "action",
+                  "at"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "set_width"
+                  },
+                  "column": {
+                    "type": "integer",
+                    "description": "列号",
+                    "minimum": 1,
+                    "maximum": 16384
+                  },
+                  "width": {
+                    "type": "number",
+                    "description": "Excel 列宽",
+                    "minimum": 0,
+                    "maximum": 255
+                  }
+                },
+                "required": [
+                  "action",
+                  "column",
+                  "width"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "freeze_first_row"
+                  },
+                  "frozen": {
+                    "type": "boolean",
+                    "description": "是否冻结"
+                  }
+                },
+                "required": [
+                  "action",
+                  "frozen"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "sheet",
+          "change"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__manage_sheets",
+      "description": "新建、重命名、复制或删除工作表；同步调整跨表引用。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "change": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "new"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "工作表名称，最多 31 个 UTF-16 字符"
+                  }
+                },
+                "required": [
+                  "action",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "rename"
+                  },
+                  "sheet": {
+                    "type": "string",
+                    "description": "工作表名称"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "工作表名称，最多 31 个 UTF-16 字符"
+                  }
+                },
+                "required": [
+                  "action",
+                  "sheet",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "copy"
+                  },
+                  "sheet": {
+                    "type": "string",
+                    "description": "工作表名称"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "工作表名称，最多 31 个 UTF-16 字符"
+                  }
+                },
+                "required": [
+                  "action",
+                  "sheet",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "const": "delete"
+                  },
+                  "sheet": {
+                    "type": "string",
+                    "description": "工作表名称"
+                  }
+                },
+                "required": [
+                  "action",
+                  "sheet"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "change"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__format_range",
+      "description": "格式化 A1 范围，可合并或取消合并；合并不会隐藏非空值。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 区域，如 A1:H40"
+          },
+          "style": {
+            "type": "object",
+            "properties": {
+              "bold": {
+                "type": "boolean",
+                "description": "粗体"
+              },
+              "italic": {
+                "type": "boolean",
+                "description": "斜体"
+              },
+              "color": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "description": "字体颜色 #RRGGBB；null 清除"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fill": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "description": "背景填充 #RRGGBB；null 清除"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "align": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "numberFormat": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "description": "Excel 格式代码，如 ¥#,##0.00 或 0.0%；null 重置"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "true 合并，false 取消合并"
+          }
+        },
+        "required": [
+          "path",
+          "sheet",
+          "range"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__search",
+      "description": "分页查找计算值或公式，可指定工作表或区分大小写。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "query": {
+            "type": "string",
+            "description": "查找文本"
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "description": "区分大小写"
+          },
+          "start_index": {
+            "type": "integer",
+            "description": "分页起始位置（从 0 开始）",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "返回项上限（默认 100）",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "description": "超长项的 JSON 字符串续传 UTF-8 字节位置",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__create_xlsx",
+      "description": "从结构化多表数据、样式和公式生成标准 XLSX，默认不覆盖文件。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区相对路径，必须以 .xlsx 结尾；不支持绝对路径或符号链接"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "允许覆盖已存在的工作簿"
+          },
+          "workbook": {
+            "type": "object",
+            "properties": {
+              "sheets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "工作表名称，最多 31 个 UTF-16 字符"
+                    },
+                    "cells": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "raw": {
+                            "type": "string",
+                            "description": "单元格文本、数字或以 = 起始的公式"
+                          },
+                          "style": {
+                            "type": "object",
+                            "properties": {
+                              "bold": {
+                                "type": "boolean",
+                                "description": "粗体"
+                              },
+                              "italic": {
+                                "type": "boolean",
+                                "description": "斜体"
+                              },
+                              "color": {
+                                "oneOf": [
+                                  {
+                                    "type": "string",
+                                    "description": "字体颜色 #RRGGBB；null 清除"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "fill": {
+                                "oneOf": [
+                                  {
+                                    "type": "string",
+                                    "description": "背景填充 #RRGGBB；null 清除"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "align": {
+                                "oneOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "left",
+                                      "center",
+                                      "right"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "numberFormat": {
+                                "oneOf": [
+                                  {
+                                    "type": "string",
+                                    "description": "Excel 格式代码，如 ¥#,##0.00 或 0.0%；null 重置"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "raw"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "用大写 A1 地址作为键"
+                    },
+                    "merges": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "description": "A1 区域，如 A1:H40"
+                      }
+                    },
+                    "widths": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "number",
+                        "description": "Excel 列宽",
+                        "minimum": 0,
+                        "maximum": 255
+                      }
+                    },
+                    "frozen": {
+                      "type": "boolean",
+                      "description": "冻结首行"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1
+              }
+            },
+            "required": [
+              "sheets"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "path",
+          "workbook"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "excel__focus_view",
+      "description": "在左侧 Excel 工作台视图中切换工作表、选中指定列/行/单元格或区域并自动滚动到视野内。",
+      "program": "bin/excel-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "可选工作区相对 .xlsx 路径"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "可选工作表名称"
+          },
+          "range": {
+            "type": "string",
+            "description": "可选 A1 选区，如 F:F、25:25、F25 或 B5:D10"
+          },
+          "column": {
+            "type": "string",
+            "description": "可选列字母（如 F）、1-based 列号或首行表头名称（如 日报内容）；仅传 column 时选中整列并横向滚到该列"
+          },
+          "row": {
+            "type": "integer",
+            "description": "可选 1-based 行号；仅传 row 时选中整行并纵向滚到该行",
+            "minimum": 1,
+            "maximum": 1048576
+          },
+          "find_column": {
+            "type": "string",
+            "description": "可选：配合 find_value 限定搜索列（列字母或表头名）"
+          },
+          "find_value": {
+            "type": "string",
+            "description": "可选：在当前工作表按子串定位首条匹配行并滚动选中"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

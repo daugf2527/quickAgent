@@ -1,0 +1,734 @@
+{
+  "version": 1,
+  "id": "ppt",
+  "library": "ppt",
+  "title": "PPT 编辑器",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "PPT 编辑器",
+      "entry": "page/index.html",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "PPT 编辑器（原生）",
+      "entry": "bin/ppt-iced",
+      "renderer": "iced"
+    }
+  ],
+  "local_service": {
+    "program": "bin/ppt-font-server"
+  },
+  "tools": [
+    "ppt__compose_svg",
+    "ppt__inspect",
+    "ppt__read_slide",
+    "ppt__create_pptx",
+    "ppt__add_slide",
+    "ppt__manage_slides",
+    "ppt__add_shape",
+    "ppt__update_shape",
+    "ppt__insert_image",
+    "ppt__manage_table",
+    "ppt__apply_theme",
+    "ppt__search_replace",
+    "ppt__focus_view"
+  ],
+  "command_tools": [
+    {
+      "name": "ppt__compose_svg",
+      "description": "以 SVG（推荐 viewBox=\"0 0 1280 720\"）作为设计语言，直接编译生成、追加或原地替换原生可编辑 PPTX 幻灯片：文本/矩形/圆角卡片/圆形/分隔线自动转为原生可编辑 PPT 元素，复杂路径图标/渐变/曲线自动高精度矢量渲染嵌入，写盘后实时同步到 PPT 工作台画布。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的目标 .pptx 相对路径（如 decks/quarterly-brief.pptx）"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "create",
+              "append",
+              "replace"
+            ],
+            "description": "create=新建/覆盖整份文稿；append=追加/插入到现有文稿；replace=原地替换指定第 slide 页"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1-based 目标页码（mode=replace 时必填；mode=append 时可选，指定插入位置）"
+          },
+          "slides": {
+            "type": "array",
+            "description": "多页 SVG 列表，每项提供 svg（内联 SVG 字符串）或 svg_path（工作区内 .svg 文件路径），可选 notes（演讲者备注）",
+            "items": {
+              "type": "object",
+              "properties": {
+                "svg": {
+                  "type": "string",
+                  "description": "完整 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">...</svg> 源码"
+                },
+                "svg_path": {
+                  "type": "string",
+                  "description": "工作区内的 .svg 文件路径（与 svg 二选一）"
+                },
+                "notes": {
+                  "type": "string",
+                  "description": "该页演讲者备注"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "svg": {
+            "type": "string",
+            "description": "单页快捷写法：直接传入内联 SVG 字符串（与 slides 二选一）"
+          },
+          "svg_path": {
+            "type": "string",
+            "description": "单页快捷写法：直接传入工作区 .svg 文件路径（与 slides 二选一）"
+          },
+          "notes": {
+            "type": "string",
+            "description": "单页快捷写法：演讲者备注"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": true,
+            "description": "mode=create 时是否允许覆盖已存在的 .pptx"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__inspect",
+      "description": "查看 PPTX 演示文稿目录概览（页数、宽高比、每页标题、元素数量、背景色与是否有备注）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pptx 路径"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__read_slide",
+      "description": "读取指定页码（或连续页码区间）的全部元素坐标、文案、字号、配色、表格与演讲者备注。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1-based 起始页码"
+          },
+          "end_slide": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选 1-based 结束页码"
+          }
+        },
+        "required": [
+          "path",
+          "slide"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__create_pptx",
+      "description": "按内置模板创建新的空白或示例 .pptx 演示文稿（若需高质量自定义视觉排版，优先直接使用 ppt__compose_svg）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string",
+            "enum": [
+              "blank",
+              "quarterly_review",
+              "product_launch"
+            ]
+          },
+          "theme": {
+            "type": "string",
+            "enum": [
+              "pure_paper",
+              "business_blue",
+              "warm_sand",
+              "midnight_tech"
+            ]
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__add_slide",
+      "description": "按标准版式插入一页幻灯片（如 cover / title_body / two_column / three_cards / image_text / section_divider / blank）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "layout": {
+            "type": "string",
+            "default": "title_body"
+          },
+          "at_slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "background": {
+            "type": "string",
+            "description": "6 位十六进制背景色，如 #0F172A"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__manage_slides",
+      "description": "页面级操作：复制、删除、移动页码、改背景色、更新备注、设置页脚与页码。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "duplicate",
+              "delete",
+              "move",
+              "set_background",
+              "set_notes",
+              "set_footer"
+            ]
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "to_slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "background": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "footer_text": {
+            "type": "string"
+          },
+          "show_slide_numbers": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__add_shape",
+      "description": "向指定页面添加单个原生元素（textbox / rect / round_rect / oval / line / arrow）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "textbox",
+              "rect",
+              "round_rect",
+              "oval",
+              "line",
+              "arrow"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "xywh": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "归一化坐标 [x, y, w, h]（0..1）"
+          },
+          "font_size": {
+            "type": "number"
+          },
+          "fg": {
+            "type": "string"
+          },
+          "fill": {
+            "type": "string"
+          },
+          "stroke": {
+            "type": "string"
+          },
+          "stroke_width_pt": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string",
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ]
+          },
+          "valign": {
+            "type": "string",
+            "enum": [
+              "top",
+              "middle",
+              "bottom"
+            ]
+          },
+          "bold": {
+            "type": "boolean"
+          },
+          "italic": {
+            "type": "boolean"
+          },
+          "underline": {
+            "type": "boolean"
+          },
+          "bullets": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "slide",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__update_shape",
+      "description": "无损局部微调指定页的某个元素（改文案、坐标、字号、配色、对齐、图层顺序或删除）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "shape_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "xywh": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "font_size": {
+            "type": "number"
+          },
+          "fg": {
+            "type": "string"
+          },
+          "fill": {
+            "type": "string"
+          },
+          "stroke": {
+            "type": "string"
+          },
+          "stroke_width_pt": {
+            "type": "number"
+          },
+          "align": {
+            "type": "string"
+          },
+          "valign": {
+            "type": "string"
+          },
+          "bold": {
+            "type": "boolean"
+          },
+          "italic": {
+            "type": "boolean"
+          },
+          "underline": {
+            "type": "boolean"
+          },
+          "bullets": {
+            "type": "boolean"
+          },
+          "align_on_slide": {
+            "type": "string",
+            "enum": [
+              "left",
+              "center_h",
+              "right",
+              "top",
+              "center_v",
+              "bottom"
+            ]
+          },
+          "z_order": {
+            "type": "string",
+            "enum": [
+              "front",
+              "forward",
+              "backward",
+              "back"
+            ]
+          },
+          "delete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "slide",
+          "shape_index"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__insert_image",
+      "description": "将工作区内的本地图片（png/jpg/webp/gif/bmp）嵌入指定幻灯片。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "image_path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "xywh": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
+        "required": [
+          "path",
+          "slide",
+          "image_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__manage_table",
+      "description": "在幻灯片中插入原生 PPT 表格或编辑表格单元格、增删行列、修改表头色。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "set_cell",
+              "add_row",
+              "add_col",
+              "delete_row",
+              "set_header_fill"
+            ]
+          },
+          "shape_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "value": {
+            "type": "string"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "header_fill": {
+            "type": "string"
+          },
+          "xywh": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "slide",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__apply_theme",
+      "description": "为整份或指定页套用内置配色主题（pure_paper / business_blue / warm_sand / midnight_tech）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string",
+            "enum": [
+              "pure_paper",
+              "business_blue",
+              "warm_sand",
+              "midnight_tech"
+            ]
+          },
+          "slides": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "required": [
+          "path",
+          "theme"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__search_replace",
+      "description": "在整份 PPTX 中检索或批量替换文本（支持 dry_run 预览）。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "replacement": {
+            "type": "string"
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "default": false
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ppt__focus_view",
+      "description": "实时控制 PPT 工作台画布：跳转到指定页码、选中元素、切换网格/舞台视图、展开备注或进入放映模式。",
+      "program": "bin/ppt-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "slide": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "shape_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "view_mode": {
+            "type": "string",
+            "enum": [
+              "stage",
+              "grid"
+            ]
+          },
+          "show_notes": {
+            "type": "boolean"
+          },
+          "presenting": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

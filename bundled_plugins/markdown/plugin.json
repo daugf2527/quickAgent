@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "markdown",
+  "library": "markdown",
+  "title": "Markdown 编辑器",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "Markdown 编辑器",
+      "entry": "page/index.html",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "Markdown 编辑器（原生）",
+      "entry": "bin/markdown-iced",
+      "renderer": "iced"
+    }
+  ]
+}

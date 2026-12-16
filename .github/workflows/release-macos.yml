@@ -1,0 +1,76 @@
+name: Release macOS DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target macOS architecture"
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - x86_64
+          - both
+      internal_daily_report:
+        description: "Include internal daily_report plugin (--internal-daily-report)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+          - arch: x86_64
+            runner: macos-15-intel
+    if: >-
+      inputs.arch == 'both' ||
+      inputs.arch == matrix.arch
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+          workspaces: |
+            . -> target
+            desktop-iced -> desktop-iced/target
+            office -> office/target
+
+      - name: Build QuickAgent macOS DMG
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          args=()
+          if [[ "${{ inputs.internal_daily_report }}" == "true" ]]; then
+            args+=(--internal-daily-report)
+          fi
+          bash scripts/package-macos-iced.sh "${args[@]}"
+          ls -lh dist/QuickAgent-*.dmg
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickAgent-macOS-${{ matrix.arch }}
+          path: dist/QuickAgent-*.dmg
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,642 @@
+{
+  "version": 1,
+  "id": "db",
+  "library": "db",
+  "title": "数据库",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "entry": "page/index.html",
+      "title": "数据库",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "entry": "bin/db-iced",
+      "title": "数据库（原生）",
+      "renderer": "iced"
+    }
+  ],
+  "local_service": {
+    "program": "bin/db-server"
+  },
+  "attachment_extensions": [
+    "db",
+    "sqlite",
+    "sqlite3"
+  ],
+  "tools": [
+    "db__list_connections",
+    "db__save_connection",
+    "db__inspect_schema",
+    "db__query",
+    "db__explain",
+    "db__execute",
+    "db__export_xlsx",
+    "db__import_xlsx",
+    "db__focus_view"
+  ],
+  "command_tools": [
+    {
+      "name": "db__list_connections",
+      "description": "列出脱敏连接及工作区内 SQLite 文件。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "include_workspace_sqlite": {
+            "type": "boolean",
+            "description": "是否发现工作区根目录的 SQLite 文件"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__list_connections"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__save_connection",
+      "description": "保存连接档案；可测试连通性，仅返回脱敏信息。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "连接 ID"
+          },
+          "name": {
+            "type": "string",
+            "description": "名称"
+          },
+          "driver": {
+            "type": "string",
+            "enum": [
+              "sqlite",
+              "mysql",
+              "postgres"
+            ]
+          },
+          "env": {
+            "type": "string",
+            "enum": [
+              "dev",
+              "staging",
+              "prod"
+            ]
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "只读锁"
+          },
+          "host": {
+            "type": "string",
+            "description": "主机"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "database": {
+            "type": "string",
+            "description": "数据库"
+          },
+          "username": {
+            "type": "string",
+            "description": "用户名"
+          },
+          "password": {
+            "type": "string",
+            "description": "密码；留空保留已有值"
+          },
+          "ssl_mode": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "preferred",
+              "required",
+              "verify_ca",
+              "verify_full"
+            ]
+          },
+          "file_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径"
+          },
+          "notes": {
+            "type": "string",
+            "description": "备注"
+          },
+          "test_connection": {
+            "type": "boolean",
+            "description": "测试连通性"
+          }
+        },
+        "required": [
+          "name",
+          "driver",
+          "env"
+        ],
+        "additionalProperties": false
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__save_connection"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__inspect_schema",
+      "description": "浏览架构、表和视图，或检查列、主键、索引、外键及 DDL。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "schema": {
+            "type": "string",
+            "description": "架构名"
+          },
+          "table": {
+            "type": "string",
+            "description": "表名"
+          },
+          "include_ddl": {
+            "type": "boolean",
+            "description": "返回 DDL"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "connection_id"
+            ]
+          },
+          {
+            "required": [
+              "sqlite_path"
+            ]
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__inspect_schema"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__query",
+      "description": "执行单条只读 SQL；使用 next_offset 或 next_fragment_offset 分页。默认仅在后台返回给 AI 做分析，不抢占用户当前打开的表标签；仅当用户明确要求在界面展示筛选/查询结果时传 show_in_ui: true。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "sql": {
+            "type": "string",
+            "description": "单条语句"
+          },
+          "params": {
+            "type": "array",
+            "items": {}
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "show_in_ui": {
+            "type": "boolean",
+            "description": "是否同步展示到数据库工作台的「AI 查询」标签页；默认 false（后台统计、计数或抽样探针不打扰用户当前表）。仅当用户明确要求在界面查看该过滤/查询结果时传 true"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "connection_id"
+            ]
+          },
+          {
+            "required": [
+              "sqlite_path"
+            ]
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__query"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__explain",
+      "description": "返回查询执行计划；生产环境禁用 ANALYZE。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "sql": {
+            "type": "string",
+            "description": "单条语句"
+          },
+          "params": {
+            "type": "array",
+            "items": {}
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          },
+          "analyze": {
+            "type": "boolean",
+            "description": "执行并统计运行时间"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "connection_id"
+            ]
+          },
+          {
+            "required": [
+              "sqlite_path"
+            ]
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__explain"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__execute",
+      "description": "执行 DML/DDL；只读连接禁止写入，生产环境必须明确确认。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "sql": {
+            "type": "string",
+            "description": "单条语句"
+          },
+          "params": {
+            "type": "array",
+            "items": {}
+          },
+          "confirm_prod": {
+            "type": "boolean",
+            "description": "已经用户确认生产写入"
+          }
+        },
+        "required": [
+          "sql"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "connection_id"
+            ]
+          },
+          {
+            "required": [
+              "sqlite_path"
+            ]
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__execute"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__export_xlsx",
+      "description": "把只读查询结果导出到工作区内标准 XLSX。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "sql": {
+            "type": "string",
+            "description": "单条语句"
+          },
+          "params": {
+            "type": "array",
+            "items": {}
+          },
+          "output_path": {
+            "type": "string",
+            "description": "工作区内输出 .xlsx 路径"
+          },
+          "sheet_name": {
+            "type": "string",
+            "description": "工作表名称"
+          },
+          "max_rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50000
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "覆盖已有文件"
+          }
+        },
+        "required": [
+          "sql",
+          "output_path"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "connection_id"
+            ]
+          },
+          {
+            "required": [
+              "sqlite_path"
+            ]
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__export_xlsx"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__import_xlsx",
+      "description": "从工作区内 XLSX 预览、建表并导入或追加。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "xlsx_path": {
+            "type": "string",
+            "description": "工作区内 .xlsx 路径"
+          },
+          "sheet": {
+            "type": "string",
+            "description": "工作表名称，默认首张"
+          },
+          "schema": {
+            "type": "string",
+            "description": "目标架构"
+          },
+          "table_name": {
+            "type": "string",
+            "description": "目标表"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "create_and_insert",
+              "append"
+            ]
+          },
+          "confirm_prod": {
+            "type": "boolean",
+            "description": "已经用户确认生产写入"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "fragment_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "xlsx_path",
+          "table_name",
+          "mode"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "create_and_insert",
+                    "append"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "oneOf": [
+                {
+                  "required": [
+                    "connection_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "sqlite_path"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__import_xlsx"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "db__focus_view",
+      "description": "像人工点选左侧架构树与表格一样直接操作数据库工作台 UI：自动展开并选中左侧目标表、打开完整数据表标签页（保留全部列与前后相邻行），并高亮框选指定整列（仅传 column）、整行（仅传 row）、单元格或 A1 区域并滚动居中；大表定位非首页记录时可传 offset 跳到目标所在分页并保留上下文行。只要能靠 UI 定位看到的，优先调用本工具，不要用单列/单行 SQL 覆盖整表。",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "description": "已保存连接 ID"
+          },
+          "sqlite_path": {
+            "type": "string",
+            "description": "工作区内 SQLite 文件路径；与 connection_id 二选一"
+          },
+          "schema": {
+            "type": "string",
+            "description": "可选架构名"
+          },
+          "table": {
+            "type": "string",
+            "description": "可选表名（支持 schema.table）；传入时在左侧树选中并打开该完整表标签页，省略时作用于当前标签页"
+          },
+          "column": {
+            "type": "string",
+            "description": "可选列名（或列字母/1-based 列号）；仅传 column 时高亮选中整列并横向居中滚动"
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000000
+          },
+          "range": {
+            "type": "string",
+            "description": "可选 A1 选区，如 F:F、25:25 或 B5:D10"
+          },
+          "find_column": {
+            "type": "string",
+            "description": "可选：配合 find_value 指定搜索列"
+          },
+          "find_value": {
+            "type": "string",
+            "description": "可选：在目标分页按子串定位首条匹配行并滚动高亮"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "program": "bin/db-server",
+      "args": [
+        "--tool",
+        "db__focus_view"
+      ],
+      "timeout_seconds": 60
+    }
+  ]
+}

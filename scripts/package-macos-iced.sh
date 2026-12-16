@@ -41,13 +41,23 @@ while IFS= read -r -d '' file; do
 done < <(find "$ROOT/src/server/builtin_plugins" -type f \( -name '*.json' -o -name '*.md' -o -name '*.sql' \) -print0)
 if [[ -d "$ROOT/bundled_plugins" ]]; then
   mkdir -p "$resources/bundled_plugins"
-  rsync -a --exclude=bin/ "$ROOT/bundled_plugins/" "$resources/bundled_plugins/"
+  rsync -a --exclude='bin/' "$ROOT/bundled_plugins/" "$resources/bundled_plugins/"
   for entry in db:db-server excel:excel-server word:word-server pdf:pdf-server ppt:ppt-server ppt:ppt-font-server; do
     plugin="${entry%%:*}"
     binary="${entry#*:}"
     mkdir -p "$resources/bundled_plugins/$plugin/bin"
     install -m 755 "${CARGO_TARGET_DIR:-$ROOT/office/target}/release/$binary" "$resources/bundled_plugins/$plugin/bin/$binary"
   done
+fi
+if [[ -f "$ROOT/scripts/quickagent_mcp.py" ]]; then
+  mkdir -p "$resources/mcp"
+  install -m 755 "$ROOT/scripts/quickagent_mcp.py" "$resources/mcp/quickagent_mcp.py"
+  if [[ -f "$ROOT/.agents/skills/quickagent-control/SKILL.md" ]]; then
+    install -m 644 "$ROOT/.agents/skills/quickagent-control/SKILL.md" "$resources/mcp/SKILL.md"
+  fi
+  if [[ -f "$ROOT/scripts/quickagent_mcp_README.md" ]]; then
+    install -m 644 "$ROOT/scripts/quickagent_mcp_README.md" "$resources/mcp/README.md"
+  fi
 fi
 if [[ "$SMART" == 1 ]]; then
   engine="${SMART_SEARCH_ENGINE_BIN:-$ROOT/engines/smart_search/bin/smart-search-engine}"
@@ -84,7 +94,19 @@ EOF
 ln -s /Applications "$stage/image/Applications"
 if [[ -n "${MACOS_CODESIGN_IDENTITY:-}" ]]; then
   codesign --force --deep --options runtime --sign "$MACOS_CODESIGN_IDENTITY" "$app"
+else
+  # Ad-hoc signing is required on Apple Silicon so bundled Mach-O binaries launch cleanly.
+  codesign --force --deep --sign - "$app"
 fi
 dmg="$OUT_DIR/QuickAgent-$VERSION-macOS-$arch.dmg"
-hdiutil create -volname QuickAgent -srcfolder "$stage/image" -format UDZO -ov "$dmg"
+for attempt in 1 2 3; do
+  if hdiutil create -volname QuickAgent -srcfolder "$stage/image" -format UDZO -ov "$dmg"; then
+    break
+  fi
+  if [[ "$attempt" == 3 ]]; then
+    echo "hdiutil 连续 3 次创建 DMG 失败" >&2
+    exit 1
+  fi
+  sleep 3
+done
 echo "DMG 已生成：$dmg"

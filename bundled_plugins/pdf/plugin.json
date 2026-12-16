@@ -1,0 +1,561 @@
+{
+  "version": 1,
+  "id": "pdf",
+  "library": "pdf",
+  "title": "PDF 阅读与批注",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "pages": [
+    {
+      "id": "studio",
+      "title": "PDF 阅读与批注",
+      "entry": "page/index.html",
+      "renderer": "html"
+    },
+    {
+      "id": "studio-iced",
+      "title": "PDF 阅读与批注（原生）",
+      "entry": "bin/pdf-iced",
+      "renderer": "iced"
+    }
+  ],
+  "local_service": {
+    "program": "bin/pdf-server"
+  },
+  "tools": [
+    "pdf__inspect",
+    "pdf__read_pages",
+    "pdf__search",
+    "pdf__merge",
+    "pdf__split",
+    "pdf__modify_pages",
+    "pdf__add_annotations",
+    "pdf__render_pages"
+  ],
+  "command_tools": [
+    {
+      "name": "pdf__inspect",
+      "description": "检查 PDF 页数、尺寸、旋转、标题、作者和目录；大型 PDF 使用 next_page / next_outline_offset。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "start_page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "outline_offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__read_pages",
+      "description": "分页提取 PDF 文本；按 next_page 和 next_char_offset 继续同一批页的读取。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "start_page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "end_page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "char_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "续读时使用上次返回的 next_char_offset。"
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30000,
+            "default": 12000
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__search",
+      "description": "全文关键词搜索，返回页码和附近上下文；可指定大小写与分页起点。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "query": {
+            "type": "string",
+            "description": "要搜索的文字。",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "case_sensitive": {
+            "type": "boolean",
+            "default": false
+          },
+          "start_page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "char_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "续读时使用上次返回的 next_char_offset。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          }
+        },
+        "required": [
+          "path",
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__merge",
+      "description": "按输入顺序合并 PDF，保留原始页面内容。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+            },
+            "minItems": 2,
+            "maxItems": 20
+          },
+          "output_path": {
+            "type": "string",
+            "description": "工作区内已有目录下的新 .pdf 文件。"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "paths",
+          "output_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__split",
+      "description": "按表达式提取指定页，例如 1-3,5；不会修改原文件。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "ranges": {
+            "type": "string",
+            "description": "使用 1-based 页码，顺序即输出页序。"
+          },
+          "output_path": {
+            "type": "string",
+            "description": "工作区内已有目录下的新 .pdf 文件。"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "ranges",
+          "output_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__modify_pages",
+      "description": "按保留页列表重排、旋转、删页；省略的原页不导出。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "page_ops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "page": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "rotation": {
+                  "type": "integer",
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270,
+                    -90,
+                    -180,
+                    -270
+                  ],
+                  "default": 0
+                }
+              },
+              "required": [
+                "page"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "output_path": {
+            "type": "string",
+            "description": "工作区内已有目录下的新 .pdf 文件。"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "page_ops",
+          "output_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__add_annotations",
+      "description": "按 PDF 左下坐标固化矢量批注、ASCII 文字印章或透明 PNG 外观。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "annotations": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "highlight"
+                    },
+                    "rect": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 4,
+                      "maxItems": 4
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "rect"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "box"
+                    },
+                    "rect": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 4,
+                      "maxItems": 4
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "rect"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "arrow"
+                    },
+                    "from": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "to": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "from",
+                    "to"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "pen"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 2,
+                      "maxItems": 20000
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "points"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "text"
+                    },
+                    "at": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "可打印 ASCII；Unicode 文字请传 PNG 外观。"
+                    },
+                    "size": {
+                      "type": "number",
+                      "minimum": 4,
+                      "maximum": 144
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "at",
+                    "text"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "kind": {
+                      "const": "png"
+                    },
+                    "pngBase64": {
+                      "type": "string",
+                      "description": "透明 PNG 的 Base64 内容，不含 data: 前缀。"
+                    },
+                    "matrix": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 6,
+                      "maxItems": 6
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "kind",
+                    "pngBase64",
+                    "matrix"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 1000
+          },
+          "output_path": {
+            "type": "string",
+            "description": "工作区内已有目录下的新 .pdf 文件。"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "annotations",
+          "output_path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "pdf__render_pages",
+      "description": "调用本机 pdftoppm 按页渲染 PNG；将返回的工作区路径交给 view_image。",
+      "program": "bin/pdf-server",
+      "args": [
+        "--tool"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "工作区内的 .pdf 文件，建议使用相对路径。"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true
+          },
+          "output_dir": {
+            "type": "string",
+            "description": "保存 PNG 的工作区目录，可以新建。"
+          },
+          "dpi": {
+            "type": "integer",
+            "minimum": 36,
+            "maximum": 300,
+            "default": 150
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "pages",
+          "output_dir"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
