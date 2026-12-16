@@ -5,6 +5,7 @@ mod photo_pro_tools;
 pub(crate) mod photo_tools;
 mod preview;
 mod region_tools;
+mod scene3d_tools;
 mod schema;
 
 use crate::{
@@ -131,6 +132,7 @@ fn dispatch_with_scope(
         "design__draw_structure" => region_tools::handle_draw_structure(workspace, args, visual_scope),
         "design__record_step" => region_tools::handle_record_step(workspace, args),
         "design__analyze_reference" => region_tools::handle_analyze_reference(workspace, args),
+        "design__render_3d_scene" => scene3d_tools::handle_render_3d_scene(workspace, args, visual_scope),
         "design__import_image" => photo_tools::handle_import_image(workspace, args),
         "design__crop_artboard" => photo_tools::handle_crop_artboard(workspace, args),
         "design__build_mask" => photo_tools::handle_build_mask(workspace, args),
@@ -2254,5 +2256,32 @@ mod tests {
         )
         .unwrap();
         assert!(repainted["pixels_touched"].as_u64().unwrap() > 200);
+
+        // 3D Modeling -> 2D Painterly Rendering round-trip (`design__render_3d_scene`).
+        let rendered_3d = dispatch(
+            &ws,
+            "design__render_3d_scene",
+            &json!({
+                "path": "asaro_3d.qdesign",
+                "width": 320,
+                "height": 400,
+                "title": "3D 阿萨罗分面头像",
+                "style": "charcoal_planar",
+                "note": "建立3D阿萨罗分面头骨与左上45°主光，转绘为可编辑炭笔图层",
+                "objects": [
+                    { "kind": "asaro_head", "position": [0, 0, 0] }
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(rendered_3d["faces"].as_u64().unwrap() > 400);
+        assert!(rendered_3d["steps_recorded"].as_u64().unwrap() >= 3);
+        let exp3d = dispatch(
+            &ws,
+            "design__export_png",
+            &json!({ "path": "asaro_3d.qdesign", "scale": 1.0 }),
+        )
+        .unwrap();
+        assert!(exp3d["bytes"].as_u64().unwrap() > 6_000);
     }
 }

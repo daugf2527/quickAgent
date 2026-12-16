@@ -19,6 +19,7 @@
     "design__draw_structure",
     "design__record_step",
     "design__analyze_reference",
+    "design__render_3d_scene",
     "design__import_image",
     "design__crop_artboard",
     "design__build_mask",

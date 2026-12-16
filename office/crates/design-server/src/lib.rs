@@ -10,6 +10,7 @@ pub mod photo;
 pub mod raster;
 pub mod region;
 pub mod render;
+pub mod scene3d;
 pub mod svg_io;
 pub mod text_render;
 
@@ -55,6 +56,12 @@ pub use region::{
     paint_region,
 };
 pub use render::{export_png, render_document_pixmap};
+pub use scene3d::{
+    Camera3D, Face3D, LeafDab3D, Light3D, Mat4, Material3D, Mesh3D, Render3DReport, Render3DStyle,
+    Scene3D, Tree3DParams, Vec3, asaro_planar_head_mesh, box_mesh, cone_mesh, cylinder_mesh,
+    extrude_polygon_mesh, lathe_mesh, load_obj_str, procedural_tree_3d, render_scene3d_to_doc,
+    sphere_mesh, torus_mesh,
+};
 pub use svg_io::{export_svg, import_svg, load_qdesign, save_qdesign};
 
 #[cfg(test)]

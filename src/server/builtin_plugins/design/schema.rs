@@ -763,5 +763,57 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 "required": ["image_path"]
             }
         }),
+        json!({
+            "name": "design__render_3d_scene",
+            "description": "纯 Rust 跨平台「3D 建模搭台 → 2D 笔触铺调（动态美术书）」引擎：先通过真 3D 几何体（内置雕塑级阿萨罗分面石膏头 asaro_head、程序化分枝与体积叶群树 tree、box/sphere/cylinder/cone/torus、lathe 旋转体、extrude 拉伸建筑、custom 网格或外部 .obj 导入）+ 3D 相机与三点布光（含真实阴影贴图与 AO 闭塞）锁死 100% 精准的透视、解剖与光影，再自动转译成可编辑的 .qdesign 绘画图层与可翻阅步骤书（charcoal_planar 美院炭笔分面排线 / watercolor_painterly 冷压水彩破碎叶群与枯笔飞白 / ori_glow 景深雾与菲涅尔边缘光 / clay_wireframe 3D 白模拓扑），成稿后可继续在画布上用 Krita 笔刷手绘精修！",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 路径（不存在时自动新建）" },
+                    "width": { "type": "number", "description": "新建画布宽 px（默认 640）" },
+                    "height": { "type": "number", "description": "新建画布高 px（默认 760）" },
+                    "title": { "type": "string", "description": "画布标题" },
+                    "background": { "type": "string", "description": "纸面/画布底色 hex（可选）" },
+                    "style": {
+                        "type": "string",
+                        "enum": ["charcoal_planar", "watercolor_painterly", "ori_glow", "clay_wireframe"],
+                        "description": "绘画转译风格：charcoal_planar=3D炭笔分面素描；watercolor_painterly=3D水彩叶群与枯笔飞白；ori_glow=景深雾与菲涅尔边缘光；clay_wireframe=3D白模与拓扑线稿"
+                    },
+                    "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（实时显示在顶层卡片与画布标注）" },
+                    "clear_existing": { "type": "boolean", "description": "是否清空旧图层再渲染（默认 true）" },
+                    "show_wireframe": { "type": "boolean", "description": "是否默认点亮顶层 3D 结构透视层（默认 false，保留供用户一键开关对照）" },
+                    "record_steps": { "type": "boolean", "description": "是否自动写入动态美术书分步快照（默认 true）" },
+                    "wetness": { "type": "number", "description": "水彩控水湿润度 0..1（默认 0.42 适中半湿画法，越小笔触越干脆，越大湿画晕染越强）" },
+                    "seed": { "type": "integer" },
+                    "camera": {
+                        "type": "object",
+                        "description": "3D 相机（省略时自动居中取景）：{ eye: [x,y,z], target: [x,y,z], up?: [x,y,z], fov_y_deg?: number }"
+                    },
+                    "light": {
+                        "type": "object",
+                        "description": "3D 布光：{ key_dir: [x,y,z], key_intensity?, fill_intensity?, rim_dir?, rim_intensity?, rim_color?, shadow_strength? }"
+                    },
+                    "materials": {
+                        "type": "array",
+                        "description": "可选材质表：[{ name?, preset?: \"plaster\"|\"bark\"|\"autumn_foliage\", color?, palette?: [lit,mid,shadow,deep], emissive?, dry_brush? }]",
+                        "items": { "type": "object" }
+                    },
+                    "objects": {
+                        "type": "array",
+                        "description": "3D 物体数组：每项含 kind (asaro_head|tree|box|sphere|cylinder|cone|torus|lathe|extrude|mesh|obj)、position?: [x,y,z]、rotation_deg?: [rx,ry,rz]、scale?: [sx,sy,sz]|number、material?: idx、flat_shade?: bool 及专属参数（如 tree 的 height/crown_spread/trunk_radius/lean_x/foliage_density/seed；lathe 的 profile；extrude 的 points/depth；obj 的 obj_path/obj_text）",
+                        "items": { "type": "object" },
+                        "minItems": 1
+                    },
+                    "preview": {
+                        "oneOf": [
+                            { "type": "boolean" },
+                            { "type": "object" }
+                        ],
+                        "description": "是否回传渲染预览以供视觉核验"
+                    }
+                },
+                "required": ["path", "objects"]
+            }
+        }),
     ]
 }

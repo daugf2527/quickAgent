@@ -255,6 +255,9 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "design__analyze_reference" | "design.analyze_reference" => {
             Some((ToolIcon::Media, "解构了参考图空间块面"))
         }
+        "design__render_3d_scene" | "design.render_3d_scene" => {
+            Some((ToolIcon::Media, "3D 建模并转绘了画稿"))
+        }
         "design__focus_view" | "design.focus_view" => Some((ToolIcon::Media, "聚焦了画布")),
         "design__create_document" | "design.create_document" => Some((ToolIcon::Edit, "新建了画稿")),
         "design__inspect" | "design.inspect" => Some((ToolIcon::Read, "查看了画稿结构")),
@@ -587,6 +590,29 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
                 (false, None, _) => img,
                 (true, Some(n), _) => format!("提取 {n} 个几何块面"),
                 (true, None, _) => String::new(),
+            }
+        }
+        "design__render_3d_scene" | "design.render_3d_scene" => {
+            let note = {
+                let r = str_field(result, "note");
+                if !r.is_empty() { r } else { str_field(args, "note") }
+            };
+            let style = {
+                let r = str_field(result, "style");
+                if !r.is_empty() { r } else { str_field(args, "style") }
+            };
+            let style_label = match style.as_str() {
+                "charcoal_planar" => "炭笔分面",
+                "watercolor_painterly" => "水彩湿画",
+                "ori_glow" => "发光氛围",
+                "clay_wireframe" => "3D 白模",
+                _ => "",
+            };
+            match (style_label.is_empty(), note.is_empty()) {
+                (false, false) => format!("{style_label}：{note}"),
+                (true, false) => note,
+                (false, true) => style_label.to_owned(),
+                (true, true) => str_field(args, "path"),
             }
         }
         "design__focus_view" | "design.focus_view" => {

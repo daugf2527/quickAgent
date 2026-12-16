@@ -471,6 +471,7 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 | "paint_region"
                 | "draw_structure"
                 | "record_step"
+                | "render_3d_scene"
                 | "import_image"
                 | "crop_artboard"
                 | "build_mask"

@@ -185,4 +185,21 @@ fn design_textbook_tools_promote_layer_name_and_note_to_top_level_summary() {
         analyze.summary,
         "portrait_head_ref.jpg（提取 38 个几何块面，主轴倾角 -21.5°）"
     );
+
+    let scene3d = classify_tool(
+        "design__render_3d_scene",
+        &json!({
+            "path": "asaro_3d.qdesign",
+            "style": "charcoal_planar",
+            "note": "构建 3D 阿萨罗分面头骨与左上 45° 强侧光"
+        }),
+        &json!({ "style": "charcoal_planar", "faces": 680 }),
+        "done",
+        Some(42),
+    );
+    assert_eq!(scene3d.title, "3D 建模并转绘了画稿");
+    assert_eq!(
+        scene3d.summary,
+        "炭笔分面：构建 3D 阿萨罗分面头骨与左上 45° 强侧光"
+    );
 }
