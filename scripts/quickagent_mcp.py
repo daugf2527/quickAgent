@@ -761,6 +761,69 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["task_id"],
         },
     },
+    {
+        "name": "qa_list_studio_tools",
+        "description": (
+            "List QuickAgent's native built-in Studio tools (design/3D modeling, word, excel, pdf, ppt) "
+            "available for direct zero-LLM-quota execution via qa_call_studio_tool, along with the "
+            "default chat-assets workspace path. Pass 'tool' (substring filter, e.g. 'design__model3d') "
+            "or compact=false to inspect full parameter schemas."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plugin": {
+                    "type": "string",
+                    "enum": ["design", "word", "excel", "pdf", "ppt"],
+                    "description": "Optional studio plugin filter. Omit to list all enabled studio plugins.",
+                },
+                "tool": {
+                    "type": "string",
+                    "description": "Optional substring filter on tool name (e.g. 'design__model3d' or 'paint').",
+                },
+                "compact": {
+                    "type": "boolean",
+                    "description": (
+                        "If true, omit full inputSchema for compact browsing. Defaults to true when 'tool' "
+                        "is omitted, and false when 'tool' is specified."
+                    ),
+                },
+            },
+        },
+    },
+    {
+        "name": "qa_call_studio_tool",
+        "description": (
+            "Directly invoke a native QuickAgent Studio tool (design__*, including Mini-Blender procedural "
+            "3D modeling design__model3d_init/add/modify/scene/export_obj, painting design__paint_region/"
+            "draw_structure/paint_stroke/record_step/focus_view/export_png, plus word__*, excel__*, "
+            "pdf__*, ppt__*) on the locally running QuickAgent desktop app with live UI canvas sync "
+            "and ZERO QuickAgent LLM quota usage. Omit 'workspace' to save into QuickAgent's chat-assets "
+            "folder; call design__focus_view once after init/create_document to open and live-track the canvas."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool": {
+                    "type": "string",
+                    "description": "Exact native studio tool name (e.g. 'design__model3d_init', 'design__focus_view').",
+                },
+                "arguments": {
+                    "type": "object",
+                    "description": "JSON argument object matching the tool's inputSchema (from qa_list_studio_tools).",
+                    "default": {},
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": (
+                        "Optional absolute workspace directory path. Omit to default to QuickAgent's "
+                        "chat-assets folder (automatically listed in Design/Office Studios)."
+                    ),
+                },
+            },
+            "required": ["tool"],
+        },
+    },
 ]
 
 
@@ -979,6 +1042,37 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("task_id is required")
         encoded_id = urllib.parse.quote(task_id, safe="")
         return _api(base_url, "DELETE", f"/agent/tasks/{encoded_id}")
+
+    if name == "qa_list_studio_tools":
+        query_params: List[Tuple[str, str]] = []
+        plugin = str(args.get("plugin") or "").strip()
+        if plugin:
+            query_params.append(("plugin", plugin))
+        tool_filter = str(args.get("tool") or "").strip()
+        if tool_filter:
+            query_params.append(("tool", tool_filter))
+        if "compact" in args and args["compact"] is not None:
+            compact = bool(args["compact"])
+        else:
+            compact = not bool(tool_filter)
+        query_params.append(("compact", "true" if compact else "false"))
+        qs = urllib.parse.urlencode(query_params)
+        return _api(base_url, "GET", f"/api/studio/tools?{qs}", timeout=20.0)
+
+    if name == "qa_call_studio_tool":
+        tool_name = str(args.get("tool") or "").strip()
+        if not tool_name:
+            raise ValueError("tool is required")
+        tool_args = args.get("arguments")
+        if tool_args is None:
+            tool_args = {}
+        if not isinstance(tool_args, dict):
+            raise ValueError("arguments must be a JSON object")
+        body: Dict[str, Any] = {"tool": tool_name, "arguments": tool_args}
+        workspace = str(args.get("workspace") or "").strip()
+        if workspace:
+            body["workspace"] = workspace
+        return _api(base_url, "POST", "/api/studio/tools/call", payload=body, timeout=120.0)
 
     raise KeyError(f"Unknown tool: {name}")
 

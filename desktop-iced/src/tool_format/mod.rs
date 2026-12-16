@@ -258,6 +258,21 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "design__render_3d_scene" | "design.render_3d_scene" => {
             Some((ToolIcon::Media, "3D 建模并转绘了画稿"))
         }
+        "design__model3d_init" | "design.model3d_init" => {
+            Some((ToolIcon::Edit, "初始化了 3D 建模工作台"))
+        }
+        "design__model3d_add" | "design.model3d_add" => {
+            Some((ToolIcon::Edit, "添加了 3D 几何部件"))
+        }
+        "design__model3d_modify" | "design.model3d_modify" => {
+            Some((ToolIcon::Edit, "雕刻/修改了 3D 网格"))
+        }
+        "design__model3d_scene" | "design.model3d_scene" => {
+            Some((ToolIcon::Media, "调整了 3D 布光与着色"))
+        }
+        "design__model3d_export_obj" | "design.model3d_export_obj" => {
+            Some((ToolIcon::Media, "导出了标准 .obj 3D 模型"))
+        }
         "design__focus_view" | "design.focus_view" => Some((ToolIcon::Media, "聚焦了画布")),
         "design__create_document" | "design.create_document" => Some((ToolIcon::Edit, "新建了画稿")),
         "design__inspect" | "design.inspect" => Some((ToolIcon::Read, "查看了画稿结构")),
@@ -592,7 +607,16 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
                 (true, None, _) => String::new(),
             }
         }
-        "design__render_3d_scene" | "design.render_3d_scene" => {
+        "design__render_3d_scene"
+        | "design.render_3d_scene"
+        | "design__model3d_init"
+        | "design.model3d_init"
+        | "design__model3d_add"
+        | "design.model3d_add"
+        | "design__model3d_modify"
+        | "design.model3d_modify"
+        | "design__model3d_scene"
+        | "design.model3d_scene" => {
             let note = {
                 let r = str_field(result, "note");
                 if !r.is_empty() { r } else { str_field(args, "note") }
@@ -602,8 +626,9 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
                 if !r.is_empty() { r } else { str_field(args, "style") }
             };
             let style_label = match style.as_str() {
-                "charcoal_planar" => "炭笔分面",
-                "watercolor_painterly" => "水彩湿画",
+                "charcoal_planar" => "炭笔切面",
+                "charcoal_realistic" => "写实石膏",
+                "watercolor_painterly" => "半湿水彩",
                 "ori_glow" => "发光氛围",
                 "clay_wireframe" => "3D 白模",
                 _ => "",
@@ -614,6 +639,10 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
                 (false, true) => style_label.to_owned(),
                 (true, true) => str_field(args, "path"),
             }
+        }
+        "design__model3d_export_obj" | "design.model3d_export_obj" => {
+            let out = str_field(result, "output_path");
+            if !out.is_empty() { out } else { str_field(args, "output_path") }
         }
         "design__focus_view" | "design.focus_view" => {
             let msg = {

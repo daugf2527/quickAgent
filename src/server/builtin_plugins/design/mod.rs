@@ -1,6 +1,7 @@
 //! Built-in `design` plugin: gives the AI full, human-equivalent real-time control
 //! over QuickAgent's native Rust Vector / SVG / UI / Krita-style Tiled Raster Studio.
 
+mod model3d_tools;
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
 mod preview;
@@ -133,6 +134,11 @@ fn dispatch_with_scope(
         "design__record_step" => region_tools::handle_record_step(workspace, args),
         "design__analyze_reference" => region_tools::handle_analyze_reference(workspace, args),
         "design__render_3d_scene" => scene3d_tools::handle_render_3d_scene(workspace, args, visual_scope),
+        "design__model3d_init" => model3d_tools::handle_model3d_init(workspace, args, visual_scope),
+        "design__model3d_add" => model3d_tools::handle_model3d_add(workspace, args, visual_scope),
+        "design__model3d_modify" => model3d_tools::handle_model3d_modify(workspace, args, visual_scope),
+        "design__model3d_scene" => model3d_tools::handle_model3d_scene(workspace, args, visual_scope),
+        "design__model3d_export_obj" => model3d_tools::handle_model3d_export_obj(workspace, args),
         "design__import_image" => photo_tools::handle_import_image(workspace, args),
         "design__crop_artboard" => photo_tools::handle_crop_artboard(workspace, args),
         "design__build_mask" => photo_tools::handle_build_mask(workspace, args),
@@ -2283,5 +2289,83 @@ mod tests {
         )
         .unwrap();
         assert!(exp3d["bytes"].as_u64().unwrap() > 6_000);
+
+        // Stateful Blender-style procedural 3D modeling session:
+        // init -> add blockout -> sculpt + slice + subdivide -> shade realistic + callouts -> export OBJ!
+        let m_init = dispatch(
+            &ws,
+            "design__model3d_init",
+            &json!({
+                "path": "sculpt_demo.qdesign",
+                "width": 320,
+                "height": 400,
+                "title": "过程式3D雕像",
+                "style": "clay_wireframe",
+                "note": "初始化3D白模工作台"
+            }),
+        )
+        .unwrap();
+        assert_eq!(m_init["created"], true);
+
+        let m_add = dispatch(
+            &ws,
+            "design__model3d_add",
+            &json!({
+                "path": "sculpt_demo.qdesign",
+                "name": "石膏主块",
+                "kind": "asaro_head",
+                "auto_frame": true,
+                "step_title": "01 白模起大形",
+                "note": "放入阿萨罗基础头骨块"
+            }),
+        )
+        .unwrap();
+        assert_eq!(m_add["object_count"], 1);
+        assert_eq!(m_add["step_count"], 1);
+
+        let m_mod = dispatch(
+            &ws,
+            "design__model3d_modify",
+            &json!({
+                "path": "sculpt_demo.qdesign",
+                "target": "石膏主块",
+                "ops": [
+                    { "op": "sculpt", "brush": "indent", "center": [0.22, 0.12, 0.45], "radius": 0.16, "strength": 0.04, "mirror_x": true },
+                    { "op": "subdivide", "levels": 1 }
+                ],
+                "step_title": "02 对称雕刻与细分高模",
+                "note": "对称压深眼窝并执行 Catmull-Clark 细分"
+            }),
+        )
+        .unwrap();
+        assert!(m_mod["faces"].as_u64().unwrap() > 1500);
+        assert_eq!(m_mod["step_count"], 2);
+
+        let m_scene = dispatch(
+            &ws,
+            "design__model3d_scene",
+            &json!({
+                "path": "sculpt_demo.qdesign",
+                "style": "charcoal_realistic",
+                "shadow_catcher": true,
+                "callouts": [
+                    { "from_3d": [0.35, 0.05, 0.35], "to_2d": [0.85, 0.25], "label": "明暗交界线" }
+                ],
+                "step_title": "03 写实炭笔铺调与教学批注",
+                "note": "切换写实炭笔模式并加上墙面投影与红线批注"
+            }),
+        )
+        .unwrap();
+        assert_eq!(m_scene["callout_count"], 1);
+        assert_eq!(m_scene["step_count"], 3);
+
+        let m_obj = dispatch(
+            &ws,
+            "design__model3d_export_obj",
+            &json!({ "path": "sculpt_demo.qdesign" }),
+        )
+        .unwrap();
+        assert!(m_obj["bytes"].as_u64().unwrap() > 10_000);
+        assert!(m_obj["output_path"].as_str().unwrap().ends_with(".obj"));
     }
 }

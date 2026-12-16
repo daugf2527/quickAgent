@@ -34,6 +34,16 @@ studios).
 - `qa_approve` — Approve (`"allow"` / `"allow_project"`) or `"deny"` a pending tool call
   identified by `call_id`.
 - `qa_cancel` — Stop a currently running QuickAgent task.
+- `qa_list_studio_tools` — List QuickAgent's native built-in Studio tools (`design`, `word`,
+  `excel`, `pdf`, `ppt`) and inspect their parameter schemas without consuming any QuickAgent
+  LLM quota.
+- `qa_call_studio_tool` — Directly invoke any native QuickAgent Studio tool (`design__*`
+  including Mini-Blender procedural 3D modeling `design__model3d_init/add/modify/scene/export_obj`,
+  painting `design__paint_region/draw_structure/paint_stroke/record_step/focus_view/export_png`,
+  plus `word__*`, `excel__*`, `pdf__*`, `ppt__*`) with live desktop canvas sync and ZERO
+  QuickAgent LLM quota usage. Omit `workspace` to save into QuickAgent's `chat-assets` folder,
+  and call `design__focus_view` once after `init`/`create_document` so QuickAgent's Design
+  Studio opens and live-tracks every step!
 
 ## Standard Delegation Procedure
 

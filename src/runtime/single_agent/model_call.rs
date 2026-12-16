@@ -318,6 +318,23 @@ fn session_role<'a>(s: &'a Session<'_>) -> SessionRole<'a> {
     SessionRole::Standard
 }
 
+fn allows_ephemeral_inline_visuals(s: &Session<'_>, w: &Window) -> bool {
+    if w.disable_inline_visuals {
+        return false;
+    }
+    // On OpenAI Responses routes, appending an ephemeral trailing `user` image
+    // message and deleting it on the next step branches the server KV-cache
+    // radix tree at `input[last]` and stalls `cached_tokens` across consecutive
+    // preview steps. Keep Responses `input[]` strictly append-only; preview
+    // `artifact_id`s remain available in tool output for `vision.analyze_images`.
+    let is_responses = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.responses);
+    !is_responses
+}
+
 /// Build the provider wire body: static system prompt + `.d.ts` declarations +
 /// conversation turns + ONLY the single fixed `run_js({ code })` shell tool.
 pub(super) fn build_request_body(
@@ -325,10 +342,10 @@ pub(super) fn build_request_body(
     w: &Window,
     libs: &Libraries,
 ) -> Value {
-    let previews = if w.disable_inline_visuals {
-        &[][..]
-    } else {
+    let previews = if allows_ephemeral_inline_visuals(s, w) {
         w.pending_visual_previews.as_slice()
+    } else {
+        &[][..]
     };
     build_request_body_with_visuals(s, w, libs, previews)
 }
@@ -772,7 +789,9 @@ fn build_request_body_for_doc_with_plan_and_visuals(
     if let Some(plan_block) = live_plan {
         append_ephemeral_plan_tail(&mut messages, plan_block, is_responses, is_messages);
     }
-    append_ephemeral_visual_tail(s, &mut messages, inline_visuals);
+    if !is_responses {
+        append_ephemeral_visual_tail(s, &mut messages, inline_visuals);
+    }
 
     let mut body = json!({
         "model": s.model,
@@ -860,10 +879,10 @@ pub(super) async fn call_model(
     step: usize,
 ) -> Result<ModelReply> {
     let pending_visuals = std::mem::take(&mut w.pending_visual_previews);
-    let active_visuals = if w.disable_inline_visuals {
-        &[][..]
-    } else {
+    let active_visuals = if allows_ephemeral_inline_visuals(s, w) {
         pending_visuals.as_slice()
+    } else {
+        &[][..]
     };
     let body = build_request_body_with_visuals(s, w, libs, active_visuals);
     let node = format!("step_{}_{}", s.turn, step);
@@ -1982,7 +2001,9 @@ mod tests {
             caption: "[Live Canvas Preview] BEFORE | AFTER".into(),
         });
 
-        // 1. OpenAI Responses API -> trailing user message with `input_image`.
+        // 1. OpenAI Responses API -> MUST omit ephemeral trailing `user` image block so
+        //    consecutive preview steps stay strictly append-only and never branch the
+        //    server KV-cache radix tree.
         state.provider_name = "subapi".into();
         state.provider_routes.insert(
             "subapi".into(),
@@ -2015,13 +2036,10 @@ mod tests {
             input_budget: 200_000,
         };
         let resp_body = super::build_request_body(&session, &w, &Libraries::new());
-        let last_input = resp_body["input"].as_array().unwrap().last().unwrap();
-        assert_eq!(last_input["role"], "user");
-        let content = last_input["content"].as_array().unwrap();
+        let resp_inputs = resp_body["input"].as_array().unwrap();
         assert!(
-            content.iter().any(|p| p["type"] == "input_image"
-                && p["image_url"].as_str().unwrap().starts_with("data:image/png;base64,")),
-            "Responses API wire body must carry ephemeral input_image: {last_input}"
+            !resp_body.to_string().contains("data:image/png;base64,"),
+            "Responses API wire body must NOT attach ephemeral inline images (causes KV-cache stall): {resp_inputs:?}"
         );
         // History itself stays strictly text-only (zero base64 persisted).
         assert_eq!(w.context_doc.render_conversation_messages().len(), 1);

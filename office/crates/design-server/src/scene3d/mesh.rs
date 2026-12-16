@@ -3,9 +3,10 @@
 
 use super::math::{Mat4, Vec3};
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Face3D {
     /// CCW outward-facing vertex indices (triangles or quads/polygons).
     pub indices: Vec<u32>,
@@ -17,7 +18,7 @@ pub struct Face3D {
 /// Oriented 3D foliage cluster dab used by procedural trees & bushes.
 /// Projected through the real 3D camera and lit by the real 3D sun so watercolor /
 /// painterly leaf clusters inherit exact depth ordering and volumetric illumination.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct LeafDab3D {
     pub pos: Vec3,
     /// Outward volumetric normal on its canopy lobe (for 3D key/fill/rim illumination).
@@ -30,7 +31,7 @@ pub struct LeafDab3D {
     pub seed: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Mesh3D {
     pub vertices: Vec<Vec3>,
     pub faces: Vec<Face3D>,

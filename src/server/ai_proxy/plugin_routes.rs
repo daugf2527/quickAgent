@@ -766,3 +766,250 @@ pub(super) async fn get_studio_actions(
         "actions": actions,
     }))
 }
+
+/// Built-in studio plugins exposed over the loopback-only direct MCP passthrough API.
+/// Strictly limited to local document/canvas studio plugins (no shell/desktop/ssh/network execution).
+pub(super) const DIRECT_STUDIO_PLUGINS: &[&str] = &["design", "word", "excel", "pdf", "ppt"];
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct StudioToolsListQuery {
+    pub(super) plugin: Option<String>,
+    pub(super) tool: Option<String>,
+    pub(super) compact: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct StudioToolCallRequest {
+    pub(super) tool: String,
+    #[serde(default)]
+    pub(super) arguments: Value,
+    pub(super) workspace: Option<String>,
+}
+
+fn is_direct_studio_plugin(plugin_id: &str) -> bool {
+    DIRECT_STUDIO_PLUGINS.contains(&plugin_id)
+}
+
+fn resolve_studio_workspace(
+    state: &AiProxyState,
+    requested: Option<&str>,
+) -> Result<Arc<crate::tools::Workspace>, String> {
+    if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.contains('\0') {
+            return Err("invalid workspace path".to_owned());
+        }
+        let clean = crate::tools::file_edit::strip_verbatim_prefix(Path::new(raw));
+        return crate::tools::Workspace::new(clean)
+            .map(Arc::new)
+            .map_err(|e| format!("failed to open workspace: {e}"));
+    }
+    let host_ws = state
+        .runtime
+        .service::<crate::tools::Workspace>(plugin_runtime::ROOT, "workspace")
+        .map_err(|e| format!("workspace service unavailable: {e}"))?;
+    let chat_dir = crate::context::session_browser::chat_assets_dir(host_ws.root())
+        .map_err(|e| format!("failed to prepare chat-assets workspace: {e}"))?;
+    crate::tools::Workspace::new(chat_dir)
+        .map(Arc::new)
+        .map_err(|e| format!("failed to open chat-assets workspace: {e}"))
+}
+
+pub(super) async fn list_direct_studio_tools(
+    State(state): State<AiProxyState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<StudioToolsListQuery>,
+) -> Response {
+    if !trusted_settings_request(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let catalog = match state
+        .runtime
+        .service::<builtin_plugins::ToolCatalog>(plugin_runtime::ROOT, "tools")
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": format!("tool catalog unavailable: {err}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let selected_plugins: std::collections::BTreeSet<String> = match query
+        .plugin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => {
+            if !is_direct_studio_plugin(p) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": format!(
+                            "unsupported studio plugin '{p}'; allowed: {}",
+                            DIRECT_STUDIO_PLUGINS.join(", ")
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+            std::collections::BTreeSet::from([p.to_owned()])
+        }
+        None => DIRECT_STUDIO_PLUGINS.iter().map(|s| (*s).to_owned()).collect(),
+    };
+
+    let tool_filter = query
+        .tool
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let compact = query.compact.unwrap_or(false);
+    let default_ws = resolve_studio_workspace(&state, None)
+        .ok()
+        .map(|ws| crate::tools::file_edit::display_path(ws.root()));
+
+    let mut tools_out = Vec::new();
+    for entry in catalog.packages.tools(&selected_plugins) {
+        let Some(func) = entry.get("function") else {
+            continue;
+        };
+        let Some(name) = func.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(filter) = tool_filter
+            && !name.contains(filter)
+        {
+            continue;
+        }
+        let plugin = catalog
+            .packages
+            .tool_owner(name)
+            .unwrap_or_else(|| name.split("__").next().unwrap_or("studio").to_owned());
+        if compact {
+            tools_out.push(json!({
+                "name": name,
+                "plugin": plugin,
+                "description": func.get("description").cloned().unwrap_or(Value::Null),
+            }));
+        } else {
+            tools_out.push(json!({
+                "name": name,
+                "plugin": plugin,
+                "description": func.get("description").cloned().unwrap_or(Value::Null),
+                "inputSchema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            }));
+        }
+    }
+
+    Json(json!({
+        "plugins": selected_plugins.into_iter().collect::<Vec<_>>(),
+        "default_workspace": default_ws,
+        "count": tools_out.len(),
+        "tools": tools_out,
+    }))
+    .into_response()
+}
+
+pub(super) async fn call_direct_studio_tool(
+    State(state): State<AiProxyState>,
+    headers: HeaderMap,
+    Json(input): Json<StudioToolCallRequest>,
+) -> Response {
+    if !trusted_settings_request(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let tool_name = input.tool.trim();
+    if tool_name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "tool name must be non-empty" })),
+        )
+            .into_response();
+    }
+    let catalog = match state
+        .runtime
+        .service::<builtin_plugins::ToolCatalog>(plugin_runtime::ROOT, "tools")
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": format!("tool catalog unavailable: {err}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(owner) = catalog.packages.tool_owner(tool_name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("studio tool '{tool_name}' is not registered or plugin is disabled") })),
+        )
+            .into_response();
+    };
+    if !is_direct_studio_plugin(&owner) || catalog.packages.is_mcp(&owner) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!(
+                    "tool '{tool_name}' belongs to plugin '{owner}', which is not in the direct studio allowlist ({})",
+                    DIRECT_STUDIO_PLUGINS.join(", ")
+                )
+            })),
+        )
+            .into_response();
+    }
+
+    let workspace = match resolve_studio_workspace(&state, input.workspace.as_deref()) {
+        Ok(ws) => ws,
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+        }
+    };
+    let ws_display = crate::tools::file_edit::display_path(workspace.root());
+    let args = match input.arguments {
+        Value::Null => json!({}),
+        Value::Object(map) => Value::Object(map),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "arguments must be a JSON object" })),
+            )
+                .into_response();
+        }
+    };
+
+    match catalog.execute(workspace, tool_name, args).await {
+        Ok(result) => Json(json!({
+            "ok": true,
+            "tool": tool_name,
+            "plugin": owner,
+            "workspace": ws_display,
+            "result": result,
+        }))
+        .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "tool": tool_name,
+                "plugin": owner,
+                "workspace": ws_display,
+                "error": format!("{error:#}"),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) fn direct_studio_routes(state: AiProxyState) -> Router {
+    Router::new()
+        .route("/api/studio/tools", axum::routing::get(list_direct_studio_tools))
+        .route("/api/studio/tools/call", post(call_direct_studio_tool))
+        .layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024))
+        .with_state(state)
+}

@@ -57,10 +57,12 @@ pub use region::{
 };
 pub use render::{export_png, render_document_pixmap};
 pub use scene3d::{
-    Camera3D, Face3D, LeafDab3D, Light3D, Mat4, Material3D, Mesh3D, Render3DReport, Render3DStyle,
-    Scene3D, Tree3DParams, Vec3, asaro_planar_head_mesh, box_mesh, cone_mesh, cylinder_mesh,
-    extrude_polygon_mesh, lathe_mesh, load_obj_str, procedural_tree_3d, render_scene3d_to_doc,
-    sphere_mesh, torus_mesh,
+    Callout3D, Camera3D, Face3D, LeafDab3D, Light3D, Mat4, Material3D, Mesh3D, Render3DReport,
+    Render3DStyle, Scene3D, Scene3DProject, SceneObject3D, SculptOp, Tree3DParams, Vec3,
+    asaro_planar_head_mesh, bevel_mesh, box_mesh, cone_mesh, cylinder_mesh, export_project_obj,
+    extrude_polygon_mesh, lathe_mesh, load_obj_str, mirror_mesh_x, procedural_tree_3d,
+    render_scene3d_to_doc, sculpt_mesh, set_mesh_shading, slice_plane_mesh, sphere_mesh,
+    subdivide_catmull_clark, torus_mesh,
 };
 pub use svg_io::{export_svg, import_svg, load_qdesign, save_qdesign};
 

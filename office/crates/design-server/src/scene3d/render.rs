@@ -6,7 +6,10 @@
 
 use super::math::{Mat4, Vec3};
 use super::mesh::{LeafDab3D, Mesh3D};
-use crate::model::{BlendMode, DesignDocument, DesignNode, DesignStepBookmark, NodeKind, Rgba8};
+use super::ops::Callout3D;
+use crate::model::{
+    BlendMode, DesignDocument, DesignNode, DesignStepBookmark, NodeKind, Rgba8, TextAlign,
+};
 use crate::raster::{TILE_SIZE, TiledBitmap};
 use crate::render::export_png;
 use anyhow::Result;
@@ -17,16 +20,19 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Render3DStyle {
-    /// Academy charcoal planar sketch (30° directional cross-hatching, shadow map,
-    /// AO crevices, reflected bounce light, paper tooth, toggleable 3D crease wireframe).
+    /// Academy charcoal planar sketch (Image 1 style: bold sculptural facets, graphite
+    /// rhythm crease lines, 30° directional hatching, wall cast shadow, toggleable wireframe).
     CharcoalPlanar,
-    /// Translucent cold-press watercolor with jagged pigment-pooled 3D leaf clusters,
-    /// dry-brush white-skip bark highlights, and airy sky gaps.
+    /// Smooth high-poly classical plaster charcoal sketch (Image 2 style: smooth interpolated
+    /// normals, emphasized core-shadow terminator, delicate chamois paper tone & wall shadow).
+    CharcoalRealistic,
+    /// Translucent cold-press watercolor with damp-on-damp pigment diffusion, jagged outer
+    /// leaf silhouettes, and dry-brush white-skip bark highlights.
     WatercolorPainterly,
     /// Atmospheric fantasy style (depth fog, volumetric sky gradient, sharp Fresnel
     /// rim lighting, and luminous emissive bloom inspired by Ori).
     OriGlow,
-    /// Clean matte studio clay + crisp 3D topology wireframe for fast framing/lighting checks.
+    /// Clean matte studio clay + crisp 3D topology wireframe for step-by-step modeling preview.
     ClayWireframe,
 }
 
@@ -36,7 +42,7 @@ impl Default for Render3DStyle {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Camera3D {
     pub eye: Vec3,
     pub target: Vec3,
@@ -55,7 +61,7 @@ impl Default for Camera3D {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Light3D {
     /// Unit direction pointing TOWARD the key light source (e.g. `[-0.65, 0.72, 0.55]`).
     pub key_dir: Vec3,
@@ -81,7 +87,7 @@ impl Default for Light3D {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material3D {
     pub name: String,
     pub base_color: Rgba8,
@@ -142,6 +148,12 @@ pub struct Scene3D {
     pub light: Light3D,
     pub style: Render3DStyle,
     pub show_wireframe: bool,
+    /// Project a real 3D cast shadow onto an invisible paper wall behind the sculpture.
+    pub shadow_catcher: bool,
+    /// Draw lighting-modulated hand-drawn graphite crease/silhouette lines in `CharcoalPlanar`.
+    pub crease_lines: bool,
+    /// Optional textbook red/blue dashed leader-line callout annotations.
+    pub callouts: Vec<Callout3D>,
     pub record_steps: bool,
     /// Watercolor moisture level (`0.0` = crisp dry-on-dry, `0.42` = balanced damp-on-damp,
     /// `0.9` = dreamy wet-in-wet diffusion).
@@ -283,7 +295,7 @@ struct TriData {
     material: u16,
 }
 
-fn build_triangles(mesh: &Mesh3D) -> Vec<TriData> {
+fn build_triangles(mesh: &Mesh3D, force_smooth: bool) -> Vec<TriData> {
     // Compute smooth vertex normals for non-flat faces.
     let mut v_normals = vec![Vec3::ZERO; mesh.vertices.len()];
     for f in &mesh.faces {
@@ -339,7 +351,7 @@ fn build_triangles(mesh: &Mesh3D) -> Vec<TriData> {
                 continue;
             }
             let face_n = quad_n.unwrap_or_else(|| raw_n.normalize());
-            let n = if f.flat_shade {
+            let n = if f.flat_shade && !force_smooth {
                 [face_n, face_n, face_n]
             } else {
                 [v_normals[i0], v_normals[i1], v_normals[i2]]
@@ -881,6 +893,116 @@ fn stamp_crisp_accent_leaf(
     }
 }
 
+fn draw_dashed_aa_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    a: [f32; 2],
+    b: [f32; 2],
+    color: Rgba8,
+    alpha: f32,
+    thickness: f32,
+    dash_on: f32,
+    dash_off: f32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 0.5 {
+        return;
+    }
+    let period = (dash_on + dash_off).max(2.0);
+    let mut d = 0.0f32;
+    while d < len {
+        let d1 = (d + dash_on).min(len);
+        let t0 = d / len;
+        let t1 = d1 / len;
+        draw_aa_line(
+            buf,
+            w,
+            h,
+            [a[0] + dx * t0, a[1] + dy * t0],
+            [a[0] + dx * t1, a[1] + dy * t1],
+            color,
+            alpha,
+            thickness,
+        );
+        d += period;
+    }
+}
+
+fn draw_aa_line_ztested(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    a: [f32; 2],
+    b: [f32; 2],
+    z0: f32,
+    z1: f32,
+    gbuf_hi: &[GPixel],
+    sw: usize,
+    sh: usize,
+    color: Rgba8,
+    alpha: f32,
+    thickness: f32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 0.5 {
+        return;
+    }
+    let steps = (len * 1.6).ceil() as i32;
+    let r = (thickness * 0.5).max(0.55);
+    let ir = (r + 1.0).ceil() as i32;
+    // Perspective Z in [0,1] compresses tightly near 0.96..0.99; use a tight 0.0005 bias
+    // and check the 3×3 neighborhood at 2× G-buffer resolution so true silhouettes pass cleanly
+    // while buried back ears/neck caps are 100% occluded!
+    let z_bias = 0.00055f32;
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let cx = a[0] + dx * t;
+        let cy = a[1] + dy * t;
+        let z = z0 + (z1 - z0) * t;
+        let hx = (cx * 2.0).round() as i32;
+        let hy = (cy * 2.0).round() as i32;
+        if hx < 0 || hy < 0 || hx >= sw as i32 || hy >= sh as i32 {
+            continue;
+        }
+        let mut visible = false;
+        for oy in -1..=1 {
+            let ny = (hy + oy).clamp(0, sh as i32 - 1) as usize;
+            for ox in -1..=1 {
+                let nx = (hx + ox).clamp(0, sw as i32 - 1) as usize;
+                let g = gbuf_hi[ny * sw + nx];
+                if !g.hit || z <= g.depth + z_bias {
+                    visible = true;
+                    break;
+                }
+            }
+            if visible {
+                break;
+            }
+        }
+        if !visible {
+            continue;
+        }
+        let ix0 = (cx.floor() as i32 - ir).max(0);
+        let ix1 = (cx.ceil() as i32 + ir).min(w as i32 - 1);
+        let iy0 = (cy.floor() as i32 - ir).max(0);
+        let iy1 = (cy.ceil() as i32 + ir).min(h as i32 - 1);
+        for y in iy0..=iy1 {
+            for x in ix0..=ix1 {
+                let d = ((x as f32 + 0.5) - cx).hypot((y as f32 + 0.5) - cy);
+                let cov = smoothstep(r + 0.65, (r - 0.35).max(0.0), d);
+                if cov > 0.01 {
+                    put_pixel_over(buf, w, h, x, y, color, alpha * cov);
+                }
+            }
+        }
+    }
+}
+
 fn draw_aa_line(
     buf: &mut [u8],
     w: usize,
@@ -1041,7 +1163,8 @@ pub fn render_scene3d_to_doc(
     let key_dir = scene.light.key_dir.normalize();
     let rim_dir = scene.light.rim_dir.normalize();
 
-    let tris = build_triangles(&scene.mesh);
+    let force_smooth = scene.style == Render3DStyle::CharcoalRealistic;
+    let tris = build_triangles(&scene.mesh, force_smooth);
     let bounds = scene
         .mesh
         .bounds()
@@ -1087,14 +1210,19 @@ pub fn render_scene3d_to_doc(
         }
     }
 
-    // Build crisp 3D silhouette & planar crease wireframe buffer (shared across styles!).
+    // Build crisp 3D silhouette & planar crease wireframe buffer (shared across styles!)
+    // plus lighting-modulated graphite pencil crease lines for Image 1 `CharcoalPlanar`!
     let mut wire_rgba = vec![0u8; w * h * 4];
+    let mut pencil_crease_rgba = vec![0u8; w * h * 4];
+    let build_pencil_creases = scene.crease_lines
+        && matches!(scene.style, Render3DStyle::CharcoalPlanar | Render3DStyle::CharcoalRealistic);
     {
         let wire_col = match scene.style {
             Render3DStyle::OriGlow => Rgba8::rgb(120, 225, 240),
             Render3DStyle::ClayWireframe => Rgba8::rgb(37, 99, 235),
             _ => Rgba8::rgb(52, 88, 168),
         };
+        let graphite_col = Rgba8::rgb(42, 39, 36);
         // Collect unique mesh edges with adjacent face normals to draw clean silhouette + crease lines.
         let mut edge_faces: HashMap<(u32, u32), Vec<(Vec3, bool)>> = HashMap::new();
         for f in &scene.mesh.faces {
@@ -1125,7 +1253,12 @@ pub fn render_scene3d_to_doc(
                 continue;
             }
             let is_silhouette = adj.len() == 1 || adj.iter().any(|&(_, fr)| !fr);
-            let is_crease = adj.len() >= 2 && adj[0].0.dot(adj[1].0) < 0.965;
+            let dihedral = if adj.len() >= 2 {
+                adj[0].0.dot(adj[1].0)
+            } else {
+                0.0
+            };
+            let is_crease = adj.len() >= 2 && dihedral < 0.965;
             if !is_silhouette && !is_crease {
                 continue;
             }
@@ -1133,18 +1266,79 @@ pub fn render_scene3d_to_doc(
             let Some(p1) = vp.project(scene.mesh.vertices[v as usize]) else { continue };
             let s0 = [(p0[0] * 0.5 + 0.5) * w as f32, (0.5 - p0[1] * 0.5) * h as f32];
             let s1 = [(p1[0] * 0.5 + 0.5) * w as f32, (0.5 - p1[1] * 0.5) * h as f32];
-            // Depth-test edge midpoint against 2× G-buffer so occluded back edges don't bleed through!
-            let mx = ((s0[0] + s1[0])).round() as i32;
-            let my = ((s0[1] + s1[1])).round() as i32;
-            if mx >= 0 && my >= 0 && mx < sw as i32 && my < sh as i32 {
-                let mid_z = (p0[2] + p1[2]) * 0.5;
-                if mid_z > gbuf_hi[my as usize * sw + mx as usize].depth + 0.015 {
-                    continue;
-                }
-            }
             let alpha = if is_silhouette { 0.72 } else { 0.36 };
             let thick = if is_silhouette { 1.35 } else { 0.9 };
-            draw_aa_line(&mut wire_rgba, w, h, s0, s1, wire_col, alpha, thick);
+            draw_aa_line_ztested(
+                &mut wire_rgba,
+                w,
+                h,
+                s0,
+                s1,
+                p0[2],
+                p1[2],
+                &gbuf_hi,
+                sw,
+                sh,
+                wire_col,
+                alpha,
+                thick,
+            );
+
+            if build_pencil_creases {
+                // Average adjacent face lighting to give hand-drawn rhythm: darker on shadow turns, lighter on lit planes!
+                let avg_lit = adj
+                    .iter()
+                    .map(|(fn_, _)| (fn_.dot(key_dir) * 0.5 + 0.5).clamp(0.0, 1.0))
+                    .sum::<f32>()
+                    / adj.len().max(1) as f32;
+                let shadow_boost = 1.0 - avg_lit * 0.62;
+                if scene.style == Render3DStyle::CharcoalPlanar {
+                    let sharp = ((0.96 - dihedral) / 0.55).clamp(0.15, 1.0);
+                    let pa = if is_silhouette {
+                        (0.32 + 0.42 * shadow_boost).clamp(0.18, 0.78)
+                    } else if dihedral < 0.945 {
+                        (0.16 + 0.40 * sharp * shadow_boost).clamp(0.12, 0.62)
+                    } else {
+                        0.0
+                    };
+                    if pa > 0.05 {
+                        let pt = if is_silhouette { 1.25 } else { 0.95 };
+                        draw_aa_line_ztested(
+                            &mut pencil_crease_rgba,
+                            w,
+                            h,
+                            s0,
+                            s1,
+                            p0[2],
+                            p1[2],
+                            &gbuf_hi,
+                            sw,
+                            sh,
+                            graphite_col,
+                            pa,
+                            pt,
+                        );
+                    }
+                } else if is_silhouette {
+                    // Subtle graphite silhouette contour for smooth realistic charcoal busts.
+                    let pa = (0.16 + 0.30 * shadow_boost).clamp(0.10, 0.46);
+                    draw_aa_line_ztested(
+                        &mut pencil_crease_rgba,
+                        w,
+                        h,
+                        s0,
+                        s1,
+                        p0[2],
+                        p1[2],
+                        &gbuf_hi,
+                        sw,
+                        sh,
+                        graphite_col,
+                        pa,
+                        1.0,
+                    );
+                }
+            }
         }
     }
 
@@ -1164,31 +1358,76 @@ pub fn render_scene3d_to_doc(
     }
 
     match scene.style {
-        Render3DStyle::CharcoalPlanar | Render3DStyle::ClayWireframe => {
+        Render3DStyle::CharcoalPlanar
+        | Render3DStyle::CharcoalRealistic
+        | Render3DStyle::ClayWireframe => {
             let is_clay = scene.style == Render3DStyle::ClayWireframe;
+            let is_realistic = scene.style == Render3DStyle::CharcoalRealistic;
 
-            // Layer 1: Academy background chiaroscuro (subtle charcoal behind lit side, bright behind shadow side).
+            // Layer 1: Academy background + optional 3D Shadow-Catcher Wall Cast Shadow!
             let mut bg_rgba = vec![0u8; w * h * 4];
-            let bg_charcoal = Rgba8::rgb(78, 74, 70);
+            let bg_charcoal = Rgba8::rgb(72, 68, 64);
+            let cam_fwd = (scene.camera.target - scene.camera.eye).normalize();
+            let mut cam_right = cam_fwd.cross(scene.camera.up);
+            if cam_right.len_sq() < 1e-6 {
+                cam_right = cam_fwd.cross(Vec3::new(0.0, 0.0, 1.0));
+            }
+            cam_right = cam_right.normalize();
+            let cam_up = cam_right.cross(cam_fwd);
+            let tan_half = (scene.camera.fov_y_deg.to_radians() * 0.5).tan();
+            let center3d = (bounds.0 + bounds.1) * 0.5;
+            let ext_r = (bounds.1 - bounds.0).len().max(1.0) * 0.5;
+            let wall_pt = center3d + cam_fwd * (ext_r * 0.55);
+            let wall_n = -cam_fwd;
+
             for y in 0..h {
                 let ny = y as f32 / h as f32;
+                let ndc_y = 1.0 - 2.0 * (y as f32 + 0.5) / h as f32;
                 for x in 0..w {
                     let nx = x as f32 / w as f32;
                     let idx = (y * w + x) * 4;
+                    let mut wall_shadow = 0.0f32;
+                    if scene.shadow_catcher && !tris.is_empty() && scene.light.shadow_strength > 0.01 {
+                        let ndc_x = 2.0 * (x as f32 + 0.5) / w as f32 - 1.0;
+                        let ray_dir = (cam_fwd
+                            + cam_right * (ndc_x * aspect * tan_half)
+                            + cam_up * (ndc_y * tan_half))
+                        .normalize();
+                        let denom = ray_dir.dot(wall_n);
+                        if denom.abs() > 1e-5 {
+                            let t = (wall_pt - scene.camera.eye).dot(wall_n) / denom;
+                            if t > 0.0 {
+                                let hit = scene.camera.eye + ray_dir * t;
+                                let lit_s = sample_shadow_pcf(
+                                    &shadow_vp,
+                                    &shadow_map,
+                                    shadow_size,
+                                    hit,
+                                    wall_n,
+                                    key_dir,
+                                );
+                                // Soft distance vignette so cast wall shadow fades gracefully like real plaster sketches.
+                                let dist_fade = (1.0 - ((hit - wall_pt).len() / (ext_r * 1.85)).powi(2))
+                                    .clamp(0.0, 1.0);
+                                wall_shadow = ((1.0 - lit_s) * dist_fade * 0.42).clamp(0.0, 0.44);
+                            }
+                        }
+                    }
+
                     if is_clay {
-                        let grad = 0.08 + 0.08 * ny;
-                        bg_rgba[idx] = 195;
-                        bg_rgba[idx + 1] = 202;
-                        bg_rgba[idx + 2] = 212;
+                        let grad = (0.07 + 0.07 * ny + wall_shadow * 0.55).clamp(0.0, 0.45);
+                        bg_rgba[idx] = 178;
+                        bg_rgba[idx + 1] = 186;
+                        bg_rgba[idx + 2] = 198;
                         bg_rgba[idx + 3] = (grad * 255.0) as u8;
                     } else {
-                        // Classic academy charcoal vignette: soft chamois dust + light organic strokes behind lit side.
-                        let lit_side = (1.0 - nx * 1.05).clamp(0.0, 1.0) * (1.0 - ny * 0.55).clamp(0.0, 1.0);
-                        let radial = (1.0 - ((nx - 0.44).hypot(ny - 0.44) * 1.35)).clamp(0.0, 1.0);
-                        let strength = (lit_side * 0.22 + radial * 0.08).clamp(0.0, 0.26);
+                        let lit_side = (1.0 - nx * 1.12).clamp(0.0, 1.0) * (1.0 - ny * 0.58).clamp(0.0, 1.0);
+                        let radial = (1.0 - ((nx - 0.45).hypot(ny - 0.45) * 1.4)).clamp(0.0, 1.0);
+                        let ambient = (lit_side * 0.14 + radial * 0.05).clamp(0.0, 0.18);
+                        let strength = (ambient + wall_shadow).clamp(0.0, 0.52);
                         let tooth = paper_tooth(x as f32, y as f32, scene.seed ^ 0xBB);
-                        let hval = charcoal_hatch_val(x as f32, y as f32, -0.74, strength * 0.85, scene.seed ^ 0xBB);
-                        let soft_bg = ((hval * 0.42 + strength * 0.58) * (0.72 + 0.28 * tooth)).clamp(0.0, 0.28);
+                        let hval = charcoal_hatch_val(x as f32, y as f32, -0.74, strength, scene.seed ^ 0xBB);
+                        let soft_bg = ((hval * 0.56 + strength * 0.44) * (0.74 + 0.26 * tooth)).clamp(0.0, 0.48);
                         bg_rgba[idx] = bg_charcoal.r;
                         bg_rgba[idx + 1] = bg_charcoal.g;
                         bg_rgba[idx + 2] = bg_charcoal.b;
@@ -1196,8 +1435,8 @@ pub fn render_scene3d_to_doc(
                     }
                 }
             }
-            push_rgba_layer(doc, "背景氛围层", w as u32, h as u32, &bg_rgba, BlendMode::Normal, 1.0, true);
-            layers_created.push("背景氛围层".into());
+            push_rgba_layer(doc, "背景与墙面投影层", w as u32, h as u32, &bg_rgba, BlendMode::Normal, 1.0, true);
+            layers_created.push("背景与墙面投影层".into());
 
             // Layer 2: Base silhouette + Binary Notan Shadow & full 3D planar charcoal body
             // rendered at 2×2 SSAA and box-downsampled for crisp anti-aliased nose/jaw/facet edges!
@@ -1250,17 +1489,29 @@ pub fn render_scene3d_to_doc(
                         body_hi[idx + 3] = 255;
                     } else {
                         let hatch_ang = -0.78 + (g.normal.x * 0.22 - g.normal.y * 0.12);
-                        let darkness = ((0.88 - lit) / 0.88).clamp(0.0, 1.0).powf(1.22) * 0.92;
+                        // In `CharcoalRealistic`, emphasize the academic core-shadow terminator (`ndotl ≈ 0.05`)
+                        // while letting shadow-side bounce light breathe softly!
+                        let core_boost = if is_realistic {
+                            (-((ndotl - 0.06) / 0.22).powi(2)).exp() * 0.14
+                        } else {
+                            0.0
+                        };
+                        let darkness = (((0.88 - lit) / 0.88).clamp(0.0, 1.0).powf(1.20) * 0.90 + core_boost)
+                            .clamp(0.0, 0.96);
                         let tooth = paper_tooth(ax, ay, scene.seed ^ 0x4123);
                         let hval = charcoal_hatch_val(
                             ax,
                             ay,
                             hatch_ang,
                             darkness,
-                            scene.seed ^ (g.face_id.wrapping_mul(17)),
+                            scene.seed ^ (if is_realistic { 0x31 } else { g.face_id.wrapping_mul(17) }),
                         );
-                        let chamois = darkness * (0.76 + 0.24 * tooth);
-                        let tone = (hval * 0.62 + chamois * 0.38).clamp(0.0, 0.96);
+                        let chamois = darkness * (0.78 + 0.22 * tooth);
+                        let tone = if is_realistic {
+                            (hval * 0.54 + chamois * 0.46).clamp(0.0, 0.96)
+                        } else {
+                            (hval * 0.64 + chamois * 0.36).clamp(0.0, 0.96)
+                        };
                         let ink = lerp_rgb(charcoal_mid, charcoal_dark, smoothstep(0.32, 0.84, darkness));
                         let final_col = lerp_rgb(paper, ink, tone);
                         body_hi[idx] = final_col.r;
@@ -1292,16 +1543,43 @@ pub fn render_scene3d_to_doc(
                 doc.layers.pop();
             }
 
-            let main_name = if is_clay { "3D 白模光影层" } else { "3D 炭笔分面主体" };
+            let main_name = if is_clay {
+                "3D 白模光影层"
+            } else if is_realistic {
+                "3D 写实炭笔主体"
+            } else {
+                "3D 炭笔分面主体"
+            };
             push_rgba_layer(doc, main_name, w as u32, h as u32, &body_rgba, BlendMode::Normal, 1.0, true);
             layers_created.push(main_name.into());
 
-            if scene.record_steps {
-                push_step_bookmark(
+            if build_pencil_creases {
+                push_rgba_layer(
                     doc,
-                    "03 3D 几何分面炭笔排线与光影",
-                    "按每个 3D 块面法线朝向与 30° 交叉炭笔排线赋五级调子，带真实鼻底/颌下投影、眼窝闭塞与暗部反光。",
-                )?;
+                    "铅笔结构棱线层",
+                    w as u32,
+                    h as u32,
+                    &pencil_crease_rgba,
+                    BlendMode::Multiply,
+                    0.92,
+                    true,
+                );
+                layers_created.push("铅笔结构棱线层".into());
+            }
+
+            if scene.record_steps {
+                let (st_title, st_prin) = if is_realistic {
+                    (
+                        "03 写实高模炭笔光影与交界线",
+                        "平滑插值法线强化明暗交界线转折、保留柔和暗部反光与墙面投影，还原经典学院石膏写实素描。",
+                    )
+                } else {
+                    (
+                        "03 几何切面炭笔排线与铅笔折棱",
+                        "按每个 3D 分面朝向铺 30° 炭笔排线，叠加轻重有节奏的铅笔折棱线与真实墙面投影。",
+                    )
+                };
+                push_step_bookmark(doc, st_title, st_prin)?;
                 steps_recorded += 1;
             }
         }
@@ -1572,6 +1850,52 @@ pub fn render_scene3d_to_doc(
         }
     }
 
+    // Optional Textbook Red/Blue Dashed Leader-Line Callout Annotations (`教学批注层` + editable text)!
+    if !scene.callouts.is_empty() {
+        let mut callout_rgba = vec![0u8; w * h * 4];
+        let mut text_nodes = Vec::new();
+        for (ci, co) in scene.callouts.iter().enumerate() {
+            let Some(p) = vp.project(Vec3::from_arr(co.from_3d)) else { continue };
+            let from_2d = [(p[0] * 0.5 + 0.5) * w as f32, (0.5 - p[1] * 0.5) * h as f32];
+            let to_2d = if co.to_2d[0] <= 1.01 && co.to_2d[1] <= 1.01 {
+                [co.to_2d[0] * w as f32, co.to_2d[1] * h as f32]
+            } else {
+                co.to_2d
+            };
+            draw_dashed_aa_line(&mut callout_rgba, w, h, from_2d, to_2d, co.color, 0.85, 1.15, 5.0, 3.5);
+            // Tiny crisp target dot at the 3D landmark point.
+            draw_aa_line(&mut callout_rgba, w, h, from_2d, [from_2d[0] + 0.6, from_2d[1] + 0.6], co.color, 0.95, 3.6);
+            let on_left = to_2d[0] < w as f32 * 0.5;
+            let text_w = (co.label.chars().count() as f32 * 14.0 + 16.0).clamp(64.0, 220.0);
+            let tx = if on_left {
+                (to_2d[0] - text_w - 6.0).max(6.0)
+            } else {
+                (to_2d[0] + 6.0).min((w as f32 - text_w - 6.0).max(6.0))
+            };
+            let text_node = DesignNode::new(
+                format!("批注 {:02}", ci + 1),
+                NodeKind::Text {
+                    x: tx,
+                    y: (to_2d[1] - 8.0).clamp(10.0, h as f32 - 24.0),
+                    width: text_w,
+                    height: 22.0,
+                    content: co.label.clone(),
+                    font_size: 13.0,
+                    bold: false,
+                    color: co.color,
+                    align: if on_left { TextAlign::Right } else { TextAlign::Left },
+                },
+            );
+            text_nodes.push(text_node);
+        }
+        push_rgba_layer(doc, "教学引线层", w as u32, h as u32, &callout_rgba, BlendMode::Normal, 0.92, true);
+        layers_created.push("教学引线层".into());
+        for tn in text_nodes {
+            layers_created.push(tn.name.clone());
+            doc.layers.push(tn);
+        }
+    }
+
     // Always append the toggleable 3D Structure Wireframe layer on top so user can flip `结构线：开/关`!
     push_rgba_layer(
         doc,
@@ -1621,6 +1945,16 @@ mod tests {
             light: Light3D::default(),
             style: Render3DStyle::CharcoalPlanar,
             show_wireframe: false,
+            shadow_catcher: true,
+            crease_lines: true,
+            callouts: vec![
+                Callout3D {
+                    from_3d: [0.35, 0.05, 0.35],
+                    to_2d: [0.80, 0.24],
+                    label: "明暗交界线".into(),
+                    color: Rgba8::rgb(210, 56, 56),
+                },
+            ],
             record_steps: true,
             wetness: 0.42,
             seed: 42,
@@ -1636,6 +1970,25 @@ mod tests {
             let _ = std::fs::write(std::path::Path::new(&dir).join("asaro_charcoal.png"), &png);
         }
         assert!(png.len() > 8_000, "rendered charcoal bust PNG should be rich, got {} bytes", png.len());
+
+        // Also verify Catmull-Clark subdivided `CharcoalRealistic` (Image 2 smooth plaster style!).
+        let mut smooth_head = asaro_planar_head_mesh(0);
+        crate::scene3d::ops::subdivide_catmull_clark(&mut smooth_head, 1);
+        let mut doc_real = DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        doc_real.artboard = doc.artboard.clone();
+        let scene_real = Scene3D {
+            mesh: smooth_head,
+            style: Render3DStyle::CharcoalRealistic,
+            crease_lines: true,
+            ..scene
+        };
+        let rep_real = render_scene3d_to_doc(&mut doc_real, &scene_real, true).expect("render realistic bust");
+        assert!(rep_real.faces > report.faces);
+        let png_real = export_png(&doc_real, 1.0).expect("export realistic bust PNG");
+        if let Ok(dir) = std::env::var("SCENE3D_DUMP_DIR") {
+            let _ = std::fs::write(std::path::Path::new(&dir).join("asaro_realistic.png"), &png_real);
+        }
+        assert!(png_real.len() > 8_000);
     }
 
     #[test]
@@ -1686,6 +2039,9 @@ mod tests {
             light: Light3D::default(),
             style: Render3DStyle::WatercolorPainterly,
             show_wireframe: false,
+            shadow_catcher: false,
+            crease_lines: false,
+            callouts: Vec::new(),
             record_steps: true,
             wetness: 0.42,
             seed: 7,

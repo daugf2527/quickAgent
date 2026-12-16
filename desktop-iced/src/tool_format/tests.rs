@@ -200,6 +200,30 @@ fn design_textbook_tools_promote_layer_name_and_note_to_top_level_summary() {
     assert_eq!(scene3d.title, "3D 建模并转绘了画稿");
     assert_eq!(
         scene3d.summary,
-        "炭笔分面：构建 3D 阿萨罗分面头骨与左上 45° 强侧光"
+        "炭笔切面：构建 3D 阿萨罗分面头骨与左上 45° 强侧光"
     );
+
+    let mod3d = classify_tool(
+        "design__model3d_modify",
+        &json!({
+            "path": "sculpt.qdesign",
+            "target": "石膏主块",
+            "note": "对称压深眼窝并执行 Catmull-Clark 细分"
+        }),
+        &json!({ "style": "clay_wireframe" }),
+        "done",
+        Some(18),
+    );
+    assert_eq!(mod3d.title, "雕刻/修改了 3D 网格");
+    assert_eq!(mod3d.summary, "3D 白模：对称压深眼窝并执行 Catmull-Clark 细分");
+
+    let exp_obj = classify_tool(
+        "design__model3d_export_obj",
+        &json!({ "path": "sculpt.qdesign" }),
+        &json!({ "output_path": "sculpt.obj" }),
+        "done",
+        Some(6),
+    );
+    assert_eq!(exp_obj.title, "导出了标准 .obj 3D 模型");
+    assert_eq!(exp_obj.summary, "sculpt.obj");
 }

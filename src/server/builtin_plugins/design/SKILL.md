@@ -17,14 +17,19 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 
 ## 核心工具分工
 
-### 0. 「先 3D 建模定形打光 → 再 2D 笔触铺调」王牌工作流（人像分面 / 树木植物 / 建筑透视 / 复杂多物体与奇幻场景首选！）
-- 凡涉及**几何人像/阿萨罗石膏头、水彩树木/森林、复杂多物体透视组合、旋转体静物（花瓶/苹果/杯盏）或《奥日》式景深发光场景**，**严禁纯凭 2D 盲猜坐标把人脸画成毕加索或把树画成棉花棒**！
-- 直接调用 **`design.render_3d_scene`** 在真 3D 空间中搭建场景（内置 `asaro_head` 雕塑级分面头、`tree` 程序化分枝与体积叶群、`box`/`sphere`/`cylinder`/`cone`/`torus`、`lathe` 旋转体、`extrude` 拉伸建筑、自定义 `mesh` 与外部 `.obj` 导入），摆好 3D 相机与主光/轮廓光，一键转译成**可编辑的分层 `.qdesign` 画稿 + 动态美术书步骤书 + 一键开关的 `结构辅助层`**：
-  - `style: "charcoal_planar"`：美院 30° 交叉炭笔分面素描（带真实 3D 投影贴图、眼窝/鼻底/颌下闭塞与纸纹）；
-  - `style: "watercolor_painterly"`：冷压棉纸水彩（3D 树干枯笔飞白 + 远近穿插的破碎湿边水彩叶群透明叠色）；
-  - `style: "ori_glow"`：基于 3D 深度图的远中近景深雾 + 菲涅尔发光边缘光；
-  - `style: "clay_wireframe"`：3D 白模与拓扑线稿快速试镜。
-- **最佳实践**：先用 `design.render_3d_scene`（`preview: true`）落出 100% 透视精准、光影扎实的可编辑图层，再按需用 `design.paint_region` / `design.paint_stroke` 在上层做**手绘点睛、局部高光提亮或氛围精修**，最后 `design.focus_view` 交卷！
+### 0. 「Blender 式过程式 3D 建模 → 2D 笔触铺调」王牌工作流（人像/雕像/建筑/树木/游戏资产首选！）
+- 凡涉及**几何人像/石膏雕像、水彩树木/森林、复杂建筑透视、游戏道具或《奥日》式景深发光场景**，**严禁靠纯 2D 盲猜坐标把人脸画成毕加索、把树画成棉花棒**！
+- **首选过程式分步建模（让用户像看 Blender 直播一样看见每一步生长与雕刻，且每步都可修改、最终可导出 `.obj` 进 Godot/Unity/Unreal/Blender）**：
+  1. `design.model3d_init` + `design.focus_view`：先以 `clay_wireframe` 白模拓扑打开画布；
+  2. `design.model3d_add`：逐个放入命名几何部件（`box`/`sphere`/`cylinder`/`cone`/`torus`/`lathe`/`extrude`/`mesh`/`asaro_head`/`tree`/`obj`，支持 `mirror_x: true` 左右对称），配合 `step_title` 记录起大形步骤；
+  3. `design.model3d_modify`：像 Blender / ZBrush 一样施加过程式修改器与雕刻——`sculpt`（`push`/`inflate`/`indent`/`flatten`/`smooth`/`pinch`，支持 `mirror_x` 对称雕刻）、`slice_plane`（泥塑切面刀削出硬朗分面）、`bevel`（倒角切棱）、`subdivide`（Catmull-Clark 曲面细分：一键把切面低模平滑过渡到写实高模！）；
+  4. `design.model3d_scene`：实时试镜调相机与强侧光（开启 `shadow_catcher: true` 在纸面背景投出真实斜排线墙面投影！），再切换着色转译风格并记录每步教学快照：
+     - `charcoal_planar`（切面石膏 + 轻重铅笔节奏折棱线 + 30° 炭笔排线 + 墙面投影）；
+     - `charcoal_realistic`（高模平滑写实石膏素描 + 明暗交界线强化 + `callouts` 教科书红蓝虚线引线批注）；
+     - `watercolor_painterly`（半湿控水 `wetness` 颜料扩散 + 破碎外缘 + 枯笔飞白树干）；
+     - `ori_glow`（3D 深度雾 + 菲涅尔边缘光）；
+  5. `design.model3d_export_obj`：按需导出标准 Wavefront `.obj` 3D 模型资产！
+- （简单一次性场景也可直接用 `design.render_3d_scene`；渲染进 `.qdesign` 后仍可用 `design.paint_region` / `design.paint_stroke` 做 2D Krita 笔刷手绘精修！）
 
 ### 1. 「动态美术书」纯 2D 绘画工作流（简单几何体 / 静物 / 局部精修）
 - **每次调用 `design.draw_structure` / `design.paint_region` / `design.paint_stroke` 时，都必须填写简明中文 `note`**（例如 `"铺正方体右暗面 30° 交叉排线，确立三大面对比"`、`"压实球体与桌面接触闭塞缝，消除悬浮感"`），让画布实时标出当前块面的作用与美术意图，避免给用户“无声生图”的观感。

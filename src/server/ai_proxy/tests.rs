@@ -823,3 +823,166 @@ use super::*;
         assert_eq!(reloaded.model_capabilities["gpt-proxy"]["gpt-6.2-sol"].max_output_tokens, Some(64_000));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[tokio::test]
+    async fn direct_studio_passthrough_lists_and_executes_model3d_with_live_sync() {
+        let root = std::env::temp_dir().join(format!(
+            "direct-studio-passthrough-{}",
+            crate::media::visual_artifacts::new_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg_path = root.join("providers.yml");
+        write_yaml_atomic(
+            &cfg_path,
+            &json!([
+                {"id":"llm-pi-ai","config":{"providers":{
+                    "local":{"baseURL":"http://127.0.0.1:1/v1","api":"openai-completions","models":[{"id":"dummy"}]}
+                }}},
+                {"id":"agent-default-model","config":{"provider":"local","model":"dummy"}}
+            ]),
+        )
+        .unwrap();
+
+        let ws = Arc::new(crate::tools::Workspace::new(&root).unwrap());
+        let services = AgentServices::start(&cfg_path, ws, false).await.unwrap();
+        let state = services.proxy.clone();
+
+        // 1. Listing design tools returns full schemas including Mini-Blender tools.
+        let resp = list_direct_studio_tools(
+            axum::extract::State(state.clone()),
+            HeaderMap::new(),
+            axum::extract::Query(StudioToolsListQuery {
+                plugin: Some("design".into()),
+                tool: Some("design__model3d".into()),
+                compact: Some(false),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let listed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listed["count"], 5);
+        let names: Vec<&str> = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"design__model3d_init"));
+        assert!(names.contains(&"design__model3d_add"));
+        assert!(names.contains(&"design__model3d_export_obj"));
+        assert!(listed["tools"][0]["inputSchema"].is_object());
+
+        // 2. Non-studio plugins are rejected.
+        let bad_plugin = list_direct_studio_tools(
+            axum::extract::State(state.clone()),
+            HeaderMap::new(),
+            axum::extract::Query(StudioToolsListQuery {
+                plugin: Some("ssh".into()),
+                tool: None,
+                compact: None,
+            }),
+        )
+        .await;
+        assert_eq!(bad_plugin.status(), StatusCode::BAD_REQUEST);
+
+        let bad_tool = call_direct_studio_tool(
+            axum::extract::State(state.clone()),
+            HeaderMap::new(),
+            Json(StudioToolCallRequest {
+                tool: "ssh__exec".into(),
+                arguments: json!({}),
+                workspace: None,
+            }),
+        )
+        .await;
+        assert!(matches!(
+            bad_tool.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ));
+
+        // 3. Cross-site browser requests are blocked.
+        let mut cross_headers = HeaderMap::new();
+        cross_headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        let cross_resp = call_direct_studio_tool(
+            axum::extract::State(state.clone()),
+            cross_headers,
+            Json(StudioToolCallRequest {
+                tool: "design__model3d_init".into(),
+                arguments: json!({"path": "blocked.qdesign"}),
+                workspace: None,
+            }),
+        )
+        .await;
+        assert_eq!(cross_resp.status(), StatusCode::FORBIDDEN);
+
+        // 4. Executing design__model3d_init + design__model3d_add works with explicit workspace
+        //    AND pushes live doc_updated events onto the design studio-action bus.
+        let custom_ws = root.join("art_ws");
+        std::fs::create_dir_all(&custom_ws).unwrap();
+        let custom_ws_str = crate::tools::file_edit::display_path(&custom_ws);
+        let (base_seq, _) = poll_studio_actions("design", 0);
+
+        let init_resp = call_direct_studio_tool(
+            axum::extract::State(state.clone()),
+            HeaderMap::new(),
+            Json(StudioToolCallRequest {
+                tool: "design__model3d_init".into(),
+                arguments: json!({
+                    "path": "bust_direct.qdesign",
+                    "width": 320,
+                    "height": 400,
+                    "note": "MCP direct init"
+                }),
+                workspace: Some(custom_ws_str.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(init_resp.status(), StatusCode::OK);
+        let init_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(init_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(init_body["ok"], true);
+        assert_eq!(init_body["plugin"], "design");
+        assert!(custom_ws.join("bust_direct.qdesign").exists());
+
+        let add_resp = call_direct_studio_tool(
+            axum::extract::State(state.clone()),
+            HeaderMap::new(),
+            Json(StudioToolCallRequest {
+                tool: "design__model3d_add".into(),
+                arguments: json!({
+                    "path": "bust_direct.qdesign",
+                    "id": "head_block",
+                    "primitive": "cube",
+                    "scale": [0.8, 1.0, 0.85],
+                    "note": "Add head block directly from MCP"
+                }),
+                workspace: Some(custom_ws_str),
+            }),
+        )
+        .await;
+        assert_eq!(add_resp.status(), StatusCode::OK);
+        let add_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(add_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(add_body["ok"], true);
+
+        let (seq_after, actions) = poll_studio_actions("design", base_seq);
+        assert!(seq_after > base_seq);
+        assert!(
+            actions
+                .iter()
+                .any(|a| a["action"] == "doc_updated" && a["params"]["tool"] == "design__model3d_add"),
+            "expected live doc_updated studio action for design__model3d_add, got {actions:?}"
+        );
+
+        services.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }

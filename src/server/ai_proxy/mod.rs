@@ -418,6 +418,7 @@ impl AgentServices {
                     .with_state(agent_state.clone()),
             );
 
+        let direct_studio_state = state.clone();
         let app = Router::new()
             .route("/star.png", get(crate::server::agent_web::star_png))
             .route("/logo.png", get(crate::server::agent_web::star_png))
@@ -506,6 +507,7 @@ impl AgentServices {
                 .merge(crate::server::builtin_plugins::blueprint::routes::observer_router(
                     agent_state.clone(),
                 ))
+                .merge(direct_studio_routes(direct_studio_state))
                 .merge(import_routes)
         } else {
             app

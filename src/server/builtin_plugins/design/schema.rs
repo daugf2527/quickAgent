@@ -776,8 +776,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "background": { "type": "string", "description": "纸面/画布底色 hex（可选）" },
                     "style": {
                         "type": "string",
-                        "enum": ["charcoal_planar", "watercolor_painterly", "ori_glow", "clay_wireframe"],
-                        "description": "绘画转译风格：charcoal_planar=3D炭笔分面素描；watercolor_painterly=3D水彩叶群与枯笔飞白；ori_glow=景深雾与菲涅尔边缘光；clay_wireframe=3D白模与拓扑线稿"
+                        "enum": ["charcoal_planar", "charcoal_realistic", "watercolor_painterly", "ori_glow", "clay_wireframe"],
+                        "description": "绘画转译风格：charcoal_planar=3D炭笔硬切面素描(带铅笔折棱线)；charcoal_realistic=高模光滑写实石膏素描；watercolor_painterly=3D半湿水彩叶群与枯笔飞白；ori_glow=景深雾与菲涅尔边缘光；clay_wireframe=3D白模与拓扑线稿"
+                    },
+                    "shadow_catcher": { "type": "boolean", "description": "是否在雕塑后方启用隐形接影白墙投出真实斜排线投影（炭笔/白模默认 true）" },
+                    "crease_lines": { "type": "boolean", "description": "是否在炭笔模式下叠加轻重有节奏的手绘铅笔折棱线（默认 true）" },
+                    "callouts": {
+                        "type": "array",
+                        "description": "教科书红/蓝虚线引线批注：[{ from_3d: [x,y,z], to_2d: [x,y](0..1归一化或像素), label: \"明暗交界线\", color?: \"#D23838\" }]",
+                        "items": { "type": "object" }
                     },
                     "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（实时显示在顶层卡片与画布标注）" },
                     "clear_existing": { "type": "boolean", "description": "是否清空旧图层再渲染（默认 true）" },
@@ -813,6 +820,113 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 "required": ["path", "objects"]
+            }
+        }),
+        json!({
+            "name": "design__model3d_init",
+            "description": "Blender 式过程式 3D 建模第 1 步：初始化持久化 3D 建模工作台（生成 <stem>.q3d.json 场景树与实时同步的 .qdesign 画布，默认 clay_wireframe 白模拓扑视图），后续通过 model3d_add / model3d_modify / model3d_scene 一步步搭建、雕刻、细分、打光并转绘为炭笔/水彩/发光画稿或导出标准 .obj 游戏资产。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 文件路径" },
+                    "width": { "type": "number", "description": "画布宽 px（默认 640）" },
+                    "height": { "type": "number", "description": "画布高 px（默认 760）" },
+                    "title": { "type": "string", "description": "画布标题" },
+                    "background": { "type": "string" },
+                    "style": { "type": "string", "enum": ["clay_wireframe", "charcoal_planar", "charcoal_realistic", "watercolor_painterly", "ori_glow"] },
+                    "camera": { "type": "object" },
+                    "light": { "type": "object" },
+                    "materials": { "type": "array", "items": { "type": "object" } },
+                    "shadow_catcher": { "type": "boolean" },
+                    "crease_lines": { "type": "boolean" },
+                    "wetness": { "type": "number" },
+                    "note": { "type": "string", "description": "简短中文过程解说" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__model3d_add",
+            "description": "Blender 式过程式 3D 建模：向持久化 3D 场景添加一个或多个命名几何部件（支持 box/sphere/cylinder/cone/torus/lathe/extrude/mesh/asaro_head/tree/obj 及 mirror_x 左右对称镜像），实时刷新桌面画布，可选记录动态美术书步骤快照。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "name": { "type": "string", "description": "部件中文名（如「颅骨主块」「右眉弓」「古树主干」）" },
+                    "kind": { "type": "string", "enum": ["box", "sphere", "cylinder", "cone", "torus", "lathe", "extrude", "mesh", "asaro_head", "tree", "obj"] },
+                    "position": { "type": "array", "items": { "type": "number" } },
+                    "rotation_deg": { "type": "array", "items": { "type": "number" } },
+                    "scale": { "oneOf": [{ "type": "number" }, { "type": "array", "items": { "type": "number" } }] },
+                    "mirror_x": { "type": "boolean", "description": "启用左右对称镜像修改器（自动镜像生成对称一侧）" },
+                    "flat_shade": { "type": "boolean" },
+                    "material": { "type": "integer" },
+                    "objects": { "type": "array", "items": { "type": "object" }, "description": "可选：一次批量添加多个命名部件" },
+                    "auto_frame": { "type": "boolean", "description": "添加后是否自动调整 3D 相机居中取景" },
+                    "step_title": { "type": "string", "description": "可选：将本步记录到动态美术书步骤条的标题" },
+                    "step_principle": { "type": "string" },
+                    "note": { "type": "string" },
+                    "preview": { "oneOf": [{ "type": "boolean" }, { "type": "object" }] }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__model3d_modify",
+            "description": "Blender / ZBrush 式过程式 3D 修改器与雕刻工具：对指定命名部件（或 `*` 全部部件）按顺序施加非破坏过程操作——sculpt 雕刻笔刷（push/inflate/indent/flatten/smooth/pinch，支持 mirror_x 对称雕刻）、slice_plane 泥塑切面刀、subdivide（Catmull-Clark 曲面细分：把切面低模变成圆润高模）、bevel 倒角切棱、mirror_x 镜像、transform 变换、set_shading 切换平/滑法线或 delete，实时更新画布。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "target": { "type": "string", "description": "目标部件名/id，或 `*` 表示全部部件" },
+                    "op": { "type": "string", "enum": ["sculpt", "slice_plane", "subdivide", "bevel", "mirror_x", "transform", "set_shading", "set_visible", "delete"] },
+                    "ops": {
+                        "type": "array",
+                        "description": "按顺序执行的修改器/雕刻操作数组：例如 [{ op: \"sculpt\", brush: \"indent\", center: [0.22,0.12,0.45], radius: 0.18, strength: 0.06, mirror_x: true }, { op: \"slice_plane\", origin: [0.46,0,0], normal: [1,0,0], mirror_x: true }, { op: \"subdivide\", levels: 1 }]",
+                        "items": { "type": "object" }
+                    },
+                    "step_title": { "type": "string" },
+                    "step_principle": { "type": "string" },
+                    "note": { "type": "string" },
+                    "preview": { "oneOf": [{ "type": "boolean" }, { "type": "object" }] }
+                },
+                "required": ["path", "target"]
+            }
+        }),
+        json!({
+            "name": "design__model3d_scene",
+            "description": "调整持久化 3D 场景的相机机位、主光/轮廓光方向、绘画着色模式（clay_wireframe 白模 → charcoal_planar 切面铅笔素描 → charcoal_realistic 高模写实素描 → watercolor_painterly 半湿水彩 → ori_glow 发光氛围）、接影白墙 shadow_catcher、铅笔折棱线 crease_lines、水彩湿润度 wetness 与教科书红蓝虚线批注 callouts，实时同步到桌面画布。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "style": { "type": "string", "enum": ["clay_wireframe", "charcoal_planar", "charcoal_realistic", "watercolor_painterly", "ori_glow"] },
+                    "camera": { "type": "object" },
+                    "light": { "type": "object" },
+                    "materials": { "type": "array", "items": { "type": "object" } },
+                    "show_wireframe": { "type": "boolean" },
+                    "shadow_catcher": { "type": "boolean" },
+                    "crease_lines": { "type": "boolean" },
+                    "wetness": { "type": "number" },
+                    "callouts": { "type": "array", "items": { "type": "object" } },
+                    "auto_frame": { "type": "boolean" },
+                    "step_title": { "type": "string" },
+                    "step_principle": { "type": "string" },
+                    "note": { "type": "string" },
+                    "preview": { "oneOf": [{ "type": "boolean" }, { "type": "object" }] }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__model3d_export_obj",
+            "description": "将当前过程式 3D 建模工程导出为标准 Wavefront .obj 游戏/3D 资产文件（可直接导入 Blender、Godot、Unity 或 Unreal Engine）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "关联的 .qdesign 路径" },
+                    "output_path": { "type": "string", "description": "可选导出 .obj 路径（默认同目录同名 .obj）" }
+                },
+                "required": ["path"]
             }
         }),
     ]
