@@ -24,20 +24,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-14
-          - arch: x86_64
-            runner: macos-15-intel
-    if: >-
-      inputs.arch == 'both' ||
-      inputs.arch == matrix.arch
-    runs-on: ${{ matrix.runner }}
+  build-macos-arm64:
+    name: Build macOS (Apple Silicon arm64)
+    if: ${{ inputs.arch == 'arm64' || inputs.arch == 'both' }}
+    runs-on: macos-14
     timeout-minutes: 45
 
     steps:
@@ -50,13 +40,13 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.arch }}
+          key: macos-arm64
           workspaces: |
             . -> target
             desktop-iced -> desktop-iced/target
             office -> office/target
 
-      - name: Build QuickAgent macOS DMG
+      - name: Build QuickAgent macOS DMG (arm64)
         env:
           MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: |
@@ -67,10 +57,51 @@ jobs:
           bash scripts/package-macos-iced.sh "${args[@]}"
           ls -lh dist/QuickAgent-*.dmg
 
-      - name: Upload macOS DMG artifact
+      - name: Upload macOS DMG artifact (arm64)
         uses: actions/upload-artifact@v4
         with:
-          name: QuickAgent-macOS-${{ matrix.arch }}
+          name: QuickAgent-macOS-arm64
+          path: dist/QuickAgent-*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  build-macos-x86_64:
+    name: Build macOS (Intel x86_64)
+    if: ${{ inputs.arch == 'x86_64' || inputs.arch == 'both' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-x86_64
+          workspaces: |
+            . -> target
+            desktop-iced -> desktop-iced/target
+            office -> office/target
+
+      - name: Build QuickAgent macOS DMG (x86_64)
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          args=()
+          if [[ "${{ inputs.internal_daily_report }}" == "true" ]]; then
+            args+=(--internal-daily-report)
+          fi
+          bash scripts/package-macos-iced.sh "${args[@]}"
+          ls -lh dist/QuickAgent-*.dmg
+
+      - name: Upload macOS DMG artifact (x86_64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickAgent-macOS-x86_64
           path: dist/QuickAgent-*.dmg
           if-no-files-found: error
           retention-days: 30
