@@ -108,6 +108,7 @@ fn main() -> Result<()> {
                     },
                     layers: vec![node],
                     swatches: default_swatches(),
+                    steps: Vec::new(),
                 });
                 println!("[{idx}] imported {}x{}", buf.width, buf.height);
             }

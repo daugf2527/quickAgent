@@ -3,8 +3,8 @@
 
 use super::canvas_draw::{
     ResizeHandle, build_canvas_bezier, compute_resized_bounds, constrain_shape_end,
-    draw_active_brush_tips, draw_bezier_handles, draw_design_node, draw_design_node_animated,
-    draw_pen_action_badge, draw_pixel_rulers, ellipse_canvas_path, to_color,
+    draw_bezier_handles, draw_design_node, draw_design_node_animated, draw_pen_action_badge,
+    draw_pixel_rulers, ellipse_canvas_path, to_color,
 };
 use crate::state::{
     BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, Message,
@@ -1196,10 +1196,16 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             to_color(self.state.doc.artboard.background, 1.0),
         );
 
-        // 3. Render all visible layers clipped cleanly to artboard (+ optional layer clip_rect / Clipping Mask)
+        // 3. Render either the selected Dynamic Art Textbook step snapshot or live layers
         let reveal_anim = self.state.reveal_anim.as_ref();
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
         content_frame.with_clip(ab, |clipped| {
+            if let Some(step_idx) = self.state.active_step_index
+                && let Some(Some(handle)) = self.state.step_textures.get(step_idx)
+            {
+                clipped.draw_image(ab, handle);
+                return;
+            }
             for (idx, node) in self.state.doc.layers.iter().enumerate() {
                 let entering_progress = match reveal_anim.and_then(|a| a.layer_reveal_progress(idx)) {
                     Some(p) if p <= 0.0 => continue,
@@ -1253,12 +1259,6 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     let _ = draw_design_node_animated(clipped, node, ab, scale, tex, p);
                 } else {
                     draw_design_node(clipped, node, ab, scale, tex);
-                }
-            }
-            if let Some(anim) = reveal_anim {
-                let tips = anim.active_brush_tips();
-                if !tips.is_empty() {
-                    draw_active_brush_tips(clipped, &tips, ab, scale);
                 }
             }
 
@@ -1724,6 +1724,49 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 PenHoverHint::InsertPoint(p) => draw_pen_action_badge(&mut frame, p, 0, accent),
                 PenHoverHint::DeleteAnchor(p) => draw_pen_action_badge(&mut frame, p, 1, accent),
                 PenHoverHint::CutLastHandle(p) => draw_pen_action_badge(&mut frame, p, 2, accent),
+            }
+        }
+
+        // 7a. Subtle fading callout frame + live art-process narration while a new block dissolves in
+        if let Some(([bx, by, bw, bh], maybe_note, alpha)) =
+            reveal_anim.and_then(|a| a.active_block_callout())
+        {
+            let sr = Rectangle {
+                x: ab.x + bx * scale,
+                y: ab.y + by * scale,
+                width: (bw * scale).max(8.0),
+                height: (bh * scale).max(8.0),
+            };
+            let mut st = canvas::Stroke::default()
+                .with_color(accent.scale_alpha(0.68 * alpha))
+                .with_width(1.3);
+            st.line_dash = canvas::LineDash {
+                segments: &[6.0, 4.0],
+                offset: 0,
+            };
+            frame.stroke(&canvas::Path::rectangle(sr.position(), sr.size()), st);
+            if let Some(label) = maybe_note {
+                let text_label = format!("▶ {label}");
+                let est_w = (text_label.chars().count() as f32 * 10.5 + 16.0).min(bounds.width - 36.0).max(96.0);
+                let px = sr.x.clamp(24.0, (bounds.width - est_w - 12.0).max(24.0));
+                let py = if sr.y > 46.0 {
+                    sr.y - 24.0
+                } else {
+                    (sr.y + 6.0).min(bounds.height - 28.0)
+                };
+                frame.fill_rectangle(
+                    Point::new(px, py),
+                    Size::new(est_w, 20.0),
+                    Color::from_rgba8(15, 118, 110, 0.90 * alpha),
+                );
+                frame.fill_text(canvas::Text {
+                    content: text_label,
+                    position: Point::new(px + 7.0, py + 3.5),
+                    color: Color::WHITE.scale_alpha(alpha),
+                    size: Pixels(10.5),
+                    font: ui_font(),
+                    ..canvas::Text::default()
+                });
             }
         }
 

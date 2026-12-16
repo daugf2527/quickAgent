@@ -148,7 +148,7 @@ fn normalize_design_relpath(raw: &str) -> Result<String, String> {
 }
 
 impl QuickAgentApp {
-    fn scan_design_files_task(&self) -> Task<Message> {
+    pub(super) fn scan_design_files_task(&self) -> Task<Message> {
         let root = self.state.active_workspace();
         Task::perform(
             async move {
@@ -1614,22 +1614,21 @@ impl QuickAgentApp {
                 Task::none()
             }
             ReplayDrawing => {
+                self.state.design_studio.active_step_index = None;
                 let total = self.state.design_studio.doc.layers.len();
-                let recent = self.state.design_studio.recent_bitmap_strokes.clone();
-                if !recent.is_empty() {
-                    self.state.design_studio.reveal_anim = DesignRevealAnim::start_bitmap_reveal(
-                        None,
-                        &self.state.design_studio.doc,
-                        None,
-                        recent,
-                        None,
-                        true,
-                    );
+                if let Some(anim) = DesignRevealAnim::start_block_dissolve(
+                    None,
+                    &self.state.design_studio.doc,
+                    None,
+                    true,
+                    None,
+                ) {
+                    self.state.design_studio.reveal_anim = Some(anim);
                     self.state.design_studio.canvas_revision =
                         self.state.design_studio.canvas_revision.wrapping_add(1);
                 } else if total <= 1 {
                     self.state.design_studio.notice =
-                        Some("当前画布图层不足 2 层且暂无可回放笔触，无需回放".into());
+                        Some("当前画布图层不足 2 层，无需回放".into());
                 } else {
                     self.state.design_studio.reveal_anim = DesignRevealAnim::start(0, total, true);
                     self.state.design_studio.canvas_revision =
@@ -1639,10 +1638,7 @@ impl QuickAgentApp {
             }
             RevealTick => {
                 if let Some(anim) = &mut self.state.design_studio.reveal_anim {
-                    let now = std::time::Instant::now();
-                    let dt = now.saturating_duration_since(anim.last_tick).as_secs_f32();
-                    anim.last_tick = now;
-                    let done = anim.advance(dt);
+                    let done = anim.tick();
                     if done {
                         self.state.design_studio.reveal_anim = None;
                     }
@@ -1658,6 +1654,8 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            SelectTextbookStep(idx) => self.handle_select_textbook_step(idx),
+            ToggleStructureLayer => self.handle_toggle_structure_layer(),
             CoachToggleDemo => self.handle_coach_toggle_demo(),
             CoachToggleGhost => self.handle_coach_toggle_ghost(),
             CoachToggleCritique => self.handle_coach_toggle_critique(),
@@ -1694,176 +1692,7 @@ impl QuickAgentApp {
                 recommended_color,
                 recommended_radius,
             ),
-            ActionPoll(res) => {
-                self.state.design_studio.action_polling = false;
-                let Ok(val) = res else {
-                    return Task::none();
-                };
-                if let Some(latest) = val["latest_seq"].as_u64() {
-                    self.state.design_studio.action_seq =
-                        self.state.design_studio.action_seq.max(latest);
-                }
-                let Some(actions) = val["actions"].as_array() else {
-                    return Task::none();
-                };
-                if actions.is_empty() {
-                    return Task::none();
-                }
-                let ws = self.state.active_session_workspace();
-                let mut tasks: Vec<Task<Message>> = Vec::new();
-                let mut need_scan = false;
-                let mut latest_doc_reload: Option<(
-                    PathBuf,
-                    String,
-                    Option<String>,
-                    String,
-                    Vec<crate::state::AnimatedBitmapStroke>,
-                )> = None;
-                for act in actions {
-                    let kind = act["action"].as_str().unwrap_or("");
-                    let params = &act["params"];
-                    match kind {
-                        "coach_step" => {
-                            if let Some(raw_path) =
-                                params["path"].as_str().filter(|s| !s.trim().is_empty())
-                            {
-                                let resolved = resolve_design_file_path(&ws, raw_path);
-                                let display = strip_verbatim_prefix(&resolved.to_string_lossy())
-                                    .replace('\\', "/");
-                                need_scan = true;
-                                latest_doc_reload = None;
-                                tasks.push(Self::spawn_coach_step_reload(
-                                    resolved, display, params,
-                                ));
-                            }
-                        }
-                        "doc_updated" => {
-                            let Some(raw_path) =
-                                params["path"].as_str().filter(|s| !s.trim().is_empty())
-                            else {
-                                continue;
-                            };
-                            let resolved = resolve_design_file_path(&ws, raw_path);
-                            let display = strip_verbatim_prefix(&resolved.to_string_lossy())
-                                .replace('\\', "/");
-                            let created = params["created"].as_bool().unwrap_or(false);
-                            if created {
-                                need_scan = true;
-                            }
-                            let same_open = self
-                                .state
-                                .design_studio
-                                .current_path
-                                .as_deref()
-                                .is_some_and(|cur| {
-                                    let a = cur.replace('\\', "/");
-                                    if cfg!(windows) {
-                                        a.eq_ignore_ascii_case(&display)
-                                    } else {
-                                        a == display
-                                    }
-                                });
-                            let auto_open = self.state.active_dock == ActiveDock::Design
-                                && self.state.design_studio.current_path.is_none()
-                                && !self.state.design_studio.dirty;
-                            if same_open || auto_open {
-                                let layer_id = params["layer_id"].as_str().map(str::to_owned);
-                                let source_tool =
-                                    params["tool"].as_str().unwrap_or("design").to_owned();
-                                let mut strokes = super::update_design_coach::parse_animated_bitmap_strokes(
-                                    &params["animated_strokes"],
-                                    layer_id.as_deref(),
-                                );
-                                if let Some((_, _, _, _, prev_strokes)) = &mut latest_doc_reload
-                                    && !strokes.is_empty()
-                                {
-                                    prev_strokes.append(&mut strokes);
-                                    strokes = std::mem::take(prev_strokes);
-                                }
-                                latest_doc_reload =
-                                    Some((resolved, display, layer_id, source_tool, strokes));
-                            }
-                        }
-                        "focus_view" => {
-                            self.state.active_dock = ActiveDock::Design;
-                            let layer_id = params["layer_id"].as_str().map(str::to_owned);
-                            let tool = params["tool"]
-                                .as_str()
-                                .and_then(super::update_design_coach::parse_design_tool_name);
-                            let zoom = params["zoom"].as_f64().map(|v| (v as f32).clamp(0.25, 4.0));
-                            let focus_target = super::update_design_coach::parse_design_focus_target(params);
-                            let inspector_tab = params["inspector_tab"]
-                                .as_str()
-                                .and_then(super::update_design_coach::parse_design_inspector_tab);
-                            let show_left_panel = params["show_left_panel"].as_bool();
-                            let show_inspector = params["show_inspector"].as_bool();
-                            let message = params["message"].as_str().map(str::to_owned);
-
-                            if let Some(raw_path) =
-                                params["path"].as_str().filter(|s| !s.trim().is_empty())
-                            {
-                                let resolved = resolve_design_file_path(&ws, raw_path);
-                                let display = strip_verbatim_prefix(&resolved.to_string_lossy())
-                                    .replace('\\', "/");
-                                need_scan = true;
-                                latest_doc_reload = None;
-                                tasks.push(super::update_design_coach::spawn_ai_design_reload_ext(
-                                    resolved,
-                                    display,
-                                    layer_id,
-                                    tool,
-                                    zoom,
-                                    focus_target,
-                                    inspector_tab,
-                                    show_left_panel,
-                                    show_inspector,
-                                    "design__focus_view".into(),
-                                    message,
-                                    Vec::new(),
-                                ));
-                            } else {
-                                super::update_design_coach::apply_design_focus_options_ext(
-                                    &mut self.state.design_studio,
-                                    layer_id,
-                                    tool,
-                                    zoom,
-                                    focus_target,
-                                    inspector_tab,
-                                    show_left_panel,
-                                    show_inspector,
-                                );
-                                if let Some(msg) = message {
-                                    self.state.design_studio.notice = Some(msg.clone());
-                                    tasks.push(self.notify_toast(msg, false));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if need_scan {
-                    tasks.push(self.scan_design_files_task());
-                }
-                if let Some((resolved, display, layer_id, source_tool, bitmap_strokes)) =
-                    latest_doc_reload
-                {
-                    tasks.push(super::update_design_coach::spawn_ai_design_reload_ext(
-                        resolved,
-                        display,
-                        layer_id,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        source_tool,
-                        None,
-                        bitmap_strokes,
-                    ));
-                }
-                Task::batch(tasks)
-            }
+            ActionPoll(res) => self.handle_design_action_poll(res),
             AiSyncedReload {
                 path,
                 doc,
@@ -1876,115 +1705,19 @@ impl QuickAgentApp {
                 show_inspector,
                 source_tool,
                 message,
-                bitmap_strokes,
-            } => {
-                // Keep undo history so the user can Ctrl+Z any AI canvas change.
-                let same_doc = self
-                    .state
-                    .design_studio
-                    .current_path
-                    .as_deref()
-                    .is_some_and(|cur| {
-                        let a = cur.replace('\\', "/");
-                        if cfg!(windows) {
-                            a.eq_ignore_ascii_case(&path)
-                        } else {
-                            a == path
-                        }
-                    });
-                let prev_doc = same_doc.then(|| self.state.design_studio.doc.clone());
-                let prev_anim = same_doc
-                    .then(|| self.state.design_studio.reveal_anim.take())
-                    .flatten();
-                let prev_layers = prev_doc.as_ref().map(|d| d.layers.len()).unwrap_or(0);
-                let new_layers = doc.layers.len();
-                self.state.design_studio.push_undo();
-                self.state.design_studio.current_path = Some(path.clone());
-                self.state.design_studio.doc = doc;
-                self.state.design_studio.dirty = false;
-                self.state.design_studio.error = None;
-                self.state.design_studio.pen_draft.clear();
-                self.state.design_studio.rebuild_raster_textures();
-                if !same_doc {
-                    self.state.design_studio.recent_bitmap_strokes.clear();
-                }
-                if !bitmap_strokes.is_empty() {
-                    crate::state::append_recent_bitmap_strokes(
-                        &mut self.state.design_studio.recent_bitmap_strokes,
-                        &bitmap_strokes,
-                        256,
-                    );
-                    self.state.design_studio.reveal_anim = DesignRevealAnim::start_bitmap_reveal(
-                        prev_doc.as_ref(),
-                        &self.state.design_studio.doc,
-                        prev_anim.as_ref(),
-                        bitmap_strokes,
-                        layer_id.as_deref(),
-                        false,
-                    );
-                } else if same_doc {
-                    if let Some(mut anim) = prev_anim
-                        && anim.bitmap.is_none()
-                    {
-                        if new_layers >= anim.visible_layers {
-                            anim.extend_to(new_layers);
-                            self.state.design_studio.reveal_anim = Some(anim);
-                        } else {
-                            self.state.design_studio.reveal_anim = None;
-                        }
-                    } else if new_layers > prev_layers {
-                        self.state.design_studio.reveal_anim =
-                            DesignRevealAnim::start(prev_layers, new_layers, false);
-                    }
-                } else {
-                    self.state.design_studio.reveal_anim = if new_layers > 1 {
-                        DesignRevealAnim::start(0, new_layers, false)
-                    } else {
-                        None
-                    };
-                }
-                super::update_design_coach::apply_design_focus_options_ext(
-                    &mut self.state.design_studio,
-                    layer_id,
-                    tool,
-                    zoom,
-                    focus_target,
-                    inspector_tab,
-                    show_left_panel,
-                    show_inspector,
-                );
-                self.state.design_studio.ensure_valid_selection();
-                self.state.design_studio.mark_changed(true);
-                let name = workspace_basename(&path);
-                let note = message.unwrap_or_else(|| format!("AI 已同步更新画布：{name} ({source_tool})"));
-                self.state.design_studio.notice = Some(note.clone());
-                self.notify_toast(note, false)
-            }
+            } => self.handle_ai_synced_reload(
+                path,
+                doc,
+                layer_id,
+                tool,
+                zoom,
+                focus_target,
+                inspector_tab,
+                show_left_panel,
+                show_inspector,
+                source_tool,
+                message,
+            ),
         }
-    }
-}
-
-fn resolve_design_file_path(ws: &str, raw: &str) -> PathBuf {
-    let clean = strip_verbatim_prefix(raw);
-    let p = Path::new(&clean);
-    if p.is_absolute() {
-        return p.to_path_buf();
-    }
-    if !ws.trim().is_empty() {
-        let in_ws = Path::new(ws).join(p);
-        if in_ws.is_file() {
-            return in_ws;
-        }
-        let in_chat = chat_assets_dir().join(p);
-        if in_chat.is_file() {
-            return in_chat;
-        }
-        return in_ws;
-    }
-    let in_chat = chat_assets_dir().join(p);
-    if in_chat.is_file() {
-        in_chat
-    } else {
-        p.to_path_buf()
     }
 }

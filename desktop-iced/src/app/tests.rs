@@ -1555,8 +1555,10 @@ mod architecture_guard_tests {
 
         let _ = app.update(Message::Design(DesignMessage::Enter(None)));
         assert_eq!(app.state.active_dock, ActiveDock::Design);
-        let initial_layers = app.state.design_studio.doc.layers.len();
-        assert!(initial_layers >= 3, "default SVG leaf template should have layers");
+        assert!(
+            app.state.design_studio.doc.layers.is_empty(),
+            "default design studio canvas should open blank"
+        );
 
         // Switch to UI Dashboard template, add a rectangle, align center, then undo/redo
         let _ = app.update(Message::Design(DesignMessage::LoadTemplate(
@@ -1676,7 +1678,6 @@ mod architecture_guard_tests {
             show_inspector: None,
             source_tool: "design__compose_svg".into(),
             message: Some("AI 已生成移动端界面".into()),
-            bitmap_strokes: Vec::new(),
         }));
         assert_eq!(app.state.design_studio.doc.artboard.width, 390.0);
         assert_eq!(app.state.design_studio.selected_id, target_layer);
@@ -1705,7 +1706,6 @@ mod architecture_guard_tests {
             show_inspector: None,
             source_tool: "design__add_layer".into(),
             message: None,
-            bitmap_strokes: Vec::new(),
         }));
         assert_eq!(
             app.state.design_studio.reveal_anim.as_ref().map(|a| a.target_layers),
@@ -1721,30 +1721,35 @@ mod architecture_guard_tests {
         let _ = app.update(Message::Design(DesignMessage::Undo));
         assert_eq!(app.state.design_studio.doc.artboard.width, 320.0);
 
-        // Multi-brush bitmap pixel reveal via AiSyncedReload -> ReplayDrawing on raster canvas
+        // Smooth regional block dissolve + Dynamic Art Textbook steps & structure layer toggle
         let mut raster_doc = rust_design::DesignDocument::from_template(DesignTemplate::BlankSvg512);
         let mut bm = rust_design::TiledBitmap::new();
         let settings = rust_design::BrushPresetId::InkPen.default_settings();
-        let mut strokes = Vec::new();
-        for i in 0..16 {
-            let pts = vec![
-                [40.0 + (i as f32) * 24.0, 60.0 + ((i % 4) as f32) * 90.0],
-                [80.0 + (i as f32) * 24.0, 100.0 + ((i % 4) as f32) * 90.0],
-            ];
-            bm.stroke_path_with_brush(&pts, &settings, rust_design::Rgba8::rgb(42, 46, 54), false);
-            strokes.push(crate::state::AnimatedBitmapStroke {
-                layer_id: Some("ai-raster-1".into()),
-                points: pts,
-                color: rust_design::Rgba8::rgb(42, 46, 54),
-                radius: 8.0,
-                opacity: 0.85,
-                smudge: false,
-                erase: false,
-            });
-        }
-        let mut rnode = rust_design::DesignNode::new("AI 手绘层", rust_design::NodeKind::Raster { bitmap: bm });
+        bm.stroke_path_with_brush(
+            &[[40.0, 60.0], [180.0, 140.0]],
+            &settings,
+            rust_design::Rgba8::rgb(42, 46, 54),
+            false,
+        );
+        let mut rnode = rust_design::DesignNode::new("AI 块面层", rust_design::NodeKind::Raster { bitmap: bm });
         rnode.id = "ai-raster-1".into();
         raster_doc.layers.push(rnode);
+        let mut snode = rust_design::DesignNode::new(
+            "结构辅助层",
+            rust_design::NodeKind::Raster {
+                bitmap: rust_design::TiledBitmap::new(),
+            },
+        );
+        snode.id = "struct-1".into();
+        raster_doc.layers.push(snode);
+        let step_png = rust_design::export_png(&raster_doc, 0.25).unwrap();
+        raster_doc.steps.push(rust_design::DesignStepBookmark {
+            title: "01 结构起形".into(),
+            principle: "先确立外轮廓与光源方向。".into(),
+            png_base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &step_png),
+            width: 128,
+            height: 128,
+        });
         let _ = app.update(Message::Design(DesignMessage::AiSyncedReload {
             path: "designs/sketch.qdesign".into(),
             doc: raster_doc,
@@ -1755,9 +1760,8 @@ mod architecture_guard_tests {
             inspector_tab: None,
             show_left_panel: None,
             show_inspector: None,
-            source_tool: "design__paint_stroke".into(),
+            source_tool: "design__paint_region".into(),
             message: None,
-            bitmap_strokes: strokes,
         }));
         {
             let anim = app
@@ -1765,12 +1769,20 @@ mod architecture_guard_tests {
                 .design_studio
                 .reveal_anim
                 .as_ref()
-                .expect("bitmap AiSyncedReload should start multi-brush pixel reveal");
-            assert!(anim.bitmap.is_some());
-            assert!(anim.active_brush_count() >= 3);
+                .expect("raster AiSyncedReload should start smooth block dissolve");
+            assert!(anim.dissolve.is_some());
             assert!(anim.raster_texture_override("ai-raster-1").is_some());
-            assert!(anim.status_label(&app.state.design_studio.doc).contains("并发绘制"));
+            assert!(anim.status_label(&app.state.design_studio.doc).contains("显影"));
         }
+        assert_eq!(app.state.design_studio.step_textures.len(), 1);
+        let _ = app.update(Message::Design(DesignMessage::SelectTextbookStep(Some(0))));
+        assert_eq!(app.state.design_studio.active_step_index, Some(0));
+        let _ = app.update(Message::Design(DesignMessage::ToggleStructureLayer));
+        assert_eq!(app.state.design_studio.active_step_index, None);
+        assert_eq!(
+            app.state.design_studio.structure_layer_state(),
+            Some(("struct-1".into(), false))
+        );
         assert_eq!(
             app.state.design_studio.focus_doc_center,
             Some([380.0, 240.0]),
@@ -1787,8 +1799,8 @@ mod architecture_guard_tests {
                 .design_studio
                 .reveal_anim
                 .as_ref()
-                .is_some_and(|a| a.is_replay && a.bitmap.is_some()),
-            "ReplayDrawing on raster canvas with cached strokes should replay multi-brush pixel reveal"
+                .is_some_and(|a| a.is_replay && a.dissolve.is_some()),
+            "ReplayDrawing on raster canvas should replay smooth block dissolve"
         );
         let _ = app.update(Message::Design(DesignMessage::SkipReveal));
 

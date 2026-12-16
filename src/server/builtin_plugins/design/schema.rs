@@ -202,6 +202,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "path": { "type": "string" },
                     "layer_id": { "type": "string", "description": "可选目标位图图层 ID" },
                     "layer_name": { "type": "string", "description": "可选新建/匹配位图图层名" },
+                    "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（直接显示在画布实时标注上，告诉用户这一批笔触在刻画什么美术关系，如「卡实正方体前棱与球底接触缝」）" },
                     "alpha_lock": { "type": "boolean", "description": "是否开启「锁定透明像素」（默认 false）。开启后所有笔触只在当前图层已有不透明底形内部上色，绝不溢出外轮廓，适合给石膏几何体、脸部或服装底形做大面积排线铺调而不产生毛边。" },
                     "strokes": {
                         "type": "array",
@@ -611,6 +612,155 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "transparent_outside": { "type": "boolean", "description": "quad 外部是否透明（默认 true）" }
                 },
                 "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__paint_region",
+            "description": "AI 原生美术块面/排线/水彩晕染/自发光光晕渲染工具（动态美术书核心原语）：一次把整块多边形、椭圆、矩形或弯曲色带用真实的炭笔30°交叉排线（charcoal_hatch）、炭粉调子（charcoal_tone）、湿边水彩晕染（watercolor_wash）、三层自发光光晕（glow_bloom）或柔橡皮提亮（soft_erase）铺到位图图层上，支持 3D 球面五大调（sphere_form）、线性/径向梯度、近实远虚方向衰减（fade）与 alpha_lock 锁透明，彻底替代低效逐笔拼坐标。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 或 .svg 路径" },
+                    "layer_id": { "type": "string" },
+                    "layer_name": { "type": "string", "description": "目标位图图层名（不存在时自动新建）" },
+                    "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（实时浮现在画布新块面上，告诉用户这块在干什么，如「铺正方体右暗面 30° 交叉炭笔排线，拉开三大面对比」）" },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "layer_opacity": { "type": "number", "description": "图层不透明度 0..1" },
+                    "alpha_lock": { "type": "boolean", "description": "锁透明像素：只在已有底形内部上色，边缘刀切干净不溢出" },
+                    "brush": { "type": "string", "description": "可选已安装 Krita 笔刷名（用于采样真实纸纹肌理）" },
+                    "regions": {
+                        "type": "array",
+                        "description": "块面数组（支持一次按顺序叠加多个块面，例如先铺干净底形再开 alpha_lock 铺排线/明暗块）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "shape": {
+                                    "type": "object",
+                                    "description": "区域几何：{ kind: \"polygon\", points: [[x,y],...], holes?: [[[x,y],...]], smooth?: 0..1(方中求圆曲线削角平滑，0=硬几何分面，0.6~1.0=有机顺滑曲线) } | { kind: \"ellipse\", cx, cy, rx, ry, rotation_deg? } | { kind: \"rect\", x, y, width, height, radius? } | { kind: \"band\", points: [[x,y],...], width, taper_ends?, smooth?: 0..1 }"
+                                },
+                                "style": {
+                                    "type": "string",
+                                    "enum": ["charcoal_hatch", "charcoal_tone", "watercolor_wash", "glow_bloom", "soft_erase"],
+                                    "description": "物理介质：charcoal_hatch=真实价值驱动30°交叉炭笔排线块；charcoal_tone=纸纹炭粉柔和调子块；watercolor_wash=湿边水彩晕染块；glow_bloom=白芯+饱和内晕+柔外晕三层自发光；soft_erase=柔橡皮提亮块"
+                                },
+                                "shading": {
+                                    "type": "object",
+                                    "description": "明暗/色彩场：{ kind: \"flat\", color, opacity } | { kind: \"linear\", from, to, color_from, color_to, opacity_from, opacity_to } | { kind: \"radial\", center, radius, color_inner, color_outer, opacity_inner, opacity_outer, falloff? } | { kind: \"sphere_form\", center, rx, ry, light_dir: [lx,ly,lz], midtone_color, core_shadow_color, reflected_color?, opacity, terminator_pos?, reflected_strength? }"
+                                },
+                                "feather_px": { "type": "number", "description": "边界羽化像素（0=清晰硬边，8..48=柔和过渡）" },
+                                "fade": {
+                                    "type": "object",
+                                    "description": "方向渐隐（如近实远虚投影）：{ from: [x0,y0], to: [x1,y1], start_opacity, end_opacity }"
+                                },
+                                "hatch_angle_deg": { "type": "number", "description": "主排线角度（默认 -45°）" },
+                                "cross_angle_deg": { "type": "number", "description": "暗部交叉排线角度（默认 主角度 + 30°）" },
+                                "spacing": { "type": "number", "description": "排线间距 px（默认 5.0）" },
+                                "stroke_width": { "type": "number", "description": "单根排线粗细 px（默认 2.2）" },
+                                "cross_threshold": { "type": "number", "description": "触发第二层交叉排线的暗度阈值 0..1（默认 0.42）" },
+                                "grain": { "type": "number", "description": "纸纹颗粒感 0..1（默认 0.45）" },
+                                "wet_edge": { "type": "number", "description": "水彩湿边积色强度 0..1（默认 0.55）" },
+                                "core_boost": { "type": "number", "description": "自发光中心白芯提亮强度 0..1（默认 0.65）" },
+                                "alpha_lock": { "type": "boolean" },
+                                "seed": { "type": "integer" }
+                            }
+                        }
+                    },
+                    "preview": {
+                        "oneOf": [
+                            { "type": "boolean" },
+                            { "type": "object" }
+                        ],
+                        "description": "是否自动回传前后对比/参考图对比预览以供视觉核验"
+                    }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__draw_structure",
+            "description": "在独立可一键开关的「结构辅助层」绘制美术教科书式结构分析线（构图外框、1/2 中点刻度、三庭五眼比例尺、颅球与倾斜中轴、几何体块切面、透视线与主光源方向箭头），方便用户直观学习形体与比例关系。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "layer_name": { "type": "string", "description": "默认「结构辅助层」" },
+                    "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（实时显示在画布上，如「建立成角透视消失线、1/2中线与左上45°主光源方向」）" },
+                    "clear_existing": { "type": "boolean", "description": "是否清空旧结构线重绘（错型重圈时设 true）" },
+                    "color": { "type": "string", "description": "默认教科书蓝 #2563EB（光源/纠偏可用 #DC2626）" },
+                    "stroke_width": { "type": "number", "description": "默认 1.4" },
+                    "layer_opacity": { "type": "number", "description": "默认 0.75" },
+                    "visible": { "type": "boolean", "description": "默认 true" },
+                    "guides": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["line", "arrow", "rect", "ellipse", "polygon", "polyline", "ticks"] },
+                                "from": { "type": "array", "items": { "type": "number" } },
+                                "to": { "type": "array", "items": { "type": "number" } },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" },
+                                "width": { "type": "number" },
+                                "height": { "type": "number" },
+                                "cx": { "type": "number" },
+                                "cy": { "type": "number" },
+                                "rx": { "type": "number" },
+                                "ry": { "type": "number" },
+                                "rotation_deg": { "type": "number" },
+                                "points": { "type": "array" },
+                                "closed": { "type": "boolean" },
+                                "divisions": { "type": "integer", "description": "ticks 等分数（2=二分中点，3=三庭）" },
+                                "tick_len": { "type": "number" },
+                                "dashed": { "type": "boolean" },
+                                "color": { "type": "string" }
+                            },
+                            "required": ["kind"]
+                        },
+                        "minItems": 1
+                    },
+                    "preview": {
+                        "oneOf": [
+                            { "type": "boolean" },
+                            { "type": "object" }
+                        ]
+                    }
+                },
+                "required": ["path", "guides"]
+            }
+        }),
+        json!({
+            "name": "design__record_step",
+            "description": "为「动态美术书」记录当前阶段的可翻阅步骤快照与美术原理解说（如「01 结构起形」「02 黑白灰二分」「03 明暗交界与体块」「04 冷暖光影与边缘光」「05 焦点精修」），用户可在桌面端像翻美术书一样随时点击各步骤前后对比学习。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "title": { "type": "string", "description": "步骤短标题（如「01 结构起形」「02 黑白灰二分」）" },
+                    "principle": { "type": "string", "description": "1~2 句精炼的美术原理解说（解释这一步建立了什么结构/明暗/色彩关系，为什么这样画）" },
+                    "step_index": { "type": "integer", "minimum": 0, "description": "可选覆盖指定 0-based 步骤索引" }
+                },
+                "required": ["path", "title"]
+            }
+        }),
+        json!({
+            "name": "design__analyze_reference",
+            "description": "纯 Rust 跨平台参考图「空间坐标体系与几何明暗块面」解构工具（零原图像素复制）：自动把参考照（人像、静物、建筑、场景）映射到目标画布坐标系，提取主体外接框、主轴倾角（tilt_deg）、等分刻度线、核心重暗/高光锚点，以及 3～7 层平滑简化的几何多边形块面（含内孔 cutouts、实测明度/色温 hex、建议炭笔排线角度、边缘软硬 suggested_feather_px 与方中求圆 suggested_smooth）。供 AI 彻底摆脱肉眼盲猜坐标漂移，用真实炭笔/水彩块面精准分步作画与教学。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image_path": { "type": "string", "description": "参考图片路径（工作区相对路径或绝对路径）" },
+                    "path": { "type": "string", "description": "可选目标 .qdesign 路径（提供后自动读取其画板宽高作为目标坐标系）" },
+                    "target_width": { "type": "number", "description": "目标画布宽 px（省略且未传 path 时默认 640）" },
+                    "target_height": { "type": "number", "description": "目标画布高 px（省略且未传 path 时默认 760）" },
+                    "crop": { "type": "array", "items": { "type": "number" }, "description": "可选裁剪框 [x, y, w, h]：若数值均 <= 1.0 则按原图归一化比例裁剪（如只裁头像 [0.28, 0.06, 0.42, 0.34]），否则按原图像素裁剪" },
+                    "padding": { "type": "number", "description": "映射到画布后的四周留白比例 0..0.25（默认 0）" },
+                    "levels": { "type": "integer", "minimum": 3, "maximum": 7, "description": "明暗块面层级数（默认 5：silhouette / light_mid / mid_shadow / deep_shadow / core_occlusion）" },
+                    "detail": { "type": "string", "enum": ["coarse", "medium", "fine"], "description": "几何块面粒度（coarse=大块分面，medium=标准素描分面，fine=含精细五官）" },
+                    "max_planes": { "type": "integer", "minimum": 12, "maximum": 140, "description": "返回块面总数上限（默认 56）" },
+                    "include_highlights": { "type": "boolean", "description": "是否提取高光提亮块（默认 true）" },
+                    "focus_box": { "type": "array", "items": { "type": "number" }, "description": "可选归一化重点精细区 [x, y, w, h]（如面部五官区 [0.2, 0.18, 0.6, 0.55]），该区域保留更细腻的轮廓与小闭塞点" }
+                },
+                "required": ["image_path"]
             }
         }),
     ]

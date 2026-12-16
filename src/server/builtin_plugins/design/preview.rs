@@ -176,6 +176,46 @@ pub(super) fn prepare_before(
     options: PreviewOptions,
 ) -> Result<PreparedPreview> {
     let crop_rect = compute_crop_rect(doc, strokes, &options);
+    prepare_before_with_rect(doc, crop_rect, options)
+}
+
+fn clamp_rect_to_artboard([rx, ry, rw, rh]: [f32; 4], aw: f32, ah: f32) -> [f32; 4] {
+    let x0 = rx.clamp(0.0, (aw - 16.0).max(0.0));
+    let y0 = ry.clamp(0.0, (ah - 16.0).max(0.0));
+    let x1 = (rx + rw).clamp((x0 + 16.0).min(aw), aw);
+    let y1 = (ry + rh).clamp((y0 + 16.0).min(ah), ah);
+    [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)]
+}
+
+pub(super) fn prepare_before_bounds(
+    doc: &DesignDocument,
+    bounds: Option<[f32; 4]>,
+    options: PreviewOptions,
+) -> Result<PreparedPreview> {
+    let aw = doc.artboard.width.max(1.0);
+    let ah = doc.artboard.height.max(1.0);
+    let crop_rect = if let Some(r) = options.rect {
+        clamp_rect_to_artboard(r, aw, ah)
+    } else if matches!(options.effective_mode(), PreviewMode::Full) {
+        [0.0, 0.0, aw, ah]
+    } else if let Some([x, y, w, h]) = bounds {
+        let pad = options.padding;
+        let rx = x - pad;
+        let ry = y - pad;
+        let rw = (w + pad * 2.0).max(MIN_CROP_DIM);
+        let rh = (h + pad * 2.0).max(MIN_CROP_DIM);
+        clamp_rect_to_artboard([rx, ry, rw, rh], aw, ah)
+    } else {
+        [0.0, 0.0, aw, ah]
+    };
+    prepare_before_with_rect(doc, crop_rect, options)
+}
+
+fn prepare_before_with_rect(
+    doc: &DesignDocument,
+    crop_rect: [f32; 4],
+    options: PreviewOptions,
+) -> Result<PreparedPreview> {
     let render_scale = choose_render_scale(doc, crop_rect, options.max_size);
     let before_crop = if options.needs_before() {
         let pm = render_document_pixmap(doc, render_scale)?;

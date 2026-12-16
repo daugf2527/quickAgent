@@ -4,6 +4,7 @@
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
 mod preview;
+mod region_tools;
 mod schema;
 
 use crate::{
@@ -78,7 +79,9 @@ pub fn package() -> Result<Package> {
             .ok_or_else(|| anyhow!("design tool schema missing name"))?
             .to_owned();
         let permission = match name.as_str() {
-            "design__inspect" | "design__focus_view" => ToolPermission::ReadOnly,
+            "design__inspect" | "design__focus_view" | "design__analyze_reference" => {
+                ToolPermission::ReadOnly
+            }
             _ => ToolPermission::WorkspaceWrite,
         };
         tools.insert(
@@ -114,7 +117,7 @@ fn dispatch_with_scope(
     args: &Value,
     visual_scope: Option<&DesignVisualScope>,
 ) -> Result<Value> {
-    match name {
+    let mut out = match name {
         "design__inspect" => handle_inspect(workspace, args),
         "design__create_document" => handle_create_document(workspace, args),
         "design__compose_svg" => handle_compose_svg(workspace, args),
@@ -124,6 +127,10 @@ fn dispatch_with_scope(
         "design__reorder_layer" => handle_reorder_layer(workspace, args),
         "design__align_layers" => handle_align_layers(workspace, args),
         "design__paint_stroke" => handle_paint_stroke(workspace, args, visual_scope),
+        "design__paint_region" => region_tools::handle_paint_region(workspace, args, visual_scope),
+        "design__draw_structure" => region_tools::handle_draw_structure(workspace, args, visual_scope),
+        "design__record_step" => region_tools::handle_record_step(workspace, args),
+        "design__analyze_reference" => region_tools::handle_analyze_reference(workspace, args),
         "design__import_image" => photo_tools::handle_import_image(workspace, args),
         "design__crop_artboard" => photo_tools::handle_crop_artboard(workspace, args),
         "design__build_mask" => photo_tools::handle_build_mask(workspace, args),
@@ -141,7 +148,15 @@ fn dispatch_with_scope(
         "design__focus_view" => handle_focus_view(workspace, args),
         "design__coach_step" => handle_coach_step(workspace, args),
         other => bail!("unknown design tool: {other}"),
+    }?;
+    if let Some(scope) = visual_scope
+        && !scope.visual.task_id().is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.entry("task_id".to_owned())
+            .or_insert_with(|| json!(scope.visual.task_id()));
     }
+    Ok(out)
 }
 
 pub(super) fn resolve_design_path(workspace: &Workspace, raw: &str, require_ext: bool) -> Result<PathBuf> {
@@ -353,7 +368,7 @@ fn stroke_summary(st: &StrokeStyle) -> Value {
     })
 }
 
-fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
+pub(super) fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "normal" => Ok(BlendMode::Normal),
         "multiply" => Ok(BlendMode::Multiply),
@@ -434,7 +449,7 @@ fn parse_stroke_from_args(args: &Value, existing: Option<&StrokeStyle>) -> Resul
     Ok(Some(Some(StrokeStyle { color, width, dashed })))
 }
 
-fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
+pub(super) fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
     let arr = val?.as_array()?;
     if arr.len() < 2 {
         return None;
@@ -553,14 +568,14 @@ fn load_installed_brushes_from_cached(dir: &Path) -> Arc<Vec<ImportedBrush>> {
     loaded
 }
 
-fn load_installed_brushes() -> Arc<Vec<ImportedBrush>> {
+pub(super) fn load_installed_brushes() -> Arc<Vec<ImportedBrush>> {
     match installed_design_brushes_dir().filter(|d| d.is_dir()) {
         Some(dir) => load_installed_brushes_from_cached(&dir),
         None => Arc::new(Vec::new()),
     }
 }
 
-fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
+pub(super) fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
     let q = raw.trim().to_ascii_lowercase();
     if q.is_empty() {
         return None;
@@ -590,6 +605,20 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         .iter()
         .map(|b| b.name.clone())
         .collect();
+    let steps_summary: Vec<Value> = doc
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            json!({
+                "index": i,
+                "title": s.title,
+                "principle": s.principle,
+                "width": s.width,
+                "height": s.height,
+            })
+        })
+        .collect();
     let mut out = json!({
         "path": relative_or_display(workspace, &path),
         "abs_path": display_path(&path).replace('\\', "/"),
@@ -603,6 +632,7 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         "layers": layers,
         "swatches": doc.swatches.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
         "installed_brushes": installed_brushes,
+        "steps": steps_summary,
     });
     if include_svg && let Some(obj) = out.as_object_mut() {
         obj.insert("svg".into(), json!(export_svg(&doc)));
@@ -1205,16 +1235,21 @@ fn handle_paint_stroke(
         NodeKind::Raster { bitmap } => bitmap.tiles.len(),
         _ => 0,
     };
+    let layer_name = doc.layers[raster_idx].name.clone();
     write_doc(&path, &doc)?;
     let mut out = json!({
         "created": !existed,
         "path": relative_or_display(workspace, &path),
         "abs_path": display_path(&path).replace('\\', "/"),
         "layer_id": layer_id,
+        "layer_name": layer_name,
         "segments_painted": total_segments,
         "tiles_allocated": tiles_count,
         "animated_strokes": animated_strokes,
     });
+    if let Some(note) = args["note"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        out["note"] = json!(note);
+    }
     if let Some(prepared) = prepared_preview {
         let preview_meta = preview::finalize_preview(workspace, &path, &doc, prepared, visual_scope)?;
         out["preview"] = preview_meta;
@@ -2071,5 +2106,153 @@ mod tests {
         assert!(r_at(200, 200) < 160, "inside alpha-locked silhouette must accept dark charcoal");
         assert_eq!(alpha_at(160, 200), 0, "alpha_lock must prevent spilling outside left silhouette");
         assert_eq!(alpha_at(240, 200), 0, "alpha_lock must prevent spilling outside right silhouette");
+    }
+
+    #[test]
+    fn dynamic_art_textbook_tools_draw_structure_paint_region_and_record_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
+        dispatch(
+            &ws,
+            "design__create_document",
+            &json!({ "path": "lesson.qdesign", "width": 320, "height": 320, "background": "#F5F2EB" }),
+        )
+        .unwrap();
+
+        let st = dispatch(
+            &ws,
+            "design__draw_structure",
+            &json!({
+                "path": "lesson.qdesign",
+                "guides": [
+                    { "kind": "ellipse", "cx": 160, "cy": 160, "rx": 80, "ry": 80 },
+                    { "kind": "arrow", "from": [40, 40], "to": [95, 95], "color": "#DC2626" },
+                    { "kind": "ticks", "from": [160, 80], "to": [160, 240], "divisions": 2 }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(st["guides_drawn"], 3);
+        assert_eq!(st["layer_name"], "结构辅助层");
+
+        let step1 = dispatch(
+            &ws,
+            "design__record_step",
+            &json!({
+                "path": "lesson.qdesign",
+                "title": "01 结构起形",
+                "principle": "先定球体轮廓、1/2中线与左上45度光源方向。"
+            }),
+        )
+        .unwrap();
+        assert_eq!(step1["step_count"], 1);
+
+        // Paint sphere base silhouette + alpha-locked charcoal hatch sphere form in one call.
+        let reg = dispatch(
+            &ws,
+            "design__paint_region",
+            &json!({
+                "path": "lesson.qdesign",
+                "layer_name": "球体主体",
+                "regions": [
+                    {
+                        "shape": { "kind": "ellipse", "cx": 160, "cy": 160, "rx": 80, "ry": 80 },
+                        "style": "charcoal_tone",
+                        "grain": 0.0,
+                        "feather_px": 1.0,
+                        "shading": { "kind": "flat", "color": "#F5F2EB", "opacity": 1.0 }
+                    },
+                    {
+                        "shape": { "kind": "rect", "x": 60, "y": 60, "width": 200, "height": 200 },
+                        "style": "charcoal_hatch",
+                        "hatch_angle_deg": -45.0,
+                        "spacing": 4.5,
+                        "stroke_width": 2.0,
+                        "alpha_lock": true,
+                        "shading": {
+                            "kind": "sphere_form",
+                            "center": [160, 160],
+                            "rx": 80,
+                            "ry": 80,
+                            "light_dir": [-0.65, -0.65, 0.4],
+                            "midtone_color": "#74706A",
+                            "core_shadow_color": "#232120",
+                            "opacity": 0.92
+                        }
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(reg["regions_painted"], 2);
+        assert!(reg["pixels_touched"].as_u64().unwrap() > 10_000);
+
+        let step2 = dispatch(
+            &ws,
+            "design__record_step",
+            &json!({
+                "path": "lesson.qdesign",
+                "title": "02 球体五大调块面",
+                "principle": "以30度交叉炭笔排线块面铺出灰面、明暗交界线与暗部反光。"
+            }),
+        )
+        .unwrap();
+        assert_eq!(step2["step_count"], 2);
+
+        let inspected = dispatch(&ws, "design__inspect", &json!({ "path": "lesson.qdesign" })).unwrap();
+        assert_eq!(inspected["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(inspected["steps"][1]["title"], "02 球体五大调块面");
+
+        // Export PNG and feed it back through `design__analyze_reference` -> `design__paint_region`
+        // (verifying full spatial-plane extraction -> curve-smoothed region painting round-trip).
+        let exp = dispatch(
+            &ws,
+            "design__export_png",
+            &json!({ "path": "lesson.qdesign", "output_path": "lesson_ref.png", "scale": 1.0 }),
+        )
+        .unwrap();
+        assert!(exp["bytes"].as_u64().unwrap() > 1000);
+
+        let analyzed = dispatch(
+            &ws,
+            "design__analyze_reference",
+            &json!({
+                "image_path": "lesson_ref.png",
+                "path": "lesson.qdesign",
+                "levels": 4,
+                "detail": "medium",
+                "max_planes": 32
+            }),
+        )
+        .unwrap();
+        let planes = analyzed["planes"].as_array().unwrap();
+        assert!(
+            !planes.is_empty(),
+            "analyze_reference should extract geometric tonal planes"
+        );
+        let first_plane = &planes[0];
+        let repainted = dispatch(
+            &ws,
+            "design__paint_region",
+            &json!({
+                "path": "lesson.qdesign",
+                "layer_name": "解构复绘层",
+                "note": "用解构几何分面与曲线削角复绘暗部块面",
+                "regions": [{
+                    "shape": {
+                        "kind": "polygon",
+                        "points": first_plane["points"],
+                        "holes": first_plane.get("holes").cloned().unwrap_or_else(|| json!([])),
+                        "smooth": first_plane["suggested_smooth"]
+                    },
+                    "style": "charcoal_hatch",
+                    "hatch_angle_deg": first_plane["suggested_hatch_angle_deg"],
+                    "feather_px": first_plane["suggested_feather_px"],
+                    "shading": { "kind": "flat", "color": "#2E2C2A", "opacity": 0.65 }
+                }]
+            }),
+        )
+        .unwrap();
+        assert!(repainted["pixels_touched"].as_u64().unwrap() > 200);
     }
 }

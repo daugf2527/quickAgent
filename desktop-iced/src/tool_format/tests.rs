@@ -119,3 +119,70 @@ fn ask_user_needs_user_is_not_classified_as_error() {
     );
     assert_eq!(invalid.shell_badge, Some(("失败".into(), true)));
 }
+
+#[test]
+fn design_textbook_tools_promote_layer_name_and_note_to_top_level_summary() {
+    let draw = classify_tool(
+        "design__draw_structure",
+        &json!({
+            "path": "plaster_cube_textbook.qdesign",
+            "layer_name": "结构辅助层",
+            "note": "定视平线，两组平行棱分别向画外左右灭点收敛"
+        }),
+        &json!({
+            "layer_name": "结构辅助层",
+            "note": "定视平线，两组平行棱分别向画外左右灭点收敛"
+        }),
+        "done",
+        Some(18),
+    );
+    assert_eq!(draw.title, "绘制了结构线");
+    assert_eq!(
+        draw.summary,
+        "结构辅助层：定视平线，两组平行棱分别向画外左右灭点收敛"
+    );
+
+    let region = classify_tool(
+        "design__paint_region",
+        &json!({
+            "path": "plaster_cube_textbook.qdesign",
+            "layer_name": "正方体主体",
+            "note": "两组排线相交 30°，压实前棱，保留右下方桌面反光"
+        }),
+        &json!({}),
+        "done",
+        Some(24),
+    );
+    assert_eq!(region.title, "铺绘了块面");
+    assert_eq!(
+        region.summary,
+        "正方体主体：两组排线相交 30°，压实前棱，保留右下方桌面反光"
+    );
+
+    let step = classify_tool(
+        "design__record_step",
+        &json!({ "title": "03 三大面块面", "principle": "严格区分亮面、灰面与暗面反光" }),
+        &json!({ "title": "03 三大面块面", "principle": "严格区分亮面、灰面与暗面反光" }),
+        "done",
+        Some(12),
+    );
+    assert_eq!(step.title, "记录了美术书步骤");
+    assert_eq!(step.summary, "03 三大面块面 · 严格区分亮面、灰面与暗面反光");
+
+    let analyze = classify_tool(
+        "design__analyze_reference",
+        &json!({ "image_path": "portrait_head_ref.jpg" }),
+        &json!({
+            "image_path": "portrait_head_ref.jpg",
+            "plane_count": 38,
+            "principal_axis": { "tilt_deg": -21.5 }
+        }),
+        "done",
+        Some(16),
+    );
+    assert_eq!(analyze.title, "解构了参考图空间块面");
+    assert_eq!(
+        analyze.summary,
+        "portrait_head_ref.jpg（提取 38 个几何块面，主轴倾角 -21.5°）"
+    );
+}

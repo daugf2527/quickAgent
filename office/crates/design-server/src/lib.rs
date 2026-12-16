@@ -1,16 +1,22 @@
 //! `rust_design`: Pure-Rust Vector (Illustrator/SVG) + UI Artboard + Krita-inspired
 //! sparse-tiled raster painting engine for QuickAgent Office Hub.
 
+pub mod analyze;
 pub mod bezier;
 pub mod brush;
 pub mod brush_pack;
 pub mod model;
 pub mod photo;
 pub mod raster;
+pub mod region;
 pub mod render;
 pub mod svg_io;
 pub mod text_render;
 
+pub use analyze::{
+    AnalysisDetail, ExtractedPlane, PrincipalAxisInfo, ReferenceAnalysis, ReferenceAnalysisParams,
+    ReferenceAnchor, analyze_reference_file, analyze_reference_rgba,
+};
 pub use bezier::{
     bend_path_segment, closest_point_on_path, eval_cubic, format_svg_path_d,
     insert_point_on_path, parse_svg_path_d, path_bounds, remove_point_from_path,
@@ -22,8 +28,9 @@ pub use brush_pack::{
     parse_krita_bundle, parse_photoshop_abr,
 };
 pub use model::{
-    Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode, DesignTemplate,
-    NodeKind, Paint, Rgba8, StrokeStyle, TextAlign, default_swatches,
+    Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode,
+    DesignStepBookmark, DesignTemplate, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign,
+    default_swatches,
 };
 pub use photo::{
     PhotoAdjustments, RgbaImageBuf,
@@ -43,6 +50,10 @@ pub use photo::{
     retouch::{FrequencySeparationParams, apply_frequency_separation},
 };
 pub use raster::{TILE_SIZE, TiledBitmap};
+pub use region::{
+    DirectionalFade, RegionPaintParams, RegionPaintReport, RegionShading, RegionShape, RegionStyle,
+    paint_region,
+};
 pub use render::{export_png, render_document_pixmap};
 pub use svg_io::{export_svg, import_svg, load_qdesign, save_qdesign};
 

@@ -1,113 +1,66 @@
 ---
 name: design
-description: 矢量绘图、SVG 插画、UI 界面原型与 Krita 风格分块位图手绘工作台的 AI 实时操控指南。
+description: 「动态美术书」AI 原生块面绘画、美院结构拆解、SVG/UI 矢量设计与纯 Rust 专业修图工作台操控指南。
 ---
 
-# 矢量绘图与 UI 设计工作台（`design.*`）
+# 绘图与「动态美术书」工作台（`design.*`）
 
-你可以像人类设计师一样直接操控 QuickAgent 内置的「矢量绘图与 UI 设计」工作台，所有写操作（创建、组合 SVG、增删改图层、对齐、位图手绘）会自动落盘并**实时同步刷新到桌面端绘图画布**，同时支持 `design.focus_view` 主动切到绘图页、选中特定图层、切换工具或展开 SVG 源码。
+你可以直接操控 QuickAgent 内置的原生 Rust 绘图工作台。所有写操作都会原子落盘并**以柔和块面显影的方式实时同步到桌面端画布**。
 
-## 核心工作流
+## 第一原则：做「动态美术书」，拒绝两个极端
 
-1. **先看再改**：修改已有 `.svg` 或 `.qdesign` 前，先调 `design.inspect({ path })` 获取画板尺寸、全部图层 ID/名称/边界框与色板。
-2. **整图/原型快速成稿（推荐首选）**：画 SVG 图标、Logo、海报、UI 卡片或移动端页面时，优先调用 `design.compose_svg({ path, mode: "create", svg })`：
-   - 直接输出干净、语义化的 `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 W H">`；
-   - 善用 `<defs><linearGradient>`、圆角 `<rect rx="...">`、平滑三次贝塞尔 `<path d="M ... C ... Z">`、`<ellipse>`、`<line>` 与 `<text>`，并在每个元素上标注 `data-qa-name="中文图层名"`，这样解析后的图层树清晰可读且每个元素都原生可二次编辑。
-3. **精细微调与局部编辑**：
-   - `design.add_layer`：精准新增单个矩形、椭圆、直线、贝塞尔路径、文本或稀疏位图图层；
-   - `design.update_layer`：按 `layer_id` 或 `layer_name` 局部修改位置、尺寸、填充/线性渐变、描边/虚线、圆角、文字内容/字号/对齐、不透明度、混合模式（`normal`/`multiply`/`screen`/`overlay`）、可见性或贝塞尔路径；
-   - `design.reorder_layer` / `design.delete_layer` / `design.align_layers`：调整图层层级、删除冗余元素或一键对齐/等距分布。
-4. **Krita 风格位图笔刷手绘（素描排线规范、`alpha_lock` 与实时睁眼闭环）**：
-   - 需叠加油画/素描/水彩/光影/手绘笔触时，调用 `design.paint_stroke({ path, layer_name, alpha_lock, strokes: [{ preset, points, color, radius, hardness, opacity, taper, erase }], preview })`（既支持 9 款内置预设：`ink_pen` / `soft_airbrush` / `charcoal_pencil` / `smudge_blender` / `marker_chisel` / `watercolor` / `calligraphy` / `sparkle_scatter` / `soft_eraser`，也支持 `design.inspect` 返回的 `installed_brushes` 里的已安装 Krita/PS 笔刷名）。
-   - **真正素描排线铁律（拒绝糊泥与乱涂）**：
-     - **每笔自带「轻起—重行—轻收」两头渐隐**：`charcoal_pencil` 与 Krita 炭笔默认启用两端半径与不透明度渐隐（`taper: true`），天然消除梳齿与方头切口；
-     - **交叉排线夹角约 `30°`（`25°～35°` 菱形格）**：素描质感来自有秩序的斜排线——第一层顺大面/光影走势轻排（如 `-45°`），暗部/明暗交界线加深时叠第二层与之成 **`~30°` 夹角** 的排线（如 `-15°` 或 `-75°`），严禁画成 `90°` 垂直井字格，更严禁拿 `smudge_blender` 大面积把画面揉成一团模糊灰泥；
-     - **先铺干净主体底形再开 `alpha_lock: true`（锁定透明像素）**：画石膏球体、几何体或人物大块面时，先在主体位图层铺出干净无毛边的底色轮廓（例如暖纸色 `#F5F2EB`），随后开启 `alpha_lock: true` 用极细低透明 `charcoal_pencil`（`radius 1.5~3.5px`, `opacity 0.06~0.18`）放心大面积 `30°` 交叉排线（可辅以极低透明 `soft_airbrush` 托底体积），边缘天然刀切般干净利落，绝不溢出毛边黑圈；
-     - **反光是暗部里的浅灰，严禁用 `soft_eraser` 在反光区抠出突兀白斑**。
-   - **节奏化「落笔 + 实时睁眼」闭环**：
-     - **起形、轮廓、五官刻画、局部微调**：每批 **15～30 笔** + `preview: true`（或 `preview: { mode: "compare", reference_path: "ref.png", grid: true }`）；
-     - **大面积铺素描调子与交叉排线**：允许每批 **80～180 笔** 低透明密排 + `preview: true` / `preview: { mode: "full" }`；
-     - 预览图会自动注入你的下一步视觉上下文，直接肉眼检查比例、30° 排线疏密、明暗交界线与投影咬合，再针对性下一批修正。
-   - 若任务需要参照用户上传的图片做局部放大对比或 `design.import_image` 导入，**严禁猜测内部路径或探测本地 HTTP URL**，直接调 `attachments.read_attachment({ attachment_id, save_to: "reference.jpg" })` 安全导出到工作区后再读取；精修局部（如脸部/手部）时，在 `design.focus_view` 传 `focus_rect: [x, y, w, h]` 或 `center: [x, y]` 让目标居中显示，收尾再设 `zoom: 1.0` 展示全图。
-   - 画人物肖像或人体写生素描时，**必须严格遵循下方「美院人像与人体素描精要」**，严禁跳过结构测量直接抹黑、严禁“修图式局部硬抠”，更严禁套黑白滤镜冒充手绘。
-5. **纯 Rust 确定性 PS + 局部 AI 创成式填充混合修图闭环（主体 100% 原始像素不走样）**：
-   - 把照片修成专业单反效果时，采用 **「看图 → 抠主体锁像素 → 确定性工具/局部 AI 补全背景 → 视觉检查 → 迭代精修」** 闭环：
-     1. `design.import_image` 导入原图（`.qdesign` 保留无损像素与遮罩）；
-     2. `design.crop_artboard` 按 `1:1` / `4:3` 或精确框二次构图；
-     3. `design.build_mask({ fg_rect, fg_strokes, bg_strokes, preview_path })` 建立 GrabCut + 导向滤波毛发遮罩，查看 `preview_path` 红底蒙版图，若有漏抠/多抠则补前景或背景笔触迭代直到边缘贴合；
-     4. 需要大面积消除背景杂物或无缝补全被遮挡的墙面/踢脚线/家具结构时：
-        - 可先调 `design.extract_subject` 把主体提取为独立的透明前景图层（100% 原始像素锁死在顶层），底层保留可自由编辑的背景层；
-        - 小面积简单杂物用 `design.inpaint_remove` / `design.clone_stamp`（纯 Rust 零延迟）；
-        - 复杂结构断层（如墙角/踢脚线衔接、大面积遮挡补全）调用 `design.generative_fill({ path, layer_id, rect/polygons/strokes, prompt, protect_subject: true, poisson_blend: true })`——只让 AI 补全选区内部，再经纯 Rust 羽化与泊松融合无缝贴回，选区外与主体 100% 零改动！
-     5. `design.apply_lens_blur({ radius, focal_y, far_y })` 对背景层施加防前景溢色的大光圈纵深虚化；
-     6. 进阶商业人像/建筑/风格精修（全部 100% 纯 Rust 确定性执行）：
-        - `design.perspective_warp`：建筑垂直/水平透视矫正（`mode: "keystone"`，自动去黑边）或四角自由贴图/拉正文档（`mode: "quad"`）；
-        - `design.liquify`：向前推动（`push` 瘦脸/收轮廓）、收缩（`pucker`）、膨胀（`bloat`）、旋转（`twirl`），配合 `freeze_background: true` 绝不拉歪背景直线；
-        - `design.frequency_separation`：商业双频分离磨皮（平滑低频肤色斑驳 + 保留真实毛孔纹理，支持 `auto_skin_mask: true` 自动避开五官头发）；
-        - `design.color_grade_pro`：RGB/R/G/B 样条曲线 + 8 通道 Camera Raw HSL 分色（含 `film_warm` / `teal_orange` / `japanese_fresh` / `portrait_skin` 预设，支持 `scope: "subject" | "background"`）；
-     7. `design.adjust_photo`（Camera Raw 曝光/对比度/高光/阴影/色温/饱和度/毛发锐化/暗角，支持 `scope: "subject"` 单独提亮主体细节）完成成片。
-6. **导出与视觉自检**：
-   - 调用 `design.export_png({ path, output_path, scale: 2.0 })` 渲染高清透明/带底色 PNG，必要时配合视觉工具核对构图与排版；
-   - 最后调用 `design.focus_view({ path, layer_id, tool, message })` 将用户视角聚焦到完成的作品上。
+在素描、静物、人像、插画或场景绘画任务中，严守以下两条红线：
+1. **严禁黑盒生图 / 原图滤镜贴图冒充手绘**：用户需要从你的分步创作里亲眼看懂**结构关系、黑白灰大关系、光影层次与色彩色键**；直接贴图或套滤镜毫无学习与设计掌控价值。
+2. **严禁强迫自己模仿人手一条条凑几千根零碎线段**：逐根拼接 `paint_stroke` 会严重稀释注意力、拖慢进度并导致大形/体块画崩。**你应该像美术教科书作者一样，以「结构辅助线 + 块面排线/调子/光影原语」为粒度，一块一块、一层一层地把画立起来**，只在最后焦点细节处用少量 `paint_stroke` 点睛！
 
-## 美院人像与人体素描精要（融合汉普顿 · 道森 · 爱德华三书心法）
+---
 
-参照照片或写生画人物素描时，严格按以下 **5 阶段学院派构造法** 分层推进（`.qdesign` 暖素描纸底色 `#F5F2EB`）：
+## 核心工具分工
 
-### 一、全局构图、找中点与阴形（独立「结构辅助层」）
-1. **带刻度网格比较测量 + 数学辅助算线（AI 专属“达·芬奇取景网格”，零滤镜精准落笔）**：
-   - 参照照片画写实人像时，先用 `attachments.read_attachment({ attachment_id, save_to: "reference.jpg" })` 导出原照，并用脚本在原照副本上叠加一层带坐标数字的参考网格（如 `10×10` 百分比刻度或对应画板坐标），调用 `vision.analyze_images` **对照网格精确读出 12~18 个解剖骨点坐标**（头顶、发际、眉峰、内外眼角、鼻底、嘴角、下巴底、左右颧骨/下颌转折、耳廓、双肩与手腕），彻底消除纯肉眼盲估造成的脸画长、画歪；
-   - **明确允许并鼓励使用数学计算生成真实绘画笔触**：基于测量出的骨点与块面边界，可用脚本/数学（样条曲线拟合外轮廓、顺着面部/肌肉/衣褶曲面曲率计算变密度排线、擦笔揉匀路径与高光点坐标）批量生成 `strokes` 经由 `design.paint_stroke` 真实落纸；唯一红线是**严禁把原照片像素直接贴图或套滤镜冒充手绘**。
-2. **找中点法（道森）**：先定整个人物的上、下、左、右四极止点，第一时间标出**全高 `1/2` 中点**把对象均分为上下两半（必要时对上半身再递归二分），彻底杜绝上半身画长或出画幅。
-3. **动态线与不对称韵律（汉普顿）**：用 `C / S / I` 三种基本长线概括脊柱、头颈肩胸盆与四肢动势；**刻意错开左右轮廓弧线的最高点（不对称韵律）**，避免画成僵硬对称的“雪人/圆柱”。
-4. **跨部位垂线对位 + 阴形校验（道森 & 爱德华）**：
-   - 拉出至少 3 组垂直/水平对位线（如眼角/耳垂向下垂线落于锁骨/肩带何处、下巴尖到锁骨窝距离占脸长比例、双肩连线与头轴倾角）；
-   - 把**人物外轮廓与画框之间、发廓与肩颈之间、手臂与躯干之间的空白“阴形（Negative Space）”**当成几何拼图块去对照原照——阴形准，大轮廓必然准。
+### 1. 「动态美术书」绘画工作流（素描 / 人像 / 静物 / 氛围插画首选）
+- **每次调用 `design.draw_structure` / `design.paint_region` / `design.paint_stroke` 时，都必须填写简明中文 `note`**（例如 `"铺正方体右暗面 30° 交叉排线，确立三大面对比"`、`"压实球体与桌面接触闭塞缝，消除悬浮感"`），让画布实时标出当前块面的作用与美术意图，避免给用户“无声生图”的观感。
+- 按 **5 个清晰的美术阶段** 推进，每完成一阶段立刻调用 `design.record_step({ path, title, principle })` 存入步骤书（并配合 `preview: true` 睁眼自检）：
 
-### 二、头部九步立体构造与比例尺（汉普顿 & 爱德华）
-在「结构辅助层」画头时，**严禁直接凭感觉画一条椭圆外框往里填五官**，按以下几何骨点构造：
-1. **颅球 + 倾角 + 下颌（2/3 + 1/3）**：先画代表颅骨的**球体（占头高 2/3）**，穿过球心定出**中轴倾角（Tilt）**，向下延伸补出**下颌（占剩余 1/3）**合成完整蛋形。
-2. **“T”字立体十字线与 `90°` 铁律**：
-   - **眼睛水平线严格位于整个头高（头顶到下巴底）的 `1/2` 正中点**（杜绝“被削掉的头骨”——切忌把眼睛画得偏上、额头画得过高或头顶压扁）；
-   - **中轴线与眼睛水平线永远成 `90°` 直角**：哪怕头歪 15°，眼线、鼻底线、嘴裂线都必须垂直于倾斜中轴，绝不画歪；
-   - 3/4 侧面时，垂直中轴偏向转过去的一侧，**远侧眼睛更窄、远侧嘴角到唇中线的距离更短**（透视压缩，禁画机械对称符号），同时把“T”线按仰俯透视弯曲缠绕在球面上。
-3. **精准骨点垂直比例尺（不受透视角度破坏）**：
-   - `发际线 — 眉弓 ≈ 眉弓 — 鼻底 ≈ 鼻底 — 下巴底`（三庭基线，再按本人特征微调幼态短下庭或长脸）；
-   - **`眉弓` 到 `下巴底`**：`1/2` = **鼻底**；上 `1/4`（眉弓与鼻底中点）= **眼眶下缘**；
-   - **`鼻底` 到 `下巴底` 三等分**：上 `1/3` = **嘴裂**；中 `1/3` = **下巴顶缘**；下 `1/3` = **下巴底缘**。
-4. **颅侧切面与耳位（防脸窄长/歪斜核心）**：
-   - 在颅侧切出椭圆侧平面，**耳朵位于侧平面后下象限，高度绝不超过「眉弓—鼻底」**，侧面/半侧面满足「眼睛线到下巴底距离 ≈ 外眼角到耳后缘距离」；
-   - 从耳顶沿颧骨画一条 `C` 曲线连向下颌角，明确区分**面部正面**与**下颌侧面**，再对照 `头宽 : 头长` 与 `肩宽 : 头宽` 核实脸型饱满度。
-5. **五官体块与手部规律**：
-   - **眉间梯形（Keystone）+ 眼眶凹面 + 眼睑不对称定律**：眼球是嵌在眼眶里的球体，**上眼睑弧线最高点偏向鼻侧，下眼睑弧线最低点偏向外眼角侧**；
-   - **三面体鼻楔**：分正面鼻梁、侧面鼻翼、底面鼻底，按仰俯定鼻尖与鼻底的上下关系（柔光年轻女性**不画鼻梁两侧硬黑线**）；
-   - **齿弓球面（Denture Sphere）**：嘴唇贴着鼻下到下巴顶的凸球面生长，嘴角顺球面自然向后收进；
-   - **手部先画“手套大块”再分指**：以腕骨桥拱（Carpus）定高点，掌骨呈扇形展开，指节弧度按关节连线递减。
+1. **阶段 1 · 空间坐标系解构与结构分析层（`design.analyze_reference` + `design.draw_structure`）**
+   - **有参考图（尤其是写实人像、复杂静物或场景）时，严禁凭肉眼看网格盲猜几十个 `(x, y)` 坐标！** 必须第一时间先调用 **`design.analyze_reference({ image_path, path, crop?, focus_box?, levels: 5, detail: "medium" })`**——纯 Rust 毫秒级把参考物解构成目标画布坐标系下的：
+     - `subject_bbox`、`principal_axis`（精确倾角 `tilt_deg`、中轴线 `axis_line`、严格 `90°` 垂线 `cross_line` 与 `proportion_ticks`）；
+     - `key_dark_anchors` / `key_highlight_anchors`（瞳孔/鼻孔/闭塞点与高光的亚像素坐标）；
+     - 5 层简化几何分面 `planes`（`silhouette` → `light_mid` → `mid_shadow` → `deep_shadow` → `core_occlusion` + `highlight`，每个块面自带 `points`、`holes` 内孔、`mean_luma`、`mean_rgb_hex`、`suggested_hatch_angle_deg`、`suggested_feather_px` 与 `suggested_smooth`）。
+   - 在独立可一键开关的 `结构辅助层` 上用 `design.draw_structure` 画出美术书式辅助分析：倾斜中轴、90° 眼线、三庭五眼比例刻度（`ticks`）、核心几何分面折线（直接用未平滑的 `points` 展示「先方后圆 / 阿萨罗几何分面」）、主光源方向箭头（`arrow`）。
+   - 完成后调 `design.record_step({ path, title: "01 结构与几何分面", principle: "..." })`。
 
-### 三、起形停顿验收与「错型必重圈」铁律
-- 完成「结构辅助层」后，**必须立即 `design.export_png` 并与原照（局部人像可先用 `save_to` 导出原照并做 2× 脸部并排特写）对照核验**：① 头宽:头长与肩宽:头宽比例；② 中轴倾角与 `90°` 眼线；③ 负形与垂线对位。
-- **严禁“PS 修图式局部擦补”**：一旦发现脸型画长、画窄或歪斜，**禁止在歪轮廓里拿橡皮局部挪下巴或涂盖头发**，必须清空或整体擦淡头部结构重圈正确长宽比的外轮廓与三庭五眼框，确认结构线本身已一眼神似本人后再铺调子！
+2. **阶段 2 · 黑白灰二分 / 色键底调（`design.paint_region` + 方中求圆 `smooth` & 内孔 `holes`）**
+   - 利用 `paint_region` 的 **`smooth: 0.4..0.95`（Chaikin 切角曲线平滑，实现人类绘画的“方中求圆 / 削掉尖角”）** 与 **`holes`（如深发自然镂空亮脸、唇缝镂空牙齿）**：
+   - 先铺干净的柔和纸面背景底调和 `silhouette` / `deep_shadow` 大重色块（如中分长发大剪影用 `charcoal_hatch` 顺 `suggested_hatch_angle_deg` 排线），第一时间确立黑白灰大关系与近实远虚投影（`fade`）；
+   - 完成后调 `design.record_step({ path, title: "02 黑白灰二分与大剪影", principle: "..." })`。
 
-### 四、光源定性、阴影地图与光影八态（独立「素描大关系层」）
-1. **先问光源（道森）**：铺调前先判断光源类型（正面柔光 / 顶侧硬光 / 逆光 / 环境散射光）。
-2. **阴影地图二分法**：眯眼把画面归纳为 **8~10 个清晰的暗部/亮部地图区块**，先用宽 `charcoal_pencil`（`radius: 10~22`，`opacity: 0.35~0.55`）在暗部块面内统一排线铺开，再用 `smudge_blender` 揉匀。
-3. **光影八态与边缘速度定律（汉普顿）**：遵循 `高光 → 顶光 → 灰面 → 明暗交界线 → 暗部 → 反光 → 闭塞重色 → 投影`；**边缘软硬 = 曲面转折速度**——慢转球面（额头/脸颊）用极柔和渐隐边缘，圆柱（手臂/颈）用中柔边缘，折角（下颌/鼻底/衣褶）用清晰边缘。
+3. **阶段 3 · 几何分面赋调与柔光转折（`design.paint_region` + `alpha_lock: true`）**
+   - 将 `light_mid` / `mid_shadow` 分面按从浅到深的顺序分层叠加：硬骨点转折处用较小 `feather_px`（`2~5px`）保留分面结构感，皮肤/球面慢转处用大 `feather_px`（`10~20px`）+ `smooth: 0.7~0.9` 揉圆棱角；
+   - 几何静物与球体优先配合 `alpha_lock: true` + `style: "charcoal_hatch"`（30° 交叉排线）与 `shading: { kind: "sphere_form", ... }` / `band`；
+   - 完成后调 `design.record_step({ path, title: "03 体块分面与明暗转折", principle: "..." })`。
 
-### 五、按光质与年龄控灰调 + 整体收拾（独立「五官刻画层」）
-- **年轻/正面柔光人像红线**：面部调子**宁轻勿重、宁灰勿黑**（保持在浅 1~3 阶柔灰），**严禁把光滑脸颊涂出深法令纹或欧美石膏硬黑斑**，重色只精准卡在五个闭塞/骨点处（上睫毛根与瞳孔、鼻底轻转折、嘴缝与嘴角、发际与颌下投影、深色头发/服饰）。
-- **退远检查主次虚实**：将「结构辅助层」设为 `visible: false`（保留供查看），检查头实背景虚、消除人物外围不自然的白色“光晕圈”，最后用 `soft_eraser` 点出眼神光、骨点与材质高光并 `design.focus_view({ path, zoom: 1.0 })` 展示全图。
+4. **阶段 4 · 五官闭塞、发丝分组或光影氛围（`core_occlusion` + 少量 `paint_stroke`）**
+   - 写实人像/静物：按 `core_occlusion` 块面与 `key_dark_anchors` 精准压实瞳孔、上睫毛根、鼻孔、嘴角与发缝闭塞点，再用少量两端渐细的 `design.paint_stroke`（`taper: true`）勾勒精巧五官线条与发丝节奏；并用 `preview: { mode: "ref_compare", reference_path, grid: true }` 并排核对神态相似度！
+   - 彩画/奇幻风（如《奥日》）：按 4 层景深分层构建（极远天光与光柱 → 远景冷雾树影 → 中景主焦点与 `band`+`glow_bloom` 边缘光 → 前景暗剪影框景），发光体使用 `blend_mode: "screen"` 或 `"overlay"` + `style: "glow_bloom"`；
+   - 完成后调 `design.record_step({ path, title: "04 五官闭塞与细节深入", principle: "..." })`。
 
-## 交互式绘画私教模式（素描 / 矢量手把手教学）
+5. **阶段 5 · 高光提亮、虚实收拾与视觉终检**
+   - 按 `highlight` 块面与 `key_highlight_anchors` 用 `style: "soft_erase"` 轻擦出清澈眼神光、鼻尖/下唇高光与发冠反光带（绝不在暗部反光区抠死白斑）；
+   - 将 `结构辅助层` 设为 `visible: false`（保留供用户随时一键切换「写实成品 ↔ 几何分面拓扑」对照学习），调 `design.export_png` + 视觉工具终检，确认满意后调 `design.record_step({ path, title: "05 高光提亮与终检定稿", principle: "..." })` 和 `design.focus_view({ path, zoom: 1.0, message })` 交卷！
 
-当用户要求「教我画素描 / 一步步教我画 / 按这份教学 PDF 带我练 / 检查我画的明暗交界线或曲线」时，**严禁一口气替用户画完整幅画**，必须执行以下私教闭环：
+---
 
-1. **按美院教学法拆微步骤**：若用户上传了教学 PDF，先用 `attachments.read_attachment` 读目录与关键页并视觉核对示范图，把整课拆为 4～6 个单一动作的美院标准微步骤（① 定四极构图与负形外轮廓 → ② 比较测量长宽比与跨部位垂线对位、切骨点与三庭五眼 → ③ 圈出明暗交界线与完整阴影大块 → ④ 黑白二分铺调与涂抹揉匀灰面 → ⑤ 局部深入、虚实收拾与提亮高光）。素描/涂抹教学一律创建 `.qdesign` 工程以无损保留分块位图。
-2. **先示范（播动画给学员看）**：
-   - 调用 `design.coach_step({ path, action: "show_demo", step_title, instruction })` 自动建好「`AI 示范层` / `学员练习层` / `AI 红笔批注层`」；
-   - 在 `layer_name: "AI 示范层"` 上用 `design.paint_stroke`（`charcoal_pencil` 排线 + `smudge_blender` 揉匀明暗交界处）或 `design.add_layer` 现场示范本步动作——桌面端会自动播放逐笔涂抹动画。
-3. **示范完收起 → 交由学员自己画**：
-   - 示范结束后，调用 `design.coach_step({ path, action: "practice", step_title, instruction, demo_opacity: 0.0, recommended_tool: "brush", recommended_preset: "charcoal_pencil", recommended_color: "#2B2F36", recommended_radius: 10 })` 把 `AI 示范层` 收起（不删除，留作批改对照，学员也可随时在顶栏切「15% 描红」或「重看示范」），并自动选中 `学员练习层`、切好对应笔刷，邀请学员动手试画并点「交作业请 AI 检查」。
-4. **交作业批改（真实看图 + 红笔圈错）**：
-   - 学员交作业后，先调 `design.export_png` 导出当前画布（并可对矢量曲线调 `design.inspect` 读取精确锚点与切线手柄坐标），再调 `register_image` + `analyze_images` **按美院评画顺序先查大比例再查细节**（先核对整体长宽比、中轴倾角与跨部位垂线对位——若型画歪/画长，须明确要求重圈外轮廓与结构框而非局部微调；再查明暗交界线位置、灰面过渡是否脏硬、反光区是否涂死、或某号贝塞尔锚点切线过长），绝不敷衍夸奖；
-   - 在 `AI 红笔批注层`（或用半透明 `#EF4444` 路径/椭圆/文字标注）圈出问题区域并指示修改方向，调用 `design.coach_step({ path, action: "critique", step_title, instruction: "简明修改建议" })`；
-   - 等学员修改复查达标后，再调 `design.coach_step({ path, action: "next_step", ... })` 进入下一微步骤。
+### 2. SVG 矢量插画与 UI 原型（`design.compose_svg` / `add_layer` / `update_layer`）
+- 画 SVG 图标、Logo、海报、UI 卡片或移动端页面时，优先调用 `design.compose_svg({ path, mode: "create", svg })`，在每个元素上标注 `data-qa-name="中文图层名"` 以保持清晰可编辑的图层树。
+- 局部微调使用 `design.add_layer`、`design.update_layer`、`design.reorder_layer`、`design.delete_layer`、`design.align_layers`。
+
+### 3. 纯 Rust 确定性专业修图闭环（主体像素 100% 不走样）
+1. `design.import_image` 导入原图 → `design.crop_artboard` 二次构图；
+2. `design.build_mask` 建立 GrabCut + 导向滤波遮罩 → `design.extract_subject` 锁定透明前景主体；
+3. 背景杂物用 `design.inpaint_remove` / `design.clone_stamp`，复杂大面积缺损用 `design.generative_fill`（`protect_subject: true, poisson_blend: true`）；
+4. 进阶精修：`design.apply_lens_blur`（大光圈背景虚化）、`design.perspective_warp`（建筑透视/四角拉正）、`design.liquify`（液化 + 冻结背景）、`design.frequency_separation`（商业双频磨皮）、`design.color_grade_pro`（曲线 + 8 通道 HSL 分色）、`design.adjust_photo`（Camera Raw 调色）。
+
+### 4. 美院素描与光影核心自检清单
+- **比例与结构**：四极构图 + 1/2 中点法；头高 1/2 为眼线、中轴与眼线成 90° 直角、三庭五眼骨点精准；年轻正面柔光人像面部宁轻勿重、重色只落于闭塞骨点。
+- **光影八态与边缘速度**：`高光 → 顶光 → 灰面 → 明暗交界线 → 暗部 → 反光 → 闭塞重色 → 投影`；慢转球面用大羽化柔边，折角与接触缝用清晰硬边。
+- **交互式私教模式**：用户明确要求「一步步教我画 / 检查我的练习」时，配合 `design.coach_step`（`show_demo` → `practice` → `critique` → `next_step`）先示范结构与块面关系、再交给用户试画、最后在 `AI 红笔批注层` 指出比例或明暗关系问题。

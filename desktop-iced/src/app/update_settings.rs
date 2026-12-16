@@ -245,16 +245,24 @@ impl QuickAgentApp {
                 self.update(Message::SelectTask(tid))
             }
 
-            // Keyboard shortcuts
+            // Keyboard shortcuts & Design-Studio-bound AI drawer
             Message::ToggleCodeChatDock => {
                 self.state.code_chat.open = !self.state.code_chat.open;
                 if self.state.code_chat.open {
-                    let target_tid = self
-                        .state
-                        .code_chat
-                        .task_id
-                        .clone()
-                        .or_else(|| self.state.preferred_live_side_task_id());
+                    let target_tid = if self.state.active_dock == ActiveDock::Design {
+                        self.state
+                            .design_studio
+                            .bound_task_id
+                            .clone()
+                            .or_else(|| self.state.preferred_live_side_task_id())
+                            .or_else(|| self.state.code_chat.task_id.clone())
+                    } else {
+                        self.state
+                            .code_chat
+                            .task_id
+                            .clone()
+                            .or_else(|| self.state.preferred_live_side_task_id())
+                    };
                     if let Some(tid) = target_tid {
                         return self.update(Message::CodeChatSelectTask(tid));
                     }
@@ -263,12 +271,20 @@ impl QuickAgentApp {
             }
             Message::OpenCodeChatDock => {
                 self.state.code_chat.open = true;
-                let target_tid = self
-                    .state
-                    .code_chat
-                    .task_id
-                    .clone()
-                    .or_else(|| self.state.preferred_live_side_task_id());
+                let target_tid = if self.state.active_dock == ActiveDock::Design {
+                    self.state
+                        .design_studio
+                        .bound_task_id
+                        .clone()
+                        .or_else(|| self.state.preferred_live_side_task_id())
+                        .or_else(|| self.state.code_chat.task_id.clone())
+                } else {
+                    self.state
+                        .code_chat
+                        .task_id
+                        .clone()
+                        .or_else(|| self.state.preferred_live_side_task_id())
+                };
                 if let Some(tid) = target_tid {
                     return self.update(Message::CodeChatSelectTask(tid));
                 }

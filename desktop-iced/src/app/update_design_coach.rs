@@ -6,8 +6,7 @@ use crate::kernel::{
     workspace_basename,
 };
 use crate::state::{
-    ActiveDock, AnimatedBitmapStroke, DesignMessage, DesignRevealAnim, DesignTool, Message,
-    PermissionTarget,
+    ActiveDock, DesignMessage, DesignRevealAnim, DesignTool, Message, PermissionTarget,
 };
 use iced::Task;
 use rust_design::{
@@ -63,56 +62,323 @@ fn load_design_doc_sync(path: String) -> Option<DesignDocument> {
     None
 }
 
-pub(super) fn parse_animated_bitmap_strokes(
-    val: &serde_json::Value,
-    fallback_layer_id: Option<&str>,
-) -> Vec<AnimatedBitmapStroke> {
-    let Some(arr) = val.as_array() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr.iter().take(256) {
-        let pts: Vec<[f32; 2]> = item["points"]
-            .as_array()
-            .map(|pa| {
-                pa.iter()
-                    .filter_map(|p| {
-                        let a = p.as_array()?;
-                        Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if pts.is_empty() {
-            continue;
-        }
-        let layer_id = item["layer_id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .or(fallback_layer_id)
-            .map(str::to_owned);
-        let color = item["color"]
-            .as_str()
-            .and_then(Rgba8::from_hex)
-            .unwrap_or_else(|| Rgba8::rgb(43, 47, 54));
-        let radius = item["radius"].as_f64().unwrap_or(8.0) as f32;
-        let opacity = item["opacity"].as_f64().unwrap_or(0.75) as f32;
-        let smudge = item["smudge"].as_bool().unwrap_or(false);
-        let erase = item["erase"].as_bool().unwrap_or(false);
-        out.push(AnimatedBitmapStroke {
-            layer_id,
-            points: pts,
-            color,
-            radius,
-            opacity,
-            smudge,
-            erase,
-        });
-    }
-    out
-}
-
 impl QuickAgentApp {
+    pub(super) fn handle_select_textbook_step(&mut self, idx: Option<usize>) -> Task<Message> {
+        let len = self.state.design_studio.doc.steps.len();
+        let next = idx.filter(|&i| i < len);
+        self.state.design_studio.active_step_index = next;
+        self.state.design_studio.reveal_anim = None;
+        self.state.design_studio.canvas_revision =
+            self.state.design_studio.canvas_revision.wrapping_add(1);
+        Task::none()
+    }
+
+    pub(super) fn handle_toggle_structure_layer(&mut self) -> Task<Message> {
+        if let Some((id, visible)) = self.state.design_studio.structure_layer_state()
+            && let Some(node) = self.state.design_studio.doc.find_node_mut(&id)
+        {
+            node.visible = !visible;
+            self.state.design_studio.active_step_index = None;
+            self.state.design_studio.mark_changed(false);
+            self.state.design_studio.notice = Some(if !visible {
+                "已显示结构辅助层（对照比例与透视骨架）".into()
+            } else {
+                "已隐藏结构辅助层".into()
+            });
+        }
+        Task::none()
+    }
+    pub(super) fn handle_design_action_poll(
+        &mut self,
+        res: Result<serde_json::Value, String>,
+    ) -> Task<Message> {
+        self.state.design_studio.action_polling = false;
+        let Ok(val) = res else {
+            return Task::none();
+        };
+        if let Some(latest) = val["latest_seq"].as_u64() {
+            self.state.design_studio.action_seq = self.state.design_studio.action_seq.max(latest);
+        }
+        let Some(actions) = val["actions"].as_array() else {
+            return Task::none();
+        };
+        if actions.is_empty() {
+            return Task::none();
+        }
+        let ws = self.state.active_session_workspace();
+        let mut tasks: Vec<Task<Message>> = Vec::new();
+        let mut need_scan = false;
+        let mut latest_doc_reload: Option<(
+            PathBuf,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+        )> = None;
+        for act in actions {
+            let kind = act["action"].as_str().unwrap_or("");
+            let params = &act["params"];
+            if let Some(tid) = params["task_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let changed = self.state.design_studio.bound_task_id.as_deref() != Some(tid);
+                self.state.design_studio.bound_task_id = Some(tid.to_owned());
+                if changed
+                    && self.state.active_dock == ActiveDock::Design
+                    && self.state.code_chat.open
+                    && self.state.code_chat.task_id.as_deref() != Some(tid)
+                {
+                    tasks.push(self.update(Message::CodeChatSelectTask(tid.to_owned())));
+                }
+            }
+            match kind {
+                "coach_step" => {
+                    if let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty())
+                    {
+                        let resolved = resolve_design_file_path(&ws, raw_path);
+                        let display =
+                            strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                        need_scan = true;
+                        latest_doc_reload = None;
+                        tasks.push(Self::spawn_coach_step_reload(resolved, display, params));
+                    }
+                }
+                "doc_updated" => {
+                    let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty())
+                    else {
+                        continue;
+                    };
+                    let resolved = resolve_design_file_path(&ws, raw_path);
+                    let display =
+                        strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                    let created = params["created"].as_bool().unwrap_or(false);
+                    if created {
+                        need_scan = true;
+                    }
+                    let same_open = self
+                        .state
+                        .design_studio
+                        .current_path
+                        .as_deref()
+                        .is_some_and(|cur| {
+                            let a = cur.replace('\\', "/");
+                            if cfg!(windows) {
+                                a.eq_ignore_ascii_case(&display)
+                            } else {
+                                a == display
+                            }
+                        });
+                    let auto_open = self.state.active_dock == ActiveDock::Design
+                        && self.state.design_studio.current_path.is_none()
+                        && !self.state.design_studio.dirty;
+                    if same_open || auto_open {
+                        let layer_id = params["layer_id"].as_str().map(str::to_owned);
+                        let source_tool = params["tool"].as_str().unwrap_or("design").to_owned();
+                        let note = params["note"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        latest_doc_reload = Some((resolved, display, layer_id, source_tool, note));
+                    }
+                }
+                "focus_view" => {
+                    // Only auto-switch into Design Studio on the FIRST trigger of a new
+                    // task/document; if the user switches away, don't repeatedly yank them back.
+                    let focus_key = params["task_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|tid| format!("task:{tid}"))
+                        .or_else(|| {
+                            params["path"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|p| format!("path:{p}"))
+                        })
+                        .unwrap_or_else(|| "default".into());
+                    if self.state.design_studio.auto_entered_task_key.as_deref()
+                        != Some(focus_key.as_str())
+                    {
+                        self.state.design_studio.auto_entered_task_key = Some(focus_key);
+                        self.state.active_dock = ActiveDock::Design;
+                    }
+                    let layer_id = params["layer_id"].as_str().map(str::to_owned);
+                    let tool = params["tool"].as_str().and_then(parse_design_tool_name);
+                    let zoom = params["zoom"].as_f64().map(|v| (v as f32).clamp(0.25, 4.0));
+                    let focus_target = parse_design_focus_target(params);
+                    let inspector_tab = params["inspector_tab"]
+                        .as_str()
+                        .and_then(parse_design_inspector_tab);
+                    let show_left_panel = params["show_left_panel"].as_bool();
+                    let show_inspector = params["show_inspector"].as_bool();
+                    let message = params["message"].as_str().map(str::to_owned);
+
+                    if let Some(raw_path) = params["path"].as_str().filter(|s| !s.trim().is_empty())
+                    {
+                        let resolved = resolve_design_file_path(&ws, raw_path);
+                        let display =
+                            strip_verbatim_prefix(&resolved.to_string_lossy()).replace('\\', "/");
+                        need_scan = true;
+                        latest_doc_reload = None;
+                        tasks.push(spawn_ai_design_reload_ext(
+                            resolved,
+                            display,
+                            layer_id,
+                            tool,
+                            zoom,
+                            focus_target,
+                            inspector_tab,
+                            show_left_panel,
+                            show_inspector,
+                            "design__focus_view".into(),
+                            message,
+                        ));
+                    } else {
+                        apply_design_focus_options_ext(
+                            &mut self.state.design_studio,
+                            layer_id,
+                            tool,
+                            zoom,
+                            focus_target,
+                            inspector_tab,
+                            show_left_panel,
+                            show_inspector,
+                        );
+                        if let Some(msg) = message {
+                            self.state.design_studio.notice = Some(msg.clone());
+                            if self.state.active_dock == ActiveDock::Design {
+                                tasks.push(self.notify_toast(msg, false));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if need_scan {
+            tasks.push(self.scan_design_files_task());
+        }
+        if let Some((resolved, display, layer_id, source_tool, note)) = latest_doc_reload {
+            tasks.push(spawn_ai_design_reload_ext(
+                resolved,
+                display,
+                layer_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                source_tool,
+                note,
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_ai_synced_reload(
+        &mut self,
+        path: String,
+        doc: DesignDocument,
+        layer_id: Option<String>,
+        tool: Option<DesignTool>,
+        zoom: Option<f32>,
+        focus_target: Option<crate::state::DesignFocusTarget>,
+        inspector_tab: Option<crate::state::DesignInspectorTab>,
+        show_left_panel: Option<bool>,
+        show_inspector: Option<bool>,
+        source_tool: String,
+        message: Option<String>,
+    ) -> Task<Message> {
+        let same_doc = self
+            .state
+            .design_studio
+            .current_path
+            .as_deref()
+            .is_some_and(|cur| {
+                let a = cur.replace('\\', "/");
+                if cfg!(windows) {
+                    a.eq_ignore_ascii_case(&path)
+                } else {
+                    a == path
+                }
+            });
+        let prev_doc = same_doc.then(|| self.state.design_studio.doc.clone());
+        let prev_anim = same_doc
+            .then(|| self.state.design_studio.reveal_anim.take())
+            .flatten();
+        let prev_layers = prev_doc.as_ref().map(|d| d.layers.len()).unwrap_or(0);
+        let new_layers = doc.layers.len();
+        self.state.design_studio.push_undo();
+        self.state.design_studio.current_path = Some(path.clone());
+        self.state.design_studio.doc = doc;
+        self.state.design_studio.dirty = false;
+        self.state.design_studio.error = None;
+        self.state.design_studio.pen_draft.clear();
+        self.state.design_studio.active_step_index = None;
+        self.state.design_studio.rebuild_raster_textures();
+        self.state.design_studio.rebuild_step_textures();
+        if let Some(dissolve_anim) = DesignRevealAnim::start_block_dissolve(
+            prev_doc.as_ref(),
+            &self.state.design_studio.doc,
+            prev_anim.as_ref(),
+            false,
+            message.clone(),
+        ) {
+            self.state.design_studio.reveal_anim = Some(dissolve_anim);
+        } else if same_doc {
+            if let Some(mut anim) = prev_anim
+                && anim.dissolve.is_none()
+            {
+                if new_layers >= anim.visible_layers {
+                    anim.extend_to(new_layers);
+                    self.state.design_studio.reveal_anim = Some(anim);
+                } else {
+                    self.state.design_studio.reveal_anim = None;
+                }
+            } else if new_layers > prev_layers {
+                self.state.design_studio.reveal_anim =
+                    DesignRevealAnim::start(prev_layers, new_layers, false);
+            }
+        } else {
+            self.state.design_studio.reveal_anim = if new_layers > 1 {
+                DesignRevealAnim::start(0, new_layers, false)
+            } else {
+                None
+            };
+        }
+        apply_design_focus_options_ext(
+            &mut self.state.design_studio,
+            layer_id,
+            tool,
+            zoom,
+            focus_target,
+            inspector_tab,
+            show_left_panel,
+            show_inspector,
+        );
+        self.state.design_studio.ensure_valid_selection();
+        self.state.design_studio.mark_changed(true);
+        let name = workspace_basename(&path);
+        if let Some(ref m) = message
+            && !m.trim().is_empty()
+        {
+            self.state.design_studio.last_block_note = Some(m.trim().to_owned());
+        }
+        let note = message.unwrap_or_else(|| format!("AI 已同步更新画布：{name} ({source_tool})"));
+        self.state.design_studio.notice = Some(note.clone());
+        if self.state.active_dock == ActiveDock::Design {
+            self.notify_toast(note, false)
+        } else {
+            Task::none()
+        }
+    }
+
     /// Synchronously flush unsaved Design Studio edits to disk right before sending a side AI
     /// chat message so the AI always inspects the student's latest strokes/Bezier handles.
     pub(super) fn flush_dirty_design_canvas_sync(&mut self) -> Option<String> {
@@ -638,7 +904,6 @@ pub(super) fn spawn_ai_design_reload_ext(
     show_inspector: Option<bool>,
     source_tool: String,
     message: Option<String>,
-    bitmap_strokes: Vec<AnimatedBitmapStroke>,
 ) -> Task<Message> {
     Task::future(async move {
         let path_str = resolved.to_string_lossy().into_owned();
@@ -660,8 +925,32 @@ pub(super) fn spawn_ai_design_reload_ext(
             show_inspector,
             source_tool: source_tool.clone(),
             message: message.clone(),
-            bitmap_strokes: bitmap_strokes.clone(),
         })),
         None => Task::none(),
     })
+}
+
+fn resolve_design_file_path(ws: &str, raw: &str) -> PathBuf {
+    let clean = strip_verbatim_prefix(raw);
+    let p = Path::new(&clean);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if !ws.trim().is_empty() {
+        let in_ws = Path::new(ws).join(p);
+        if in_ws.is_file() {
+            return in_ws;
+        }
+        let in_chat = chat_assets_dir().join(p);
+        if in_chat.is_file() {
+            return in_chat;
+        }
+        return in_ws;
+    }
+    let in_chat = chat_assets_dir().join(p);
+    if in_chat.is_file() {
+        in_chat
+    } else {
+        p.to_path_buf()
+    }
 }

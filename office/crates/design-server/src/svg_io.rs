@@ -514,6 +514,7 @@ pub fn import_svg(svg_text: &str) -> Result<DesignDocument> {
         },
         layers,
         swatches: default_swatches(),
+        steps: Vec::new(),
     })
 }
 

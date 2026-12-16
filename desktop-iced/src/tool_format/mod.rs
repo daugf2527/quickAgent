@@ -247,6 +247,26 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "view_image" => Some((ToolIcon::Media, "查看了图片")),
         "browser_screenshot" => Some((ToolIcon::Media, "截取了页面")),
 
+        // Design Studio / Dynamic Art Textbook
+        "design__draw_structure" | "design.draw_structure" => Some((ToolIcon::Edit, "绘制了结构线")),
+        "design__paint_region" | "design.paint_region" => Some((ToolIcon::Media, "铺绘了块面")),
+        "design__paint_stroke" | "design.paint_stroke" => Some((ToolIcon::Media, "精修了笔触")),
+        "design__record_step" | "design.record_step" => Some((ToolIcon::Task, "记录了美术书步骤")),
+        "design__analyze_reference" | "design.analyze_reference" => {
+            Some((ToolIcon::Media, "解构了参考图空间块面"))
+        }
+        "design__focus_view" | "design.focus_view" => Some((ToolIcon::Media, "聚焦了画布")),
+        "design__create_document" | "design.create_document" => Some((ToolIcon::Edit, "新建了画稿")),
+        "design__inspect" | "design.inspect" => Some((ToolIcon::Read, "查看了画稿结构")),
+        "design__export_png" | "design.export_png" => Some((ToolIcon::Media, "导出了高清预览")),
+        "design__compose_svg" | "design.compose_svg" => Some((ToolIcon::Media, "生成了矢量画稿")),
+        "design__add_layer" | "design.add_layer" => Some((ToolIcon::Edit, "新增了图层")),
+        "design__update_layer" | "design.update_layer" => Some((ToolIcon::Edit, "调整了图层")),
+        "design__reorder_layer" | "design.reorder_layer" => Some((ToolIcon::Edit, "调整了图层顺序")),
+        "design__align_layers" | "design.align_layers" => Some((ToolIcon::Edit, "对齐了图层")),
+        "design__delete_layer" | "design.delete_layer" => Some((ToolIcon::Danger, "删除了图层")),
+        "design__coach_step" | "design.coach_step" => Some((ToolIcon::Task, "更新了私教步骤")),
+
         // Web & HTTP & Browser
         "web__search" | "web_search" | "search_web" => Some((ToolIcon::Web, "搜索了网页")),
         "web__fetch" | "web_fetch" | "fetch_url" => Some((ToolIcon::Web, "读取了网页")),
@@ -505,6 +525,76 @@ fn summary_for(name: &str, args: &Value, result: &Value, is_running: bool) -> St
             } else {
                 str_field(args, "task")
             }
+        }
+        "design__draw_structure"
+        | "design.draw_structure"
+        | "design__paint_region"
+        | "design.paint_region"
+        | "design__paint_stroke"
+        | "design.paint_stroke" => {
+            let layer = {
+                let r = str_field(result, "layer_name");
+                if !r.is_empty() {
+                    r
+                } else {
+                    str_field(args, "layer_name")
+                }
+            };
+            let note = {
+                let r = str_field(result, "note");
+                if !r.is_empty() {
+                    r
+                } else {
+                    str_field(args, "note")
+                }
+            };
+            match (layer.is_empty(), note.is_empty()) {
+                (false, false) => format!("{layer}：{note}"),
+                (true, false) => note,
+                (false, true) => layer,
+                (true, true) => String::new(),
+            }
+        }
+        "design__record_step" | "design.record_step" => {
+            let title = {
+                let r = str_field(result, "title");
+                if !r.is_empty() { r } else { str_field(args, "title") }
+            };
+            let principle = {
+                let r = str_field(result, "principle");
+                if !r.is_empty() { r } else { str_field(args, "principle") }
+            };
+            match (title.is_empty(), principle.is_empty()) {
+                (false, false) => format!("{title} · {principle}"),
+                (false, true) => title,
+                (true, false) => principle,
+                (true, true) => String::new(),
+            }
+        }
+        "design__analyze_reference" | "design.analyze_reference" => {
+            let img = {
+                let r = str_field(result, "image_path");
+                if !r.is_empty() { r } else { str_field(args, "image_path") }
+            };
+            let count = result.get("plane_count").and_then(Value::as_u64);
+            let tilt = result
+                .get("principal_axis")
+                .and_then(|v| v.get("tilt_deg"))
+                .and_then(Value::as_f64);
+            match (img.is_empty(), count, tilt) {
+                (false, Some(n), Some(t)) => format!("{img}（提取 {n} 个几何块面，主轴倾角 {t:.1}°）"),
+                (false, Some(n), None) => format!("{img}（提取 {n} 个几何块面）"),
+                (false, None, _) => img,
+                (true, Some(n), _) => format!("提取 {n} 个几何块面"),
+                (true, None, _) => String::new(),
+            }
+        }
+        "design__focus_view" | "design.focus_view" => {
+            let msg = {
+                let a = str_field(args, "message");
+                if !a.is_empty() { a } else { str_field(result, "message") }
+            };
+            msg
         }
         _ => String::new(),
     };

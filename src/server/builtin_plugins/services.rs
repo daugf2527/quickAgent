@@ -240,6 +240,7 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 "show_left_panel",
                 "show_inspector",
                 "message",
+                "task_id",
             ] {
                 if !dst.contains_key(key)
                     && let Some(v) = out_obj.get(key)
@@ -436,6 +437,7 @@ pub(crate) fn forward_tool_ui_action_with_owner(
             json!({
                 "tool": name,
                 "path": path_val,
+                "task_id": output.get("task_id").cloned().unwrap_or(Value::Null),
                 "action": output.get("action").cloned().or_else(|| args.get("action").cloned()).unwrap_or(Value::Null),
                 "step_title": output.get("step_title").cloned().or_else(|| args.get("step_title").cloned()).unwrap_or(Value::Null),
                 "instruction": output.get("instruction").cloned().or_else(|| args.get("instruction").cloned()).unwrap_or(Value::Null),
@@ -466,6 +468,9 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 | "reorder_layer"
                 | "align_layers"
                 | "paint_stroke"
+                | "paint_region"
+                | "draw_structure"
+                | "record_step"
                 | "import_image"
                 | "crop_artboard"
                 | "build_mask"
@@ -495,7 +500,9 @@ pub(crate) fn forward_tool_ui_action_with_owner(
             json!({
                 "tool": name,
                 "path": path_val,
+                "task_id": output.get("task_id").cloned().unwrap_or(Value::Null),
                 "layer_id": output.get("layer_id").cloned().or_else(|| args.get("layer_id").cloned()).unwrap_or(Value::Null),
+                "note": output.get("note").cloned().or_else(|| args.get("note").cloned()).unwrap_or(Value::Null),
                 "created": created,
                 "animated_strokes": output.get("animated_strokes").cloned().unwrap_or(Value::Null),
             }),

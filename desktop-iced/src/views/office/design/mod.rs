@@ -7,6 +7,7 @@ mod coach_bar;
 mod color_picker;
 mod inspector;
 mod layers;
+mod step_bar;
 pub(crate) mod svg_code;
 mod tool_icons;
 
@@ -155,6 +156,12 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
             space::horizontal(),
+            top_btn(
+                "空白画布",
+                false,
+                p,
+                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::BlankSvg512)),
+            ),
             top_btn(
                 "SVG 徽标",
                 false,
@@ -704,12 +711,15 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     if st.show_left_panel {
         body = body.push(layers::view_left_panel(st, p));
     }
-    body = body.push(
-        column![stage, status_bar]
-            .spacing(0)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    );
+    let mut center_col = column![stage]
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if let Some(step_strip) = step_bar::view_step_book_bar(st, p) {
+        center_col = center_col.push(step_strip);
+    }
+    center_col = center_col.push(status_bar);
+    body = body.push(center_col);
     if st.show_inspector {
         body = body.push(inspector::view_inspector(st, p));
     }

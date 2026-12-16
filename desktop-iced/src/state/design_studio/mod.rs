@@ -2,9 +2,7 @@
 //! Borrows Krita's layer-tree & tiled-bitmap model + Illustrator's Bezier SVG tools.
 
 mod reveal;
-pub use reveal::{
-    ActiveBrushTip, AnimatedBitmapStroke, DesignRevealAnim, append_recent_bitmap_strokes,
-};
+pub use reveal::DesignRevealAnim;
 
 use iced::widget::image;
 use rust_design::{
@@ -354,13 +352,15 @@ pub enum DesignMessage {
     SetPhotoAdjustment(PhotoAdjField, f32),
     ResetPhotoAdjustments,
 
-    // History & AI stroke reveal / replay animation
+    // History, smooth block dissolve & Dynamic Art Textbook step scrubber
     Undo,
     Redo,
     DismissNotice,
     ReplayDrawing,
     RevealTick,
     SkipReveal,
+    SelectTextbookStep(Option<usize>),
+    ToggleStructureLayer,
 
     // Interactive AI Drawing Coach (demo / ghost trace / red-pen critique / homework submit)
     CoachToggleDemo,
@@ -398,7 +398,6 @@ pub enum DesignMessage {
         show_inspector: Option<bool>,
         source_tool: String,
         message: Option<String>,
-        bitmap_strokes: Vec<AnimatedBitmapStroke>,
     },
 }
 
@@ -491,11 +490,15 @@ pub struct DesignStudioState {
     pub redo_stack: Vec<DesignDocument>,
     pub canvas_revision: u64,
 
-    // Live AI studio-actions poll cursor, reveal animation, drawing coach & imported brush library
+    // Live AI studio-actions poll cursor, smooth block dissolve, textbook steps & brush library
     pub action_seq: u64,
     pub action_polling: bool,
+    pub bound_task_id: Option<String>,
+    pub auto_entered_task_key: Option<String>,
+    pub last_block_note: Option<String>,
     pub reveal_anim: Option<DesignRevealAnim>,
-    pub recent_bitmap_strokes: Vec<AnimatedBitmapStroke>,
+    pub active_step_index: Option<usize>,
+    pub step_textures: Vec<Option<image::Handle>>,
     pub coach: DesignCoachState,
     pub imported_brushes: Vec<rust_design::ImportedBrush>,
     pub active_imported_brush_id: Option<String>,
@@ -504,9 +507,9 @@ pub struct DesignStudioState {
 
 impl Default for DesignStudioState {
     fn default() -> Self {
-        let doc = DesignDocument::from_template(DesignTemplate::VectorLeafIcon);
-        let selected_id = doc.layers.get(2).map(|n| n.id.clone());
-        let selected_ids = selected_id.iter().cloned().collect();
+        let doc = DesignDocument::from_template(DesignTemplate::BlankSvg512);
+        let selected_id = None;
+        let selected_ids = Vec::new();
         let svg_source_draft = export_svg(&doc);
         let bg_hex = doc.artboard.background.to_hex();
         let mut st = Self {
@@ -556,8 +559,12 @@ impl Default for DesignStudioState {
             canvas_revision: 1,
             action_seq: 0,
             action_polling: false,
+            bound_task_id: None,
+            auto_entered_task_key: None,
+            last_block_note: None,
             reveal_anim: None,
-            recent_bitmap_strokes: Vec::new(),
+            active_step_index: None,
+            step_textures: Vec::new(),
             coach: DesignCoachState::default(),
             imported_brushes: Vec::new(),
             active_imported_brush_id: None,
@@ -620,7 +627,10 @@ impl DesignStudioState {
         self.dirty = false;
         self.error = None;
         self.reveal_anim = None;
-        self.recent_bitmap_strokes.clear();
+        self.active_step_index = None;
+        self.bound_task_id = None;
+        self.last_block_note = None;
+        self.rebuild_step_textures();
         self.pen_draft.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -632,6 +642,33 @@ impl DesignStudioState {
         self.focus_doc_center = None;
         self.artboard_bg_input = self.doc.artboard.background.to_hex();
         self.mark_changed(true);
+    }
+
+    pub fn rebuild_step_textures(&mut self) {
+        self.step_textures = self
+            .doc
+            .steps
+            .iter()
+            .map(|step| {
+                rust_design::RgbaImageBuf::from_png_base64(&step.png_base64)
+                    .ok()
+                    .map(|img| image::Handle::from_rgba(img.width, img.height, img.data))
+            })
+            .collect();
+        if let Some(idx) = self.active_step_index
+            && idx >= self.doc.steps.len()
+        {
+            self.active_step_index = None;
+        }
+    }
+
+    pub fn structure_layer_state(&self) -> Option<(String, bool)> {
+        self.doc
+            .layers
+            .iter()
+            .rev()
+            .find(|n| n.name == "结构辅助层" || n.name.contains("结构"))
+            .map(|n| (n.id.clone(), n.visible))
     }
 
     pub fn set_single_selection(&mut self, id: Option<String>) {

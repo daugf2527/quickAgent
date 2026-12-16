@@ -116,6 +116,7 @@ pub(super) fn handle_import_image(workspace: &Workspace, args: &Value) -> Result
             },
             layers: Vec::new(),
             swatches: rust_design::default_swatches(),
+            steps: Vec::new(),
         }
     };
     if fit_artboard {

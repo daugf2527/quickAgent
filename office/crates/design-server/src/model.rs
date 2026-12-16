@@ -699,12 +699,24 @@ pub struct Artboard {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DesignStepBookmark {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub principle: String,
+    pub png_base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesignDocument {
     pub version: u32,
     pub artboard: Artboard,
     pub layers: Vec<DesignNode>,
     #[serde(default = "default_swatches")]
     pub swatches: Vec<Rgba8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<DesignStepBookmark>,
 }
 
 pub fn default_swatches() -> Vec<Rgba8> {
@@ -745,7 +757,7 @@ impl DesignTemplate {
             Self::VectorLeafIcon => "SVG 矢量徽标",
             Self::UiDashboardCard => "桌面 UI 卡片",
             Self::MobileAppScreen => "移动端界面",
-            Self::BlankSvg512 => "空白 512 画布",
+            Self::BlankSvg512 => "空白画布",
         }
     }
 }
@@ -763,12 +775,17 @@ impl DesignDocument {
             },
             layers: Vec::new(),
             swatches: default_swatches(),
+            steps: Vec::new(),
         }
     }
 
     pub fn from_template(template: DesignTemplate) -> Self {
         match template {
-            DesignTemplate::BlankSvg512 => Self::blank(ArtboardPreset::Icon512),
+            DesignTemplate::BlankSvg512 => {
+                let mut doc = Self::blank(ArtboardPreset::Icon512);
+                doc.artboard.name = "空白画布".into();
+                doc
+            }
             DesignTemplate::VectorLeafIcon => Self::starter_svg_icon(),
             DesignTemplate::UiDashboardCard => Self::starter_ui_dashboard(),
             DesignTemplate::MobileAppScreen => Self::starter_mobile_screen(),
