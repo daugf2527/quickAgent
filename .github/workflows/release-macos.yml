@@ -27,7 +27,7 @@ jobs:
   build-macos-arm64:
     name: Build macOS (Apple Silicon arm64)
     if: ${{ inputs.arch == 'arm64' || inputs.arch == 'both' }}
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
