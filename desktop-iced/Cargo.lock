@@ -1091,17 +1091,15 @@ dependencies = [
  "libc",
  "mimalloc",
  "mime_guess",
- "proc-macro2",
- "quote",
+ "qa-agent-vm",
+ "qa-code-index",
+ "qa-plugin-ssh",
  "rand 0.10.4",
  "regex",
  "reqwest",
  "rsa",
  "rusqlite",
- "russh",
- "russh-sftp",
  "rust-design",
- "rustpython-parser",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1109,7 +1107,6 @@ dependencies = [
  "swc_ecma_ast",
  "swc_ecma_parser",
  "swc_ecma_visit",
- "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1118,15 +1115,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-java",
  "url",
  "windows-sys 0.61.2",
  "yaml_serde",
@@ -5401,6 +5389,191 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qa-agent-vm"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "fancy-regex 0.19.2",
+ "getrandom 0.4.3",
+ "icu_collator",
+ "icu_locale",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_parser",
+ "swc_ecma_visit",
+ "url",
+ "yaml_serde",
+]
+
+[[package]]
+name = "qa-code-index"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.3",
+ "ignore",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rusqlite",
+ "rustpython-parser",
+ "serde",
+ "serde_json",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_parser",
+ "swc_ecma_visit",
+ "syn 2.0.119",
+ "thiserror 2.0.21",
+ "toml",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "yaml_serde",
+]
+
+[[package]]
+name = "qa-iced-core"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text 0.19.0",
+ "iced",
+ "png 0.17.16",
+ "resvg",
+ "tiny-skia",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "qa-iced-kernel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "ignore",
+ "image",
+ "libc",
+ "png 0.17.16",
+ "qa-iced-core",
+ "quickagent-bridge",
+ "reqwest",
+ "resvg",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiny-skia",
+ "tokio",
+ "urlencoding",
+ "uuid",
+ "windows 0.62.2",
+ "windows-sys 0.59.0",
+ "x11rb",
+]
+
+[[package]]
+name = "qa-iced-office"
+version = "0.1.0"
+dependencies = [
+ "excel-editor-engine",
+ "iced",
+ "iced_highlighter",
+ "iced_runtime",
+ "qa-iced-core",
+ "qa-iced-kernel",
+ "qa-iced-state",
+ "qa-iced-ui",
+ "rust-design",
+ "rust-docx",
+ "rust-pdf",
+ "rust-pptx",
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "qa-iced-state"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "excel-editor-engine",
+ "flate2",
+ "iced",
+ "image",
+ "png 0.17.16",
+ "qa-iced-core",
+ "qa-iced-kernel",
+ "resvg",
+ "roxmltree",
+ "rust-design",
+ "rust-docx",
+ "rust-pdf",
+ "rust-pptx",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiny-skia",
+ "unicode-segmentation",
+ "uuid",
+ "zip 4.6.1",
+]
+
+[[package]]
+name = "qa-iced-ui"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text 0.19.0",
+ "iced",
+ "iced_highlighter",
+ "iced_runtime",
+ "qa-iced-core",
+ "qa-iced-kernel",
+ "qa-iced-state",
+ "reqwest",
+ "serde_json",
+ "tiny-skia",
+ "unicode-segmentation",
+ "urlencoding",
+]
+
+[[package]]
+name = "qa-plugin-ssh"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "getrandom 0.4.3",
+ "rusqlite",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "qoi"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5485,6 +5658,11 @@ dependencies = [
  "libc",
  "mimalloc",
  "png 0.17.16",
+ "qa-iced-core",
+ "qa-iced-kernel",
+ "qa-iced-office",
+ "qa-iced-state",
+ "qa-iced-ui",
  "quickagent-bridge",
  "reqwest",
  "resvg",

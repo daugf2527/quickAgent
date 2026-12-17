@@ -5,33 +5,6 @@ use crate::state::*;
 use iced::Task;
 use serde_json::json;
 
-impl AppRuntime {
-    pub fn switchable_session(&self) -> Option<&TaskItem> {
-        let task = self.active_task()?;
-        (self.sidebar_mode == SidebarMode::Code && !self.hero_mode && !task.is_chat()
-            && matches!(task.kind.as_deref(), None | Some("" | "code"))
-            && task.parent_task_id.as_deref().unwrap_or_default().is_empty()
-            && task.workspace.as_deref().is_some_and(|ws| !ws.trim().is_empty()))
-            .then_some(task)
-    }
-
-    pub fn switch_blocked(&self) -> bool {
-        self.switching_project.is_some() || self.loading_task || self.sending
-            || self.is_active_running() || self.active_task().is_some_and(|t| t.awaiting_approval)
-            || (self.code_chat.task_id == self.active_task_id && self.code_chat.sending)
-    }
-
-    fn valid_switch(&self, change: &SessionSwitch) -> bool {
-        !self.switch_blocked()
-            && self.switchable_session().is_some_and(|task| {
-                task.task_id == change.task_id && task.workspace.as_ref() == Some(&change.old_path)
-            })
-            && !change.target_path.trim().is_empty()
-            && !same_workspace_path(&change.old_path, &change.target_path)
-            && self.projects.iter().any(|p| p.path == change.target_path)
-    }
-}
-
 impl QuickAgentApp {
     pub(super) fn switch_project(&mut self, change: SessionSwitch) -> Task<Message> {
         if !self.state.valid_switch(&change) {

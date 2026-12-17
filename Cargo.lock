@@ -558,17 +558,16 @@ dependencies = [
  "libc",
  "mimalloc",
  "mime_guess",
- "proc-macro2",
- "quote",
+ "qa-agent-vm",
+ "qa-code-index",
+ "qa-plugin-ssh",
  "rand 0.10.3",
  "regex",
  "reqwest",
  "rsa",
  "rusqlite",
  "russh",
- "russh-sftp",
  "rust-design",
- "rustpython-parser",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -576,7 +575,6 @@ dependencies = [
  "swc_ecma_ast",
  "swc_ecma_parser",
  "swc_ecma_visit",
- "syn 2.0.117",
  "tempfile",
  "thiserror",
  "tokio",
@@ -586,15 +584,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-c-sharp",
- "tree-sitter-cpp",
- "tree-sitter-css",
- "tree-sitter-go",
- "tree-sitter-html",
- "tree-sitter-java",
  "url",
  "windows-sys 0.61.2",
  "yaml_serde",
@@ -2821,6 +2810,89 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qa-agent-vm"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "fancy-regex",
+ "getrandom 0.4.2",
+ "icu_collator",
+ "icu_locale",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_parser",
+ "swc_ecma_visit",
+ "url",
+ "yaml_serde",
+]
+
+[[package]]
+name = "qa-code-index"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "getrandom 0.4.2",
+ "ignore",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rusqlite",
+ "rustpython-parser",
+ "serde",
+ "serde_json",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_parser",
+ "swc_ecma_visit",
+ "syn 2.0.117",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-css",
+ "tree-sitter-go",
+ "tree-sitter-html",
+ "tree-sitter-java",
+ "yaml_serde",
+]
+
+[[package]]
+name = "qa-plugin-ssh"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64",
+ "chrono",
+ "futures",
+ "getrandom 0.4.2",
+ "rand 0.10.3",
+ "rusqlite",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "quick-error"

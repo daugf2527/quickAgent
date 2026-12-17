@@ -3,26 +3,16 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-mod ansi;
+pub use qa_iced_core::{ansi, font_engine, icons, math_format, theme, workspace_columns};
+pub use qa_iced_kernel::{gpu_guard, weather};
+pub use qa_iced_state::state;
+pub use qa_iced_ui::{markdown_view, preview_syntax, selection_toolbar, text_cache, widgets};
 mod app;
 mod executor;
-mod font_engine;
-mod gpu_guard;
 mod headless;
-mod icons;
 mod kernel;
-mod markdown_view;
-mod math_format;
-mod preview_syntax;
-mod selection_toolbar;
-mod state;
-mod text_cache;
-mod theme;
 mod tool_format;
 mod views;
-mod weather;
-mod widgets;
-mod workspace_columns;
 
 use icons::{BrandWatermarkCrop, brand_watermark};
 use iced::keyboard::{self, Key, key::Named};
@@ -76,6 +66,7 @@ fn install_crash_log_hook() {
 
 fn main() -> iced::Result {
     quickagent_bridge::memory_trim::configure_allocator();
+    qa_iced_kernel::register_restart_command_hook(gpu_guard::reset_command);
     init_process_storage_env();
     install_crash_log_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();

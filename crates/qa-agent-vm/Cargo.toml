@@ -1,0 +1,29 @@
+[package]
+name = "qa-agent-vm"
+version = "0.2.1"
+edition = "2024"
+authors = ["hahaliangchen"]
+license = "AGPL-3.0-only"
+description = "Resumable JavaScript/TypeScript execution VM for QuickAgent orchestration"
+
+[dependencies]
+anyhow = "1.0.102"
+base64 = "0.22.1"
+chrono = "0.4.42"
+fancy-regex = "0.19"
+getrandom = "0.4.2"
+icu_collator = { version = "=2.2.0", features = ["compiled_data"] }
+icu_locale = "=2.2.0"
+regex = "1.12.2"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149", features = ["raw_value"] }
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
+sha2 = "0.10.9"
+swc_common = "21.0.2"
+swc_ecma_ast = "23.0.1"
+swc_ecma_parser = "39.1.0"
+swc_ecma_visit = "23.0.0"
+url = "2.5.8"
+
+[dev-dependencies]
+rusqlite = { version = "0.33.0", features = ["bundled"] }

@@ -1,12 +1,17 @@
 //! Interactive SSH workbench and AI remote operations tools.
-mod client;
-mod credentials;
-pub(crate) mod live;
+//! Core SSH/SFTP/PTY/vault/store/routes live in `qa-plugin-ssh`; this module bridges `ToolHandler`.
+
+pub use qa_plugin_ssh::{client, credentials, live, sftp, store};
+
+pub(crate) mod routes {
+    pub use qa_plugin_ssh::routes::*;
+
+    pub(crate) fn router() -> axum::Router {
+        with_directory(crate::server::ai_proxy::config_dir())
+    }
+}
+
 mod package;
-mod pty;
-pub(crate) mod routes;
-mod sftp;
-mod store;
 
 pub(super) use package::package;
 pub(crate) use package::{is_tool, requires_approval, scoped_with_policy};

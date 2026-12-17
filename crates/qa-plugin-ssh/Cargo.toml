@@ -1,0 +1,34 @@
+[package]
+name = "qa-plugin-ssh"
+version = "0.2.1"
+edition = "2024"
+authors = ["hahaliangchen"]
+license = "AGPL-3.0-only"
+description = "SSH workbench engine (russh client, SFTP, PTY, credential vault, SQLite store, Axum routes) for QuickAgent"
+
+[dependencies]
+anyhow = "1.0.102"
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22.1"
+chrono = "0.4.42"
+futures = "0.3"
+getrandom = "0.4.2"
+rusqlite = { version = "0.33.0", features = ["bundled"] }
+russh = { version = "0.61", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "2"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149", features = ["raw_value"] }
+sha2 = "0.10.9"
+tempfile = "3"
+thiserror = "2.0.18"
+tokio = { version = "1.52.3", features = ["full"] }
+tokio-util = { version = "0.7.18", features = ["rt", "io"] }
+
+[dev-dependencies]
+rand = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }

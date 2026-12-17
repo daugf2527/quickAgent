@@ -11,7 +11,23 @@ description = "QuickAgent desktop UI on iced 0.14 — Pure Paper · Veined Four-
 default = []
 internal-daily-report = ["quickagent-bridge/internal-daily-report"]
 
+[workspace]
+members = [
+    ".",
+    "crates/qa-iced-core",
+    "crates/qa-iced-kernel",
+    "crates/qa-iced-state",
+    "crates/qa-iced-ui",
+    "crates/qa-iced-office",
+]
+resolver = "3"
+
 [dependencies]
+qa-iced-core = { path = "crates/qa-iced-core" }
+qa-iced-kernel = { path = "crates/qa-iced-kernel" }
+qa-iced-state = { path = "crates/qa-iced-state" }
+qa-iced-ui = { path = "crates/qa-iced-ui" }
+qa-iced-office = { path = "crates/qa-iced-office" }
 mimalloc = { version = "0.1", default-features = false }
 flate2 = "1"
 anyhow = "1"
@@ -75,6 +91,7 @@ windows-sys = { version = "0.59", features = [
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -1,0 +1,21 @@
+[package]
+name = "qa-iced-ui"
+version = "0.1.0"
+edition = "2024"
+authors = ["hahaliangchen"]
+license = "AGPL-3.0-only"
+description = "Shared Pure-Paper widgets, selection toolbar, markdown renderer, syntax highlighter, and typography for quickagent-iced"
+
+[dependencies]
+cosmic-text = "0.19.0"
+iced = { version = "0.14.0", features = ["image", "svg", "advanced", "canvas", "tokio", "sysinfo"] }
+iced_highlighter = "0.14.0"
+iced_runtime = "0.14.0"
+qa-iced-core = { path = "../qa-iced-core" }
+qa-iced-kernel = { path = "../qa-iced-kernel" }
+qa-iced-state = { path = "../qa-iced-state" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
+tiny-skia = "0.11"
+unicode-segmentation = "1"
+urlencoding = "2"

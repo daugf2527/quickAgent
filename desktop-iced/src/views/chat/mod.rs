@@ -1,6 +1,4 @@
-use crate::icons::{
-    UiIcon, brand_mark, ui_icon,
-};
+use crate::icons::{UiIcon, brand_mark, ui_icon};
 use crate::kernel::workspace_basename;
 use crate::state::*;
 use crate::text_cache::MacTextCache;
@@ -184,7 +182,6 @@ fn view_hero_poster<'a>(
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
-    let dark = app.tone.is_dark();
     let brand_deep = rgba(p.brand_deep);
     let content_w = app.center_content_width().min(688.0);
 
@@ -257,7 +254,7 @@ fn view_hero_poster<'a>(
     };
 
     let welcome_stack = column![
-        brand_mark(44.0, dark),
+        brand_mark(50.0, app.tone.is_dark()),
         heading_row,
         container(view_composer(
             app,

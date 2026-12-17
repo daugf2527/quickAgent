@@ -34,6 +34,7 @@ pub(crate) fn open_initialized(
     root: &Path,
     agent_schema: Option<fn(&Connection, &Path) -> anyhow::Result<()>>,
 ) -> anyhow::Result<Connection> {
+    crate::index::ensure_host_hooks();
     let directory = root.join(".codex-workspace-mcp");
     std::fs::create_dir_all(&directory)?;
     let path = directory.canonicalize()?.join("codex_state.db");
