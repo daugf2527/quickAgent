@@ -471,8 +471,12 @@ fn render_blocks<'a>(
         }
     }
 
-    // Surface clickable file:// / local / http(s):// references as slanted leaf-parallelogram pills
-    let links = extract_markdown_links(raw);
+    // Surface clickable external URLs and downloadable deliverable/media links as pills.
+    // Ordinary source/config files are already clickable inline and listed in the edited-files list.
+    let links: Vec<_> = extract_markdown_links(raw)
+        .into_iter()
+        .filter(|(_, href)| should_surface_link_pill(href))
+        .collect();
     if !links.is_empty() {
         let mut lrow = row![].spacing(8).align_y(Alignment::Center);
         for (label, href) in links.into_iter().take(16) {
@@ -578,6 +582,93 @@ fn render_blocks<'a>(
     }
 
     col.into()
+}
+
+/// Only render the bottom link/download pill strip for external web URLs,
+/// visual artifacts, and downloadable binary/document deliverables — skip
+/// ordinary source/config files to avoid duplicating inline links and the
+/// edited-files summary right below the message.
+pub(crate) fn should_surface_link_pill(href: &str) -> bool {
+    let trimmed = href.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return true;
+    }
+    if visual_artifact_route(trimmed).is_some() {
+        return true;
+    }
+    let clean = strip_link_fragment_and_query(trimmed);
+    let ext = clean
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some(
+            "pdf"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "csv"
+                | "zip"
+                | "tar"
+                | "gz"
+                | "tgz"
+                | "7z"
+                | "rar"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "ico"
+                | "mp4"
+                | "webm"
+                | "mov"
+                | "mp3"
+                | "wav"
+                | "exe"
+                | "msi"
+                | "dmg"
+                | "apk"
+                | "qdesign"
+        )
+    )
+}
+
+fn strip_link_fragment_and_query(raw: &str) -> &str {
+    // Strip Windows verbatim prefix before splitting `?` query strings
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(raw);
+    let without_frag = stripped.split('#').next().unwrap_or(stripped);
+    let without_query = without_frag.split('?').next().unwrap_or(without_frag);
+    // Strip trailing `:line` or `:line:col` while preserving Windows drive prefixes like `C:\...`
+    if let Some((head, tail)) = without_query.rsplit_once(':')
+        && !head.is_empty()
+        && head.len() > 1
+        && tail
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-')
+    {
+        return head.rsplit_once(':').map_or(head, |(h2, t2)| {
+            if h2.len() > 1 && t2.chars().all(|c| c.is_ascii_digit()) {
+                h2
+            } else {
+                head
+            }
+        });
+    }
+    without_query
 }
 
 /// Extract a leading clickable local file link from a Markdown list item:

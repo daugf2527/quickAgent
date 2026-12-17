@@ -101,7 +101,7 @@ pub(super) fn view_conversation<'a>(
             app.plan_expanded,
             app.is_active_running(),
             p,
-            app.tone.is_dark(),
+            app.tone,
             content_w,
             |_| Message::TogglePlanExpand,
         ))

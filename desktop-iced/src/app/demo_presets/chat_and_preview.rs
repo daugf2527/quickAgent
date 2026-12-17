@@ -189,11 +189,45 @@ impl QuickAgentApp {
                             .state
                             .tasks
                             .iter()
-                            .find(|t| !t.archived && t.prompt.contains("391c419"))
-                            .or_else(|| self.state.tasks.iter().find(|t| !t.archived))
+                            .filter(|t| !t.archived && !t.task_id.starts_with("demo-plan-"))
+                            .find(|t| t.prompt.contains("391c419"))
+                            .or_else(|| {
+                                self.state
+                                    .tasks
+                                    .iter()
+                                    .find(|t| !t.archived && !t.task_id.starts_with("demo-plan-"))
+                            })
                         {
                             let id = target.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
+                        } else {
+                            const TASK: &str = "demo-plan-open";
+                            self.state.hero_mode = false;
+                            self.state.active_dock = ActiveDock::Home;
+                            self.state.active_task_id = Some(TASK.into());
+                            self.state.tasks = vec![TaskItem {
+                                task_id: TASK.into(),
+                                prompt: "重设计桌面端任务计划面板并验证浅色与深色模式".into(),
+                                status: "running".into(),
+                                workspace: Some("d:/enterpriseProject/codex-workspace-mcp".into()),
+                                ..Default::default()
+                            }];
+                            let event = |seq, event_type: &str, data| AgentEventItem {
+                                seq, time: 0, event_type: event_type.into(), data,
+                            };
+                            self.state.apply_chat_events(vec![
+                                event(1, "user/message", json!({"turn":1,"text":"任务面板这重设计一下"})),
+                                event(2, "assistant/message", json!({"turn":1,"text":"我已定位到 `desktop-iced` 中的任务计划面板渲染实现，正在按 Pure-Paper 卡片层级重构头部进度环、分段进度条与步骤时间轴。"})),
+                                event(3, "plan/updated", json!({"steps":[
+                                    {"id":"locate","title":"定位任务计划面板渲染与调用入口","status":"done","note":"已核对 plan_and_media.rs、conversation.rs 与 transcript.rs。"},
+                                    {"id":"design","title":"重构纯纸卡片头部、进度轨与步骤层级","status":"in_progress","note":"统一各状态左侧节点对齐并区分进行中/受阻/完成语义。","substeps":[
+                                        {"id":"d1","title":"构建 24px 进度环与全宽分段进度条","status":"done"},
+                                        {"id":"d2","title":"调整活跃步骤高亮卡与子步骤细线轨道","status":"in_progress","note":"兼容浅色纯白、暖棉纸与深色松墨三套主题"},
+                                        {"id":"d3","title":"补齐窄屏侧边栏截断与溢出保护","status":"pending"}
+                                    ]},
+                                    {"id":"verify","title":"编译并通过无窗口 GPU 截图验收","status":"pending","note":"覆盖 1.0x 与 1.25x DPI、展开与折叠状态。"}
+                                ]})),
+                            ]);
                         }
                         self.state.plan_expanded = Some(true);
                     }
@@ -202,11 +236,50 @@ impl QuickAgentApp {
                             .state
                             .tasks
                             .iter()
-                            .find(|t| !t.archived && t.prompt.contains("391c419"))
-                            .or_else(|| self.state.tasks.iter().find(|t| !t.archived))
+                            .filter(|t| !t.archived && !t.task_id.starts_with("demo-plan-"))
+                            .find(|t| t.prompt.contains("391c419"))
+                            .or_else(|| {
+                                self.state
+                                    .tasks
+                                    .iter()
+                                    .find(|t| !t.archived && !t.task_id.starts_with("demo-plan-"))
+                            })
                         {
                             let id = target.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
+                        } else {
+                            const TASK: &str = "demo-plan-done";
+                            self.state.hero_mode = false;
+                            self.state.active_dock = ActiveDock::Home;
+                            self.state.active_task_id = Some(TASK.into());
+                            self.state.tasks = vec![TaskItem {
+                                task_id: TASK.into(),
+                                prompt: "这个图标在 agent 中应该换种方式渲染".into(),
+                                status: "completed".into(),
+                                workspace: Some("d:/enterpriseProject/codex-workspace-mcp".into()),
+                                ..Default::default()
+                            }];
+                            let event = |seq, event_type: &str, data| AgentEventItem {
+                                seq, time: 0, event_type: event_type.into(), data,
+                            };
+                            self.state.apply_chat_events(vec![
+                                event(1, "user/message", json!({"turn":1,"text":"这个图标在 agent 中应该换种方式渲染"})),
+                                event(2, "assistant/message", json!({"turn":1,"text":"已完成无底色前景图标方案并在浅色 1.0x / 深色 1.25x 下通过无窗口渲染验收。\n\n### 验证结果\n- `cargo build --offline --manifest-path desktop-iced/Cargo.toml` — 成功\n- Iced `wgpu` 无窗口截图 — 图标清晰、无底色"})),
+                                event(3, "plan/updated", json!({"steps":[
+                                    {"id":"s1","title":"定位 Iced 前端欢迎页图标渲染代码","status":"done","note":"定位到 Iced 首页 Hero 用 design SVG（绿色圆角底+白色 Q），在 chat/mod.rs 直接渲染。"},
+                                    {"id":"s2","title":"设计无背景且使用前景色的图标方案并实现","status":"done","note":"新增透明 SVG 与 Iced 渲染函数，Hero 使用调色板 ink_1 前景色，侧边栏原品牌图标保持不变。"},
+                                    {"id":"s3","title":"构建并截图展示图标效果","status":"done","note":"使用 Iced --headless-repl + wgpu 在浅色 1.0x、深色 1.25x 渲染并审图通过，截图已保存。"}
+                                ]})),
+                            ]);
+                            self.state.cached_changes = vec![TurnChangeSummary {
+                                turn: 1,
+                                files: vec![
+                                    FileChangeEntry { path: "design/quickagent-q-leaf/agent-foreground.svg".into(), added: 5, deleted: 0, reverted: false },
+                                    FileChangeEntry { path: "desktop-iced/src/views/chat/plan_and_media.rs".into(), added: 184, deleted: 92, reverted: false },
+                                    FileChangeEntry { path: "desktop-iced/src/views/chat/conversation.rs".into(), added: 1, deleted: 1, reverted: false },
+                                ],
+                                undo_available: true,
+                            }];
                         }
                         self.state.plan_expanded = Some(false);
                     }

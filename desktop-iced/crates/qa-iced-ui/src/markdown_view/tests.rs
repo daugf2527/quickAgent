@@ -254,3 +254,29 @@ fn markdown_math_parses_display_and_inline_without_breaking_prices() {
         other => panic!("expected display math block, got {other:?}"),
     }
 }
+
+#[test]
+fn bottom_link_pills_hide_source_files_but_keep_deliverables_and_web_urls() {
+    for hidden in [
+        "desktop-iced/src/views/chat/mod.rs",
+        "file:///D:/repo/desktop-iced/src/icons.rs#L10-L20",
+        r"\\?\C:\repo\design\agent-foreground.svg",
+        r"C:\repo\frontend\src\AgentPage.tsx:42",
+        "docs/notes.md",
+        "Cargo.toml",
+    ] {
+        assert!(!should_surface_link_pill(hidden), "should hide pill for {hidden}");
+    }
+    for shown in [
+        "https://example.com/spec",
+        "http://127.0.0.1:8080/health",
+        "/agent/tasks/task_1/visual-artifacts/visual-1/image",
+        "dist/QuickAgent-portable.zip",
+        r"C:\Users\Admin\report.xlsx",
+        r"\\?\D:\exports\deck.pptx",
+        "file:///C:/Users/Admin/preview.png",
+        "exports/banner.qdesign",
+    ] {
+        assert!(should_surface_link_pill(shown), "should keep pill for {shown}");
+    }
+}

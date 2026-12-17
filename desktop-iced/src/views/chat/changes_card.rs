@@ -70,9 +70,9 @@ pub(super) fn view_changes_card<'a>(
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
-    let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
+    let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
     let added: usize = summary.files.iter().filter(|f| !f.reverted).map(|f| f.added).sum();
     let deleted: usize = summary.files.iter().filter(|f| !f.reverted).map(|f| f.deleted).sum();
@@ -81,32 +81,32 @@ pub(super) fn view_changes_card<'a>(
     let turn_num = summary.turn;
     let tid = task_id.unwrap_or_default().to_owned();
     let list_id = Id::from(format!("edited-files-{tid}-{turn_num}"));
-    let header = row![
-        container(ui_icon(UiIcon::Doc, 14.5, rgba(p.brand_deep)))
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| flat_surface(p.brand_soft, leaf_stamp_radius())),
-        column![
-            text(format!("{action} {} 个文件", summary.files.len()))
-                .size(12.5)
-                .font(semibold_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            row![
-                text(format!("+{added}"))
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(brand),
-                text(format!("-{deleted}"))
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(coral),
-            ]
-            .spacing(6),
+
+    // Plan B: frameless, flush-left header aligned with assistant prose (no grey box, no divider line)
+    let diff_pill = container(
+        row![
+            text(format!("+{added}"))
+                .size(11.0)
+                .font(mono_font())
+                .color(brand),
+            text(format!("-{deleted}"))
+                .size(11.0)
+                .font(mono_font())
+                .color(coral),
         ]
-        .spacing(1),
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 7])
+    .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into()));
+
+    let header = row![
+        text(format!("{action} {} 个文件", summary.files.len()))
+            .size(13.0)
+            .font(semibold_font())
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+        diff_pill,
         space::horizontal(),
         button(
             row![
@@ -124,12 +124,12 @@ pub(super) fn view_changes_card<'a>(
             .spacing(4)
             .align_y(Alignment::Center),
         )
-        .padding([5, 10])
+        .padding([3, 8])
         .style(flat_button(
             Color::TRANSPARENT,
             p.bg_tint_hover,
             if summary.undo_available && !all_reverted { coral } else { ink3 },
-            capsule_cut_radius(),
+            6.0.into(),
         ))
         .on_press_maybe((summary.undo_available && !all_reverted).then(|| Message::RequestConfirm(ConfirmDialogState {
             title: format!("撤销第 {turn_num} 轮文件改动？"),
@@ -138,18 +138,18 @@ pub(super) fn view_changes_card<'a>(
             action: ConfirmAction::UndoTurnChanges(tid, turn_num),
         }))),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut flist = column![].spacing(4);
+    let mut flist = column![].spacing(2);
     for f in &summary.files {
         let stat_width = (f.added.to_string().len() + f.deleted.to_string().len()) as f32 * 7.0;
-        let max_units = ((content_w - 182.0 - stat_width) / 7.5).max(6.0) as usize;
+        let max_units = ((content_w - 156.0 - stat_width) / 7.5).max(6.0) as usize;
         let tail = edited_path_label(&f.path, max_units);
         let clipped = tail.len() != f.path.len();
         let label = if clipped { format!("…{tail}") } else { tail.to_owned() };
         let path_text = text(label)
-            .size(11.5)
+            .size(12.0)
             .font(mono_font())
             .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
@@ -189,7 +189,7 @@ pub(super) fn view_changes_card<'a>(
                         .color(ink3),
                 )
                 .padding([1, 6])
-                .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
             );
         }
         file_row_content = file_row_content
@@ -209,46 +209,66 @@ pub(super) fn view_changes_card<'a>(
             row![
                 button(file_row_content)
                     .width(Length::Fill)
-                    .padding([5, 8])
+                    .padding(Padding {
+                        top: 5.0,
+                        right: 8.0,
+                        bottom: 5.0,
+                        left: 0.0,
+                    })
                     .style(flat_button(
                         Color::TRANSPARENT,
-                        p.bg_tint_hover,
+                        p.brand_soft,
                         ink1,
-                        8.0.into(),
+                        6.0.into(),
                     ))
                     .on_press(row_action),
                 button(
                     text(open_lbl)
                         .size(11.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
+                        .shaping(text::Shaping::Advanced),
                 )
-                .padding([4, 8])
-                .style(flat_button(
-                    p.bg_paper,
-                    p.bg_tint_hover,
-                    ink1,
-                    6.0.into(),
-                ))
+                .padding([3, 7])
+                .style(move |_theme, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(iced::Background::Color(if hovered {
+                            p.brand_soft
+                        } else {
+                            Color::TRANSPARENT
+                        })),
+                        text_color: if hovered { brand_deep } else { ink3 },
+                        border: iced::Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 6.0.into(),
+                        },
+                        shadow: iced::Shadow::default(),
+                        snap: true,
+                    }
+                })
                 .on_press(Message::PreviewFile(f.path.clone())),
             ]
-            .spacing(6)
+            .spacing(4)
             .align_y(Alignment::Center),
         );
     }
 
     // Roughly six 26 px rows plus their gaps. Leave room for the hover scrollbar.
     let files = container(
-        paper_scroll(flist.padding(Padding { right: 10.0, ..Padding::ZERO }), p)
+        paper_scroll(flist.padding(Padding { right: 8.0, ..Padding::ZERO }), p)
             .id(list_id)
             .width(Length::Fill)
             .height(Length::Shrink),
     )
     .max_height(176.0);
 
-    container(column![header, files].spacing(10))
-        .padding(Padding::from([12, 14]))
+    container(column![header, files].spacing(6))
+        .padding(Padding {
+            top: 2.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
         .width(Length::Fixed(content_w))
-        .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into()))
         .into()
 }

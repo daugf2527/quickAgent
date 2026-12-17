@@ -423,6 +423,7 @@ pub fn view_sidebar<'a>(
         (SidebarMode::Chat, true) => "最近聊天 · 已归档",
     };
 
+    let section_ink = rgba(p.ink_2);
     let mut section_actions = row![
         button(
             container(ui_icon(
@@ -432,7 +433,7 @@ pub fn view_sidebar<'a>(
                     UiIcon::Archive
                 },
                 14.0,
-                if app.show_archived { brand } else { ink3 },
+                if app.show_archived { rgba(p.brand_deep) } else { section_ink },
             ))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -460,7 +461,7 @@ pub fn view_sidebar<'a>(
     if app.sidebar_mode == SidebarMode::Code {
         section_actions = section_actions.push(
             button(
-                container(ui_icon(UiIcon::Plus, 14.0, ink3))
+                container(ui_icon(UiIcon::Plus, 14.0, section_ink))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::Center)
@@ -481,7 +482,11 @@ pub fn view_sidebar<'a>(
 
     let section_header = container(
         row![
-            crate::views::typography::eyebrow(section_title, p),
+            text(section_title)
+                .size(11.5)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(section_ink),
             space::horizontal(),
             section_actions,
         ]
@@ -498,9 +503,21 @@ pub fn view_sidebar<'a>(
     // 5. Filter tasks & render session rows
     let filtered = filter_and_sort_tasks(&app.tasks, &app.sidebar_search, app.show_archived);
     let q_lower = app.sidebar_search.trim().to_lowercase();
+    // Deepened sidebar ink tokens so project/session titles, metadata and icons read crisply
+    let sidebar_title_inactive: [u8; 4] = if app.tone.is_dark() {
+        [0xD6, 0xE0, 0xDD, 0xFF]
+    } else {
+        [0x23, 0x2D, 0x2A, 0xFF]
+    };
+    let sidebar_meta_ink: [u8; 4] = if app.tone.is_dark() {
+        [0x9A, 0xAA, 0xA5, 0xFF]
+    } else {
+        [0x4B, 0x57, 0x54, 0xFF]
+    };
+    let sidebar_icon_ink = rgba(sidebar_meta_ink);
     // Visual width units: ASCII=1, CJK=2 (~7.6px per unit at 13.0px Medium, accounting for wide UPPERCASE tokens)
-    let title_max_units = ((sidebar_layout_width - 88.0) / 7.6).clamp(12.0, 50.0) as usize;
-    let title_wrap_w = (sidebar_layout_width - 68.0).max(110.0);
+    let title_max_units = ((sidebar_layout_width - 96.0) / 7.6).clamp(11.0, 48.0) as usize;
+    let title_wrap_w = (sidebar_layout_width - 78.0).max(106.0);
 
     let render_session_row = |task: &crate::kernel::TaskItem, nested: bool| -> Element<'a, Message> {
         let active = app.active_task_id.as_deref() == Some(task.task_id.as_str())
@@ -539,7 +556,7 @@ pub fn view_sidebar<'a>(
         let title_color = if active || row_hovered {
             p.ink_1
         } else {
-            p.ink_2
+            sidebar_title_inactive
         };
         let title_weight = if active {
             CosmicWeight::SEMIBOLD
@@ -599,7 +616,7 @@ pub fn view_sidebar<'a>(
                     10.5,
                     14.5,
                     title_wrap_w,
-                    p.ink_3,
+                    sidebar_meta_ink,
                     CosmicWeight::NORMAL,
                     false,
                 ));
@@ -617,7 +634,7 @@ pub fn view_sidebar<'a>(
                     10.8,
                     14.5,
                     title_wrap_w,
-                    p.ink_3,
+                    sidebar_meta_ink,
                     CosmicWeight::NORMAL,
                     false,
                 ));
@@ -637,34 +654,55 @@ pub fn view_sidebar<'a>(
             );
         }
 
-        let main_btn = button(
-            row![
-                container(leaf_dot(
-                    if active { 7.0 } else { 5.0 },
-                    if active {
-                        if task.status == "interrupted" {
-                            rgba(p.ochre)
-                        } else {
-                            brand
-                        }
-                    } else if running || task.status == "interrupted" {
-                        status_color(&task.status, p)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                ))
+        let dot_color = if active {
+            if task.status == "interrupted" {
+                rgba(p.ochre)
+            } else {
+                rgba(p.brand_deep)
+            }
+        } else if running || task.status == "interrupted" {
+            status_color(&task.status, p)
+        } else {
+            Color::TRANSPARENT
+        };
+        // Exact pixel alignment with project title:
+        // Project header: outer(2) + fold_pad(4) + chevron(10) + gap(5) + folder(15) + fold_pad(4) + row_gap(2) + ws_pad(4) = 46px
+        // Nested session: outer(2) + main_btn_left(0) + dot_gutter(44) = 46px (dot centered under folder icon at x=28.5px)
+        let dot_widget = container(leaf_dot(if active { 7.0 } else { 5.0 }, dot_color))
+            .width(Length::Fixed(7.0))
+            .align_x(Alignment::Center);
+        let leading_gutter = if nested {
+            container(dot_widget)
+                .width(Length::Fixed(44.0))
                 .padding(Padding {
                     top: 5.5,
-                    ..Padding::ZERO
-                }),
-                text_col,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Start)
-            .width(Length::Fill),
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 23.0,
+                })
+        } else {
+            container(dot_widget)
+                .width(Length::Fixed(18.0))
+                .padding(Padding {
+                    top: 5.5,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 4.0,
+                })
+        };
+        let main_btn = button(
+            row![leading_gutter, text_col]
+                .spacing(0)
+                .align_y(Alignment::Start)
+                .width(Length::Fill),
         )
         .width(Length::Fill)
-        .padding([6, 6])
+        .padding(Padding {
+            top: 6.0,
+            right: 6.0,
+            bottom: 6.0,
+            left: 0.0,
+        })
         .style(flat_button(
             Color::TRANSPARENT,
             Color::TRANSPARENT,
@@ -678,7 +716,7 @@ pub fn view_sidebar<'a>(
                 container(ui_icon(
                     UiIcon::MoreDots,
                     14.0,
-                    if menu_open { ink1 } else { ink3 },
+                    if menu_open { ink1 } else { sidebar_icon_ink },
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -709,9 +747,9 @@ pub fn view_sidebar<'a>(
         };
 
         let row_bg = if active {
-            p.brand_mist
+            p.brand_soft
         } else if row_hovered {
-            p.bg_tint_solid
+            p.bg_tint_hover
         } else {
             Color::TRANSPARENT
         };
@@ -727,9 +765,9 @@ pub fn view_sidebar<'a>(
                 top: 0.0,
                 right: 4.0,
                 bottom: 0.0,
-                left: if nested { 6.0 } else { 2.0 },
+                left: 2.0,
             })
-            .style(move |_| flat_surface(row_bg, 11.0.into())),
+            .style(move |_| flat_surface(row_bg, 10.0.into())),
         )
         .on_enter(Message::HoverSidebarRow(Some(target_key)))
         .on_exit(Message::HoverSidebarRow(None));
@@ -864,16 +902,28 @@ pub fn view_sidebar<'a>(
 
             let fold_btn = button(
                 row![
-                    text(if collapsed { "▸" } else { "▾" })
-                        .size(10.5)
-                        .color(ink3),
-                    ui_icon(UiIcon::Folder, 15.0, if is_active_ws { brand } else { ink3 }),
+                    container(
+                        text(if collapsed { "▸" } else { "▾" })
+                            .size(10.5)
+                            .color(sidebar_icon_ink),
+                    )
+                    .width(Length::Fixed(10.0))
+                    .align_x(Alignment::Center),
+                    ui_icon(
+                        UiIcon::Folder,
+                        15.0,
+                        if is_active_ws {
+                            rgba(p.brand_deep)
+                        } else {
+                            sidebar_icon_ink
+                        },
+                    ),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
             .padding([4, 4])
-            .style(ghost_button(ink3, ink1))
+            .style(ghost_button(sidebar_icon_ink, ink1))
             .on_press(Message::ToggleProjectCollapsed(group.path.clone()));
 
             let group_max_units = ((sidebar_layout_width - 118.0) / 7.2).clamp(12.0, 44.0) as usize;
@@ -886,7 +936,11 @@ pub fn view_sidebar<'a>(
                         13.0,
                         18.0,
                         group_wrap_w,
-                        if is_active_ws { p.ink_1 } else { p.ink_2 },
+                        if is_active_ws {
+                            p.ink_1
+                        } else {
+                            sidebar_title_inactive
+                        },
                         if is_active_ws {
                             CosmicWeight::SEMIBOLD
                         } else {
@@ -901,7 +955,7 @@ pub fn view_sidebar<'a>(
                         group.tasks.len().to_string()
                     })
                     .size(11.0)
-                    .color(ink3),
+                    .color(sidebar_icon_ink),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
@@ -917,7 +971,7 @@ pub fn view_sidebar<'a>(
                     container(ui_icon(
                         UiIcon::MoreDots,
                         14.0,
-                        if pmenu_open { ink1 } else { ink3 },
+                        if pmenu_open { ink1 } else { sidebar_icon_ink },
                     ))
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -1047,13 +1101,7 @@ pub fn view_sidebar<'a>(
             }
 
             if !collapsed {
-                let mut sub = column![]
-                    .spacing(2)
-                    .padding(Padding {
-                        left: 10.0,
-                        ..Padding::ZERO
-                    })
-                    .width(Length::Fill);
+                let mut sub = column![].spacing(2).width(Length::Fill);
                 for t in &group.tasks {
                     sub = sub.push(render_session_row(t, true));
                 }
@@ -1070,7 +1118,7 @@ pub fn view_sidebar<'a>(
                         .size(11.0)
                         .font(semibold_font())
                         .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                        .color(sidebar_icon_ink),
                 )
                 .padding(Padding {
                     top: 8.0,
@@ -1143,8 +1191,8 @@ pub fn view_sidebar<'a>(
 
     if let Some(mem_label) = app.memory_diag.compact_pill_label() {
         let alert = app.memory_diag.alert;
-        let pill_dot = if alert { coral } else { brand };
-        let pill_text_color = if alert { coral } else { ink3 };
+        let pill_dot = if alert { coral } else { rgba(p.brand_deep) };
+        let pill_text_color = if alert { coral } else { sidebar_icon_ink };
         let mem_pill = button(
             row![
                 leaf_dot(5.5, pill_dot),

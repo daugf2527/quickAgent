@@ -252,11 +252,11 @@ pub(in crate::views) fn view_chat_transcript<'a>(
     let mut body = column![scroll].spacing(8).width(Length::Fill).height(Length::Fill);
     if !side.evidence.plan.is_empty() {
         let plan = view_plan_progress(
-            &side.evidence.plan, side.plan_expanded, running, p, app.tone.is_dark(), content_w,
+            &side.evidence.plan, side.plan_expanded, running, p, app.tone, content_w,
             |expanded| Message::SideTranscript(session, SideTranscriptAction::TogglePlan(expanded)),
         );
         body = body.push(container(paper_scroll(plan, p).height(Length::Shrink))
-            .width(Length::Fill).max_height(240.0).align_x(Alignment::Center));
+            .width(Length::Fill).max_height(260.0).align_x(Alignment::Center));
     }
     body.into()
 }
