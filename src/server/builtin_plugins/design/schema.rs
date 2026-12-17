@@ -931,5 +931,33 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 "required": ["path"]
             }
         }),
+        json!({
+            "name": "design__ruler_view",
+            "description": "生成带精确像素标尺刻度（顶部 X + 左侧 Y，自动适配 50/20/10px 刻度与对齐参考网格）的视觉测量图，支持单看参考图（ref_only）、单看当前画布（canvas_only）或同坐标系左右并排对照（ref_compare），并支持按 rect=[x,y,w,h] 局部放大聚焦五官/细节同时保留原画板真实坐标刻度，让视觉定位误差从 ~20px 降至 1~2px。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["ref_only", "canvas_only", "ref_compare"],
+                        "description": "视图模式：ref_only（仅带标尺参考图，起形前测坐标首选）、canvas_only（带标尺当前画布）、ref_compare（参考图|画布同坐标系左右并排对比）"
+                    },
+                    "path": { "type": "string", "description": "目标 .qdesign 或 .svg 画布路径（canvas_only / ref_compare 必填）" },
+                    "reference_path": { "type": "string", "description": "参考图路径（ref_only / ref_compare 必填）" },
+                    "width": { "type": "number", "description": "仅 ref_only 未传 path 时的目标画板宽 px（默认 640）" },
+                    "height": { "type": "number", "description": "仅 ref_only 未传 path 时的目标画板高 px（默认 760）" },
+                    "rect": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "可选局部放大区域 [x, y, w, h]（原画板坐标）；标尺刻度依然显示原画板真实坐标数字，用于五官/细节亚像素精修"
+                    },
+                    "grid": { "type": "boolean", "description": "是否叠加与标尺主刻度严格对齐的极淡网格线（默认 true）" },
+                    "max_size": { "type": "integer", "description": "单面板最大边长 px（256..1024，默认 560）" },
+                    "output_path": { "type": "string", "description": "可选保存 PNG 路径（默认 <stem>_ruler.png）" }
+                }
+            }
+        }),
     ]
 }

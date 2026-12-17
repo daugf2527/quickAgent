@@ -87,7 +87,6 @@ pub enum ChatSubView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Preview,
-    Changes,
     Observer,
 }
 

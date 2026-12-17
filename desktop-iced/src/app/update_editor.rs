@@ -340,10 +340,12 @@ impl QuickAgentApp {
                             Ok(new_rel) => {
                                 for tab in &mut self.state.open_preview_tabs {
                                     if tab.path == old_path {
+                                        tab.diff = None;
                                         tab.path = new_rel.clone();
                                     } else if let Some(rest) =
                                         tab.path.strip_prefix(&format!("{old_path}/"))
                                     {
+                                        tab.diff = None;
                                         tab.path = format!("{new_rel}/{rest}");
                                     }
                                 }

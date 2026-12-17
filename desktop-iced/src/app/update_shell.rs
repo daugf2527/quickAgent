@@ -777,7 +777,6 @@ impl QuickAgentApp {
                 match tab {
                     InspectorTab::Preview => self.ensure_preview_catalog(),
                     InspectorTab::Observer => self.load_observer_state(),
-                    _ => Task::none(),
                 }
             }
             Message::ObserverOpenTab => {
@@ -935,7 +934,9 @@ impl QuickAgentApp {
                         } else {
                             Task::none()
                         };
-                        self.state.session_drafts.remove(&MainDraftKey::Session(tid.clone()));
+                        let key = MainDraftKey::Session(tid.clone());
+                        self.state.session_drafts.remove(&key);
+                        self.state.session_inspectors.remove(&key);
                         let delete = Task::perform(
                             async move {
                                 tokio::task::spawn_blocking(move || {

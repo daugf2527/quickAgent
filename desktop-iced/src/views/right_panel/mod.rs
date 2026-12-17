@@ -1,10 +1,11 @@
 //! Right-side panels split by domain:
-//! - `inspector`: Files / Changes / Diff / Editor Overview
+//! - `inspector`: Files / Editor Overview
 //! - `code_chat`: Companion Side AI Chat (sharing composer controls from `views::ui`)
 //! - `flow_graph`: Turn FlowView graph
 //! - `observer`: Live Observer panel
 
 mod code_chat;
+mod file_diff;
 mod flow_edges;
 mod flow_graph;
 mod flow_model;

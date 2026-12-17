@@ -309,27 +309,53 @@ impl QuickAgentApp {
                 self.dispatch_composer(target, client, Some(session), item, None, false)
             }
             Message::SelectDiffFile(turn, path) => {
-                self.state.right_open = true;
-                self.state.inspector_tab = InspectorTab::Changes;
-                self.state.selected_diff_path = path.clone();
-                self.state.active_diff = None;
-                self.state.active_task_id.clone().map_or_else(Task::none, |task_id| {
-                    self.load_chat_diff(task_id, turn, path)
-                })
-            }
-            Message::DiffLoaded { task_id, path, result } => {
-                if self.state.active_task_id.as_deref() != Some(task_id.as_str())
-                    || self.state.selected_diff_path != path
+                let Some(task_id) = self.state.active_task_id.clone() else { return Task::none() };
+                if self.state.switching_project.is_some() {
+                    return self.notify_toast("正在切换项目，请稍后再操作文件", false);
+                }
+                let source = self.update(Message::PreviewFileAt { path: path.clone(), lines: None });
+                if !matches!(classify_file_open_kind(&path), FileOpenKind::Code { .. }) {
+                    return source;
+                }
+                let client = self.state.client.clone();
+                let Some(tab) = self.state.active_preview_tab_mut() else { return source };
+                if let Some(diff) = &mut tab.diff
+                    && diff.turn == turn && !matches!(diff.result, Some(Err(_)))
                 {
-                    return Task::none();
+                    diff.visible = true;
+                    return source;
                 }
-                match result {
-                    Ok(diff) => {
-                        self.state.active_diff = Some(diff);
-                        Task::none()
-                    }
-                    Err(err) => self.notify_toast(err, true),
+                let mut diff = PreviewDiff::pending(turn);
+                let tab_id = tab.id.clone();
+                let request = diff.request.clone();
+                let Some(client) = client else {
+                    diff.result = Some(Err("未连接到会话，无法读取更改".into()));
+                    tab.diff = Some(diff);
+                    return source;
+                };
+                tab.diff = Some(diff);
+                let load = Task::perform(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let diff = client.get_change_diff(&task_id, turn, &path)
+                            .map_err(|error| format!("{error:#}"))?;
+                        if diff.binary || diff.unavailable {
+                            return Err("此文件没有可用的文本差异".into());
+                        }
+                        Ok(std::sync::Arc::new(compute_diff_render_lines(
+                            &diff.old_text, diff.new_text.as_deref().unwrap_or_default(),
+                        )))
+                    }).await.unwrap_or_else(|error| Err(error.to_string()))
+                }, move |result| Message::DiffLoaded { tab_id, request, result });
+                Task::batch([source, load])
+            }
+            Message::DiffLoaded { tab_id, request, result } => {
+                if let Some(tab) = self.state.preview_by_id_mut(&tab_id)
+                    && let Some(diff) = &mut tab.diff
+                    && diff.request == request
+                {
+                    diff.result = Some(result);
                 }
+                Task::none()
             }
             _ => unreachable!("message routed to wrong domain handler"),
         }
@@ -462,19 +488,6 @@ impl QuickAgentApp {
         } else {
             self.update(Message::SelectTask(task_id.to_owned()))
         }
-    }
-
-    pub(super) fn load_chat_diff(&self, task_id: String, turn: usize, path: String) -> Task<Message> {
-        let Some(client) = self.state.client.clone() else { return Task::none(); };
-        Task::perform(async move {
-            let requested_path = path.clone();
-            let requested_task = task_id.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                client.get_change_diff(&requested_task, turn, &requested_path)
-                    .map_err(|e| format!("{e:#}"))
-            }).await.unwrap_or_else(|e| Err(e.to_string()));
-            (task_id, path, result)
-        }, |(task_id, path, result)| Message::DiffLoaded { task_id, path, result })
     }
 
     pub(super) fn trigger_draft_autocomplete(&mut self, target: PermissionTarget, text: &str) -> Task<Message> {

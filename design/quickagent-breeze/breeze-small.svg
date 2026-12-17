@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="QuickAgent · 微风 · 小尺寸">
+  <style>
+    g { fill: #16996E; }
+    @media (prefers-color-scheme: dark) { g { fill: #55DAA8; } }
+  </style>
+  <g fill="#16996E">
+    <path d="M48 42C37 16 61 5 91 11C81 23 84 39 48 42Z"/>
+    <path transform="rotate(90 50 50)" d="M48 42C37 16 61 5 91 11C81 23 84 39 48 42Z"/>
+    <path transform="rotate(180 50 50)" d="M48 42C37 16 61 5 91 11C81 23 84 39 48 42Z"/>
+    <path transform="rotate(270 50 50)" d="M48 42C37 16 61 5 91 11C81 23 84 39 48 42Z"/>
+  </g>
+</svg>

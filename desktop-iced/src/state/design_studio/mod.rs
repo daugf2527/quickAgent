@@ -1128,9 +1128,18 @@ impl DesignStudioState {
     }
 
     pub fn commit_pencil_points(&mut self, raw: &[[f32; 2]]) {
-        let points = smooth_freehand_to_bezier(raw, 2.2);
-        if points.len() < 2 {
+        if raw.is_empty() {
             return;
+        }
+        let mut points = smooth_freehand_to_bezier(raw, 2.2);
+        if points.len() < 2 {
+            // Single click or micro-tap: emit a crisp round-capped dot right at the press point
+            // so clicking once immediately leaves a visible dot without having to drag first.
+            let p = raw[0];
+            points = vec![
+                BezierPoint::corner(p[0], p[1]),
+                BezierPoint::corner(p[0] + 0.25, p[1]),
+            ];
         }
         self.push_undo();
         let idx = self.doc.layers.len() + 1;

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100" role="img" aria-label="QuickAgent · 微风">
+  <defs>
+    <linearGradient id="porcelain" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F0FBF4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#porcelain)" d="M50 0C71.5 0 82.25 0 91.125 8.875S100 28.5 100 50 100 82.25 91.125 91.125 71.5 100 50 100 17.75 100 8.875 91.125 0 71.5 0 50 0 17.75 8.875 8.875 28.5 0 50 0Z"/>
+  <g transform="translate(7.5 7.5) scale(.85)">
+    <path fill="#55BC79" d="M47.2 47.4C35.5 16 60 6 89.5 12C79 22 85 39 54 41C59 31.5 67 25 75 20C62 24 53 33 47.2 47.4Z"/>
+    <path fill="#20AB86" transform="rotate(90 50 50)" d="M47.2 47.4C35.5 16 60 6 89.5 12C79 22 85 39 54 41C59 31.5 67 25 75 20C62 24 53 33 47.2 47.4Z"/>
+    <path fill="#09866D" transform="rotate(180 50 50)" d="M47.2 47.4C35.5 16 60 6 89.5 12C79 22 85 39 54 41C59 31.5 67 25 75 20C62 24 53 33 47.2 47.4Z"/>
+    <path fill="#19A06C" transform="rotate(270 50 50)" d="M47.2 47.4C35.5 16 60 6 89.5 12C79 22 85 39 54 41C59 31.5 67 25 75 20C62 24 53 33 47.2 47.4Z"/>
+  </g>
+</svg>

@@ -557,8 +557,100 @@ pub(crate) fn vertical_split(ratio: f32) -> iced::widget::pane_grid::State<bool>
     })
 }
 
+/// Non-visible inspectors own their tabs (including edits and undo history), not copies.
+pub struct SessionInspector {
+    open: bool,
+    mode: InspectorTab,
+    tabs: Vec<OpenPreviewTab>,
+    selected: usize,
+    explorer: bool,
+    overview: bool,
+}
+
+impl AppRuntime {
+    pub(super) fn switch_inspector(&mut self, previous: &MainDraftKey, next: &MainDraftKey) {
+        let tabs = std::mem::take(&mut self.open_preview_tabs);
+        if self.right_open || self.editor_overview || !tabs.is_empty() || self.inspector_tab != InspectorTab::Preview {
+            self.session_inspectors.insert(previous.clone(), SessionInspector {
+                open: self.right_open,
+                mode: self.inspector_tab,
+                tabs,
+                selected: self.active_preview_idx,
+                explorer: self.editor.right_show_explorer,
+                overview: self.editor_overview,
+            });
+        }
+        let saved = self.session_inspectors.remove(next);
+        self.right_open = saved.as_ref().is_some_and(|s| s.open);
+        self.inspector_tab = saved.as_ref().map_or(InspectorTab::Preview, |s| s.mode);
+        self.observer.open = self.right_open && self.inspector_tab == InspectorTab::Observer;
+        self.editor_overview = saved.as_ref().is_some_and(|s| s.overview);
+        self.active_preview_idx = saved.as_ref().map_or(0, |s| s.selected);
+        // Search matches, file operations and quick-open results refer to the old document/tree.
+        self.editor = EditorUiState {
+            right_show_explorer: saved.as_ref().is_some_and(|s| s.explorer),
+            font_size: self.editor.font_size,
+            word_wrap: self.editor.word_wrap,
+            ..Default::default()
+        };
+        if let Some(saved) = saved {
+            self.open_preview_tabs = saved.tabs;
+        }
+    }
+
+    /// Paths are not identities: two sessions may have a tab for the same relative file.
+    pub fn preview_by_id_mut(&mut self, id: &iced::widget::Id) -> Option<&mut OpenPreviewTab> {
+        self.open_preview_tabs.iter_mut()
+            .chain(self.session_inspectors.values_mut().flat_map(|s| &mut s.tabs))
+            .find(|tab| &tab.id == id)
+    }
+}
+
+/// The snapshot belongs to one file tab. A fresh request ID distinguishes two
+/// turns for the same path, including responses arriving after a tab was closed.
+#[derive(Debug)]
+pub struct PreviewDiff {
+    pub turn: usize,
+    pub request: iced::widget::Id,
+    pub visible: bool,
+    pub split: bool,
+    pub result: Option<Result<std::sync::Arc<Vec<DiffRenderLine>>, String>>,
+}
+
+impl PreviewDiff {
+    pub fn pending(turn: usize) -> Self {
+        Self {
+            turn,
+            request: iced::widget::Id::unique(),
+            visible: true,
+            split: false,
+            result: None,
+        }
+    }
+}
+
+impl OpenPreviewTab {
+    pub fn visible_diff(&self) -> Option<&PreviewDiff> {
+        self.diff.as_ref().filter(|diff| diff.visible)
+    }
+
+    /// A regular file link uses the newest non-reverted edit of this exact file.
+    pub fn latest_change<'a>(&self, changes: &'a [TurnChangeSummary]) -> Option<(usize, &'a str)> {
+        if self.is_image {
+            return None;
+        }
+        changes.iter().rev().find_map(|summary| {
+            summary.files.iter().find(|file| {
+                !file.reverted && (file.path == self.path || file.path.replace('\\', "/") == self.path)
+            }).map(|file| (summary.turn, file.path.as_str()))
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct OpenPreviewTab {
+    pub diff: Option<PreviewDiff>,
+    pub id: iced::widget::Id,
     pub path: String,
     pub doc: Option<WorkspaceDoc>,
     pub editor_columns: usize,

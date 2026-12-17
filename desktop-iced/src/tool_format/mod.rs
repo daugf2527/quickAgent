@@ -255,6 +255,9 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "design__analyze_reference" | "design.analyze_reference" => {
             Some((ToolIcon::Media, "解构了参考图空间块面"))
         }
+        "design__ruler_view" | "design.ruler_view" => {
+            Some((ToolIcon::Media, "生成了像素标尺对照图"))
+        }
         "design__render_3d_scene" | "design.render_3d_scene" => {
             Some((ToolIcon::Media, "3D 建模并转绘了画稿"))
         }

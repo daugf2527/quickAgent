@@ -397,8 +397,7 @@ impl QuickAgentApp {
                 | Message::ToggleEditorOverview
                 | Message::ToggleEditorChanges
                 | Message::ToggleEditorFolder(..)
-                | Message::ResizeEditorStack(..)
-                | Message::ResizeInspectorChanges(..)
+                | Message::ToggleDiffLayout
                 | Message::EditorPage(..)
                 | Message::PreviewEditorAction(..)
                 | Message::PreviewSaveActiveFile

@@ -89,17 +89,15 @@ impl QuickAgentApp {
                     self.state.new_project_path.clear();
                     self.state.new_project_title.clear();
                     self.state.collapsed_projects.remove(&created.path);
-                    self.state.sidebar_mode = SidebarMode::Code;
                     self.state.selected_workspace = Some(created.path);
-                    self.state.active_task_id = None;
-                    self.state.hero_mode = true;
+                    let reset = self.start_new_main_session(SidebarMode::Code);
                     self.state.workspace_menu_open = false;
                     self.state.active_modal = None;
                     self.persist_prefs();
                     Task::batch([
                         self.save_sidebar_cache(),
                         self.update(Message::LoadGit),
-                        self.ensure_preview_catalog(),
+                        reset,
                         self.notify_toast(format!("已创建项目：{display_title}"), false),
                     ])
                 }

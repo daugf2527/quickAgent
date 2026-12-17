@@ -317,19 +317,15 @@ pub struct AppRuntime {
     pub sending: bool,
 
     // Right inspector state (G07 multi-tab file preview + #L line highlight)
-    pub selected_diff_path: String,
-    pub active_diff: Option<FileDiff>,
     pub workspace_files: Vec<String>,
     pub workspace_files_root: Option<String>,
+    pub session_inspectors: HashMap<MainDraftKey, SessionInspector>,
     pub open_preview_tabs: Vec<OpenPreviewTab>,
     pub active_preview_idx: usize,
     pub editor_overview: bool,
-    pub editor_changes_open: bool,
     pub editor_collapsed_folders: std::collections::BTreeSet<String>,
     pub editor: EditorUiState,
-    pub editor_stack: iced::widget::pane_grid::State<bool>,
     pub git_changes_stack: iced::widget::pane_grid::State<bool>,
-    pub inspector_changes_stack: iced::widget::pane_grid::State<bool>,
 
 
     // Workbenches & modals
@@ -388,6 +384,7 @@ impl AppRuntime {
         self.active_task_id = task_id;
         let next = self.main_draft_key();
         if next != previous {
+            self.switch_inspector(&previous, &next);
             let draft = ComposerDraft {
                 text: std::mem::take(&mut self.draft),
                 attachments: std::mem::take(&mut self.composer_attachments),

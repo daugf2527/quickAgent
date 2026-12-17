@@ -727,6 +727,11 @@ fn icon_path_for_link(label: &str, href: &str) -> String {
     }
 }
 
+fn thumbnail_limits(reference: &parser::MarkdownImage<'_>, available_width: f32) -> (f32, f32) {
+    let limit = |pixels: Option<u32>, cap: f32| pixels.map_or(cap, |px| cap.min(px as f32));
+    (limit(reference.width, available_width.min(640.0)), limit(reference.height, 280.0))
+}
+
 fn render_media_inline<'a>(
     input: &str, font_size: f32, line_height: f32, max_width: f32,
     base_color: [u8; 4], p: Palette, cache: &MacTextCache, media: MarkdownMedia<'_>,
@@ -748,18 +753,21 @@ fn render_media_inline<'a>(
         if let Some(path) = cached_visual_path(media, reference.destination)
             .or_else(|| local_image_path(media.workspace, media.document, reference.destination)) {
             let is_svg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+            let (max_w, max_h) = thumbnail_limits(&reference, max_width);
+            let width = reference.width.map_or(Length::Shrink, |_| Length::Fixed(max_w));
+            let height = reference.height.map_or(Length::Shrink, |_| Length::Fixed(max_h));
             let visual: Element<'a, Message> = if is_svg {
-                svg(svg::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
+                svg(svg::Handle::from_path(&path)).width(width).height(height)
                     .content_fit(ContentFit::Contain).into()
             } else {
-                image(image::Handle::from_path(&path)).width(Length::Shrink).height(Length::Shrink)
+                image(image::Handle::from_path(&path)).width(width).height(height)
                     .content_fit(ContentFit::Contain).into()
             };
             let dl_path = path.clone();
             let item = LightboxItem {
                 title: caption.to_owned(), subtitle: reference.destination.to_owned(), path, task_id: media.task_id.map(str::to_owned),
             };
-            let picture = container(visual).max_width(max_width.min(640.0)).max_height(280.0)
+            let picture = container(visual).max_width(max_w).max_height(max_h)
                 .id(Id::new("markdown-image-thumbnail"));
             let preview = button(picture).padding(0)
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))

@@ -251,8 +251,8 @@ pub fn view_status_bar<'a>(
     tab: &'a OpenPreviewTab,
     p: Palette,
 ) -> Element<'a, Message> {
-    let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
-    let (brand, brand_deep) = (rgba(p.brand), rgba(p.brand_deep));
+    let (ink1, ink2) = (rgba(p.ink_1), rgba(p.ink_2));
+    let brand_deep = rgba(p.brand_deep);
     let pos = tab.editor.cursor().position;
     let total_lines = tab.editor.line_count().max(1);
     let lang = language_label(&tab.path);
@@ -281,8 +281,7 @@ pub fn view_status_bar<'a>(
         .on_press(msg)
     };
 
-    container(
-        row![
+    let info = row![
             pill(
                 format!("行 {}, 列 {}", pos.line + 1, pos.column + 1),
                 false,
@@ -291,9 +290,9 @@ pub fn view_status_bar<'a>(
             text(format!("共 {total_lines} 行"))
                 .size(10.0)
                 .font(mono_font())
-                .color(ink3)
+                .color(ink2)
                 .wrapping(text::Wrapping::None),
-            text("·").size(10.0).color(ink3),
+            text("·").size(10.0).color(ink2),
             text(lang)
                 .size(10.0)
                 .font(semibold_font())
@@ -302,9 +301,10 @@ pub fn view_status_bar<'a>(
             text(format!("UTF-8 · {eol}"))
                 .size(10.0)
                 .font(mono_font())
-                .color(ink3)
+                .color(ink2)
                 .wrapping(text::Wrapping::None),
-            space::horizontal(),
+    ].spacing(5).align_y(Alignment::Center);
+    let actions = row![
             pill(
                 if app.editor.word_wrap { "折行: 开".into() } else { "折行: 关".into() },
                 app.editor.word_wrap,
@@ -326,34 +326,14 @@ pub fn view_status_bar<'a>(
                 .align_y(Alignment::Center),
             )
             .padding([2, 7])
-            .style(move |_, status| {
-                let mut st = flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 5.0.into())(
-                    &iced::Theme::Light,
-                    status,
-                );
-                st.border = Border {
-                    color: brand.scale_alpha(0.28),
-                    width: 1.0,
-                    radius: 5.0.into(),
-                };
-                st
-            })
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, brand_deep, 5.0.into()))
             .on_press(Message::Editor(EditorMessage::AskAiAboutActiveFile)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    )
-    .padding([3, 8])
-    .width(Length::Fill)
-    .style(move |_| {
-        flat_surface(p.bg_tint_solid, 6.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.16),
-            width: 1.0,
-            radius: 6.0.into(),
-        })
-    })
-    .into()
+    ].spacing(4).align_y(Alignment::Center);
+    // Wrap whole groups so the last action never collapses to a sliver in a narrow pane.
+    container(row![info, actions].spacing(8).align_y(Alignment::Center).wrap())
+        .padding([4, 0])
+        .width(Length::Fill)
+        .into()
 }
 
 /// Zed-style centered Quick Open File Finder modal (`Ctrl+P`).

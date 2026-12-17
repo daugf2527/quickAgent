@@ -48,11 +48,9 @@ impl QuickAgentApp {
                         self.state.right_open = false;
                     }
                 }
-                self.state.active_diff = None;
-                self.state.selected_diff_path.clear();
                 quickagent_bridge::memory_trim::reclaim_memory();
 
-                let load_files = self.ensure_preview_catalog();
+                let load_files = Task::batch([self.ensure_preview_catalog(), self.restore_preview_scroll()]);
                 let Some(client) = self.state.client.clone() else {
                     if self.state.connect_error.is_some() {
                         self.state.loading_task = false;
@@ -397,17 +395,6 @@ impl QuickAgentApp {
         tasks.extend(self.fetch_user_images(&task_id, false));
         if self.state.code_chat.open {
             tasks.extend(self.fetch_user_images(&task_id, true));
-        }
-        if self.state.selected_diff_path.is_empty() {
-            if let Some((turn, path)) = self
-                .state
-                .cached_changes
-                .last()
-                .and_then(|tc| tc.files.first().map(|f| (tc.turn, f.path.clone())))
-            {
-                self.state.selected_diff_path = path.clone();
-                tasks.push(self.load_chat_diff(task_id.clone(), turn, path));
-            }
         }
         Task::batch(tasks)
     }

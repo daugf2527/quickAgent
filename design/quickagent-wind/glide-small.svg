@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="QuickAgent · 乘风 · 小尺寸">
+  <style>
+    @media (prefers-color-scheme: dark) { .leaves { fill: #65DEAF; } }
+  </style>
+  <g class="leaves" fill="#12976F">
+    <path d="M44 46C28 20 48 0 89 13C72 18 81 30 56 37Q48 39 44 46Z"/>
+    <path transform="rotate(90 50 50)" d="M44 46C28 20 48 0 89 13C72 18 81 30 56 37Q48 39 44 46Z"/>
+    <path transform="rotate(180 50 50)" d="M44 46C28 20 48 0 89 13C72 18 81 30 56 37Q48 39 44 46Z"/>
+    <path transform="rotate(270 50 50)" d="M44 46C28 20 48 0 89 13C72 18 81 30 56 37Q48 39 44 46Z"/>
+  </g>
+</svg>

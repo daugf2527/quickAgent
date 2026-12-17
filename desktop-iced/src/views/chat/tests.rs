@@ -1,5 +1,6 @@
-use super::changes_card::inline_changes_for_latest_turn;
+use super::changes_card::{changes_before_user, file_row_action, inline_changes_for_latest_turn, view_changes_card};
 use super::process_row::{TranscriptRow, process_summary, transcript_rows};
+use crate::kernel::{FileChangeEntry, TurnChangeSummary};
 use crate::state::TranscriptBlock;
 
 fn thought(seq: i64, reasoning: &str, text: &str) -> TranscriptBlock {
@@ -94,28 +95,33 @@ fn live_tool_progress_shows_even_when_assistant_has_opening_text_and_new_turn_cl
     assert_eq!(extract_latest_plan(&events[..1]).len(), 1);
 }
 
-#[test]
-fn inline_changes_card_hides_previous_turn_edits_after_readonly_turn() {
-    use crate::kernel::{FileChangeEntry, TurnChangeSummary};
-
-    let user = |seq: i64, turn: usize| TranscriptBlock::User {
+fn user(seq: i64, turn: usize) -> TranscriptBlock {
+    TranscriptBlock::User {
         seq,
         turn,
         text: format!("turn {turn}"),
         studio_badge: None,
         attachments: vec![],
         interjection: false,
-    };
-    let turn7_changes = TurnChangeSummary {
-        turn: 7,
-        files: vec![FileChangeEntry {
-            path: "office/crates/ppt-iced/src/ui.rs".into(),
+    }
+}
+
+fn edited_turn(turn: usize, count: usize) -> TurnChangeSummary {
+    TurnChangeSummary {
+        turn,
+        files: (0..count).map(|i| FileChangeEntry {
+            path: format!("src/file_{i}.rs"),
             added: 10,
             deleted: 2,
             reverted: false,
-        }],
+        }).collect(),
         undo_available: true,
-    };
+    }
+}
+
+#[test]
+fn inline_changes_card_hides_previous_turn_edits_after_readonly_turn() {
+    let turn7_changes = edited_turn(7, 1);
     // Same turn -> show inline card.
     assert_eq!(
         inline_changes_for_latest_turn(
@@ -145,16 +151,7 @@ fn inline_changes_card_hides_previous_turn_edits_after_readonly_turn() {
         .is_none()
     );
     // Once turn 8 records its own edit -> show turn 8 card.
-    let turn8_changes = TurnChangeSummary {
-        turn: 8,
-        files: vec![FileChangeEntry {
-            path: "desktop-iced/src/views/chat/transcript.rs".into(),
-            added: 4,
-            deleted: 1,
-            reverted: false,
-        }],
-        undo_available: true,
-    };
+    let turn8_changes = edited_turn(8, 1);
     assert_eq!(
         inline_changes_for_latest_turn(
             &[user(1, 7), user(2, 8)],
@@ -164,6 +161,71 @@ fn inline_changes_card_hides_previous_turn_edits_after_readonly_turn() {
         .map(|c| c.turn),
         Some(8)
     );
+}
+
+#[test]
+fn historical_cards_close_at_the_next_user_not_an_interjection_or_page_start() {
+    let mut interjection = user(3, 2);
+    if let TranscriptBlock::User { interjection, .. } = &mut interjection {
+        *interjection = true;
+    }
+    let blocks = [
+        user(1, 1), tool(2, "a.rs", "done"), interjection, thought(4, "", "answer"),
+        user(5, 2), user(6, 3), user(7, 4),
+    ];
+    let changes = [edited_turn(1, 1), edited_turn(3, 1), edited_turn(4, 1)];
+    let cards = |start: usize| {
+        let mut visible_turn = None;
+        transcript_rows(&blocks[start..], &Default::default(), true)
+            .into_iter()
+            .filter_map(|row| {
+                let TranscriptRow::Body(block) = row else { return None };
+                let summary = changes_before_user(&mut visible_turn, block, &changes)?;
+                let TranscriptBlock::User { seq, .. } = block else { panic!("not a user boundary") };
+                Some((*seq, summary.turn))
+            })
+            .collect::<Vec<_>>()
+    };
+    // Even while turn 4 is running, turns 1 and 3 retain their own cards, but 2 was read-only.
+    assert_eq!(cards(0), [(5, 1), (7, 3)]);
+    assert_eq!(cards(4), [(7, 3)]);
+}
+
+#[test]
+fn empty_and_fully_reverted_cards_are_hidden_in_history_and_at_the_tail() {
+    let mut reverted = edited_turn(2, 1);
+    reverted.files[0].reverted = true;
+    let changes = [edited_turn(1, 0), reverted];
+    let blocks = [user(1, 1), user(2, 2), user(3, 3)];
+    let mut visible = None;
+    for block in &blocks {
+        assert!(changes_before_user(&mut visible, block, &changes).is_none());
+    }
+    assert!(inline_changes_for_latest_turn(&blocks[..2], &changes, false).is_none());
+}
+
+#[test]
+fn edited_paths_open_code_diffs_but_preview_images_and_plugin_documents() {
+    use crate::state::Message;
+    let path = "src/lib.rs";
+    assert!(matches!(file_row_action(7, path), ("编辑", Message::SelectDiffFile(7, p)) if p == path));
+    for path in [r"C:\assets\logo.PNG", r"\\?\C:\docs\report.xlsx", "docs/spec.pdf"] {
+        assert!(matches!(file_row_action(7, path).1, Message::PreviewFile(p) if p == path));
+    }
+}
+
+#[test]
+fn edited_files_card_builds_rows_beyond_the_visible_viewport() {
+    use iced::advanced::widget::Tree;
+
+    fn has_list(tree: &Tree, count: usize) -> bool {
+        tree.children.len() == count || tree.children.iter().any(|child| has_list(child, count))
+    }
+
+    let summary = edited_turn(7, 12);
+    let palette = crate::theme::PaperTone::PureWhite.palette();
+    let card = view_changes_card(&summary, Some("task"), 600.0, false, palette);
+    assert!(has_list(&Tree::new(card.as_widget()), summary.files.len()));
 }
 
 #[test]

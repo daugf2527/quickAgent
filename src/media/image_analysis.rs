@@ -55,6 +55,24 @@ pub fn validate_background(
     Ok(())
 }
 
+/// Default `analyze_images` to `"medium"` reasoning effort whenever no explicit
+/// visual override is configured and the parent session runs at `"high"` /
+/// `"xhigh"` / `"max"`. Explicit visual overrides, lower inherited tiers
+/// (`"none"` / `"low"` / `"medium"`), and non-reasoning models (`None`) pass
+/// through unchanged.
+fn resolve_visual_reasoning_effort(
+    explicit_override: Option<&str>,
+    inherited: Option<&str>,
+) -> Option<String> {
+    if let Some(effort) = explicit_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(effort.to_owned());
+    }
+    match inherited.and_then(crate::model::model_settings::canonical_effort) {
+        Some("high" | "xhigh" | "max") => Some("medium".to_owned()),
+        _ => inherited.map(str::to_owned),
+    }
+}
+
 pub async fn execute(
     state: &AgentServiceState,
     context: &VisualContext,
@@ -64,7 +82,11 @@ pub async fn execute(
     cancel: &CancellationToken,
 ) -> Result<Value> {
     ensure!(!cancel.is_cancelled(), "cancelled");
-    let resolved = state.visual_tool_settings.resolve(state, main_model)?;
+    let mut resolved = state.visual_tool_settings.resolve(state, main_model)?;
+    resolved.reasoning_effort = resolve_visual_reasoning_effort(
+        state.visual_tool_settings.reasoning_effort.as_deref(),
+        resolved.reasoning_effort.as_deref(),
+    );
     let input_budget = state
         .visual_tool_settings
         .input_budget(crate::context::context_window::MAX_TOKENS - crate::model::model_settings::OUTPUT_RESERVE);
@@ -783,5 +805,42 @@ mod tests {
         server.abort();
         drop(conn);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn visual_reasoning_effort_defaults_high_tiers_to_medium_unless_overridden() {
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("high")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("xhigh")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("max")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("medium")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("low")).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(None, Some("none")).as_deref(),
+            Some("none")
+        );
+        assert_eq!(resolve_visual_reasoning_effort(None, None), None);
+        assert_eq!(
+            resolve_visual_reasoning_effort(Some("high"), Some("high")).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_visual_reasoning_effort(Some("low"), Some("max")).as_deref(),
+            Some("low")
+        );
     }
 }

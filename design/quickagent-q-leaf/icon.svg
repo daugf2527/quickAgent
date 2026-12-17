@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">QuickAgent · 一叶 Q</title>
+  <defs>
+    <linearGradient id="jade" x1="10" y1="0" x2="49" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#19A57C"/>
+      <stop offset=".54" stop-color="#078164"/>
+      <stop offset="1" stop-color="#005B4C"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#jade)" d="M32 0C46 0 53 0 58.5 5.5S64 18 64 32 64 53 58.5 58.5 46 64 32 64 11 64 5.5 58.5 0 46 0 32 0 11 5.5 5.5 18 0 32 0Z"/>
+  <path fill="#FAFFFB" d="M36.872 50.372A21.5 21.5 0 1 1 50.372 36.872L41.892 28.392A12 12 0 1 0 28.392 41.892Z"/>
+  <path fill="#CBFF93" d="M29 29C43 29 53 39 53 53 39 53 29 43 29 29Z"/>
+  <path fill="#79EDAB" d="M29 29 53 53C39 53 29 43 29 29Z"/>
+</svg>

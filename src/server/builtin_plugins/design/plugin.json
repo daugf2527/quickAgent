@@ -19,6 +19,7 @@
     "design__draw_structure",
     "design__record_step",
     "design__analyze_reference",
+    "design__ruler_view",
     "design__render_3d_scene",
     "design__model3d_init",
     "design__model3d_add",

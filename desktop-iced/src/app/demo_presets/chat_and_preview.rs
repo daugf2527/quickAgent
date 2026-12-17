@@ -406,23 +406,62 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         }
                         self.state.chat_scrolled_away = true;
                     }
-                    Some("right_changes") => {
+                    Some(name @ ("right_changes" | "right_large_diff")) => {
+                        self.try_apply_chat_and_preview_preset(Some("right_preview_editor"), tasks_out);
+                        let id = "demo-file-changes";
+                        self.state.active_task_id = Some(id.into());
+                        self.state.tasks = vec![serde_json::from_value(json!({
+                            "task_id": id, "status": "completed", "kind": "code", "title": "文件更改预览"
+                        })).unwrap()];
+                        self.state.right_panel_width = 580.0;
                         self.state.right_open = true;
-                        self.state.inspector_tab = InspectorTab::Changes;
+                        self.state.active_preview_idx = 0;
+                        self.state.open_preview_tabs.truncate(1);
+                        let tab = &mut self.state.open_preview_tabs[0];
+                        let path = tab.path.clone();
+                        let (old, new) = if name == "right_large_diff" {
+                            let old: Vec<_> = (1..=7200).map(|i| format!("// original line {i}")).collect();
+                            let mut new = old.clone();
+                            new.splice(7197..7197, (1..=4).map(|i| format!("// bottom insertion {i}")));
+                            new.splice(3..3, (1..=3).map(|i| format!("// top insertion {i}")));
+                            (old.join("\n"), new.join("\n"))
+                        } else {
+                            let new = tab.editor.text();
+                            let old = new.replace("19.0", "17.0").replace("active_preview_idx = idx", "active_preview_idx = 0");
+                            (old, new)
+                        };
+                        tab.editor = text_editor::Content::with_text(&new);
+                        tab.editor_columns = Self::preview_columns(&new);
+                        let doc = tab.doc.as_mut().unwrap();
+                        doc.bytes = new.len();
+                        doc.text = new;
+                        let mut diff = PreviewDiff::pending(1);
+                        diff.visible = name == "right_large_diff";
+                        diff.result = Some(Ok(std::sync::Arc::new(compute_diff_render_lines(&old, &doc.text))));
+                        tab.diff = Some(diff);
+                        let mut files = vec![json!({"path":path, "added":2, "deleted":2})];
+                        if name == "right_changes" {
+                            files.extend((2..=17).map(|i| json!({
+                                "path":format!("desktop-iced/src/views/component_{i:02}.rs"), "added":i, "deleted":1
+                            })));
+                        } else {
+                            files[0] = json!({"path":path, "added":7, "deleted":0});
+                        }
+                        self.state.apply_chat_events(vec![
+                            AgentEventItem { seq:1, time:0, event_type:"user/message".into(), data:json!({"turn":1,"text":"整理文件预览和变更列表。"}) },
+                            AgentEventItem { seq:2, time:0, event_type:"assistant/message".into(), data:json!({"turn":1,"message":{"content":"已更新文件预览。点击文件名可以查看本轮更改。"}}) },
+                            AgentEventItem { seq:3, time:0, event_type:"workspace/changes".into(), data:json!({"turn":1,"files":files,"undo_available":true}) },
+                        ]);
+                    }
+                    Some("right_preview") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
                         }
-                    }
-                    Some("right_preview") => {
                         self.state.hero_mode = false;
                         self.state.right_open = true;
                         self.state.right_panel_width = 430.0;
                         self.state.inspector_tab = InspectorTab::Preview;
-                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
-                            let id = first.task_id.clone();
-                            tasks_out.push(self.update(Message::SelectTask(id)));
-                        }
                         tasks_out.push(self.update(Message::LoadWorkspaceFiles));
                     }
                     Some("queued_messages") => {
@@ -550,8 +589,10 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                             self.state.right_panel_width = 430.0;
                             self.state.inspector_tab = InspectorTab::Preview;
                             let path = "docs/demo-image.md".to_owned();
-                            let text = "## 文档相对路径\n\n![文档图片预览](../desktop-iced/assets/icons/icon.png)".to_owned();
+                            let text = "## 文档相对路径\n\n<img alt='文档图片预览' width='180' src='../desktop-iced/assets/icons/icon.png'>".to_owned();
                             self.state.open_preview_tabs = vec![OpenPreviewTab {
+                                id: iced::widget::Id::unique(),
+                                diff: None,
                                 path: path.clone(),
                                 doc: Some(WorkspaceDoc {
                                     path, version: "v1".into(), bytes: text.len(), line_ending: "lf".into(),
@@ -770,26 +811,6 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         }
                         tasks_out.push(operation::snap_to(views::chat::chat_scroll_id(), scrollable::RelativeOffset::START));
                     }
-                    Some("right_large_diff") => {
-                        self.state.hero_mode = false;
-                        self.state.right_open = true;
-                        self.state.right_panel_width = 570.0;
-                        self.state.inspector_tab = InspectorTab::Changes;
-                        let path = "desktop-iced/src/main.rs".to_owned();
-                        let old: Vec<_> = (1..=7200).map(|i| format!("// original line {i}")).collect();
-                        let mut new = old.clone();
-                        new.splice(7197..7197, (1..=4).map(|i| format!("// bottom insertion {i}")));
-                        new.splice(3..3, (1..=3).map(|i| format!("// top insertion {i}")));
-                        self.state.active_diff = Some(FileDiff {
-                            path: path.clone(), old_text: old.join("\n"), new_text: Some(new.join("\n")),
-                            ..FileDiff::default()
-                        });
-                        self.state.selected_diff_path = path.clone();
-                        self.state.cached_changes = vec![TurnChangeSummary { turn: 1,
-                            files: vec![FileChangeEntry { path, added: 7, deleted: 0, reverted: false }],
-                            undo_available: false,
-                        }];
-                    }
                     Some(
                         "right_preview_tabs"
                         | "right_preview_image"
@@ -800,17 +821,17 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         let show_image = shot_state.as_deref() == Some("right_preview_image");
                         let show_tree_right = shot_state.as_deref() == Some("right_workspace_tree");
                         let show_ide = shot_state.as_deref() == Some("editor_ide_overview");
+                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
+                            let id = first.task_id.clone();
+                            tasks_out.push(self.update(Message::SelectTask(id)));
+                        }
                         self.state.hero_mode = false;
                         self.state.right_open = true;
                         self.state.editor_overview = show_ide;
                         self.state.right_panel_width = if show_ide { 380.0 } else { 430.0 };
                         self.state.inspector_tab = InspectorTab::Preview;
-                        if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
-                            let id = first.task_id.clone();
-                            tasks_out.push(self.update(Message::SelectTask(id)));
-                        }
                         let sample_rs = [
-                            "//! Right Tonal Inspector (`预览 | 变更`) + Multi-Tab Preview",
+                            "//! Workspace editor with per-file change review",
                             "use crate::kernel::{ParsedFileLink, parse_local_file_link};",
                             "use crate::state::{AppRuntime, Message, OpenPreviewTab};",
                             "use crate::theme::{Palette, flat_surface, paper_scroll};",
@@ -852,6 +873,8 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         let md_editor = iced::widget::text_editor::Content::with_text(&md_text);
                         self.state.open_preview_tabs = vec![
                             OpenPreviewTab {
+                                id: iced::widget::Id::unique(),
+                                diff: None,
                                 path: "desktop-iced/src/views/right_panel.rs".into(),
                                 editor_columns: Self::preview_columns(&sample_rs),
                                 editor_viewport: Default::default(),
@@ -880,6 +903,8 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 error: None,
                             },
                             OpenPreviewTab {
+                                id: iced::widget::Id::unique(),
+                                diff: None,
                                 path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                                 editor_columns: Self::preview_columns(&md_text),
                                 editor_viewport: Default::default(),
@@ -907,6 +932,8 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 error: None,
                             },
                             OpenPreviewTab {
+                                id: iced::widget::Id::unique(),
+                                diff: None,
                                 path: "desktop-iced/assets/icons/icon.png".into(),
                                 editor_columns: 0,
                                 editor_viewport: Default::default(),

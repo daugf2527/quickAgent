@@ -7,7 +7,7 @@ use crate::views::{leaf_primary_btn, semibold_font};
 use iced::widget::{Id, button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, Padding};
 
-use super::changes_card::{inline_changes_for_latest_turn, view_changes_card};
+use super::changes_card::{changes_before_user, inline_changes_for_latest_turn, view_changes_card};
 use super::chat_scroll_id;
 use super::message_blocks::{MessageBlockContext, view_conversation_user, view_message_block};
 use super::plan_and_media::view_plan_progress;
@@ -100,6 +100,21 @@ pub(in crate::views) fn view_chat_transcript<'a>(
         app, target, task_id, markdown_workspace: &markdown_workspace, cache, content_w, p, main,
         expanded_tools, tool_details, pending_tool_details, toggled_json_paths, visuals,
     };
+    // The outer viewport crops the center below its layout minimum. Keep the
+    // file actions inside its visible edge while there is room for a full row.
+    let card_w = if main && !app.editor_overview {
+        let visible = app.workspace_columns().center;
+        let crop = (crate::workspace_columns::MIN_CENTER_LAYOUT - visible).max(0.0);
+        (content_w - (crop - 24.0).max(0.0)).max(232.0).min(content_w)
+    } else {
+        content_w
+    };
+    let change_card = |summary| {
+        let card = view_changes_card(summary, task_id, card_w, app.tone.is_dark(), p);
+        let edge = if app.prefer_left_panel { Alignment::End } else { Alignment::Start };
+        container(card).width(Length::Fill).align_x(edge)
+    };
+    let mut visible_turn = None;
     for entry in rows {
         let (blk, detail, show_body, evidence_only) = match entry {
             TranscriptRow::Process { key, items, live } => {
@@ -107,7 +122,12 @@ pub(in crate::views) fn view_chat_transcript<'a>(
                 continue;
             }
             TranscriptRow::Detail { block, show_body } => (block, true, show_body, false),
-            TranscriptRow::Body(block) => (block, false, true, false),
+            TranscriptRow::Body(block) => {
+                if let Some(summary) = changes_before_user(&mut visible_turn, block, changes) {
+                    history = history.push(change_card(summary));
+                }
+                (block, false, true, false)
+            }
             TranscriptRow::Evidence(block) => (block, false, false, true),
         };
         if let Some(rendered) = view_message_block(
@@ -128,11 +148,11 @@ pub(in crate::views) fn view_chat_transcript<'a>(
         stream = stream.push(history);
     }
 
-    // T11 · Inline Pure-Paper ChangesCard (only for edits made in the latest turn)
-    if active_task.is_some_and(|task| crate::kernel::show_finished_task_changes(&task.status))
+    // Only the last turn needs the task completion gate; earlier turns closed at user boundaries.
+    if !running && active_task.is_some_and(|task| crate::kernel::show_finished_task_changes(&task.status))
         && let Some(latest_turn) = inline_changes_for_latest_turn(blocks, changes, has_pending)
     {
-        stream = stream.push(view_changes_card(latest_turn, task_id, content_w, app.tone.is_dark(), p));
+        stream = stream.push(change_card(latest_turn));
     }
 
     // T11 · Inline NoteProposals (AGENTS.md suggestions)

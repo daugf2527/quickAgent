@@ -488,6 +488,11 @@ pub fn extract_markdown_links(raw: &str) -> Vec<(String, String)> {
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // Attribute values (including alt text) are not Markdown link pills.
+        if bytes[i] == b'<' && let Some(image) = html_image_at(raw, i) {
+            i = image.end;
+            continue;
+        }
         if bytes[i] == b'[' {
             // Skip Markdown image syntax `![alt](src)`
             if i > 0 && bytes[i - 1] == b'!' {
@@ -531,6 +536,67 @@ pub(super) struct MarkdownImage<'a> {
     pub(super) end: usize,
     pub(super) alt: &'a str,
     pub(super) destination: &'a str,
+    pub(super) width: Option<u32>,
+    pub(super) height: Option<u32>,
+}
+
+/// Only a complete `<img>` with quoted attributes. No HTML evaluation, CSS or alternate sources.
+fn html_image_at(input: &str, start: usize) -> Option<MarkdownImage<'_>> {
+    fn pixels(value: &str) -> Option<u32> {
+        let value = value.trim();
+        if !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok().filter(|&n| n > 0)
+    }
+
+    let tag = input.get(start..)?;
+    if !tag.get(..4)?.eq_ignore_ascii_case("<img") {
+        return None;
+    }
+    let mut rest = &tag[4..];
+    let mut src = None;
+    let mut alt = "";
+    let mut width = None;
+    let mut height = None;
+    loop {
+        let attr = rest.trim_ascii_start();
+        if let Some(after) = attr.strip_prefix("/>").or_else(|| attr.strip_prefix('>')) {
+            return Some(MarkdownImage {
+                start,
+                end: input.len() - after.len(),
+                alt,
+                destination: src?,
+                width,
+                height,
+            });
+        }
+        if attr.len() == rest.len() {
+            return None;
+        }
+        let name_end = attr.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | ':'))?;
+        let (name, tail) = attr.split_at(name_end);
+        if name.is_empty() {
+            return None;
+        }
+        let quoted = tail.trim_ascii_start().strip_prefix('=')?.trim_ascii_start();
+        let quote @ ('"' | '\'') = quoted.chars().next()? else { return None };
+        let (value, after) = quoted[1..].split_once(quote)?;
+        rest = after;
+        if name.eq_ignore_ascii_case("src") {
+            let value = value.trim();
+            if src.is_some() || value.is_empty() || value.contains(char::is_control) {
+                return None;
+            }
+            src = Some(value);
+        } else if name.eq_ignore_ascii_case("alt") {
+            alt = value;
+        } else if name.eq_ignore_ascii_case("width") {
+            width = pixels(value);
+        } else if name.eq_ignore_ascii_case("height") {
+            height = pixels(value);
+        }
+    }
 }
 
 fn image_at(input: &str, start: usize) -> Option<MarkdownImage<'_>> {
@@ -573,7 +639,14 @@ fn image_at(input: &str, start: usize) -> Option<MarkdownImage<'_>> {
     if destination.is_empty() || destination.contains('\n') {
         return None;
     }
-    Some(MarkdownImage { start, end: input.len() - close.len(), alt: &alt[..alt_end], destination })
+    Some(MarkdownImage {
+        start,
+        end: input.len() - close.len(),
+        alt: &alt[..alt_end],
+        destination,
+        width: None,
+        height: None,
+    })
 }
 
 pub(super) fn markdown_images(input: &str) -> Vec<MarkdownImage<'_>> {
@@ -598,8 +671,13 @@ pub(super) fn markdown_images(input: &str) -> Vec<MarkdownImage<'_>> {
                     }
                 }
             }
-            b'!' => {
-                if let Some(reference) = image_at(input, i) {
+            b'!' | b'<' => {
+                let reference = if bytes[i] == b'<' {
+                    html_image_at(input, i)
+                } else {
+                    image_at(input, i)
+                };
+                if let Some(reference) = reference {
                     i = reference.end;
                     images.push(reference);
                 } else {

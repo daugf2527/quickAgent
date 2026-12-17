@@ -249,7 +249,11 @@ pub enum Message {
 
     // Right Panel (Diff / File Preview)
     SelectDiffFile(usize, String),
-    DiffLoaded { task_id: String, path: String, result: Result<FileDiff, String> },
+    DiffLoaded {
+        tab_id: iced::widget::Id,
+        request: iced::widget::Id,
+        result: Result<Arc<Vec<DiffRenderLine>>, String>,
+    },
     LoadWorkspaceFiles,
     WorkspaceFilesLoaded { workspace: String, files: Vec<String> },
     PreviewFile(String),
@@ -260,17 +264,16 @@ pub enum Message {
     SelectPreviewTab(usize),
     ClosePreviewTab(usize),
     RefreshActivePreviewTab,
-    WorkspaceDocLoaded(String, Result<WorkspaceDoc, String>),
+    WorkspaceDocLoaded(iced::widget::Id, Result<WorkspaceDoc, String>),
     TogglePreviewMarkdown,
     ToggleEditorOverview,
     ToggleEditorChanges,
     ToggleEditorFolder(String),
-    ResizeEditorStack(iced::widget::pane_grid::ResizeEvent),
-    ResizeInspectorChanges(iced::widget::pane_grid::ResizeEvent),
+    ToggleDiffLayout,
     EditorPage(i32, bool),
     PreviewEditorAction(text_editor::Action),
     PreviewSaveActiveFile,
-    PreviewFileSaved(String, String, Result<PatchDocResponse, String>),
+    PreviewFileSaved(iced::widget::Id, String, Result<PatchDocResponse, String>),
     Editor(EditorMessage),
 
     // FlowView

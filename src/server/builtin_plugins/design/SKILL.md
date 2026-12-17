@@ -35,13 +35,13 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 - **每次调用 `design.draw_structure` / `design.paint_region` / `design.paint_stroke` 时，都必须填写简明中文 `note`**（例如 `"铺正方体右暗面 30° 交叉排线，确立三大面对比"`、`"压实球体与桌面接触闭塞缝，消除悬浮感"`），让画布实时标出当前块面的作用与美术意图，避免给用户“无声生图”的观感。
 - 按 **5 个清晰的美术阶段** 推进，每完成一阶段立刻调用 `design.record_step({ path, title, principle })` 存入步骤书（并配合 `preview: true` 睁眼自检）：
 
-1. **阶段 1 · 空间坐标系解构与结构分析层（`design.analyze_reference` + `design.draw_structure`）**
-   - **有参考图（尤其是写实人像、复杂静物或场景）时，严禁凭肉眼看网格盲猜几十个 `(x, y)` 坐标！** 必须第一时间先调用 **`design.analyze_reference({ image_path, path, crop?, focus_box?, levels: 5, detail: "medium" })`**——纯 Rust 毫秒级把参考物解构成目标画布坐标系下的：
-     - `subject_bbox`、`principal_axis`（精确倾角 `tilt_deg`、中轴线 `axis_line`、严格 `90°` 垂线 `cross_line` 与 `proportion_ticks`）；
-     - `key_dark_anchors` / `key_highlight_anchors`（瞳孔/鼻孔/闭塞点与高光的亚像素坐标）；
-     - 5 层简化几何分面 `planes`（`silhouette` → `light_mid` → `mid_shadow` → `deep_shadow` → `core_occlusion` + `highlight`，每个块面自带 `points`、`holes` 内孔、`mean_luma`、`mean_rgb_hex`、`suggested_hatch_angle_deg`、`suggested_feather_px` 与 `suggested_smooth`）。
-   - 在独立可一键开关的 `结构辅助层` 上用 `design.draw_structure` 画出美术书式辅助分析：倾斜中轴、90° 眼线、三庭五眼比例刻度（`ticks`）、核心几何分面折线（直接用未平滑的 `points` 展示「先方后圆 / 阿萨罗几何分面」）、主光源方向箭头（`arrow`）。
-   - 完成后调 `design.record_step({ path, title: "01 结构与几何分面", principle: "..." })`。
+1. **阶段 1 · 精确像素标尺测量 + 几何概括起形（`design.ruler_view` + `design.draw_structure` / `design.add_layer`）**
+   - **有参考图（尤其是写实人像、复杂静物或场景）时，严禁看光板裸图盲猜坐标！** 必须先调用 **`design.ruler_view({ mode: "ref_only", reference_path, width, height, grid: true })`** 生成带顶部 X / 左侧 Y 精确像素刻度的测量图（视觉定位误差可压缩至 1~2px！）；也可以配合 `design.analyze_reference` 获取空间轴线辅助。
+   - **遵循美院“先方后圆、由粗到精”的几何概括思路**：
+     - 先对着全图带标尺参考图，用干净的折线/多边形矢量路径或 `design.draw_structure` 切出**大外轮廓、头颈肩三大块、三庭五眼比例线、发冠剪影与主要暗面几何边界**；
+     - 立刻调用 **`design.ruler_view({ mode: "ref_compare", path, reference_path, grid: true })`** 同坐标系左右并排核对大形比例，有偏差立刻修正；
+     - 进入五官/关键细节前，对目标区域调用 **`design.ruler_view({ mode: "ref_compare", path, reference_path, rect: [x, y, w, h], grid: true })`** 局部放大（标尺仍显示原画板真实坐标），把误差压到 `< 1px` 后再用矢量贝塞尔曲线或精修笔触细化。
+   - 完成后调 `design.record_step({ path, title: "01 结构与几何概括起形", principle: "..." })`。
 
 2. **阶段 2 · 黑白灰二分 / 色键底调（`design.paint_region` + 方中求圆 `smooth` & 内孔 `holes`）**
    - 利用 `paint_region` 的 **`smooth: 0.4..0.95`（Chaikin 切角曲线平滑，实现人类绘画的“方中求圆 / 削掉尖角”）** 与 **`holes`（如深发自然镂空亮脸、唇缝镂空牙齿）**：

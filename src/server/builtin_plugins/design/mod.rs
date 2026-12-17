@@ -81,9 +81,9 @@ pub fn package() -> Result<Package> {
             .ok_or_else(|| anyhow!("design tool schema missing name"))?
             .to_owned();
         let permission = match name.as_str() {
-            "design__inspect" | "design__focus_view" | "design__analyze_reference" => {
-                ToolPermission::ReadOnly
-            }
+            "design__inspect"
+            | "design__focus_view"
+            | "design__analyze_reference" => ToolPermission::ReadOnly,
             _ => ToolPermission::WorkspaceWrite,
         };
         tools.insert(
@@ -133,6 +133,7 @@ fn dispatch_with_scope(
         "design__draw_structure" => region_tools::handle_draw_structure(workspace, args, visual_scope),
         "design__record_step" => region_tools::handle_record_step(workspace, args),
         "design__analyze_reference" => region_tools::handle_analyze_reference(workspace, args),
+        "design__ruler_view" => preview::tool_ruler_view(workspace, args, visual_scope),
         "design__render_3d_scene" => scene3d_tools::handle_render_3d_scene(workspace, args, visual_scope),
         "design__model3d_init" => model3d_tools::handle_model3d_init(workspace, args, visual_scope),
         "design__model3d_add" => model3d_tools::handle_model3d_add(workspace, args, visual_scope),
@@ -2373,5 +2374,51 @@ mod tests {
         .unwrap();
         assert!(m_obj["bytes"].as_u64().unwrap() > 10_000);
         assert!(m_obj["output_path"].as_str().unwrap().ends_with(".obj"));
+
+        // Verify `design__ruler_view` renders crisp true-artboard pixel rulers for full & zoomed comparisons
+        let ref_img = image::RgbaImage::from_fn(320, 380, |x, y| {
+            let luma = if ((x as i32 - 160).pow(2) + (y as i32 - 170).pow(2)) < 90 * 90 {
+                210
+            } else {
+                245
+            };
+            image::Rgba([luma, luma - 5, luma - 10, 255])
+        });
+        ref_img.save(ws.root().join("portrait_ref.png")).unwrap();
+
+        let rv_ref = dispatch(
+            &ws,
+            "design__ruler_view",
+            &json!({
+                "mode": "ref_only",
+                "reference_path": "portrait_ref.png",
+                "width": 640,
+                "height": 760,
+                "grid": true,
+                "output_path": "ref_ruler.png"
+            }),
+        )
+        .unwrap();
+        assert_eq!(rv_ref["mode"], "ref_only");
+        assert_eq!(rv_ref["ruler_step_x"], json!([50, 10]));
+        assert!(ws.root().join("ref_ruler.png").exists());
+
+        let rv_zoom = dispatch(
+            &ws,
+            "design__ruler_view",
+            &json!({
+                "mode": "ref_compare",
+                "path": "sculpt_demo.qdesign",
+                "reference_path": "portrait_ref.png",
+                "rect": [180, 140, 220, 180],
+                "grid": true,
+                "output_path": "zoom_ruler.png"
+            }),
+        )
+        .unwrap();
+        assert_eq!(rv_zoom["mode"], "ref_compare");
+        assert_eq!(rv_zoom["ruler_step_x"], json!([20, 5]));
+        assert_eq!(rv_zoom["panels"], json!(["REF", "CANVAS"]));
+        assert!(ws.root().join("zoom_ruler.png").exists());
     }
 }

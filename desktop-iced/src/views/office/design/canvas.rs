@@ -550,7 +550,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         interaction.drag = Some(DragMode::PencilDraw {
                             points: vec![doc_pt],
                         });
-                        Some(canvas::Action::capture())
+                        Some(canvas::Action::request_redraw().and_capture())
                     }
                     DesignTool::Brush | DesignTool::Eraser => {
                         let erase = self.state.tool == DesignTool::Eraser;
@@ -580,7 +580,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         interaction.drag = Some(DragMode::LassoDraw {
                             points: vec![doc_pt],
                         });
-                        Some(canvas::Action::capture())
+                        Some(canvas::Action::request_redraw().and_capture())
                     }
                     tool @ (DesignTool::Rect
                     | DesignTool::Ellipse
@@ -1739,22 +1739,59 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             );
         }
         if let Some(DragMode::PencilDraw { points }) = &interaction.drag
-            && points.len() >= 2
+            && !points.is_empty()
         {
-            let p = canvas::Path::new(|b| {
-                b.move_to(self.doc_to_screen(points[0], ab, scale));
-                for pt in points.iter().skip(1) {
-                    b.line_to(self.doc_to_screen(*pt, ab, scale));
-                }
-            });
-            frame.stroke(
-                &p,
-                canvas::Stroke::default()
-                    .with_color(live_stroke_color)
-                    .with_width(live_stroke_w)
-                    .with_line_cap(canvas::LineCap::Round)
-                    .with_line_join(canvas::LineJoin::Round),
-            );
+            if points.len() == 1 {
+                let c = self.doc_to_screen(points[0], ab, scale);
+                frame.fill(
+                    &canvas::Path::circle(c, (live_stroke_w * 0.5).max(1.8)),
+                    live_stroke_color,
+                );
+            } else {
+                let p = canvas::Path::new(|b| {
+                    b.move_to(self.doc_to_screen(points[0], ab, scale));
+                    for pt in points.iter().skip(1) {
+                        b.line_to(self.doc_to_screen(*pt, ab, scale));
+                    }
+                });
+                frame.stroke(
+                    &p,
+                    canvas::Stroke::default()
+                        .with_color(live_stroke_color)
+                        .with_width(live_stroke_w)
+                        .with_line_cap(canvas::LineCap::Round)
+                        .with_line_join(canvas::LineJoin::Round),
+                );
+            }
+        }
+        if let Some(DragMode::RasterPaint { points, erase }) = &interaction.drag
+            && !points.is_empty()
+        {
+            let r = (self.state.brush_radius * scale).max(1.8);
+            let col = if *erase {
+                Color::from_rgba8(0xEC, 0x48, 0x99, 0.32)
+            } else {
+                to_color(self.state.brush_color, (self.state.brush.opacity * 0.72).clamp(0.22, 0.85))
+            };
+            if points.len() == 1 {
+                let c = self.doc_to_screen(points[0], ab, scale);
+                frame.fill(&canvas::Path::circle(c, r), col);
+            } else {
+                let p = canvas::Path::new(|b| {
+                    b.move_to(self.doc_to_screen(points[0], ab, scale));
+                    for pt in points.iter().skip(1) {
+                        b.line_to(self.doc_to_screen(*pt, ab, scale));
+                    }
+                });
+                frame.stroke(
+                    &p,
+                    canvas::Stroke::default()
+                        .with_color(col)
+                        .with_width((r * 2.0).max(2.0))
+                        .with_line_cap(canvas::LineCap::Round)
+                        .with_line_join(canvas::LineJoin::Round),
+                );
+            }
         }
         // Live LassoFill closed polygon preview
         if let Some(DragMode::LassoDraw { points }) = &interaction.drag

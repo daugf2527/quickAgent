@@ -93,14 +93,13 @@ impl QuickAgentApp {
         }
         // A slow response can update the original sidebar row, never the new selection.
         if self.state.active_task_id.as_ref() != Some(&task_id) {
+            self.state.session_inspectors.remove(&MainDraftKey::Session(task_id));
             return cache;
         }
         self.state.collapsed_projects.remove(&target_path);
         self.state.selected_workspace = Some(target_path);
         self.state.open_preview_tabs.clear();
         self.state.active_preview_idx = 0;
-        self.state.active_diff = None;
-        self.state.selected_diff_path.clear();
         self.persist_prefs();
         Task::batch([
             cache,

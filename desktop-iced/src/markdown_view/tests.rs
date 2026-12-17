@@ -13,6 +13,69 @@ fn markdown_images_parse_spaces_and_balanced_paths_but_skip_code_and_escapes() {
 }
 
 #[test]
+fn html_images_mix_with_markdown_and_keep_quoted_attributes_literal() {
+    let tag = r#"<IMG height='96' data-src="other.png" ALT='图 > [x](a.rs)' width = "180" Src='目录/a (1).png' />"#;
+    let input = format!("前 {tag}![second](b.png) <img src=\"c.svg\"> [link](a.md)");
+    let refs = markdown_images(&input);
+    assert_eq!(refs.len(), 3);
+    assert_eq!(&input[refs[0].start..refs[0].end], tag);
+    assert_eq!(refs[0].destination, "目录/a (1).png");
+    assert_eq!(refs[0].alt, "图 > [x](a.rs)");
+    assert_eq!(thumbnail_limits(&refs[0], 800.0), (180.0, 96.0));
+    assert_eq!(refs[1].destination, "b.png");
+    assert_eq!((refs[1].width, refs[1].height), (None, None));
+    assert_eq!((refs[2].alt, refs[2].destination), ("", "c.svg"));
+    assert_eq!(extract_markdown_links(&input), [("link".to_owned(), "a.md".to_owned())]);
+    assert!(has_user_markup(&parse_markdown_blocks("<img src='a.png'>")));
+}
+
+#[test]
+fn html_image_dimensions_are_optional_and_capped() {
+    let refs = markdown_images(r#"<img width='900' height="700" src="a.png">
+        <img src='b.svg' width='72' height='auto'/>
+        <img src='c.png' width='50%' height='0'>"#);
+    assert_eq!(thumbnail_limits(&refs[0], 900.0), (640.0, 280.0));
+    assert_eq!(thumbnail_limits(&refs[0], 250.0), (250.0, 280.0));
+    assert_eq!((refs[1].width, refs[1].height), (Some(72), None));
+    assert_eq!((refs[2].width, refs[2].height), (None, None));
+}
+
+#[test]
+fn html_images_skip_code_escapes_and_incomplete_or_ambiguous_tags() {
+    for input in [
+        r#"`<img src='a.png'>` ``<img src="b.png">`` \<img src='c.png'>"#,
+        "```html\n<img src='a.png'>\n```",
+        "<image src='a.png'> <img-extra src='a.png'> <img data-src='a.png'>",
+        "<img src=' '> <img src=a.png> <img src='a.png' SRC='b.png'>",
+        "<img src='a.png'",
+        "<img src='a.png>",
+    ] {
+        assert!(markdown_images(input).is_empty(), "{input}");
+    }
+}
+
+#[test]
+fn html_images_use_the_same_local_and_task_scoped_sources() {
+    let refs = markdown_images(r#"<img src='..\assets\icons\icon.png'>
+        <img src="https://example.invalid/a.png" onerror="ignored" />
+        <img src='/agent/tasks/task_123/visual-artifacts/visual-123/image'>
+        <img src='\\?\C:\repo\image.png'>"#);
+    let root = env!("CARGO_MANIFEST_DIR");
+    let icon = Path::new(root).join("assets/icons/icon.png").canonicalize().unwrap();
+    assert_eq!(local_image_path(root, Some("src/a.md"), refs[0].destination), Some(icon.clone()));
+    assert!(local_image_path(root, None, refs[1].destination).is_none());
+    let cache = std::collections::HashMap::from([("task_123/visual-123".to_owned(), icon.clone())]);
+    let media = MarkdownMedia {
+        workspace: root, document: None, visual_cache: Some(&cache), task_id: Some("task_123"),
+    };
+    assert!(cached_visual_path(media, refs[1].destination).is_none());
+    assert_eq!(cached_visual_path(media, refs[2].destination), Some(icon));
+    let other = MarkdownMedia { task_id: Some("other"), ..media };
+    assert!(cached_visual_path(other, refs[2].destination).is_none());
+    assert_eq!(refs[3].destination, r"\\?\C:\repo\image.png");
+}
+
+#[test]
 fn markdown_image_paths_resolve_relative_to_the_document_but_never_escape_the_workspace() {
     let desktop = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = desktop.parent().unwrap();

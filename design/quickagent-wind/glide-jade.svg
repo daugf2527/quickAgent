@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100"
+     role="img" aria-label="QuickAgent · 乘风 · 翡翠绿">
+  <defs>
+    <linearGradient id="sky" x1="18%" y1="0%" x2="82%" y2="100%">
+      <stop stop-color="#30C590"/>
+      <stop offset="0.52" stop-color="#08A77E"/>
+      <stop offset="1" stop-color="#00785F"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="0.48" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#00473C" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M50 0C72 0 83 0 91.5 8.5S100 28 100 50S100 83 91.5 91.5S72 100 50 100S17 100 8.5 91.5S0 72 0 50S0 17 8.5 8.5S28 0 50 0Z"/>
+  <path transform="translate(.24 .24) scale(.9952)" fill="none" stroke="url(#edge)" stroke-width=".48"
+        d="M50 0C72 0 83 0 91.5 8.5S100 28 100 50S100 83 91.5 91.5S72 100 50 100S17 100 8.5 91.5S0 72 0 50S0 17 8.5 8.5S28 0 50 0Z"/>
+  <g transform="translate(8 8) scale(0.84)">
+    <path fill="#FFFFFF" d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6
+      Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z"/>
+    <path fill="#FFFFFF" transform="rotate(90 50 50)" d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6
+      Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z"/>
+    <path fill="#FFFFFF" transform="rotate(180 50 50)" d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6
+      Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z"/>
+    <path fill="#FFFFFF" transform="rotate(270 50 50)" d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6
+      Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z"/>
+  </g>
+</svg>

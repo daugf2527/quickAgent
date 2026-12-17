@@ -261,7 +261,7 @@ impl QuickAgentApp {
             active_dock: ActiveDock::Home,
             chat_sub_view: ChatSubView::Transcript,
             right_open: false,
-            inspector_tab: InspectorTab::Changes,
+            inspector_tab: InspectorTab::Preview,
             active_modal: None,
             settings_tab: SettingsTab::General,
             confirm_dialog: None,
@@ -351,19 +351,15 @@ impl QuickAgentApp {
             file_suggestions: Vec::new(),
             sending: false,
 
-            selected_diff_path: String::new(),
-            active_diff: None,
             workspace_files: Vec::new(),
             workspace_files_root: None,
+            session_inspectors: Default::default(),
             open_preview_tabs: Vec::new(),
             active_preview_idx: 0,
             editor_overview: false,
-            editor_changes_open: false,
             editor_collapsed_folders: Default::default(),
             editor: EditorUiState::default(),
-            editor_stack: vertical_split(0.70),
             git_changes_stack: vertical_split(0.36),
-            inspector_changes_stack: vertical_split(0.61),
 
             workbench_mode: WorkbenchMode::Blueprint,
             skill_wb: SkillWorkbenchState::default(),
@@ -709,9 +705,6 @@ impl QuickAgentApp {
             .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
             .into();
 
-        // Layer 1: Razor-sharp native-AA hair-veined QuickAgent 4-leaf watermark at true diagonal edges
-        let art_layer = self.view_watermark_layer();
-
         // Layer 2: Strict React 4-column full-height workspace shell (NO redundant TopBar!)
         let main_surface: Element<'_, Message> = match self.state.active_dock {
             ActiveDock::Home => views::chat::view_chat_area(&self.state, p, &self.text_cache),
@@ -783,7 +776,11 @@ impl QuickAgentApp {
             .height(Length::Fill)
             .into();
 
-        let mut layers: Vec<Element<'_, Message>> = vec![paper_base, art_layer, foreground];
+        let mut layers: Vec<Element<'_, Message>> = vec![paper_base];
+        if !home {
+            layers.push(self.view_watermark_layer());
+        }
+        layers.push(foreground);
 
         if self.state.supports_code_chat_dock() && !self.state.code_chat.open {
             layers.push(views::right_panel::view_code_chat_launcher(&self.state, p));
