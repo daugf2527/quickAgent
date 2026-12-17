@@ -1,6 +1,4 @@
-use crate::icons::{
-    UiIcon, chevron_icon, plan_check_icon, ui_icon,
-};
+use crate::icons::{chevron_icon, plan_check_icon};
 use crate::kernel::workspace_basename;
 use crate::state::*;
 use crate::theme::*;
@@ -565,19 +563,6 @@ pub(super) fn view_visual_evidence_strip<'a>(
                 suggested_name: Some(workspace_basename(&it.artifact_id)),
             }
         };
-        let dl_btn = button(
-            container(ui_icon(UiIcon::Download, 11.5, brand_deep))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fixed(22.0))
-        .height(Length::Fixed(22.0))
-        .padding(0)
-        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
-        .on_press(Message::DownloadAsset(dl_source));
-
         let badge_row = row![
             container(
                 text(truncate_single_line(&it.tool, 10))
@@ -594,7 +579,6 @@ pub(super) fn view_visual_evidence_strip<'a>(
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
                 .color(ink1),
-            dl_btn,
         ]
         .spacing(5)
         .align_y(Alignment::Center);
@@ -625,7 +609,7 @@ pub(super) fn view_visual_evidence_strip<'a>(
             .padding(8)
             .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()));
 
-        strip = strip.push(card);
+        strip = strip.push(crate::views::ui::image_menu::target(card, dl_source));
     }
 
     container(

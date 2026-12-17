@@ -4,6 +4,8 @@
 //! model/effort selector trigger, send/stop/queue/interject controls, studio context pill)
 //! so Main Chat (`views/chat`) and Side AI Chat (`views/right_panel/code_chat`) never drift.
 
+pub(crate) mod image_menu;
+
 use crate::icons::{UiIcon, ui_icon};
 use crate::state::{AppRuntime, Message, ModelPickerTarget, PermissionTarget};
 use crate::theme::{

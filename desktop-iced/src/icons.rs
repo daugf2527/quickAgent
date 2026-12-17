@@ -24,8 +24,7 @@ macro_rules! classic_brand_svg {
     };
 }
 
-const BRAND_MARK_LIGHT_SVG: &[u8] = classic_brand_svg!("4 4 92 92", "#12976f");
-const BRAND_MARK_DARK_SVG: &[u8] = classic_brand_svg!("4 4 92 92", "#45d3a2");
+const BRAND_MARK_SVG: &[u8] = include_bytes!("../../design/quickagent-q-leaf/breeze-balanced.svg");
 
 const BRAND_CLASSIC_FULL_LIGHT: &[u8] = classic_brand_svg!("6 6 88 88", "#12976f");
 const BRAND_CLASSIC_TR_LIGHT: &[u8] = classic_brand_svg!("8 30 62 62", "#12976f");
@@ -105,13 +104,8 @@ pub enum BrandWatermarkCrop {
     BottomLeftCornerBleed,
 }
 
-pub fn brand_mark<'a, M: 'a>(size: f32, is_dark: bool) -> Element<'a, M> {
-    let bytes = if is_dark {
-        BRAND_MARK_DARK_SVG
-    } else {
-        BRAND_MARK_LIGHT_SVG
-    };
-    iced::widget::svg(Handle::from_memory(bytes))
+pub fn brand_mark<'a, M: 'a>(size: f32, _is_dark: bool) -> Element<'a, M> {
+    iced::widget::svg(Handle::from_memory(BRAND_MARK_SVG))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .into()
@@ -1066,7 +1060,7 @@ pub fn plan_check_icon<'a, M: 'a>(size: f32, stroke_hex: &str) -> Element<'a, M>
         .into()
 }
 
-/// Embedded official QuickAgent 4-leaf emerald application icon (`512x512` RGBA PNG).
+/// Embedded QuickAgent balanced Breeze application icon (`512x512` RGBA PNG).
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icons/icon.png");
 
 /// Decode the embedded QuickAgent logo PNG into RGBA8 and box-downsample to `target_size`
@@ -1256,7 +1250,7 @@ pub fn apply_windows_taskbar_icon(raw_hwnd: u64) {
     }
 }
 
-/// Build the cross-platform `iced::window::Icon` from QuickAgent's 4-leaf logo.
+/// Build the cross-platform `iced::window::Icon` from QuickAgent's balanced Breeze logo.
 pub fn app_window_icon() -> Option<iced::window::Icon> {
     let (rgba, w, h) = decode_app_icon_rgba(128)?;
     iced::window::icon::from_rgba(rgba, w, h).ok()
@@ -1822,7 +1816,7 @@ mod tests {
             .count();
         assert!(
             opaque_greenish > 500,
-            "expected emerald four-leaf pixels, found {opaque_greenish}"
+            "expected emerald Q-leaf pixels, found {opaque_greenish}"
         );
         assert!(app_window_icon().is_some());
     }

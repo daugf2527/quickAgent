@@ -517,7 +517,13 @@ fn render_blocks<'a>(
             if is_web {
                 lrow = lrow.push(open_pill);
             } else {
-                let dl_source = if let Some((task, artifact)) = visual_artifact_route(&href) {
+                let artifact = visual_artifact_route(&href);
+                if artifact.is_some_and(|(task, _)| media.task_id != Some(task)) {
+                    lrow = lrow.push(open_pill);
+                    continue;
+                }
+                let is_image = artifact.is_some() || crate::kernel::is_image_path(&href);
+                let dl_source = if let Some((task, artifact)) = artifact {
                     DownloadAssetSource::VisualArtifact {
                         task_id: task.to_owned(),
                         artifact_id: artifact.to_owned(),
@@ -531,6 +537,10 @@ fn render_blocks<'a>(
                         suggested_name: None,
                     }
                 };
+                if is_image {
+                    lrow = lrow.push(crate::views::ui::image_menu::target(open_pill, dl_source));
+                    continue;
+                }
                 let dl_btn = button(
                     container(ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)))
                         .width(Length::Fill)
@@ -763,7 +773,6 @@ fn render_media_inline<'a>(
                 image(image::Handle::from_path(&path)).width(width).height(height)
                     .content_fit(ContentFit::Contain).into()
             };
-            let dl_path = path.clone();
             let item = LightboxItem {
                 title: caption.to_owned(), subtitle: reference.destination.to_owned(), path, task_id: media.task_id.map(str::to_owned),
             };
@@ -772,69 +781,24 @@ fn render_media_inline<'a>(
             let preview = button(picture).padding(0)
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
                 .on_press(Message::OpenLightbox { items: vec![item.clone()], index: 0 });
-            let actions = row![
-                button(
-                    row![
-                        ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)),
-                        text("下载图片")
-                            .size(11.0)
-                            .font(crate::views::semibold_font())
-                            .shaping(text::Shaping::Advanced)
-                            .color(rgba(p.brand_deep)),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 9])
-                .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), 999.0.into()))
-                .on_press(Message::DownloadAsset(DownloadAssetSource::LocalFile {
-                    path: dl_path,
-                    suggested_name: Some(caption.to_owned()),
-                })),
-                button(
-                    text("放大预览")
-                        .size(11.0)
-                        .shaping(text::Shaping::Advanced)
-                        .color(rgba(p.ink_2)),
-                )
+            let preview = crate::views::ui::image_menu::local(preview, &item);
+            let enlarge = button(text("放大预览").size(11.0)
+                .shaping(text::Shaping::Advanced).color(rgba(p.ink_2)))
                 .padding([3, 9])
                 .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, rgba(p.ink_1), 999.0.into()))
-                .on_press(Message::OpenLightbox { items: vec![item], index: 0 }),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            parts = parts.push(column![preview, actions].spacing(5));
+                .on_press(Message::OpenLightbox { items: vec![item], index: 0 });
+            parts = parts.push(column![preview, enlarge].spacing(5));
         } else if let Some((task, artifact)) = visual_artifact_route(reference.destination)
             .filter(|(task, _)| media.task_id == Some(*task))
         {
-            parts = parts.push(
-                row![
-                    button(text(format!("加载图片：{caption}")).size(12).shaping(text::Shaping::Advanced))
-                        .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
-                        .on_press(Message::OpenLink(reference.destination.to_owned())),
-                    button(
-                        row![
-                            ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)),
-                            text("下载图片")
-                                .size(11.0)
-                                .font(crate::views::semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(rgba(p.brand_deep)),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([3, 9])
-                    .style(flat_button(p.brand_soft, p.bg_tint_hover, rgba(p.brand_deep), 999.0.into()))
-                    .on_press(Message::DownloadAsset(DownloadAssetSource::VisualArtifact {
-                        task_id: task.to_owned(),
-                        artifact_id: artifact.to_owned(),
-                        suggested_name: Some(caption.to_owned()),
-                    })),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
+            let load = button(text(format!("加载图片：{caption}")).size(12).shaping(text::Shaping::Advanced))
+                .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))
+                .on_press(Message::OpenLink(reference.destination.to_owned()));
+            parts = parts.push(crate::views::ui::image_menu::target(load, DownloadAssetSource::VisualArtifact {
+                task_id: task.to_owned(),
+                artifact_id: artifact.to_owned(),
+                suggested_name: Some(caption.to_owned()),
+            }));
         } else if reqwest::Url::parse(reference.destination).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
             parts = parts.push(button(text(format!("↗ {caption}")).size(12).shaping(text::Shaping::Advanced))
                 .style(ghost_button(rgba(p.brand_deep), rgba(p.ink_1)))

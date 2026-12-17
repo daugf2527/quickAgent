@@ -350,6 +350,8 @@ pub struct AppRuntime {
     pub history_month: String,
     pub history_selected_date: Option<String>,
     pub lightbox: Option<LightboxState>,
+    pub image_menu_anchor: iced::Point,
+    pub image_menu: Option<crate::kernel::DownloadAssetSource>,
     pub memory_diag: MemoryDiagnosticsState,
     pub usage_stats: UsageStatsState,
     pub import_ui: ImportUiState,

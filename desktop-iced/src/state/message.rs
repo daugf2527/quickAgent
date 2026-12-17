@@ -635,11 +635,22 @@ pub enum Message {
     OpenDataDir,
     RelaunchApp,
     OpenDirInOs(std::path::PathBuf),
+    ImageMenuAnchor(iced::Point),
+    ImageMenu(Option<crate::kernel::DownloadAssetSource>),
+    ImageMenuAction(ImageMenuAction),
+    ImageCopied(Result<(), String>),
     DownloadAsset(crate::kernel::DownloadAssetSource),
     AssetDownloadFinished(Result<crate::kernel::DownloadedAsset, String>),
 
     // External AI app import & review center
     Import(ImportMessage),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ImageMenuAction {
+    Copy,
+    Download,
+    Address,
 }
 
 #[derive(Debug, Clone)]

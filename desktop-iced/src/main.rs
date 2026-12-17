@@ -389,6 +389,8 @@ impl QuickAgentApp {
             history_month: String::new(),
             history_selected_date: None,
             lightbox: None,
+            image_menu_anchor: iced::Point::ORIGIN,
+            image_menu: None,
             memory_diag,
             usage_stats: UsageStatsState::default(),
             import_ui: ImportUiState::default(),
@@ -817,6 +819,11 @@ impl QuickAgentApp {
             layers.push(toasts);
         }
 
+        // Observe window coordinates before scrollables translate the right-click.
+        layers.push(views::ui::image_menu::anchor_layer());
+        if self.state.image_menu.is_some() {
+            layers.push(views::ui::image_menu::popup(&self.state, p));
+        }
         stack(layers).into()
     }
 

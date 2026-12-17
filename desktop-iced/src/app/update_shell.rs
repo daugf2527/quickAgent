@@ -359,6 +359,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::WindowResized(w, h) => {
+                self.state.image_menu = None;
                 self.state.window_width = w.max(1.0);
                 self.state.window_height = h.max(480.0);
                 Task::none()
@@ -565,6 +566,9 @@ impl QuickAgentApp {
                 }
             }
             Message::WindowFocus(focused) => {
+                if !focused {
+                    self.state.image_menu = None;
+                }
                 self.state.graphics.paused = !focused;
                 if focused {
                     self.update(Message::RefreshStudioContexts)
@@ -1243,6 +1247,9 @@ impl QuickAgentApp {
             }
             Message::KeyShortcut(key) => match key {
                 ShortcutKey::Escape => {
+                    if self.state.image_menu.take().is_some() {
+                        return Task::none();
+                    }
                     if let Some((key, _)) = self.state.outside_approval() {
                         return self.update(Message::DismissApproval(key));
                     }
@@ -1519,6 +1526,34 @@ impl QuickAgentApp {
                     false,
                 )
             }
+            Message::ImageMenuAnchor(point) => {
+                self.state.image_menu_anchor = point;
+                Task::none()
+            }
+            Message::ImageMenu(source) => {
+                self.state.image_menu = source;
+                Task::none()
+            }
+            Message::ImageMenuAction(action) => {
+                let Some(source) = self.state.image_menu.take() else { return Task::none() };
+                match action {
+                    ImageMenuAction::Download => self.update(Message::DownloadAsset(source)),
+                    ImageMenuAction::Address => {
+                        let address = source.image_address(self.state.client.as_deref());
+                        self.update(Message::CopyToClipboard(address, "已复制图片地址".into()))
+                    }
+                    ImageMenuAction::Copy => {
+                        let client = self.state.client.clone();
+                        Task::perform(async move {
+                            tokio::task::spawn_blocking(move || {
+                                copy_image(client.as_deref(), &source).map_err(|e| format!("{e:#}"))
+                            }).await.unwrap_or_else(|e| Err(e.to_string()))
+                        }, Message::ImageCopied)
+                    }
+                }
+            }
+            Message::ImageCopied(Ok(())) => self.notify_toast("已复制图片", false),
+            Message::ImageCopied(Err(err)) => self.notify_toast(format!("复制图片失败：{err}"), true),
             Message::DownloadAsset(source) => {
                 let target_dir = self.state.effective_download_dir();
                 let client = self.state.client.clone();

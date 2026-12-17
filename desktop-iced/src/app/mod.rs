@@ -302,6 +302,10 @@ impl QuickAgentApp {
                 | Message::OpenDataDir
                 | Message::RelaunchApp
                 | Message::OpenDirInOs(..)
+                | Message::ImageMenuAnchor(..)
+                | Message::ImageMenu(..)
+                | Message::ImageMenuAction(..)
+                | Message::ImageCopied(..)
                 | Message::DownloadAsset(..)
                 | Message::AssetDownloadFinished(..)
             ) => self.update_shell(msg),

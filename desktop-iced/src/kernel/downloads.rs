@@ -7,6 +7,25 @@ use super::{
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
+impl DownloadAssetSource {
+    pub(crate) fn image_address(&self, client: Option<&KernelClient>) -> String {
+        match self {
+            Self::LocalFile { path, .. } => strip_verbatim_prefix(&path.to_string_lossy()),
+            Self::WorkspaceFile { workspace_root, path, .. } => {
+                resolve_local_workspace_asset(workspace_root, path)
+                    .and_then(|local| local.canonicalize().ok())
+                    .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+                    .unwrap_or_else(|| strip_verbatim_prefix(path))
+            }
+            Self::VisualArtifact { task_id, artifact_id, .. } => {
+                let base = client.map_or("", |c| c.base_url.trim_end_matches('/'));
+                format!("{base}/agent/tasks/{task_id}/visual-artifacts/{artifact_id}/image")
+            }
+            Self::KernelUrl { url, .. } => url.clone(),
+        }
+    }
+}
+
 /// Describes any AI-generated or workspace asset that can be downloaded to the user's download folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadAssetSource {
@@ -474,6 +493,18 @@ pub fn download_asset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_menu_addresses_keep_paths_and_visual_routes_distinct() {
+        let local = DownloadAssetSource::LocalFile {
+            path: PathBuf::from(r"\\?\D:\预览\icon.png"), suggested_name: None,
+        };
+        assert_eq!(local.image_address(None), r"D:\预览\icon.png");
+        let remote = DownloadAssetSource::VisualArtifact {
+            task_id: "task-a".into(), artifact_id: "visual-b".into(), suggested_name: None,
+        };
+        assert_eq!(remote.image_address(None), "/agent/tasks/task-a/visual-artifacts/visual-b/image");
+    }
 
     #[test]
     fn sanitize_and_deduplicate_filenames_cross_platform() {

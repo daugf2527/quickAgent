@@ -13,6 +13,8 @@ mod extractors;
 mod git;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux_clipboard;
+mod image_clipboard;
+pub(crate) use image_clipboard::copy_image;
 mod import;
 mod links_and_diff;
 mod memory;

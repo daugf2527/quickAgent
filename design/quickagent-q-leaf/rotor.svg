@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">QuickAgent · 藏风</title>
+  <defs>
+    <linearGradient id="jade" x1="10" y1="0" x2="49" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#19A57C"/>
+      <stop offset=".54" stop-color="#078164"/>
+      <stop offset="1" stop-color="#005B4C"/>
+    </linearGradient>
+    <linearGradient id="north" x1="0" y1="0" x2="1" y2="0.6">
+      <stop stop-color="#A4EED5"/><stop offset="0.65" stop-color="#FAFFFB"/>
+    </linearGradient>
+    <linearGradient id="west" x1="0" y1="1" x2="0.5" y2="0">
+      <stop stop-color="#A4EED5"/><stop offset="0.65" stop-color="#FAFFFB"/>
+    </linearGradient>
+    <linearGradient id="south" x1="0.2" y1="0" x2="0.4" y2="1">
+      <stop stop-color="#A4EED5"/><stop offset="0.65" stop-color="#FAFFFB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#jade)" d="M32 0C46 0 53 0 58.5 5.5S64 18 64 32 64 53 58.5 58.5 46 64 32 64 11 64 5.5 58.5 0 46 0 32 0 11 5.5 5.5 18 0 32 0Z"/>
+  <path fill="url(#north)" d="M24.3 9A21.8 21.8 0 0 1 50.7 36.84L41.89 28.39A12 12 0 0 0 35.1 19.14C33.4 14.1 29.6 11 24.3 9Z"/>
+  <path fill="url(#west)" d="M10.85 40.44A21.8 21.8 0 0 1 21.23 10.04C27.4 11.3 31.5 14.7 32.93 18.36A12 12 0 0 0 19.2 24.77C13.3 27.1 10.5 32.5 10.85 40.44Z"/>
+  <path fill="url(#south)" d="M12.61 43.15C11.62 35.9 13.9 30.15 18.34 27.18A12 12 0 0 0 28.39 41.89L36.84 50.7A21.8 21.8 0 0 1 12.61 43.15Z"/>
+  <path fill="#CBFF93" d="M29 29C45 29 49.8 38 54.5 53.5C38.6 52.5 29 45 29 29Z"/>
+  <path fill="#79EDAB" d="M29 29C36 38 42 48 54.5 53.5C38.6 52.5 29 45 29 29Z"/>
+</svg>

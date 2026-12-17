@@ -930,7 +930,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 };
                 container(
                     column![
-                        container(visual)
+                        container(crate::views::ui::image_menu::local(visual, &lb_item))
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .padding(16)

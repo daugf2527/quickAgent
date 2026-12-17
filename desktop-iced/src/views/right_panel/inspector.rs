@@ -445,43 +445,37 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             }
         }
 
-        let tab_dl_source = if let Some(img_path) = tab.image_path.clone() {
-            crate::kernel::DownloadAssetSource::LocalFile {
-                path: img_path,
-                suggested_name: Some(workspace_basename(&tab.path)),
-            }
-        } else {
-            crate::kernel::DownloadAssetSource::WorkspaceFile {
+        if !tab.is_image {
+            let tab_dl_source = crate::kernel::DownloadAssetSource::WorkspaceFile {
                 workspace_root: app.active_session_workspace(),
                 task_id: app.active_task_id.clone(),
                 path: tab.path.clone(),
                 suggested_name: Some(workspace_basename(&tab.path)),
-            }
-        };
-
-        toolbar = toolbar.push(
-            button(
-                row![
-                    ui_icon(UiIcon::Download, 11.5, brand_deep),
-                    text(if tab.is_image { "下载图片" } else { "下载" })
-                        .size(10.5)
-                        .font(semibold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([3, 8])
-            .style(flat_button(
-                Color::TRANSPARENT,
-                p.bg_tint_hover,
-                brand_deep,
-                capsule_cut_radius(),
-            ))
-            .on_press(Message::DownloadAsset(tab_dl_source)),
-        );
+            };
+            toolbar = toolbar.push(
+                button(
+                    row![
+                        ui_icon(UiIcon::Download, 11.5, brand_deep),
+                        text("下载")
+                            .size(10.5)
+                            .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 8])
+                .style(flat_button(
+                    Color::TRANSPARENT,
+                    p.bg_tint_hover,
+                    brand_deep,
+                    capsule_cut_radius(),
+                ))
+                .on_press(Message::DownloadAsset(tab_dl_source)),
+            );
+        }
 
         toolbar = toolbar.push(
             button(
@@ -595,6 +589,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                         .content_fit(ContentFit::Contain)
                         .into()
                 };
+                let img_el = crate::views::ui::image_menu::local(img_el, &lb_item);
                 let mut action_row = row![space::horizontal()]
                     .spacing(8)
                     .align_y(Alignment::Center);

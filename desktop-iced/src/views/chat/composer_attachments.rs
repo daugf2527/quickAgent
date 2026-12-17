@@ -139,6 +139,12 @@ pub(super) fn view_composer_attachments<'a>(
                 .align_x(Alignment::End)
                 .align_y(Alignment::Start);
 
+                let thumb_btn: Element<'a, Message> = match abs {
+                    Some(path) => crate::views::ui::image_menu::target(thumb_btn, crate::kernel::DownloadAssetSource::LocalFile {
+                        path, suggested_name: Some(name.clone()),
+                    }),
+                    None => thumb_btn.into(),
+                };
                 let tile = stack![
                     container(composer_tip(thumb_btn, format!("点击放大查看 · {name}"), p))
                         .padding(Padding {

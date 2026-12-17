@@ -447,6 +447,12 @@ fn view_user_attachment_cards<'a>(
         let action = Message::OpenUserAttachment { task_id: task_id.to_owned(), attachment: attachment.clone() };
         let card = button(body).padding([6, 8]).style(flat_button(p.bg_paper, p.bg_tint_hover, active, 8.0.into()))
             .on_press(action);
+        let card: Element<'a, Message> = match path.filter(|_| attachment.is_image) {
+            Some(path) => crate::views::ui::image_menu::target(card, crate::kernel::DownloadAssetSource::LocalFile {
+                path: path.to_path_buf(), suggested_name: Some(name.clone()),
+            }),
+            None => card.into(),
+        };
         cards = cards.push(composer_tip(card, name, p));
     }
     paper_scroll_x(cards, p).width(Length::Fixed(width)).into()

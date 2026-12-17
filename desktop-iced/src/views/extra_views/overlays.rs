@@ -210,35 +210,6 @@ pub fn view_image_lightbox_overlay<'a>(
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 999.0.into()))
             .on_press(Message::LightboxZoom((lb.zoom + 0.25).clamp(0.5, 2.5))),
     ].spacing(8).align_y(Alignment::Center);
-    if item.path.exists() {
-        controls = controls.push(
-            button(
-                row![
-                    ui_icon(UiIcon::Download, 13.0, p.brand_ink),
-                    text("下载图片")
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(p.brand_ink),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 12])
-            .style(flat_button(
-                rgba(p.brand),
-                brand_deep,
-                p.brand_ink,
-                999.0.into(),
-            ))
-            .on_press(Message::DownloadAsset(
-                crate::kernel::DownloadAssetSource::LocalFile {
-                    path: item.path.clone(),
-                    suggested_name: Some(item.title.clone()),
-                },
-            )),
-        );
-    }
     if let Some(tid) = &item.task_id {
         controls = controls.push(button(text("跳转会话 ↗").size(11.5).font(semibold_font())
             .shaping(text::Shaping::Advanced).color(brand_deep))
@@ -270,7 +241,7 @@ pub fn view_image_lightbox_overlay<'a>(
                 .height(Length::Fixed(img_h))
                 .into()
         };
-        container(visual)
+        container(crate::views::ui::image_menu::local(visual, item))
             .padding(12)
             .style(move |_| flat_surface(p.bg_paper, 18.0.into()))
             .into()

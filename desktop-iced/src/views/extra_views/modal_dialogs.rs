@@ -476,15 +476,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                     let items: Vec<_> = app
                         .history_media
                         .iter()
-                        .filter(|it| {
-                            let lower = it.name.to_lowercase();
-                            !it.thumb_url.is_empty()
-                                || lower.ends_with(".png")
-                                || lower.ends_with(".jpg")
-                                || lower.ends_with(".jpeg")
-                                || lower.ends_with(".webp")
-                                || lower.ends_with(".gif")
-                        })
+                        .filter(|it| !it.thumb_url.is_empty() || crate::kernel::is_image_path(&it.name))
                         .take(36)
                         .collect();
 
@@ -579,6 +571,12 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                                 } else {
                                     Message::JumpToHistoryTask(it.task_id.clone())
                                 };
+                                let preview = match thumb_path {
+                                    Some(path) => crate::views::ui::image_menu::target(preview, crate::kernel::DownloadAssetSource::LocalFile {
+                                        path, suggested_name: Some(it.name.clone()),
+                                    }),
+                                    None => preview,
+                                };
                                 r = r.push(
                                     button(
                                         column![
@@ -616,16 +614,7 @@ pub fn view_modal_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element
                     let items: Vec<_> = app
                         .history_media
                         .iter()
-                        .filter(|it| {
-                            let lower = it.name.to_lowercase();
-                            let is_img = !it.thumb_url.is_empty()
-                                || lower.ends_with(".png")
-                                || lower.ends_with(".jpg")
-                                || lower.ends_with(".jpeg")
-                                || lower.ends_with(".webp")
-                                || lower.ends_with(".gif");
-                            !is_img
-                        })
+                        .filter(|it| it.thumb_url.is_empty() && !crate::kernel::is_image_path(&it.name))
                         .take(36)
                         .collect();
                     if items.is_empty() {

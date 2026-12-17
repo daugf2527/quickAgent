@@ -199,7 +199,7 @@ impl QuickAgentApp {
                         self.state.lightbox = Some(LightboxState {
                             items: vec![
                                 LightboxItem {
-                                    title: "QuickAgent 四叶标识原图.png".into(),
+                                    title: "QuickAgent 风起.png".into(),
                                     subtitle: "25 KB · 视觉证据预览".into(),
                                     path: icon_path.clone(),
                                     task_id: self.state.tasks.first().map(|t| t.task_id.clone()),
