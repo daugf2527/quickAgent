@@ -1,12 +1,12 @@
-use crate::icons::{UiIcon, chevron_icon, plan_check_icon, ui_icon};
+use crate::icons::{chevron_icon, plan_check_icon};
 use crate::kernel::workspace_basename;
 use crate::state::*;
 use crate::theme::*;
 use crate::views::{mono_font, semibold_font, ui_font};
-use crate::widgets::{leaf_dot, plan_progress_ring};
-use iced::border::Radius;
+use crate::widgets::leaf_dot;
+use iced::gradient::Linear;
 use iced::widget::{button, column, container, image, row, space, text};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Shadow};
 
 use super::truncate_single_line;
 
@@ -28,85 +28,57 @@ fn is_step_failed(status: &str) -> bool {
 
 #[derive(Clone, Copy)]
 struct PlanChrome {
-    card_bg: Color,
-    card_border: Color,
-    header_hover: Color,
-    divider: Color,
     track_bg: Color,
-    rail_done: Color,
-    rail_idle: Color,
-    done_border: Color,
-    active_border: Color,
-    blocked_border: Color,
-    failed_border: Color,
-    stale_border: Color,
-    chevron_bg: Color,
+    active_row_bg: Color,
+    active_halo: Color,
+    done_title: Color,
+    pending_dot: Color,
+    grad_start: Color,
+    grad_mid: Color,
+    grad_end: Color,
     brand_hex: &'static str,
+    white_hex: &'static str,
 }
 
-fn plan_chrome(tone: PaperTone, p: Palette) -> PlanChrome {
+fn plan_chrome(tone: PaperTone) -> PlanChrome {
     match tone {
         PaperTone::PureWhite => PlanChrome {
-            card_bg: p.bg_paper,
-            card_border: Color::from_rgb8(0xE1, 0xEB, 0xE6),
-            header_hover: Color::from_rgb8(0xF6, 0xFA, 0xF8),
-            divider: Color::from_rgb8(0xEB, 0xF2, 0xEE),
-            track_bg: Color::from_rgb8(0xE5, 0xEE, 0xEA),
-            rail_done: Color::from_rgb8(0xB3, 0xDF, 0xCE),
-            rail_idle: Color::from_rgb8(0xDC, 0xE5, 0xE1),
-            done_border: Color::from_rgb8(0xBF, 0xE4, 0xD5),
-            active_border: Color::from_rgb8(0xC3, 0xE5, 0xD7),
-            blocked_border: Color::from_rgb8(0xEE, 0xD5, 0x9C),
-            failed_border: Color::from_rgb8(0xF2, 0xC1, 0xB6),
-            stale_border: Color::from_rgb8(0xDD, 0xE7, 0xE2),
-            chevron_bg: p.bg_tint_solid,
+            track_bg: Color::from_rgb8(0xE8, 0xF0, 0xEC),
+            active_row_bg: Color::from_rgb8(0xED, 0xF8, 0xF3),
+            active_halo: Color::from_rgb8(0xD2, 0xEF, 0xE2),
+            done_title: Color::from_rgb8(0x34, 0x40, 0x3C),
+            pending_dot: Color::from_rgb8(0xB8, 0xC4, 0xBF),
+            // Smooth Aurora-Jade horizontal gradient (deep teal -> emerald -> mint-cyan)
+            grad_start: Color::from_rgb8(0x0D, 0x85, 0x62),
+            grad_mid: Color::from_rgb8(0x1D, 0xB5, 0x84),
+            grad_end: Color::from_rgb8(0x47, 0xE2, 0xB0),
             brand_hex: "#1D9E75",
+            white_hex: "#FFFFFF",
         },
         PaperTone::WarmCotton => PlanChrome {
-            card_bg: Color::from_rgb8(0xFD, 0xFC, 0xF9),
-            card_border: Color::from_rgb8(0xE3, 0xDD, 0xD0),
-            header_hover: Color::from_rgb8(0xF5, 0xF2, 0xEA),
-            divider: Color::from_rgb8(0xEC, 0xE7, 0xDC),
-            track_bg: Color::from_rgb8(0xE5, 0xE0, 0xD4),
-            rail_done: Color::from_rgb8(0xB5, 0xDA, 0xC9),
-            rail_idle: Color::from_rgb8(0xDD, 0xD7, 0xCA),
-            done_border: Color::from_rgb8(0xBF, 0xDF, 0xCF),
-            active_border: Color::from_rgb8(0xC2, 0xDF, 0xD0),
-            blocked_border: Color::from_rgb8(0xE4, 0xCC, 0x99),
-            failed_border: Color::from_rgb8(0xEA, 0xBF, 0xB4),
-            stale_border: Color::from_rgb8(0xDF, 0xD9, 0xCA),
-            chevron_bg: p.bg_tint_solid,
+            track_bg: Color::from_rgb8(0xE8, 0xE4, 0xDA),
+            active_row_bg: Color::from_rgb8(0xEB, 0xF4, 0xEE),
+            active_halo: Color::from_rgb8(0xD1, 0xE8, 0xDC),
+            done_title: Color::from_rgb8(0x3D, 0x41, 0x3A),
+            pending_dot: Color::from_rgb8(0xBF, 0xBC, 0xB2),
+            grad_start: Color::from_rgb8(0x0E, 0x7E, 0x5C),
+            grad_mid: Color::from_rgb8(0x1C, 0xAB, 0x7C),
+            grad_end: Color::from_rgb8(0x44, 0xD8, 0xA6),
             brand_hex: "#1B936D",
+            white_hex: "#FAF8F3",
         },
         PaperTone::FlatInk => PlanChrome {
-            card_bg: Color::from_rgb8(0x16, 0x1E, 0x1C),
-            card_border: Color::from_rgb8(0x25, 0x33, 0x2F),
-            header_hover: Color::from_rgb8(0x1C, 0x27, 0x24),
-            divider: Color::from_rgb8(0x20, 0x2C, 0x29),
-            track_bg: Color::from_rgb8(0x23, 0x30, 0x2C),
-            rail_done: Color::from_rgb8(0x27, 0x4E, 0x40),
-            rail_idle: Color::from_rgb8(0x2A, 0x37, 0x33),
-            done_border: Color::from_rgb8(0x26, 0x4C, 0x3F),
-            active_border: Color::from_rgb8(0x27, 0x52, 0x44),
-            blocked_border: Color::from_rgb8(0x55, 0x44, 0x22),
-            failed_border: Color::from_rgb8(0x5B, 0x33, 0x2B),
-            stale_border: Color::from_rgb8(0x2B, 0x3A, 0x35),
-            chevron_bg: p.bg_tint_hover,
+            track_bg: Color::from_rgb8(0x22, 0x2F, 0x2B),
+            active_row_bg: Color::from_rgb8(0x17, 0x2A, 0x24),
+            active_halo: Color::from_rgb8(0x1F, 0x44, 0x38),
+            done_title: Color::from_rgb8(0xAD, 0xBC, 0xB7),
+            pending_dot: Color::from_rgb8(0x52, 0x64, 0x5E),
+            grad_start: Color::from_rgb8(0x16, 0x99, 0x71),
+            grad_mid: Color::from_rgb8(0x29, 0xC8, 0x96),
+            grad_end: Color::from_rgb8(0x63, 0xF2, 0xC4),
             brand_hex: "#29BE8F",
+            white_hex: "#0C1412",
         },
-    }
-}
-
-fn bordered_surface(bg: Color, border_color: Color, width: f32, radius: Radius) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: border_color,
-            width,
-            radius,
-        },
-        shadow: Shadow::default(),
-        ..container::Style::default()
     }
 }
 
@@ -129,183 +101,67 @@ fn find_focus_step<'a>(
         .or_else(|| pick(is_step_running))
 }
 
-fn build_progress_track<'a>(
-    steps: &'a [crate::kernel::PlanStepItem],
-    ratio: f32,
-    task_running: bool,
-    p: Palette,
-    chrome: PlanChrome,
-) -> Element<'a, Message> {
-    let brand = rgba(p.brand);
-    let coral = rgba(p.coral);
-    let ochre = rgba(p.ochre);
-    let active_soft = Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.52);
-    let stale_soft = Color::from_rgba8(p.ink_3[0], p.ink_3[1], p.ink_3[2], 0.42);
-    let track = chrome.track_bg;
-
-    if steps.len() > 16 {
-        let filled = (ratio.clamp(0.0, 1.0) * 1000.0).round() as u16;
-        let rem = 1000u16.saturating_sub(filled);
-        let mut bar = row![].width(Length::Fill).height(Length::Fixed(3.5));
-        if filled > 0 {
-            bar = bar.push(
-                container(space())
-                    .width(Length::FillPortion(filled))
-                    .height(Length::Fill)
-                    .style(move |_| flat_surface(brand, 999.0.into())),
-            );
-        }
-        if rem > 0 {
-            bar = bar.push(space().width(Length::FillPortion(rem)));
-        }
-        return container(bar)
-            .width(Length::Fill)
-            .height(Length::Fixed(3.5))
-            .style(move |_| flat_surface(track, 999.0.into()))
-            .into();
+fn compute_progress_ratio(steps: &[crate::kernel::PlanStepItem]) -> f32 {
+    if steps.is_empty() {
+        return 0.0;
     }
-
-    let mut seg_row = row![].spacing(4).width(Length::Fill);
+    let mut weight = 0.0f32;
     for step in steps {
-        let seg: Element<'a, Message> = if is_step_done(&step.status) {
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(3.5))
-                .style(move |_| flat_surface(brand, 999.0.into()))
-                .into()
-        } else if is_step_failed(&step.status) {
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(3.5))
-                .style(move |_| flat_surface(coral, 999.0.into()))
-                .into()
-        } else if is_step_blocked(&step.status) {
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(3.5))
-                .style(move |_| flat_surface(ochre, 999.0.into()))
-                .into()
+        if is_step_done(&step.status) {
+            weight += 1.0;
         } else if is_step_running(&step.status) {
             let sub_total = step.substeps.len();
-            let sub_done = step
-                .substeps
-                .iter()
-                .filter(|c| is_step_done(&c.status))
-                .count();
-            if sub_total > 0 && sub_done > 0 && sub_done < sub_total {
-                let fill_color = if task_running { brand } else { stale_soft };
-                let partial = row![
-                    container(space())
-                        .width(Length::FillPortion(sub_done as u16))
-                        .height(Length::Fill)
-                        .style(move |_| flat_surface(fill_color, 999.0.into())),
-                    space().width(Length::FillPortion((sub_total - sub_done) as u16)),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill);
-                container(partial)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(3.5))
-                    .style(move |_| flat_surface(track, 999.0.into()))
-                    .into()
+            if sub_total > 0 {
+                let sub_done = step.substeps.iter().filter(|c| is_step_done(&c.status)).count();
+                weight += (sub_done as f32 / sub_total as f32).clamp(0.18, 0.90);
             } else {
-                let fill = if task_running { active_soft } else { stale_soft };
-                container(space())
-                    .width(Length::Fill)
-                    .height(Length::Fixed(3.5))
-                    .style(move |_| flat_surface(fill, 999.0.into()))
-                    .into()
+                weight += 0.35;
             }
-        } else {
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(3.5))
-                .style(move |_| flat_surface(track, 999.0.into()))
-                .into()
-        };
-        seg_row = seg_row.push(seg);
+        }
     }
-
-    seg_row.into()
+    (weight / steps.len() as f32).clamp(0.0, 1.0)
 }
 
-fn build_step_node<'a>(
-    idx: usize,
-    done_s: bool,
-    run_s: bool,
-    fail_s: bool,
-    blk_s: bool,
-    task_running: bool,
-    p: Palette,
-    tone: PaperTone,
-    chrome: PlanChrome,
+fn build_gradient_progress_bar<'a>(
+    ratio: f32,
+    width: f32,
+    start: Color,
+    mid: Color,
+    end: Color,
+    track: Color,
 ) -> Element<'a, Message> {
-    let brand = rgba(p.brand);
-    let coral = rgba(p.coral);
-    let ochre = rgba(p.ochre);
-    let ink3 = rgba(p.ink_3);
-
-    let inner: Element<'a, Message> = if done_s {
-        container(plan_check_icon(10.0, chrome.brand_hex))
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| bordered_surface(p.brand_soft, chrome.done_border, 1.0, 999.0.into()))
-            .into()
-    } else if fail_s {
-        container(ui_icon(UiIcon::Close, 9.5, coral))
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| bordered_surface(p.coral_soft, coral, 1.25, 999.0.into()))
-            .into()
-    } else if blk_s {
-        container(leaf_dot(6.0, ochre))
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| bordered_surface(p.ochre_soft, ochre, 1.25, 999.0.into()))
-            .into()
-    } else if run_s {
-        let dot_color = if task_running { brand } else { ink3 };
-        let fill = if task_running {
-            p.brand_soft
-        } else {
-            p.bg_tint_solid
-        };
-        let border_c = if task_running { brand } else { ink3 };
-        container(leaf_dot(6.0, dot_color))
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| bordered_surface(fill, border_c, 1.4, 999.0.into()))
-            .into()
-    } else {
-        let ring = tone.ring_track();
-        container(
-            text(format!("{}", idx + 1))
-                .size(9.5)
-                .font(mono_font())
-                .color(ink3),
-        )
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| bordered_surface(Color::TRANSPARENT, ring, 1.2, 999.0.into()))
-        .into()
-    };
-
-    container(inner)
-        .width(Length::Fixed(18.0))
-        .padding(Padding {
-            top: 1.0,
-            ..Padding::ZERO
-        })
+    let filled = (ratio.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let rem = 1000u16.saturating_sub(filled);
+    let mut bar = row![].width(Length::Fill).height(Length::Fixed(5.0));
+    if filled > 0 {
+        bar = bar.push(
+            container(space())
+                .width(Length::FillPortion(filled))
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(Gradient::Linear(
+                        Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                            .add_stop(0.0, start)
+                            .add_stop(0.55, mid)
+                            .add_stop(1.0, end),
+                    ))),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    ..container::Style::default()
+                }),
+        );
+    }
+    if rem > 0 {
+        bar = bar.push(space().width(Length::FillPortion(rem)));
+    }
+    container(bar)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(5.0))
+        .style(move |_| flat_surface(track, 999.0.into()))
         .into()
 }
 
@@ -323,13 +179,11 @@ pub(super) fn view_plan_progress<'a>(
     }
 
     let is_dark = tone.is_dark();
-    let chrome = plan_chrome(tone, p);
+    let chrome = plan_chrome(tone);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
-    let ink4 = rgba(p.ink_4);
     let brand = rgba(p.brand);
-    let brand_deep = rgba(p.brand_deep);
     let coral = rgba(p.coral);
     let ochre = rgba(p.ochre);
 
@@ -343,230 +197,121 @@ pub(super) fn view_plan_progress<'a>(
         .any(|s| is_step_blocked(&s.status) || s.substeps.iter().any(|c| is_step_blocked(&c.status)));
     let has_halted = has_failed || has_blocked;
     let all_done = total > 0 && done == total && !has_halted;
-    let ratio = done as f32 / total as f32;
-    let pct = (ratio * 100.0).round() as usize;
+    let ratio = compute_progress_ratio(steps);
 
-    // Smart default: expanded while work is active/incomplete, calm compact bar once 100% done
+    // Smart default: expanded while work is active/incomplete, calm compact single-line once 100% done
     let expanded = plan_expanded_override.unwrap_or(!all_done);
-    let compact_width = content_w < 380.0;
 
-    let ring_accent = if has_failed {
-        coral
+    let (dot_color, grad_start, grad_mid, grad_end) = if has_failed {
+        (
+            coral,
+            Color::from_rgb8(0xB9, 0x2F, 0x22),
+            coral,
+            Color::from_rgb8(0xF5, 0x82, 0x73),
+        )
     } else if has_blocked {
-        ochre
+        (
+            ochre,
+            Color::from_rgb8(0xA6, 0x67, 0x00),
+            ochre,
+            Color::from_rgb8(0xF4, 0xB9, 0x42),
+        )
+    } else if !all_done && !task_running {
+        (
+            ink3,
+            Color::from_rgb8(0x6D, 0x7C, 0x77),
+            ink3,
+            Color::from_rgb8(0x9E, 0xAC, 0xA7),
+        )
     } else {
-        brand
+        (brand, chrome.grad_start, chrome.grad_mid, chrome.grad_end)
     };
 
-    let (count_bg, count_fg) = if all_done {
-        (p.brand_soft, brand_deep)
-    } else if has_failed {
-        (p.coral_soft, coral)
-    } else if has_blocked {
-        (p.ochre_soft, ochre)
-    } else {
-        (p.bg_tint_solid, ink2)
-    };
+    // Option 1: frameless flush-left header directly on canvas with continuous gradient bar (no segments, no box, no divider)
+    let bar_w = (content_w * 0.28).clamp(96.0, 180.0);
+    let progress_bar = build_gradient_progress_bar(
+        ratio,
+        bar_w,
+        grad_start,
+        grad_mid,
+        grad_end,
+        chrome.track_bg,
+    );
 
     let mut header_row = row![
-        plan_progress_ring(
-            ratio,
-            all_done,
-            has_halted,
-            tone.ring_track(),
-            ring_accent,
-            chrome.brand_hex,
-            ink1,
-        ),
+        leaf_dot(7.0, dot_color),
         text("任务计划")
-            .size(13.0)
+            .size(12.5)
             .font(semibold_font())
-            .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
             .color(ink1),
-        container(
-            text(format!("{done}/{total}"))
-                .size(11.0)
-                .font(mono_font())
-                .wrapping(text::Wrapping::None)
-                .color(count_fg),
-        )
-        .padding([2, 7])
-        .style(move |_| flat_surface(count_bg, 999.0.into())),
-        space::horizontal(),
+        progress_bar,
     ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    .spacing(10)
+    .align_y(Alignment::Center);
 
-    if !expanded {
-        if all_done {
-            header_row = header_row.push(
-                text("已全部完成")
-                    .size(11.5)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-            );
-        } else if !compact_width && let Some((focus_status, focus_title)) = find_focus_step(steps) {
-            let failed = is_step_failed(focus_status);
-            let blocked = is_step_blocked(focus_status);
-            let dot_color = if failed {
-                coral
-            } else if blocked {
-                ochre
-            } else if task_running {
-                brand
-            } else {
-                ink3
-            };
-            let title_color = if failed {
-                coral
-            } else if blocked {
-                ochre
-            } else {
-                ink2
-            };
-            let max_chars = ((content_w - 280.0) / 11.5).clamp(8.0, 28.0) as usize;
-            let short_title = truncate_single_line(&focus_title, max_chars);
-            header_row = header_row.push(
-                row![
-                    leaf_dot(5.5, dot_color),
-                    text(short_title)
-                        .size(11.5)
-                        .font(if failed || blocked {
-                            semibold_font()
-                        } else {
-                            ui_font()
-                        })
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(title_color),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        } else {
-            header_row = header_row.push(
-                text(format!("{pct}%"))
+    if all_done {
+        header_row = header_row.push(
+            text(format!("{done}/{total} 已完成"))
+                .size(11.5)
+                .font(mono_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+        );
+    } else if !expanded
+        && let Some((status, title)) = find_focus_step(steps)
+    {
+        let max_chars = ((content_w - bar_w - 190.0) / 12.0).clamp(8.0, 28.0) as usize;
+        let short_title = truncate_single_line(&title, max_chars);
+        header_row = header_row
+            .push(
+                text(format!("{done}/{total}"))
                     .size(11.5)
                     .font(mono_font())
-                    .wrapping(text::Wrapping::None)
-                    .color(ink3),
-            );
-        }
-    } else if all_done {
-        header_row = header_row.push(
-            text("已全部完成")
-                .size(11.5)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(brand_deep),
-        );
-    } else if has_failed {
-        header_row = header_row.push(
-            text("存在异常")
-                .size(11.5)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(coral),
-        );
-    } else if has_blocked {
-        header_row = header_row.push(
-            text("等待处理")
-                .size(11.5)
-                .font(semibold_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ochre),
-        );
-    } else if task_running {
-        header_row = header_row.push(
-            row![
-                leaf_dot(5.5, brand),
-                text("进行中")
+                    .color(ink2),
+            )
+            .push(
+                text(short_title)
                     .size(11.5)
                     .font(semibold_font())
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+                    .color(if is_step_failed(status) {
+                        coral
+                    } else if is_step_blocked(status) {
+                        ochre
+                    } else {
+                        ink1
+                    }),
+            );
     } else {
         header_row = header_row.push(
-            text(format!("{pct}%"))
+            text(format!("{done}/{total}"))
                 .size(11.5)
                 .font(mono_font())
-                .wrapping(text::Wrapping::None)
-                .color(ink3),
+                .color(ink2),
         );
     }
 
-    let chevron_chip = container(chevron_icon(expanded, is_dark))
-        .width(Length::Fixed(22.0))
-        .height(Length::Fixed(22.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| flat_surface(chrome.chevron_bg, 6.0.into()));
-    header_row = header_row.push(chevron_chip);
+    header_row = header_row
+        .push(space::horizontal())
+        .push(chevron_icon(expanded, is_dark));
 
-    let show_track = expanded || !all_done;
-    let mut header_col = column![header_row].spacing(8).width(Length::Fill);
-    if show_track {
-        header_col = header_col.push(build_progress_track(steps, ratio, task_running, p, chrome));
-    }
-
-    let header_radius = if expanded {
-        Radius {
-            top_left: 13.0,
-            top_right: 13.0,
-            bottom_right: 0.0,
-            bottom_left: 0.0,
-        }
-    } else {
-        Radius::from(13.0)
-    };
-
-    let header_btn = button(header_col)
+    let header_btn = button(header_row.width(Length::Fill))
         .width(Length::Fill)
         .padding(Padding {
-            top: 9.0,
-            right: 12.0,
-            bottom: if show_track { 10.0 } else { 9.0 },
-            left: 12.0,
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 0.0,
         })
-        .style(flat_button(
-            Color::TRANSPARENT,
-            chrome.header_hover,
-            ink1,
-            header_radius,
-        ))
+        .style(ghost_button(ink1, ink1))
         .on_press(toggle(!expanded));
 
-    let mut card_col = column![header_btn].spacing(0).width(Length::Fill);
+    let mut root_col = column![header_btn].spacing(6).width(Length::Fill);
 
     if expanded {
-        card_col = card_col.push(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(move |_| flat_surface(chrome.divider, 0.0.into())),
-        );
-
-        let mut list_col = column![]
-            .spacing(3)
-            .padding(Padding {
-                top: 7.0,
-                right: 6.0,
-                bottom: 8.0,
-                left: 6.0,
-            })
-            .width(Length::Fill);
+        let mut list_col = column![].spacing(4).width(Length::Fill);
 
         for (idx, step) in steps.iter().enumerate() {
             let done_s = is_step_done(&step.status);
@@ -575,231 +320,209 @@ pub(super) fn view_plan_progress<'a>(
             let blk_s = is_step_blocked(&step.status);
             let highlighted = run_s || fail_s || blk_s;
 
-            let node = build_step_node(
-                idx,
-                done_s,
-                run_s,
-                fail_s,
-                blk_s,
-                task_running,
-                p,
-                tone,
-                chrome,
-            );
+            let node: Element<'a, Message> = if done_s {
+                container(plan_check_icon(9.5, chrome.white_hex))
+                    .width(Length::Fixed(17.0))
+                    .height(Length::Fixed(17.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(brand, 999.0.into()))
+                    .into()
+            } else if highlighted {
+                let (inner_dot, halo_bg) = if fail_s {
+                    (coral, p.coral_soft)
+                } else if blk_s {
+                    (ochre, p.ochre_soft)
+                } else {
+                    (
+                        if task_running { brand } else { ink3 },
+                        if task_running {
+                            chrome.active_halo
+                        } else {
+                            p.bg_tint_hover
+                        },
+                    )
+                };
+                container(leaf_dot(7.0, inner_dot))
+                    .width(Length::Fixed(17.0))
+                    .height(Length::Fixed(17.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| flat_surface(halo_bg, 999.0.into()))
+                    .into()
+            } else {
+                container(
+                    text(format!("{}", idx + 1))
+                        .size(10.0)
+                        .font(mono_font())
+                        .color(ink2),
+                )
+                .width(Length::Fixed(17.0))
+                .height(Length::Fixed(17.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into()))
+                .into()
+            };
 
-            let mut text_col = column![
+            let title_color = if highlighted {
+                if fail_s {
+                    coral
+                } else if blk_s {
+                    ochre
+                } else {
+                    ink1
+                }
+            } else if done_s {
+                chrome.done_title
+            } else {
+                ink2
+            };
+
+            let mut step_body = column![
                 text(step.title.clone())
                     .size(12.5)
-                    .font(if highlighted {
-                        semibold_font()
-                    } else {
-                        ui_font()
-                    })
+                    .font(if highlighted { semibold_font() } else { ui_font() })
                     .shaping(text::Shaping::Advanced)
-                    .color(if highlighted {
-                        ink1
-                    } else if done_s {
-                        ink2
-                    } else {
-                        ink3
-                    }),
+                    .color(title_color),
             ]
-            .spacing(2)
+            .spacing(3)
             .width(Length::Fill);
 
-            if let Some(note) = &step.note {
-                text_col = text_col.push(
-                    text(note.clone())
+            if highlighted
+                && let Some(note) = step.note.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                step_body = step_body.push(
+                    text(note.trim().to_owned())
                         .size(11.0)
                         .shaping(text::Shaping::Advanced)
-                        .color(ink3),
+                        .color(ink2),
                 );
             }
 
-            let mut step_row = row![node, text_col]
-                .spacing(11)
-                .align_y(Alignment::Start)
-                .width(Length::Fill);
-
-            if !step.substeps.is_empty() {
-                let sub_done = step
-                    .substeps
-                    .iter()
-                    .filter(|c| is_step_done(&c.status))
-                    .count();
-                let sub_all_done = sub_done == step.substeps.len();
-                let (chip_bg, chip_border, chip_fg) = if sub_all_done {
-                    (p.brand_soft, chrome.done_border, brand_deep)
-                } else if highlighted {
-                    (chrome.card_bg, chrome.active_border, ink2)
-                } else {
-                    (p.bg_tint_solid, chrome.card_border, ink3)
-                };
-                step_row = step_row.push(
-                    container(
-                        text(format!("{sub_done}/{}", step.substeps.len()))
-                            .size(10.0)
-                            .font(mono_font())
-                            .wrapping(text::Wrapping::None)
-                            .color(chip_fg),
-                    )
-                    .padding([2, 6])
-                    .style(move |_| bordered_surface(chip_bg, chip_border, 1.0, 999.0.into())),
-                );
-            }
-
-            if highlighted {
-                let (badge_txt, badge_bg, badge_fg) = if fail_s {
-                    (
-                        if step.status == "interrupted" {
-                            "已中断"
-                        } else {
-                            "已失败"
-                        },
-                        p.coral_soft,
-                        coral,
-                    )
-                } else if blk_s {
-                    ("受阻", p.ochre_soft, ochre)
-                } else if task_running {
-                    ("进行中", p.brand_soft, brand_deep)
-                } else {
-                    ("未完成", p.bg_tint_hover, ink2)
-                };
-                step_row = step_row.push(
-                    container(
-                        text(badge_txt)
-                            .size(10.0)
-                            .font(semibold_font())
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(badge_fg),
-                    )
-                    .padding([2, 8])
-                    .style(move |_| flat_surface(badge_bg, capsule_cut_radius())),
-                );
-            }
-
-            let mut step_wrap = column![step_row].spacing(6).width(Length::Fill);
-
-            if !step.substeps.is_empty() {
-                let rail_color = if done_s {
-                    chrome.rail_done
-                } else {
-                    chrome.rail_idle
-                };
-                let mut sub_items = column![].spacing(4).width(Length::Fill);
+            if !step.substeps.is_empty() && (highlighted || !done_s) {
+                let mut sub_col = column![]
+                    .spacing(4)
+                    .padding(Padding {
+                        top: 3.0,
+                        right: 0.0,
+                        bottom: 1.0,
+                        left: 1.0,
+                    })
+                    .width(Length::Fill);
                 for sub in &step.substeps {
                     let s_done = is_step_done(&sub.status);
                     let s_run = is_step_running(&sub.status);
                     let s_fail = is_step_failed(&sub.status);
                     let s_blk = is_step_blocked(&sub.status);
-                    let dot_c = if s_done {
-                        brand
+                    let sub_icon: Element<'a, Message> = if s_done {
+                        container(plan_check_icon(9.5, chrome.brand_hex))
+                            .width(Length::Fixed(12.0))
+                            .align_x(Alignment::Center)
+                            .into()
                     } else if s_fail {
+                        container(leaf_dot(6.0, coral))
+                            .width(Length::Fixed(12.0))
+                            .align_x(Alignment::Center)
+                            .into()
+                    } else if s_blk {
+                        container(leaf_dot(6.0, ochre))
+                            .width(Length::Fixed(12.0))
+                            .align_x(Alignment::Center)
+                            .into()
+                    } else if s_run {
+                        container(leaf_dot(6.0, if task_running { brand } else { ink3 }))
+                            .width(Length::Fixed(12.0))
+                            .align_x(Alignment::Center)
+                            .into()
+                    } else {
+                        container(leaf_dot(5.0, chrome.pending_dot))
+                            .width(Length::Fixed(12.0))
+                            .align_x(Alignment::Center)
+                            .into()
+                    };
+                    let sub_color = if s_fail {
                         coral
                     } else if s_blk {
                         ochre
                     } else if s_run {
-                        if task_running { brand } else { ink3 }
+                        ink1
+                    } else if s_done {
+                        ink2
                     } else {
-                        ink4
+                        ink3
                     };
-                    let mut sub_text = column![
-                        text(sub.title.clone())
-                            .size(11.5)
-                            .font(if s_run || s_fail || s_blk {
-                                semibold_font()
-                            } else {
-                                ui_font()
-                            })
-                            .shaping(text::Shaping::Advanced)
-                            .color(if s_run || s_fail || s_blk {
-                                ink1
-                            } else if s_done {
-                                ink2
-                            } else {
-                                ink3
-                            }),
-                    ]
-                    .spacing(1)
-                    .width(Length::Fill);
-                    if let Some(sub_note) = &sub.note {
-                        sub_text = sub_text.push(
-                            text(sub_note.clone())
-                                .size(10.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        );
-                    }
-                    sub_items = sub_items.push(
+                    sub_col = sub_col.push(
                         row![
-                            container(leaf_dot(5.5, dot_c))
-                                .padding(Padding {
-                                    top: 5.0,
-                                    ..Padding::ZERO
-                                }),
-                            sub_text,
+                            sub_icon,
+                            text(sub.title.clone())
+                                .size(11.5)
+                                .font(if s_run || s_fail || s_blk {
+                                    semibold_font()
+                                } else {
+                                    ui_font()
+                                })
+                                .shaping(text::Shaping::Advanced)
+                                .color(sub_color),
                         ]
                         .spacing(7)
-                        .align_y(Alignment::Start)
-                        .width(Length::Fill),
+                        .align_y(Alignment::Center),
                     );
                 }
-
-                let sub_rail = row![
-                    space().width(Length::Fixed(8.25)),
-                    container(space())
-                        .width(Length::Fixed(1.5))
-                        .height(Length::Fill)
-                        .style(move |_| flat_surface(rail_color, 999.0.into())),
-                    space().width(Length::Fixed(19.25)),
-                    sub_items,
-                ]
-                .height(Length::Shrink)
-                .width(Length::Fill);
-
-                step_wrap = step_wrap.push(sub_rail);
+                step_body = step_body.push(sub_col);
             }
 
+            let step_row = row![
+                container(node).padding(Padding {
+                    top: 1.0,
+                    ..Padding::ZERO
+                }),
+                step_body,
+            ]
+            .spacing(9)
+            .align_y(Alignment::Start)
+            .width(Length::Fill);
+
             if highlighted {
-                let (hi_bg, hi_border) = if fail_s {
-                    (p.coral_soft, chrome.failed_border)
+                let row_bg = if fail_s {
+                    p.coral_soft
                 } else if blk_s {
-                    (p.ochre_soft, chrome.blocked_border)
-                } else if task_running {
-                    (p.brand_mist, chrome.active_border)
+                    p.ochre_soft
                 } else {
-                    (p.bg_tint_solid, chrome.stale_border)
+                    chrome.active_row_bg
                 };
                 list_col = list_col.push(
-                    container(step_wrap)
-                        .padding(Padding::from([8, 9]))
+                    container(step_row)
+                        .padding(Padding::from([8, 10]))
                         .width(Length::Fill)
-                        .style(move |_| bordered_surface(hi_bg, hi_border, 1.0, 10.0.into())),
+                        .style(move |_| flat_surface(row_bg, 10.0.into())),
                 );
             } else {
                 list_col = list_col.push(
-                    container(step_wrap)
-                        .padding(Padding::from([5, 9]))
+                    container(step_row)
+                        .padding(Padding::from([4, 10]))
                         .width(Length::Fill),
                 );
             }
         }
 
-        card_col = card_col.push(
+        root_col = root_col.push(
             container(paper_scroll(list_col, p))
-                .max_height(228.0)
+                .max_height(216.0)
                 .width(Length::Fill),
         );
     }
 
-    container(card_col)
+    container(root_col)
+        .padding(Padding {
+            top: 2.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
         .width(Length::Fixed(content_w))
-        .style(move |_| bordered_surface(chrome.card_bg, chrome.card_border, 1.0, arch_radius()))
         .into()
 }
-
 
 pub(super) fn approval_tool_label(tool: &str) -> &'static str {
     match tool {
@@ -984,7 +707,7 @@ pub(super) fn view_visual_evidence_strip<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::find_focus_step;
+    use super::{compute_progress_ratio, find_focus_step};
     use crate::kernel::PlanStepItem;
 
     fn step(title: &str, status: &str, substeps: Vec<PlanStepItem>) -> PlanStepItem {
@@ -1014,6 +737,8 @@ mod tests {
             find_focus_step(&running_with_sub),
             Some(("in_progress", "子步骤 B".to_owned()))
         );
+        let ratio = compute_progress_ratio(&running_with_sub);
+        assert!(ratio > 0.45 && ratio < 0.55, "ratio={ratio}");
 
         let failed_overrides_running = vec![
             step("进行中步骤", "in_progress", vec![]),
@@ -1029,4 +754,3 @@ mod tests {
         );
     }
 }
-
