@@ -5,8 +5,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-/// Exact QuickAgent four-leaf emerald windmill from `frontend/src/components/BrandMark.tsx`
-/// (`frontend/src/assets/windmill-mark.svg`).
+/// QuickAgent four-leaf emerald wind-swirl mark (`design/quickagent-wind/glide.svg`).
 macro_rules! classic_brand_svg {
     ($vb:literal, $fill:literal) => {
         concat!(
@@ -15,26 +14,26 @@ macro_rules! classic_brand_svg {
             r##"" fill="none"><g fill=""##,
             $fill,
             r##"">
-  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" />
-  <path d="M32.4 29.0C31.5 13.5 39.5 8.5 55.5 8.5C55.5 24.5 50.5 32.5 35.0 31.6L47.2 16.8Z" transform="rotate(180 32 32)" />
-  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8L18.4 18.4Z" />
-  <path d="M29.8 28.4C29.2 17.5 22.0 11.2 10.5 10.5C11.2 22.0 17.5 29.2 28.4 29.8L18.4 18.4Z" transform="rotate(180 32 32)" />
+  <path d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z" />
+  <path d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z" transform="rotate(90 50 50)" />
+  <path d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z" transform="rotate(180 50 50)" />
+  <path d="M47.3 48.5C28 25 43 -1 86 14C70 16 78 31.8 58 36.6Q51 38.3 50 44C50 31.2 58 21.5 70 16.3C55.6 19.6 45.1 31.4 47.3 48.5Z" transform="rotate(270 50 50)" />
 </g></svg>"##
         )
         .as_bytes()
     };
 }
 
-const BRAND_MARK_LIGHT_SVG: &[u8] = classic_brand_svg!("0 0 64 64", "#1d9e75");
-const BRAND_MARK_DARK_SVG: &[u8] = classic_brand_svg!("0 0 64 64", "#29be8f");
+const BRAND_MARK_LIGHT_SVG: &[u8] = classic_brand_svg!("4 4 92 92", "#12976f");
+const BRAND_MARK_DARK_SVG: &[u8] = classic_brand_svg!("4 4 92 92", "#45d3a2");
 
-const BRAND_CLASSIC_FULL_LIGHT: &[u8] = classic_brand_svg!("6 6 52 52", "#1d9e75");
-const BRAND_CLASSIC_TR_LIGHT: &[u8] = classic_brand_svg!("6 20 38 38", "#1d9e75");
-const BRAND_CLASSIC_BL_LIGHT: &[u8] = classic_brand_svg!("20 6 38 38", "#1d9e75");
+const BRAND_CLASSIC_FULL_LIGHT: &[u8] = classic_brand_svg!("6 6 88 88", "#12976f");
+const BRAND_CLASSIC_TR_LIGHT: &[u8] = classic_brand_svg!("8 30 62 62", "#12976f");
+const BRAND_CLASSIC_BL_LIGHT: &[u8] = classic_brand_svg!("30 8 62 62", "#12976f");
 
-const BRAND_CLASSIC_FULL_DARK: &[u8] = classic_brand_svg!("6 6 52 52", "#29be8f");
-const BRAND_CLASSIC_TR_DARK: &[u8] = classic_brand_svg!("6 20 38 38", "#29be8f");
-const BRAND_CLASSIC_BL_DARK: &[u8] = classic_brand_svg!("20 6 38 38", "#29be8f");
+const BRAND_CLASSIC_FULL_DARK: &[u8] = classic_brand_svg!("6 6 88 88", "#45d3a2");
+const BRAND_CLASSIC_TR_DARK: &[u8] = classic_brand_svg!("8 30 62 62", "#45d3a2");
+const BRAND_CLASSIC_BL_DARK: &[u8] = classic_brand_svg!("30 8 62 62", "#45d3a2");
 
 /// Exact React `CodexDock.tsx` 6 top + 2 bottom navigation icons (baked-color native AA SVGs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

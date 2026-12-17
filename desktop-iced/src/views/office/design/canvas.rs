@@ -1764,7 +1764,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 );
             }
         }
-        if let Some(DragMode::RasterPaint { points, erase }) = &interaction.drag
+        if let Some(DragMode::RasterPaint { points, erase, .. }) = &interaction.drag
             && !points.is_empty()
         {
             let r = (self.state.brush_radius * scale).max(1.8);

@@ -182,7 +182,7 @@ pub(super) fn view_reference_overlay<'a>(
         slider(0.25..=1.0, rf.opacity, |v| {
             Message::Design(DesignMessage::SetReferenceOpacity(v))
         })
-        .step(0.05)
+        .step(0.05_f32)
         .width(Length::Fill),
         mini_btn(
             "清空",
