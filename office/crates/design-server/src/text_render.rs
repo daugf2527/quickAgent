@@ -6,7 +6,7 @@
 //! outlines each glyph directly into `tiny_skia::PathBuilder` cubic/quadratic curves,
 //! and fills with full anti-aliasing, opacity, blend mode, and clip-mask support.
 
-use crate::model::{BlendMode, Rgba8, TextAlign};
+use crate::model::{BlendMode, PosterFontStyle, PosterTextStyle, Rgba8, TextAlign};
 use crate::raster::to_skia_blend;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,8 @@ struct LoadedFont {
 struct FontCatalog {
     regular: Vec<LoadedFont>,
     bold: Vec<LoadedFont>,
+    serif: Vec<LoadedFont>,
+    mono: Vec<LoadedFont>,
 }
 
 static SYSTEM_FONTS: OnceLock<FontCatalog> = OnceLock::new();
@@ -63,7 +65,44 @@ impl FontCatalog {
             load_candidate_chain(&scanned, false, &mut loaded_regular_paths, &mut regular);
         }
 
-        Self { regular, bold }
+        let mut serif = Vec::new();
+        let mut mono = Vec::new();
+        let mut seen_serif = HashSet::new();
+        let mut seen_mono = HashSet::new();
+        let (serif_candidates, mono_candidates) = platform_extra_font_candidates();
+        load_candidate_chain(&serif_candidates, false, &mut seen_serif, &mut serif);
+        load_candidate_chain(&mono_candidates, false, &mut seen_mono, &mut mono);
+
+        Self {
+            regular,
+            bold,
+            serif,
+            mono,
+        }
+    }
+
+    /// Resolve a character to `(font_ref, glyph_id, needs_faux_bold)` honoring `PosterFontStyle`.
+    fn resolve_glyph_styled(
+        &self,
+        ch: char,
+        prefer_bold: bool,
+        style: PosterFontStyle,
+    ) -> Option<(&LoadedFont, GlyphId, bool)> {
+        let want_bold = prefer_bold || style == PosterFontStyle::Display;
+        let primary_chain: &[LoadedFont] = match style {
+            PosterFontStyle::Serif => &self.serif,
+            PosterFontStyle::Mono => &self.mono,
+            PosterFontStyle::Sans | PosterFontStyle::Display => &[],
+        };
+        for f in primary_chain {
+            if let Ok(face) = Face::parse(&f.data, f.face_index)
+                && let Some(gid) = face.glyph_index(ch)
+                && gid.0 != 0
+            {
+                return Some((f, gid, want_bold));
+            }
+        }
+        self.resolve_glyph(ch, want_bold)
     }
 
     /// Resolve a character to `(font_ref, glyph_id, needs_faux_bold)`.
@@ -349,6 +388,59 @@ fn platform_font_candidates() -> (Vec<PathBuf>, Vec<PathBuf>) {
     (reg, bold)
 }
 
+fn platform_extra_font_candidates() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    #[cfg(target_os = "windows")]
+    {
+        let win_dir = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let sys_fonts = win_dir.join("Fonts");
+        let serif = vec![
+            sys_fonts.join("simsun.ttc"),
+            sys_fonts.join("STSONG.TTF"),
+            sys_fonts.join("georgia.ttf"),
+            sys_fonts.join("times.ttf"),
+        ];
+        let mono = vec![
+            sys_fonts.join("consola.ttf"),
+            sys_fonts.join("cour.ttf"),
+        ];
+        (serif, mono)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let serif = vec![
+            PathBuf::from("/System/Library/Fonts/Supplemental/Songti.ttc"),
+            PathBuf::from("/System/Library/Fonts/Supplemental/STSong.ttf"),
+            PathBuf::from("/System/Library/Fonts/Supplemental/Georgia.ttf"),
+            PathBuf::from("/System/Library/Fonts/Times.ttc"),
+        ];
+        let mono = vec![
+            PathBuf::from("/System/Library/Fonts/Menlo.ttc"),
+            PathBuf::from("/System/Library/Fonts/SFNSMono.ttf"),
+            PathBuf::from("/System/Library/Fonts/Courier.ttc"),
+        ];
+        (serif, mono)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let serif = vec![
+            PathBuf::from("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"),
+            PathBuf::from("/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc"),
+            PathBuf::from("/usr/share/fonts/truetype/noto/NotoSerifSC-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf"),
+        ];
+        let mono = vec![
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf"),
+        ];
+        (serif, mono)
+    }
+}
+
 fn fallback_scan_font_dirs() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(target_os = "windows")]
@@ -480,21 +572,27 @@ fn shape_line<'a>(
     line: &str,
     font_size: f32,
     bold: bool,
+    style: PosterFontStyle,
+    letter_spacing: f32,
 ) -> (Vec<ShapedGlyph<'a>>, f32) {
     let mut glyphs = Vec::with_capacity(line.len());
     let mut pen_x = 0.0f32;
     let mut prev: Option<(*const LoadedFont, GlyphId)> = None;
+    let char_count = line.chars().filter(|&c| c != '\r').count();
+    let mut emitted = 0usize;
 
     for ch in line.chars() {
         if ch == '\r' {
             continue;
         }
+        emitted += 1;
+        let extra_gap = if emitted < char_count { letter_spacing } else { 0.0 };
         if ch == '\t' {
-            pen_x += font_size * 1.2;
+            pen_x += font_size * 1.2 + extra_gap;
             prev = None;
             continue;
         }
-        if let Some((font, gid, faux_bold)) = catalog.resolve_glyph(ch, bold)
+        if let Some((font, gid, faux_bold)) = catalog.resolve_glyph_styled(ch, bold, style)
             && let Ok(face) = Face::parse(&font.data, font.face_index)
         {
             let px_scale = font_size / (face.units_per_em() as f32).max(1.0);
@@ -509,7 +607,7 @@ fn shape_line<'a>(
                 .glyph_hor_advance(gid)
                 .map(|a| a as f32 * px_scale)
                 .unwrap_or_else(|| if ch.is_ascii() { font_size * 0.55 } else { font_size });
-            pen_x += adv;
+            pen_x += (adv + extra_gap).max(0.0);
             prev = Some((font_ptr, gid));
         } else {
             pen_x += if ch == ' ' {
@@ -518,7 +616,7 @@ fn shape_line<'a>(
                 font_size * 0.55
             } else {
                 font_size
-            };
+            } + extra_gap;
             prev = None;
         }
     }
@@ -527,7 +625,7 @@ fn shape_line<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_text_node(
+pub(crate) fn draw_text_node_styled(
     pixmap: &mut Pixmap,
     x: f32,
     y: f32,
@@ -537,6 +635,7 @@ pub(crate) fn draw_text_node(
     bold: bool,
     color: Rgba8,
     align: TextAlign,
+    text_style: PosterTextStyle,
     opacity: f32,
     blend_mode: BlendMode,
     scale: f32,
@@ -550,44 +649,189 @@ pub(crate) fn draw_text_node(
         return;
     }
 
-    let (ascender_ratio, line_height_ratio) = catalog.primary_metrics(bold);
+    let eff_bold = bold || text_style.font_style == PosterFontStyle::Display;
+    let (ascender_ratio, auto_line_ratio) = catalog.primary_metrics(eff_bold);
+    let line_height_ratio = if text_style.line_height > 0.05 {
+        text_style.line_height.clamp(0.8, 3.0)
+    } else {
+        auto_line_ratio
+    };
+    let letter_spacing = text_style.letter_spacing.clamp(-6.0, 48.0);
     let line_step = font_size * line_height_ratio;
     let first_baseline = y + font_size * ascender_ratio;
 
     let mut normal_pb = PathBuilder::new();
     let mut faux_bold_pb = PathBuilder::new();
 
-    for (line_idx, line) in content.split('\n').enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let (glyphs, line_width) = shape_line(catalog, line, font_size, bold);
-        let start_x = match align {
-            TextAlign::Left => x,
-            TextAlign::Center => x + width * 0.5 - line_width * 0.5,
-            TextAlign::Right => x + width - line_width,
+    if text_style.vertical {
+        // Classic East Asian commercial poster vertical columns (right-to-left)
+        let lines: Vec<&str> = content.split('\n').collect();
+        let col_step = font_size * line_height_ratio.max(1.15);
+        let total_cols_w = (lines.len().max(1) as f32) * col_step;
+        let right_col_x = match align {
+            TextAlign::Left => x + total_cols_w - col_step,
+            TextAlign::Center => x + width * 0.5 + total_cols_w * 0.5 - col_step,
+            TextAlign::Right => x + width - col_step,
         };
-        let baseline_y = first_baseline + line_idx as f32 * line_step;
-
-        for g in glyphs {
-            let Ok(face) = Face::parse(&g.font.data, g.font.face_index) else {
+        let char_step = (font_size * 1.06 + letter_spacing).max(font_size * 0.65);
+        for (col_idx, line) in lines.iter().enumerate() {
+            let col_x = right_col_x - col_idx as f32 * col_step;
+            let mut pen_y = first_baseline;
+            for ch in line.chars() {
+                if ch == '\r' {
+                    continue;
+                }
+                if ch == ' ' {
+                    pen_y += char_step * 0.6;
+                    continue;
+                }
+                if let Some((font, gid, faux_bold)) =
+                    catalog.resolve_glyph_styled(ch, eff_bold, text_style.font_style)
+                    && let Ok(face) = Face::parse(&font.data, font.face_index)
+                {
+                    let px_scale = font_size / (face.units_per_em() as f32).max(1.0);
+                    let adv = face
+                        .glyph_hor_advance(gid)
+                        .map(|a| a as f32 * px_scale)
+                        .unwrap_or(font_size);
+                    let glyph_x = col_x + (font_size - adv) * 0.5;
+                    let target_pb = if faux_bold {
+                        &mut faux_bold_pb
+                    } else {
+                        &mut normal_pb
+                    };
+                    let mut builder = SkiaOutlineBuilder {
+                        pb: target_pb,
+                        pen_x: glyph_x,
+                        baseline_y: pen_y,
+                        px_scale,
+                    };
+                    let _ = face.outline_glyph(gid, &mut builder);
+                }
+                pen_y += char_step;
+            }
+        }
+    } else {
+        for (line_idx, line) in content.split('\n').enumerate() {
+            if line.is_empty() {
                 continue;
+            }
+            let (glyphs, line_width) = shape_line(
+                catalog,
+                line,
+                font_size,
+                eff_bold,
+                text_style.font_style,
+                letter_spacing,
+            );
+            let start_x = match align {
+                TextAlign::Left => x,
+                TextAlign::Center => x + width * 0.5 - line_width * 0.5,
+                TextAlign::Right => x + width - line_width,
             };
-            let target_pb = if g.faux_bold {
-                &mut faux_bold_pb
-            } else {
-                &mut normal_pb
-            };
-            let mut builder = SkiaOutlineBuilder {
-                pb: target_pb,
-                pen_x: start_x + g.x,
-                baseline_y,
-                px_scale: g.px_scale,
-            };
-            let _ = face.outline_glyph(g.gid, &mut builder);
+            let baseline_y = first_baseline + line_idx as f32 * line_step;
+
+            for g in glyphs {
+                let Ok(face) = Face::parse(&g.font.data, g.font.face_index) else {
+                    continue;
+                };
+                let target_pb = if g.faux_bold {
+                    &mut faux_bold_pb
+                } else {
+                    &mut normal_pb
+                };
+                let mut builder = SkiaOutlineBuilder {
+                    pb: target_pb,
+                    pen_x: start_x + g.x,
+                    baseline_y,
+                    px_scale: g.px_scale,
+                };
+                let _ = face.outline_glyph(g.gid, &mut builder);
+            }
         }
     }
 
+    let normal_path = normal_pb.finish();
+    let faux_path = faux_bold_pb.finish();
+    let transform = Transform::from_scale(scale, scale);
+
+    // 1. Optional Poster Outer Glow / Neon Halo behind text
+    if let Some(gc) = text_style.glow_color
+        && text_style.glow_radius > 0.5
+        && let Some(mut glow_pm) = Pixmap::new(pixmap.width(), pixmap.height())
+    {
+        let mut g_paint = SkiaPaint {
+            anti_alias: true,
+            ..SkiaPaint::default()
+        };
+        g_paint.set_color(
+            Color::from_rgba(
+                gc.r as f32 / 255.0,
+                gc.g as f32 / 255.0,
+                gc.b as f32 / 255.0,
+                (gc.alpha_f32() * opacity).clamp(0.0, 1.0),
+            )
+            .unwrap_or(Color::TRANSPARENT),
+        );
+        let glow_spread = Stroke {
+            width: (text_style.glow_radius * 0.35).clamp(1.0, 10.0),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        if let Some(ref path) = normal_path {
+            glow_pm.fill_path(path, &g_paint, FillRule::Winding, transform, None);
+            glow_pm.stroke_path(path, &g_paint, &glow_spread, transform, None);
+        }
+        if let Some(ref path) = faux_path {
+            glow_pm.fill_path(path, &g_paint, FillRule::Winding, transform, None);
+            glow_pm.stroke_path(path, &g_paint, &glow_spread, transform, None);
+        }
+        crate::filters::gaussian_blur_premul(
+            &mut glow_pm,
+            (text_style.glow_radius * scale).clamp(1.0, 64.0),
+        );
+        let pm_paint = tiny_skia::PixmapPaint {
+            opacity: 1.0,
+            blend_mode: to_skia_blend(blend_mode),
+            quality: tiny_skia::FilterQuality::Nearest,
+        };
+        pixmap.draw_pixmap(0, 0, glow_pm.as_ref(), &pm_paint, Transform::identity(), clip_mask);
+    }
+
+    // 2. Optional Poster Outline Stroke behind fill (preserves crisp inner glyph silhouette!)
+    if let Some(sc) = text_style.stroke_color
+        && text_style.stroke_width > 0.1
+    {
+        let mut st_paint = SkiaPaint {
+            anti_alias: true,
+            blend_mode: to_skia_blend(blend_mode),
+            ..SkiaPaint::default()
+        };
+        st_paint.set_color(
+            Color::from_rgba(
+                sc.r as f32 / 255.0,
+                sc.g as f32 / 255.0,
+                sc.b as f32 / 255.0,
+                (sc.alpha_f32() * opacity).clamp(0.0, 1.0),
+            )
+            .unwrap_or(Color::TRANSPARENT),
+        );
+        let outline = Stroke {
+            width: (text_style.stroke_width * 2.0).clamp(0.5, 48.0),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        if let Some(ref path) = normal_path {
+            pixmap.stroke_path(path, &st_paint, &outline, transform, clip_mask);
+        }
+        if let Some(ref path) = faux_path {
+            pixmap.stroke_path(path, &st_paint, &outline, transform, clip_mask);
+        }
+    }
+
+    // 3. Crisp Vector Glyph Fill
     let mut paint = SkiaPaint {
         anti_alias: true,
         blend_mode: to_skia_blend(blend_mode),
@@ -602,19 +846,32 @@ pub(crate) fn draw_text_node(
         )
         .unwrap_or(Color::TRANSPARENT),
     );
-    let transform = Transform::from_scale(scale, scale);
 
-    if let Some(path) = normal_pb.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, clip_mask);
+    if let Some(ref path) = normal_path {
+        pixmap.fill_path(path, &paint, FillRule::Winding, transform, clip_mask);
+        if text_style.font_style == PosterFontStyle::Display {
+            let disp_stroke = Stroke {
+                width: (font_size * 0.028).clamp(0.4, 3.0),
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(path, &paint, &disp_stroke, transform, clip_mask);
+        }
     }
-    if let Some(path) = faux_bold_pb.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, clip_mask);
+    if let Some(ref path) = faux_path {
+        pixmap.fill_path(path, &paint, FillRule::Winding, transform, clip_mask);
+        let faux_w = if text_style.font_style == PosterFontStyle::Display {
+            (font_size * 0.052).clamp(0.6, 3.8)
+        } else {
+            (font_size * 0.032).clamp(0.4, 2.4)
+        };
         let faux_stroke = Stroke {
-            width: (font_size * 0.032).clamp(0.4, 2.4),
+            width: faux_w,
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &paint, &faux_stroke, transform, clip_mask);
+        pixmap.stroke_path(path, &paint, &faux_stroke, transform, clip_mask);
     }
 }

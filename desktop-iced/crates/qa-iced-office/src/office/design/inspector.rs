@@ -9,21 +9,36 @@ use super::region_panel::view_region_fill_panel;
 use super::svg_code::view_svg_source_panel;
 use super::tool_icons::{StudioChromeIcon, chrome_icon};
 use crate::state::{
-    DesignAlign, DesignInspectorTab, DesignMessage, DesignStudioState, Message, PhotoAdjField,
+    DesignAlign, DesignInspectorTab, DesignMessage, DesignPosterMsg, DesignStudioState, Message,
+    PhotoAdjField,
 };
 use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::ui::paper_input_style;
-use crate::views::{bold_font, mono_font, semibold_font, ui_font};
+use crate::views::{mono_font, semibold_font, ui_font};
 use iced::widget::{button, column, container, row, slider, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
-use rust_design::{ArtboardPreset, BlendMode, NodeKind, Paint, Rgba8, TextAlign};
+use rust_design::{
+    ArtboardPreset, BlendMode, GradientMapPreset, NodeKind, Paint, PosterFontStyle, Rgba8,
+    TextAlign,
+};
 
 fn section_title<'a>(label: &'static str, p: Palette) -> Element<'a, Message> {
     text(label)
         .size(11.0)
-        .font(bold_font())
+        .font(semibold_font())
         .shaping(text::Shaping::Advanced)
-        .color(rgba(p.ink_3))
+        .color(rgba(p.ink_2))
+        .into()
+}
+
+fn section_card<'a>(
+    content: impl Into<Element<'a, Message>>,
+    p: Palette,
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([10, 10])
+        .style(move |_| flat_surface(p.bg_tint_panel, 10.0.into()))
         .into()
 }
 
@@ -34,12 +49,124 @@ fn mini_pill<'a>(label: &'a str, active: bool, p: Palette, msg: Message) -> Elem
         text(label)
             .size(10.5)
             .font(if active { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
             .color(fg),
     )
     .padding([4, 7])
     .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 6.0.into()))
     .on_press(msg)
+    .into()
+}
+
+fn mini_pill_fill<'a>(
+    label: &'a str,
+    active: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let bg = if active { p.brand_soft } else { p.bg_paper };
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    button(
+        container(
+            text(label)
+                .size(10.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center),
+    )
+    .width(Length::FillPortion(1))
+    .padding([5, 4])
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
+    .on_press(msg)
+    .into()
+}
+
+fn inspector_tab_btn<'a>(
+    label: &'static str,
+    dot: bool,
+    active: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let bg = if active { p.bg_paper } else { Color::TRANSPARENT };
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    let brand = rgba(p.brand);
+    let inner: Element<'a, Message> = if dot {
+        row![
+            text(label)
+                .size(11.0)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+            container(space().width(Length::Fixed(5.0)).height(Length::Fixed(5.0)))
+                .style(move |_| flat_surface(brand, 3.0.into())),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        text(label)
+            .size(11.0)
+            .font(if active { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(fg)
+            .into()
+    };
+    button(
+        container(inner)
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .width(Length::FillPortion(1))
+    .padding([5, 2])
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
+    .on_press(msg)
+    .into()
+}
+
+fn artboard_preset_card<'a>(
+    preset: ArtboardPreset,
+    active: bool,
+    p: Palette,
+) -> Element<'a, Message> {
+    let (pw, ph) = preset.size();
+    let title = preset
+        .label()
+        .split('(')
+        .next()
+        .unwrap_or(preset.label())
+        .trim();
+    let bg = if active { p.brand_soft } else { p.bg_paper };
+    let title_c = if active { rgba(p.brand_deep) } else { rgba(p.ink_1) };
+    let dim_c = if active { rgba(p.brand_deep).scale_alpha(0.85) } else { rgba(p.ink_3) };
+    button(
+        column![
+            text(title)
+                .size(11.0)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(title_c),
+            text(format!("{:.0} × {:.0}", pw, ph))
+                .size(9.8)
+                .font(mono_font())
+                .wrapping(text::Wrapping::None)
+                .color(dim_c),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+    )
+    .width(Length::FillPortion(1))
+    .padding([7, 9])
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 8.0.into()))
+    .on_press(Message::Design(DesignMessage::SetArtboardPreset(preset)))
     .into()
 }
 
@@ -98,24 +225,31 @@ fn swatch_grid<'a>(
     p: Palette,
     on_pick: impl Fn(Rgba8) -> Message,
 ) -> Element<'a, Message> {
-    let mut rows = column![].spacing(4);
+    let mut rows = column![].spacing(5).width(Length::Fill);
     for chunk in swatches.chunks(6) {
-        let mut r = row![].spacing(4);
+        let mut r = row![].spacing(5).width(Length::Fill);
         for &c in chunk {
             let color = Color::from_rgba8(c.r, c.g, c.b, c.alpha_f32());
-            let border_col = rgba(p.ink_4).scale_alpha(0.45);
+            let subtle = rgba(p.ink_4).scale_alpha(0.22);
+            let is_light = (c.r as u16 + c.g as u16 + c.b as u16) > 680;
             r = r.push(
                 button(space::horizontal())
-                    .width(Length::Fixed(28.0))
-                    .height(Length::Fixed(18.0))
+                    .width(Length::FillPortion(1))
+                    .height(Length::Fixed(22.0))
                     .style(move |_, status| {
                         let hovered = matches!(status, button::Status::Hovered);
                         button::Style {
                             background: Some(color.into()),
                             border: Border {
-                                color: if hovered { rgba(p.brand) } else { border_col },
-                                width: if hovered { 1.8 } else { 1.0 },
-                                radius: 5.0.into(),
+                                color: if hovered {
+                                    rgba(p.brand)
+                                } else if is_light {
+                                    subtle
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: if hovered { 1.8 } else if is_light { 1.0 } else { 0.0 },
+                                radius: 6.0.into(),
                             },
                             ..button::Style::default()
                         }
@@ -150,39 +284,50 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
 
-    let tabs = row![
-        mini_pill(
-            "属性",
-            st.inspector_tab == DesignInspectorTab::Properties,
-            p,
-            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Properties)),
-        ),
-        mini_pill(
-            "标注",
-            st.inspector_tab == DesignInspectorTab::Handoff,
-            p,
-            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Handoff)),
-        ),
-        mini_pill(
-            "画笔",
-            st.inspector_tab == DesignInspectorTab::Brushes,
-            p,
-            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Brushes)),
-        ),
-        mini_pill(
-            "铺调",
-            st.inspector_tab == DesignInspectorTab::RegionFill,
-            p,
-            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::RegionFill)),
-        ),
-        mini_pill(
-            if st.doc.source_script.is_some() { "源码●" } else { "源码" },
-            st.inspector_tab == DesignInspectorTab::SvgSource,
-            p,
-            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::SvgSource)),
-        ),
-    ]
-    .spacing(4);
+    let tabs = container(
+        row![
+            inspector_tab_btn(
+                "属性",
+                false,
+                st.inspector_tab == DesignInspectorTab::Properties,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Properties)),
+            ),
+            inspector_tab_btn(
+                "标注",
+                false,
+                st.inspector_tab == DesignInspectorTab::Handoff,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Handoff)),
+            ),
+            inspector_tab_btn(
+                "画笔",
+                false,
+                st.inspector_tab == DesignInspectorTab::Brushes,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Brushes)),
+            ),
+            inspector_tab_btn(
+                "铺调",
+                false,
+                st.inspector_tab == DesignInspectorTab::RegionFill,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::RegionFill)),
+            ),
+            inspector_tab_btn(
+                "源码",
+                st.doc.source_script.is_some(),
+                st.inspector_tab == DesignInspectorTab::SvgSource,
+                p,
+                Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::SvgSource)),
+            ),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(3)
+    .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
 
     let content: Element<'a, Message> = match st.inspector_tab {
         DesignInspectorTab::Handoff => view_handoff_panel(st, p),
@@ -267,6 +412,52 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     ));
                 }
                 col = col.push(crop_row);
+                // Non-destructive Grayscale Layer Mask (`图层黑白蒙版`)
+                let mask_row = if node.layer_mask.is_none() {
+                    row![mini_pill(
+                        "+ 黑白蒙版",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(DesignPosterMsg::AddLayerMask)),
+                    )]
+                    .spacing(4)
+                } else {
+                    let mut mr = row![
+                        mini_pill(
+                            if st.editing_layer_mask { "蒙版绘制中" } else { "编辑蒙版" },
+                            st.editing_layer_mask,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::ToggleEditLayerMask
+                            )),
+                        ),
+                        mini_pill(
+                            "反相",
+                            false,
+                            p,
+                            Message::Design(DesignMessage::Poster(DesignPosterMsg::InvertLayerMask)),
+                        ),
+                        mini_pill(
+                            "删蒙版",
+                            false,
+                            p,
+                            Message::Design(DesignMessage::Poster(DesignPosterMsg::RemoveLayerMask)),
+                        ),
+                    ]
+                    .spacing(4);
+                    if st.editing_layer_mask {
+                        mr = mr.push(mini_pill(
+                            "黑白(X)",
+                            true,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SwapMaskBlackWhite
+                            )),
+                        ));
+                    }
+                    mr
+                };
+                col = col.push(mask_row);
                 if sel_count >= 2 {
                     col = col.push(
                         row![
@@ -315,6 +506,118 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                         ]
                         .spacing(4),
                     );
+                    let ts = node.text_style;
+                    col = col.push(section_title("海报排版与特效", p));
+                    let mut font_row = row![].spacing(4);
+                    for fs in PosterFontStyle::ALL {
+                        font_row = font_row.push(mini_pill(
+                            fs.label(),
+                            ts.font_style == fs,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetTextFontStyle(fs),
+                            )),
+                        ));
+                    }
+                    col = col.push(font_row);
+                    col = col.push(
+                        row![
+                            mini_pill(
+                                if ts.vertical { "竖排文字:开" } else { "竖排文字" },
+                                ts.vertical,
+                                p,
+                                Message::Design(DesignMessage::Poster(
+                                    DesignPosterMsg::ToggleTextVertical
+                                )),
+                            ),
+                            mini_pill(
+                                "无描边",
+                                ts.stroke_color.is_none(),
+                                p,
+                                Message::Design(DesignMessage::Poster(
+                                    DesignPosterMsg::SetTextOutlineColor(None)
+                                )),
+                            ),
+                            mini_pill(
+                                "无发光",
+                                ts.glow_color.is_none(),
+                                p,
+                                Message::Design(DesignMessage::Poster(
+                                    DesignPosterMsg::SetTextGlowColor(None)
+                                )),
+                            ),
+                        ]
+                        .spacing(4),
+                    );
+                    col = col.push(prop_slider(
+                        "字距",
+                        format!("{:+.0} px", ts.letter_spacing),
+                        -6.0..=36.0,
+                        ts.letter_spacing.clamp(-6.0, 36.0),
+                        1.0,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetTextLetterSpacing(v))),
+                    ));
+                    let eff_lh = if ts.line_height <= 0.1 { 1.28 } else { ts.line_height };
+                    col = col.push(prop_slider(
+                        "行距",
+                        format!("{:.2}×", eff_lh),
+                        0.85..=2.5,
+                        eff_lh.clamp(0.85, 2.5),
+                        0.05,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetTextLineHeight(v))),
+                    ));
+                    col = col.push(prop_slider(
+                        "文字描边",
+                        format!("{:.1} px", ts.stroke_width),
+                        0.0..=16.0,
+                        ts.stroke_width.clamp(0.0, 16.0),
+                        0.5,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetTextOutlineWidth(v))),
+                    ));
+                    col = col.push(swatch_grid(
+                        &[
+                            Rgba8::rgb(0x0F, 0x17, 0x2A),
+                            Rgba8::WHITE,
+                            Rgba8::rgb(0xF5, 0x9E, 0x0B),
+                            Rgba8::rgb(0x10, 0xB9, 0x81),
+                            Rgba8::rgb(0xE1, 0x1D, 0x48),
+                            Rgba8::rgb(0x63, 0x66, 0xF1),
+                        ],
+                        p,
+                        |c| {
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetTextOutlineColor(Some(c)),
+                            ))
+                        },
+                    ));
+                    col = col.push(prop_slider(
+                        "外发光",
+                        format!("{:.1} px", ts.glow_radius),
+                        0.0..=32.0,
+                        ts.glow_radius.clamp(0.0, 32.0),
+                        1.0,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetTextGlowRadius(v))),
+                    ));
+                    col = col.push(swatch_grid(
+                        &[
+                            Rgba8::WHITE,
+                            Rgba8::rgb(0x38, 0xBD, 0xF8),
+                            Rgba8::rgb(0xFB, 0xBF, 0x24),
+                            Rgba8::rgb(0xF4, 0x72, 0xB6),
+                            Rgba8::rgb(0x10, 0xB9, 0x81),
+                            Rgba8::rgb(0xA8, 0x55, 0xF7),
+                        ],
+                        p,
+                        |c| {
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetTextGlowColor(Some(c)),
+                            ))
+                        },
+                    ));
                 }
 
                 // PS Camera Raw Photo Editing controls for Image layers
@@ -647,40 +950,229 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     p,
                     |v| Message::Design(DesignMessage::SetLayerChromaticAberration(v)),
                 ));
-            } else {
-                // Artboard presets & background when nothing selected
-                col = col.push(section_title("画板规格（UI / SVG 预设）", p));
-                for preset in ArtboardPreset::ALL {
-                    let (pw, ph) = preset.size();
-                    let active = (st.doc.artboard.width - pw).abs() < 1.0
-                        && (st.doc.artboard.height - ph).abs() < 1.0;
-                    col = col.push(mini_pill(
-                        preset.label(),
-                        active,
+                col = col.push(prop_slider(
+                    "图层亮度",
+                    format!("{:+.0}%", fl.brightness * 100.0),
+                    -0.5..=0.5,
+                    fl.brightness.clamp(-0.5, 0.5),
+                    0.02,
+                    p,
+                    |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetLayerBrightness(v))),
+                ));
+                col = col.push(prop_slider(
+                    "图层对比",
+                    format!("{:+.0}%", fl.contrast * 100.0),
+                    -0.5..=0.5,
+                    fl.contrast.clamp(-0.5, 0.5),
+                    0.02,
+                    p,
+                    |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetLayerContrast(v))),
+                ));
+                col = col.push(section_title("图层渐变映射（色阶重映射）", p));
+                let mut gm_rows = column![].spacing(4);
+                for chunk in GradientMapPreset::ALL.chunks(3) {
+                    let mut r = row![].spacing(4);
+                    for &preset in chunk {
+                        r = r.push(mini_pill(
+                            preset.label(),
+                            fl.gradient_map == preset,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetLayerGradientMap(preset),
+                            )),
+                        ));
+                    }
+                    gm_rows = gm_rows.push(r);
+                }
+                col = col.push(gm_rows);
+                if fl.gradient_map != GradientMapPreset::None {
+                    col = col.push(prop_slider(
+                        "映射强度",
+                        format!("{:.0}%", fl.gradient_map_strength * 100.0),
+                        0.0..=1.0,
+                        fl.gradient_map_strength.clamp(0.0, 1.0),
+                        0.05,
                         p,
-                        Message::Design(DesignMessage::SetArtboardPreset(preset)),
+                        |v| {
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetLayerGradientMapStrength(v),
+                            ))
+                        },
                     ));
                 }
-                col = col.push(section_title("画板背景色", p));
-                col = col.push(
-                    text_input("#FFFFFF", &st.artboard_bg_input)
-                        .size(11.5)
-                        .padding([5, 8])
-                        .style(paper_input_style(p))
-                        .on_input(|v| Message::Design(DesignMessage::ArtboardBgHexChanged(v))),
-                );
-                col = col.push(swatch_grid(
-                    &[
-                        Rgba8::WHITE,
-                        Rgba8::rgb(0xF8, 0xFA, 0xFC),
-                        Rgba8::rgb(0xF3, 0xF7, 0xF5),
-                        Rgba8::rgb(0x11, 0x18, 0x27),
-                        Rgba8::rgb(0x0F, 0x17, 0x2A),
-                        Rgba8::rgb(0x1E, 0x29, 0x3B),
-                    ],
+            } else {
+                // Artboard Presets — clean 2-column studio tile grid inside frameless tinted card
+                let cur_w = st.doc.artboard.width;
+                let cur_h = st.doc.artboard.height;
+                let is_preset = |pr: ArtboardPreset| {
+                    let (pw, ph) = pr.size();
+                    (cur_w - pw).abs() < 1.0 && (cur_h - ph).abs() < 1.0
+                };
+                let cur_info_tile = container(
+                    column![
+                        text("当前画布")
+                            .size(11.0)
+                            .font(ui_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(rgba(p.ink_3)),
+                        text(format!("{:.0} × {:.0}", cur_w, cur_h))
+                            .size(9.8)
+                            .font(mono_font())
+                            .wrapping(text::Wrapping::None)
+                            .color(ink1),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                )
+                .width(Length::FillPortion(1))
+                .padding([7, 9])
+                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()));
+
+                let mut preset_rows = column![
+                    row![
+                        section_title("画板规格", p),
+                        space::horizontal(),
+                        text(format!("{} 图层", st.doc.layers.len()))
+                            .size(10.0)
+                            .font(mono_font())
+                            .color(rgba(p.ink_3)),
+                    ]
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6);
+                let mut cur_tile_opt = Some(cur_info_tile);
+                for chunk in ArtboardPreset::ALL.chunks(2) {
+                    let mut r = row![].spacing(6).width(Length::Fill);
+                    for &preset in chunk {
+                        r = r.push(artboard_preset_card(preset, is_preset(preset), p));
+                    }
+                    if chunk.len() == 1
+                        && let Some(tile) = cur_tile_opt.take()
+                    {
+                        r = r.push(tile);
+                    }
+                    preset_rows = preset_rows.push(r);
+                }
+                let preset_card = section_card(preset_rows, p);
+                col = col.push(preset_card);
+
+                // Artboard Background Color Card
+                let ab_bg = st.doc.artboard.background;
+                let ab_col = Color::from_rgba8(ab_bg.r, ab_bg.g, ab_bg.b, ab_bg.alpha_f32());
+                let bg_card = section_card(
+                    column![
+                        section_title("画板背景色", p),
+                        row![
+                            container(space().width(Length::Fixed(24.0)).height(Length::Fixed(24.0)))
+                                .style(move |_| flat_surface(ab_col, 7.0.into())),
+                            text_input("#FFFFFF", &st.artboard_bg_input)
+                                .size(11.5)
+                                .padding([5, 8])
+                                .style(paper_input_style(p))
+                                .on_input(|v| Message::Design(DesignMessage::ArtboardBgHexChanged(v))),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                        swatch_grid(
+                            &[
+                                Rgba8::WHITE,
+                                Rgba8::rgb(0xF8, 0xFA, 0xFC),
+                                Rgba8::rgb(0xF3, 0xF7, 0xF5),
+                                Rgba8::rgb(0x11, 0x18, 0x27),
+                                Rgba8::rgb(0x0F, 0x17, 0x2A),
+                                Rgba8::rgb(0x1E, 0x29, 0x3B),
+                            ],
+                            p,
+                            |c| Message::Design(DesignMessage::ApplyArtboardBg(c)),
+                        ),
+                    ]
+                    .spacing(8),
                     p,
-                    |c| Message::Design(DesignMessage::ApplyArtboardBg(c)),
-                ));
+                );
+                col = col.push(bg_card);
+
+                // Document-wide Commercial Poster Cinema Grading & Paper Grain Card
+                let pg = st.doc.post_grade;
+                let mut doc_gm_rows = column![].spacing(5).width(Length::Fill);
+                for chunk in GradientMapPreset::ALL.chunks(3) {
+                    let mut r = row![].spacing(5).width(Length::Fill);
+                    for &preset in chunk {
+                        r = r.push(mini_pill_fill(
+                            preset.label(),
+                            pg.gradient_map == preset,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetDocGradientMap(preset),
+                            )),
+                        ));
+                    }
+                    for _ in chunk.len()..3 {
+                        r = r.push(space().width(Length::FillPortion(1)));
+                    }
+                    doc_gm_rows = doc_gm_rows.push(r);
+                }
+                let mut grade_col = column![
+                    row![
+                        section_title("全局海报调色", p),
+                        space::horizontal(),
+                        mini_pill(
+                            "重置",
+                            !pg.is_default() || st.doc.paper_grain > 0.001,
+                            p,
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::ResetDocPostGrade
+                            )),
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                    doc_gm_rows,
+                ]
+                .spacing(8);
+                if pg.gradient_map != GradientMapPreset::None {
+                    grade_col = grade_col.push(prop_slider(
+                        "映射强度",
+                        format!("{:.0}%", pg.gradient_map_strength * 100.0),
+                        0.0..=1.0,
+                        pg.gradient_map_strength.clamp(0.0, 1.0),
+                        0.05,
+                        p,
+                        |v| {
+                            Message::Design(DesignMessage::Poster(
+                                DesignPosterMsg::SetDocGradientMapStrength(v),
+                            ))
+                        },
+                    ));
+                }
+                grade_col = grade_col
+                    .push(prop_slider(
+                        "全局亮度",
+                        format!("{:+.0}%", pg.brightness * 100.0),
+                        -0.5..=0.5,
+                        pg.brightness.clamp(-0.5, 0.5),
+                        0.02,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetDocBrightness(v))),
+                    ))
+                    .push(prop_slider(
+                        "全局对比",
+                        format!("{:+.0}%", pg.contrast * 100.0),
+                        -0.5..=0.5,
+                        pg.contrast.clamp(-0.5, 0.5),
+                        0.02,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetDocContrast(v))),
+                    ))
+                    .push(prop_slider(
+                        "印刷纸纹",
+                        format!("{:.0}%", st.doc.paper_grain * 100.0),
+                        0.0..=1.0,
+                        st.doc.paper_grain.clamp(0.0, 1.0),
+                        0.05,
+                        p,
+                        |v| Message::Design(DesignMessage::Poster(DesignPosterMsg::SetDocPaperGrain(v))),
+                    ));
+                col = col.push(section_card(grade_col, p));
             }
 
             paper_scroll(
@@ -692,13 +1184,13 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                 }),
                 p,
             )
-                .height(Length::Fill)
-                .into()
+            .height(Length::Fill)
+            .into()
         }
     };
 
     container(column![tabs, content].spacing(10).height(Length::Fill))
-        .width(Length::Fixed(272.0))
+        .width(Length::Fixed(288.0))
         .height(Length::Fill)
         .padding(Padding::from([10, 10]))
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()))

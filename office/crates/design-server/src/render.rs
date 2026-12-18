@@ -218,7 +218,11 @@ fn build_layer_clip_mask(
 ) -> Option<tiny_skia::Mask> {
     let node = doc.layers.get(layer_idx)?;
     let base_idx = doc.clip_base_index(layer_idx);
-    if node.clip_rect.is_none() && node.clip_path.is_none() && base_idx.is_none() {
+    if node.clip_rect.is_none()
+        && node.clip_path.is_none()
+        && base_idx.is_none()
+        && node.layer_mask.is_none()
+    {
         return None;
     }
     let transform = Transform::from_scale(scale, scale);
@@ -275,6 +279,27 @@ fn build_layer_clip_mask(
             m.intersect_path(&path, FillRule::Winding, true, transform);
         } else if let Some(mut m) = tiny_skia::Mask::new(pix_w, pix_h) {
             m.fill_path(&path, FillRule::Winding, true, transform);
+            mask = Some(m);
+        }
+    }
+    if let Some(lm) = &node.layer_mask {
+        let inv_scale = 1.0 / scale.max(0.01);
+        let mut lm_data = vec![0u8; (pix_w as usize) * (pix_h as usize)];
+        for py in 0..pix_h {
+            let doc_y = (py as f32 + 0.5) * inv_scale;
+            let row = (py as usize) * (pix_w as usize);
+            for px in 0..pix_w {
+                let doc_x = (px as f32 + 0.5) * inv_scale;
+                lm_data[row + px as usize] = lm.visibility_at(doc_x, doc_y);
+            }
+        }
+        if let Some(existing) = mask.as_mut() {
+            for (dst, src) in existing.data_mut().iter_mut().zip(lm_data.iter()) {
+                *dst = ((*dst as u16 * *src as u16 + 127) / 255) as u8;
+            }
+        } else if let Some(size) = tiny_skia::IntSize::from_wh(pix_w, pix_h)
+            && let Some(m) = tiny_skia::Mask::from_vec(lm_data, size)
+        {
             mask = Some(m);
         }
     }
@@ -398,7 +423,7 @@ fn draw_node(
             align,
             ..
         } => {
-            crate::text_render::draw_text_node(
+            crate::text_render::draw_text_node_styled(
                 pixmap,
                 *x,
                 *y,
@@ -408,6 +433,7 @@ fn draw_node(
                 *bold,
                 *color,
                 *align,
+                node.text_style,
                 node.opacity,
                 node.blend_mode,
                 scale,
@@ -483,6 +509,9 @@ pub fn render_document_pixmap(doc: &DesignDocument, scale: f32) -> Result<Pixmap
     for (idx, node) in doc.layers.iter().enumerate() {
         let clip_mask = build_layer_clip_mask(doc, idx, w, h, scale);
         draw_node_with_filters(&mut pixmap, node, scale, clip_mask.as_ref());
+    }
+    if !doc.post_grade.is_default() {
+        crate::filters::apply_layer_filters(&mut pixmap, doc.post_grade, scale);
     }
     if doc.paper_grain > 0.001 {
         apply_paper_grain(&mut pixmap, doc.paper_grain.clamp(0.0, 1.0));

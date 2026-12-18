@@ -6,6 +6,7 @@ pub(crate) use qa_iced_state::kernel;
 pub(crate) use qa_iced_state::state;
 
 pub mod markdown_view;
+pub mod numbered_editor;
 pub mod preview_syntax;
 pub mod selection_toolbar;
 pub mod text_cache;

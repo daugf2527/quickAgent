@@ -22,10 +22,40 @@ use rust_design::{
 fn sec_title<'a>(label: &'static str, p: Palette) -> Element<'a, Message> {
     text(label)
         .size(11.0)
-        .font(bold_font())
+        .font(semibold_font())
         .shaping(text::Shaping::Advanced)
-        .color(rgba(p.ink_3))
+        .color(rgba(p.ink_2))
         .into()
+}
+
+fn handoff_card<'a>(content: impl Into<Element<'a, Message>>, p: Palette) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([10, 10])
+        .style(move |_| flat_surface(p.bg_tint_panel, 10.0.into()))
+        .into()
+}
+
+fn pill_fill<'a>(label: &'a str, active: bool, p: Palette, msg: Message) -> Element<'a, Message> {
+    let bg = if active { p.brand_soft } else { p.bg_paper };
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    button(
+        container(
+            text(label)
+                .size(10.4)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center),
+    )
+    .width(Length::FillPortion(1))
+    .padding([5, 4])
+    .style(flat_button(bg, p.bg_tint_hover, rgba(p.ink_1), 7.0.into()))
+    .on_press(msg)
+    .into()
 }
 
 fn pill<'a>(label: &'a str, active: bool, p: Palette, msg: Message) -> Element<'a, Message> {
@@ -83,7 +113,7 @@ pub(super) fn view_handoff_panel<'a>(
     for s in &screens {
         let is_active = active_screen_id == Some(s.id.as_str());
         let label = format!("{} ({}×{})", s.name, s.width.round() as i32, s.height.round() as i32);
-        let bg = if is_active { p.brand_soft } else { p.bg_tint_solid };
+        let bg = if is_active { p.brand_soft } else { p.bg_paper };
         let fg = if is_active { brand_deep } else { ink1 };
         screen_list = screen_list.push(
             button(
@@ -94,13 +124,13 @@ pub(super) fn view_handoff_panel<'a>(
                     .color(fg),
             )
             .width(Length::Fill)
-            .padding([5, 8])
-            .style(flat_button(bg, p.bg_tint_hover, ink1, 6.0.into()))
+            .padding([6, 9])
+            .style(flat_button(bg, p.bg_tint_hover, ink1, 7.0.into()))
             .on_press(Message::Design(DesignMessage::ProtoFocusScreen(s.id.clone()))),
         );
     }
 
-    body = body.push(
+    body = body.push(handoff_card(
         column![
             row![
                 sec_title("原型页面流", p),
@@ -110,35 +140,35 @@ pub(super) fn view_handoff_panel<'a>(
             .align_y(Alignment::Center),
             screen_list,
             row![
-                pill(
+                pill_fill(
                     if st.show_proto_links { "连线:开" } else { "连线:关" },
                     st.show_proto_links,
                     p,
                     Message::Design(DesignMessage::ProtoToggleLinks),
                 ),
-                pill(
+                pill_fill(
                     if st.show_prd_pins { "批注:开" } else { "批注:关" },
                     st.show_prd_pins,
                     p,
                     Message::Design(DesignMessage::ProtoTogglePrdPins),
                 ),
-                pill(
-                    if st.proto_dark_variant { "切浅色版" } else { "切暗黑版" },
+                pill_fill(
+                    if st.proto_dark_variant { "切浅色" } else { "切暗黑" },
                     st.proto_dark_variant,
                     p,
                     Message::Design(DesignMessage::ToggleProtoThemeVariant),
                 ),
             ]
-            .spacing(4),
+            .spacing(5),
             row![
-                pill("交互 HTML", false, p, Message::Design(DesignMessage::ExportPrototypeHtml)),
-                pill("批量切图", false, p, Message::Design(DesignMessage::ExportBatchSlices)),
-                pill("DESIGN.md", false, p, Message::Design(DesignMessage::ExportDesignMd)),
+                pill_fill("交互 HTML", false, p, Message::Design(DesignMessage::ExportPrototypeHtml)),
+                pill_fill("批量切图", false, p, Message::Design(DesignMessage::ExportBatchSlices)),
+                pill_fill("DESIGN.md", false, p, Message::Design(DesignMessage::ExportDesignMd)),
             ]
-            .spacing(4),
+            .spacing(5),
             row![
-                pill("Tokens", false, p, Message::Design(DesignMessage::ExportDesignTokensCss)),
-                pill(
+                pill_fill("Tokens", false, p, Message::Design(DesignMessage::ExportDesignTokensCss)),
+                pill_fill(
                     "React",
                     false,
                     p,
@@ -146,7 +176,7 @@ pub(super) fn view_handoff_panel<'a>(
                         SemanticCodeTarget::ReactTailwind,
                     )),
                 ),
-                pill(
+                pill_fill(
                     "HTML",
                     false,
                     p,
@@ -154,7 +184,7 @@ pub(super) fn view_handoff_panel<'a>(
                         SemanticCodeTarget::HtmlTailwind,
                     )),
                 ),
-                pill(
+                pill_fill(
                     "Iced",
                     false,
                     p,
@@ -163,10 +193,11 @@ pub(super) fn view_handoff_panel<'a>(
                     )),
                 ),
             ]
-            .spacing(4),
+            .spacing(5),
         ]
-        .spacing(6),
-    );
+        .spacing(7),
+        p,
+    ));
 
     // 1.5 Multi-unit selector (px / rem / rpx / dp)
     let mut unit_row = row![

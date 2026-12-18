@@ -28,6 +28,13 @@ pub fn design_tool_icon<'a, M: 'a>(tool: DesignTool, size: f32, color: Color) ->
             size,
             color,
         ),
+        // Magic Wand Selection (K)
+        DesignTool::MagicWand => tinted_svg_icon(
+            "dt_wand",
+            r#"<path d="M4.5 19.5L15.2 8.8"/><path d="M13.2 6.8L17.2 10.8"/><path d="M15.5 3.5V6.2M15.5 11.2V13.2M10.8 8.5H8.5M18.2 8.5H20.8M18.6 5.4L19.8 4.2"/>"#,
+            size,
+            color,
+        ),
         // Classic Fountain Pen Nib (P)
         DesignTool::Pen => tinted_svg_icon(
             "dt_pen",

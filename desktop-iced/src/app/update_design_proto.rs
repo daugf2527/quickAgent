@@ -645,6 +645,8 @@ impl QuickAgentApp {
             }
             SetCodeSubTab(show_script) => {
                 self.state.design_studio.show_source_script_tab = show_script;
+                self.state.design_studio.source_editor_dirty = true;
+                self.state.design_studio.ensure_source_editor_synced();
                 Task::none()
             }
             CopySourceScript => {

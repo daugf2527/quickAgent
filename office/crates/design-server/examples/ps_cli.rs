@@ -113,6 +113,7 @@ fn main() -> Result<()> {
                     links: Vec::new(),
                     annotations: Vec::new(),
                     paper_grain: 0.0,
+                    post_grade: rust_design::LayerFilters::default(),
                     source_script: None,
                 });
                 println!("[{idx}] imported {}x{}", buf.width, buf.height);

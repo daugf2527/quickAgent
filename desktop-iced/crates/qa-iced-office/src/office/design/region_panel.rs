@@ -6,10 +6,10 @@ use crate::state::{
     DesignMessage, DesignStudioState, Message, RegionFillShadingKind, RegionFillStyleKind,
     RegionFillTarget, RegionLightPreset,
 };
-use crate::theme::{Palette, flat_button, flat_surface, rgba};
+use crate::theme::{Palette, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use iced::widget::{button, column, container, row, slider, space, text};
-use iced::{Alignment, Border, Color, Element, Length};
+use iced::{Alignment, Border, Color, Element, Length, Padding};
 use rust_design::{NodeKind, Rgba8};
 
 fn pill_btn<'a>(
@@ -22,21 +22,35 @@ fn pill_btn<'a>(
     let ink2 = rgba(p.ink_2);
     let ink1 = rgba(p.ink_1);
     button(
-        text(label)
-            .size(10.5)
-            .font(if active { semibold_font() } else { ui_font() })
-            .shaping(text::Shaping::Advanced)
-            .color(if active { brand_deep } else { ink2 }),
+        container(
+            text(label)
+                .size(10.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink2 }),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center),
     )
-    .padding([4, 7])
+    .width(Length::FillPortion(1))
+    .padding([5, 4])
     .style(flat_button(
-        if active { p.brand_soft } else { p.bg_tint_solid },
+        if active { p.brand_soft } else { p.bg_paper },
         p.bg_tint_hover,
         ink1,
-        6.0.into(),
+        7.0.into(),
     ))
     .on_press(msg)
     .into()
+}
+
+fn region_card<'a>(content: impl Into<Element<'a, Message>>, p: Palette) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([10, 10])
+        .style(move |_| flat_surface(p.bg_tint_panel, 10.0.into()))
+        .into()
 }
 
 fn slider_row<'a>(
@@ -50,10 +64,12 @@ fn slider_row<'a>(
 ) -> Element<'a, Message> {
     let ink2 = rgba(p.ink_2);
     let ink1 = rgba(p.ink_1);
+    let brand = rgba(p.brand);
+    let rail_bg = rgba(p.ink_4).scale_alpha(0.35);
     column![
         row![
             text(label)
-                .size(10.5)
+                .size(10.8)
                 .font(ui_font())
                 .shaping(text::Shaping::Advanced)
                 .color(ink2),
@@ -61,9 +77,28 @@ fn slider_row<'a>(
             text(val_text).size(10.5).font(mono_font()).color(ink1),
         ]
         .align_y(Alignment::Center),
-        slider(range, value, on_change).step(step).width(Length::Fill),
+        slider(range, value, on_change)
+            .step(step)
+            .width(Length::Fill)
+            .height(15.0)
+            .style(move |_, _| slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (brand.into(), rail_bg.into()),
+                    width: 3.5,
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Border::default()
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 5.5 },
+                    background: Color::WHITE.into(),
+                    border_width: 1.6,
+                    border_color: brand,
+                },
+            }),
     ]
-    .spacing(3)
+    .spacing(2)
     .into()
 }
 
@@ -334,54 +369,68 @@ pub(super) fn view_region_fill_panel<'a>(
         RegionFillTarget::DemoSphere,
     )));
 
-    column![
-        text("物理块面铺调（AI 同款引擎）")
-            .size(11.0)
-            .font(bold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        container(
-            text(target_desc)
-                .size(10.5)
-                .font(ui_font())
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .width(Length::Fill)
-        .padding([6, 8])
-        .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
-        text("1. 物理介质")
-            .size(10.5)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        style_row_1,
-        style_row_2,
-        text("2. 光影场")
-            .size(10.5)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        shading_row_1,
-        shading_row_2,
-        text("3. 光照 / 渐变方向")
-            .size(10.5)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        light_row,
-        text("4. 主色调")
-            .size(10.5)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        swatch_row,
-        sliders,
-        alpha_lock_btn,
+    let body = column![
+        region_card(
+            column![
+                text("物理块面铺调")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                text(target_desc)
+                    .size(10.4)
+                    .font(ui_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .spacing(5),
+            p,
+        ),
+        region_card(
+            column![
+                text("介质与光影场")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                style_row_1,
+                style_row_2,
+                shading_row_1,
+                shading_row_2,
+                light_row,
+            ]
+            .spacing(6),
+            p,
+        ),
+        region_card(
+            column![
+                text("主色调与参数")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                swatch_row,
+                sliders,
+                alpha_lock_btn,
+            ]
+            .spacing(8),
+            p,
+        ),
         apply_selected_btn,
         row![apply_canvas_btn, demo_sphere_btn].spacing(6),
     ]
-    .spacing(8)
-    .width(Length::Fill)
+    .spacing(9)
+    .width(Length::Fill);
+
+    paper_scroll(
+        body.padding(Padding {
+            top: 0.0,
+            right: 4.0,
+            bottom: 24.0,
+            left: 0.0,
+        }),
+        p,
+    )
+    .height(Length::Fill)
     .into()
 }

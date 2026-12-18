@@ -247,6 +247,9 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
                 if node.clip_to_below {
                     meta_parts.push("↳蒙版".to_owned());
                 }
+                if node.layer_mask.is_some() {
+                    meta_parts.push("黑白蒙版".to_owned());
+                }
                 if node.clip_rect.is_some() {
                     meta_parts.push("已裁剪".to_owned());
                 }

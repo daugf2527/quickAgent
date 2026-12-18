@@ -5,7 +5,7 @@
 //! - Subtle RGB chromatic aberration fringe
 //! - Per-layer Hue / Saturation / Lightness color grading
 
-use crate::model::LayerFilters;
+use crate::model::{GradientMapPreset, LayerFilters};
 use tiny_skia::Pixmap;
 
 /// Apply all active filters in `LayerFilters` to a premultiplied RGBA8 `Pixmap`.
@@ -14,6 +14,10 @@ pub fn apply_layer_filters(pixmap: &mut Pixmap, filters: LayerFilters, scale: f3
         return;
     }
     let scale = scale.max(0.25);
+
+    if filters.brightness.abs() > 0.002 || filters.contrast.abs() > 0.002 {
+        apply_brightness_contrast(pixmap, filters.brightness, filters.contrast);
+    }
 
     if filters.hue_shift_deg.abs() > 0.05
         || filters.saturation.abs() > 0.002
@@ -24,6 +28,14 @@ pub fn apply_layer_filters(pixmap: &mut Pixmap, filters: LayerFilters, scale: f3
             filters.hue_shift_deg,
             filters.saturation,
             filters.lightness,
+        );
+    }
+
+    if filters.gradient_map != GradientMapPreset::None && filters.gradient_map_strength > 0.005 {
+        apply_gradient_map(
+            pixmap,
+            filters.gradient_map,
+            filters.gradient_map_strength.clamp(0.0, 1.0),
         );
     }
 
@@ -385,4 +397,110 @@ pub(crate) fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
         }
     };
     (hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0))
+}
+
+fn apply_brightness_contrast(pixmap: &mut Pixmap, brightness: f32, contrast: f32) {
+    let b_off = brightness.clamp(-0.5, 0.5);
+    let c_fac = (1.0 + contrast.clamp(-0.5, 0.5) * 1.4).max(0.25);
+    let data = pixmap.data_mut();
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        if a <= 0.002 {
+            continue;
+        }
+        let inv_a = 1.0 / a;
+        for ch in 0..3 {
+            let v = (px[ch] as f32 / 255.0 * inv_a).clamp(0.0, 1.0);
+            let out = ((v - 0.5) * c_fac + 0.5 + b_off).clamp(0.0, 1.0);
+            px[ch] = (out * a * 255.0).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
+fn gradient_map_stops(preset: GradientMapPreset) -> [(f32, [f32; 3]); 4] {
+    match preset {
+        GradientMapPreset::None => [
+            (0.0, [0.0, 0.0, 0.0]),
+            (0.35, [0.35, 0.35, 0.35]),
+            (0.7, [0.7, 0.7, 0.7]),
+            (1.0, [1.0, 1.0, 1.0]),
+        ],
+        GradientMapPreset::TealOrange => [
+            (0.0, [0.04, 0.11, 0.19]),
+            (0.35, [0.09, 0.36, 0.44]),
+            (0.72, [0.92, 0.56, 0.32]),
+            (1.0, [1.00, 0.94, 0.84]),
+        ],
+        GradientMapPreset::WarmSunset => [
+            (0.0, [0.13, 0.06, 0.18]),
+            (0.38, [0.64, 0.22, 0.34]),
+            (0.74, [0.96, 0.62, 0.28]),
+            (1.0, [1.00, 0.95, 0.82]),
+        ],
+        GradientMapPreset::CyberNeon => [
+            (0.0, [0.05, 0.04, 0.16]),
+            (0.36, [0.36, 0.12, 0.62]),
+            (0.72, [0.96, 0.26, 0.62]),
+            (1.0, [0.56, 0.98, 1.00]),
+        ],
+        GradientMapPreset::InkMonochrome => [
+            (0.0, [0.06, 0.07, 0.09]),
+            (0.38, [0.28, 0.31, 0.34]),
+            (0.74, [0.72, 0.73, 0.71]),
+            (1.0, [0.97, 0.96, 0.93]),
+        ],
+        GradientMapPreset::SakuraPastel => [
+            (0.0, [0.18, 0.14, 0.28]),
+            (0.38, [0.62, 0.44, 0.64]),
+            (0.74, [0.96, 0.72, 0.78]),
+            (1.0, [1.00, 0.96, 0.97]),
+        ],
+        GradientMapPreset::EmeraldNoir => [
+            (0.0, [0.03, 0.08, 0.09]),
+            (0.38, [0.06, 0.32, 0.28]),
+            (0.74, [0.24, 0.72, 0.56]),
+            (1.0, [0.90, 0.98, 0.94]),
+        ],
+    }
+}
+
+fn sample_gradient_map(preset: GradientMapPreset, lum: f32) -> [f32; 3] {
+    let stops = gradient_map_stops(preset);
+    let t = lum.clamp(0.0, 1.0);
+    for w in stops.windows(2) {
+        if t <= w[1].0 {
+            let span = (w[1].0 - w[0].0).max(1e-4);
+            let f = ((t - w[0].0) / span).clamp(0.0, 1.0);
+            return crate::raster::mix_oklab_srgb(w[0].1, w[1].1, f);
+        }
+    }
+    stops[3].1
+}
+
+/// Photoshop-style cinematic Gradient Map (`渐变映射`): maps perceptual Rec.709 luminance
+/// through a 4-stop Oklab-interpolated color ramp and blends cleanly by `strength`.
+pub fn apply_gradient_map(pixmap: &mut Pixmap, preset: GradientMapPreset, strength: f32) {
+    let s = strength.clamp(0.0, 1.0);
+    if preset == GradientMapPreset::None || s <= 0.004 {
+        return;
+    }
+    let data = pixmap.data_mut();
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        if a <= 0.002 {
+            continue;
+        }
+        let inv_a = 1.0 / a;
+        let r = (px[0] as f32 / 255.0 * inv_a).clamp(0.0, 1.0);
+        let g = (px[1] as f32 / 255.0 * inv_a).clamp(0.0, 1.0);
+        let b = (px[2] as f32 / 255.0 * inv_a).clamp(0.0, 1.0);
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let mapped = sample_gradient_map(preset, lum);
+        let out_r = r + (mapped[0] - r) * s;
+        let out_g = g + (mapped[1] - g) * s;
+        let out_b = b + (mapped[2] - b) * s;
+        px[0] = (out_r * a * 255.0).clamp(0.0, 255.0).round() as u8;
+        px[1] = (out_g * a * 255.0).clamp(0.0, 255.0).round() as u8;
+        px[2] = (out_b * a * 255.0).clamp(0.0, 255.0).round() as u8;
+    }
 }

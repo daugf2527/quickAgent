@@ -552,6 +552,7 @@ impl QuickAgentApp {
                 "v" => DesignMessage::SelectTool(DesignTool::Select),
                 "a" => DesignMessage::SelectTool(DesignTool::DirectSelect),
                 "c" => DesignMessage::SelectTool(DesignTool::Crop),
+                "k" => DesignMessage::SelectTool(DesignTool::MagicWand),
                 "p" => DesignMessage::SelectTool(DesignTool::Pen),
                 "n" => DesignMessage::SelectTool(DesignTool::Pencil),
                 "r" => DesignMessage::SelectTool(DesignTool::Rect),

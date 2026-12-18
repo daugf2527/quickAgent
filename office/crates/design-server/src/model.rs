@@ -350,8 +350,185 @@ fn default_bloom_radius() -> f32 {
     14.0
 }
 
-/// Non-destructive per-layer painterly post-processing filters (Gaussian blur,
-/// directional motion blur, luminous bloom/halation, RGB chromatic aberration, and HSL grading).
+/// Non-destructive grayscale Layer Mask (`图层黑白蒙版`) attachable to ANY layer.
+/// - `inverted = true` ("Reveal All" default): untouched pixels (`alpha == 0`) are 100% visible;
+///   painting into `bitmap` hides (`mask = 255 - alpha`), erasing reveals. Allocates zero memory until painted!
+/// - `inverted = false` ("Hide All" / Selection-to-Mask): `bitmap` alpha directly controls visibility.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerMask {
+    #[serde(default = "default_true")]
+    pub inverted: bool,
+    #[serde(default)]
+    pub bitmap: TiledBitmap,
+}
+
+impl LayerMask {
+    pub fn reveal_all() -> Self {
+        Self {
+            inverted: true,
+            bitmap: TiledBitmap::new(),
+        }
+    }
+
+    pub fn hide_all() -> Self {
+        Self {
+            inverted: false,
+            bitmap: TiledBitmap::new(),
+        }
+    }
+
+    /// Evaluate effective mask visibility `0..=255` at artboard coordinate `(doc_x, doc_y)`.
+    #[inline]
+    pub fn visibility_at(&self, doc_x: f32, doc_y: f32) -> u8 {
+        let a = self.bitmap.alpha_at(doc_x, doc_y);
+        if self.inverted { 255 - a } else { a }
+    }
+}
+
+/// Cinematic Gradient Map (`渐变映射`) presets for commercial posters & illustration grading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientMapPreset {
+    #[default]
+    None,
+    TealOrange,
+    WarmSunset,
+    CyberNeon,
+    InkMonochrome,
+    SakuraPastel,
+    EmeraldNoir,
+}
+
+impl GradientMapPreset {
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::TealOrange,
+        Self::WarmSunset,
+        Self::CyberNeon,
+        Self::InkMonochrome,
+        Self::SakuraPastel,
+        Self::EmeraldNoir,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "关闭",
+            Self::TealOrange => "电影青橙",
+            Self::WarmSunset => "落日鎏金",
+            Self::CyberNeon => "赛博霓虹",
+            Self::InkMonochrome => "水墨胶片",
+            Self::SakuraPastel => "樱粉清新",
+            Self::EmeraldNoir => "翡翠暗调",
+        }
+    }
+
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "off" => Some(Self::None),
+            "teal_orange" | "teal-orange" | "cinema" => Some(Self::TealOrange),
+            "warm_sunset" | "sunset" | "gold" => Some(Self::WarmSunset),
+            "cyber_neon" | "cyber" | "neon" => Some(Self::CyberNeon),
+            "ink_monochrome" | "ink" | "mono" | "bw" => Some(Self::InkMonochrome),
+            "sakura_pastel" | "sakura" | "pastel" => Some(Self::SakuraPastel),
+            "emerald_noir" | "emerald" | "noir" => Some(Self::EmeraldNoir),
+            _ => None,
+        }
+    }
+}
+
+/// Commercial poster font-family category (cross-platform Linux / macOS / Windows matching).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PosterFontStyle {
+    #[default]
+    Sans,
+    Serif,
+    Display,
+    Mono,
+}
+
+impl PosterFontStyle {
+    pub const ALL: [Self; 4] = [Self::Sans, Self::Serif, Self::Display, Self::Mono];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sans => "黑体",
+            Self::Serif => "宋体",
+            Self::Display => "海报粗黑",
+            Self::Mono => "等宽",
+        }
+    }
+
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sans" | "heiti" | "gothic" => Some(Self::Sans),
+            "serif" | "songti" | "song" | "ming" => Some(Self::Serif),
+            "display" | "poster" | "heavy" | "black" => Some(Self::Display),
+            "mono" | "monospace" | "code" => Some(Self::Mono),
+            _ => None,
+        }
+    }
+}
+
+/// Commercial poster typography styling attached to `DesignNode` (applies to `NodeKind::Text`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PosterTextStyle {
+    /// Font category (`Sans` / `Serif` / `Display` / `Mono`).
+    #[serde(default)]
+    pub font_style: PosterFontStyle,
+    /// Extra tracking / letter spacing in artboard pixels (`-4.0..=40.0`).
+    #[serde(default)]
+    pub letter_spacing: f32,
+    /// Line-height multiplier (`0.0` = auto font metric, otherwise `0.85..=3.0`).
+    #[serde(default)]
+    pub line_height: f32,
+    /// Classic East Asian vertical poster typesetting (columns flow right-to-left).
+    #[serde(default)]
+    pub vertical: bool,
+    /// Optional poster outline stroke color rendered behind glyph fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_color: Option<Rgba8>,
+    /// Poster outline stroke width in pixels (`0.0..=24.0`).
+    #[serde(default)]
+    pub stroke_width: f32,
+    /// Optional outer glow / neon halo color behind text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow_color: Option<Rgba8>,
+    /// Outer glow blur radius in pixels (`0.0..=48.0`).
+    #[serde(default)]
+    pub glow_radius: f32,
+}
+
+impl Default for PosterTextStyle {
+    fn default() -> Self {
+        Self {
+            font_style: PosterFontStyle::Sans,
+            letter_spacing: 0.0,
+            line_height: 0.0,
+            vertical: false,
+            stroke_color: None,
+            stroke_width: 0.0,
+            glow_color: None,
+            glow_radius: 0.0,
+        }
+    }
+}
+
+impl PosterTextStyle {
+    pub fn is_default(&self) -> bool {
+        self.font_style == PosterFontStyle::Sans
+            && self.letter_spacing.abs() <= 0.05
+            && self.line_height <= 0.05
+            && !self.vertical
+            && self.stroke_color.is_none()
+            && self.stroke_width <= 0.05
+            && self.glow_color.is_none()
+            && self.glow_radius <= 0.05
+    }
+}
+
+/// Non-destructive per-layer & document-wide painterly post-processing filters
+/// (Gaussian blur, motion blur, bloom, chromatic aberration, HSL, brightness/contrast & Gradient Map).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LayerFilters {
     /// Separable Gaussian blur radius in artboard pixels (`0.0..=64.0`).
@@ -363,7 +540,7 @@ pub struct LayerFilters {
     /// Directional motion blur angle in degrees (`-180.0..=180.0`).
     #[serde(default)]
     pub motion_blur_angle_deg: f32,
-    /// Soft luminous bloom / warm halation intensity (`0.0..=2.0`).
+    /// Soft luminous bloom intensity (`0.0..=2.0`).
     #[serde(default)]
     pub bloom_strength: f32,
     /// Bloom blur radius in pixels (`2.0..=64.0`).
@@ -381,6 +558,18 @@ pub struct LayerFilters {
     /// Per-layer lightness offset (`-1.0..=1.0`).
     #[serde(default)]
     pub lightness: f32,
+    /// Brightness adjustment (`-0.5..=0.5`).
+    #[serde(default)]
+    pub brightness: f32,
+    /// S-curve contrast adjustment (`-0.5..=0.5`).
+    #[serde(default)]
+    pub contrast: f32,
+    /// Cinematic Gradient Map palette preset (`None` = disabled).
+    #[serde(default)]
+    pub gradient_map: GradientMapPreset,
+    /// Gradient Map blend strength (`0.0..=1.0`).
+    #[serde(default)]
+    pub gradient_map_strength: f32,
 }
 
 impl Default for LayerFilters {
@@ -395,6 +584,10 @@ impl Default for LayerFilters {
             hue_shift_deg: 0.0,
             saturation: 0.0,
             lightness: 0.0,
+            brightness: 0.0,
+            contrast: 0.0,
+            gradient_map: GradientMapPreset::None,
+            gradient_map_strength: 0.0,
         }
     }
 }
@@ -408,6 +601,10 @@ impl LayerFilters {
             && self.hue_shift_deg.abs() <= 0.05
             && self.saturation.abs() <= 0.002
             && self.lightness.abs() <= 0.002
+            && self.brightness.abs() <= 0.002
+            && self.contrast.abs() <= 0.002
+            && (self.gradient_map == GradientMapPreset::None
+                || self.gradient_map_strength <= 0.005)
     }
 }
 
@@ -435,9 +632,15 @@ pub struct DesignNode {
     /// Optional UI card/button elevation drop shadow (`box-shadow` in CSS / `<feDropShadow>` in SVG).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<DropShadow>,
-    /// Optional non-destructive layer filters (Gaussian blur, motion blur, bloom, chromatic aberration, HSL).
+    /// Optional non-destructive layer filters (Gaussian blur, motion blur, bloom, chromatic aberration, HSL, gradient map).
     #[serde(default, skip_serializing_if = "LayerFilters::is_default")]
     pub filters: LayerFilters,
+    /// Optional non-destructive grayscale Layer Mask (`图层黑白蒙版`) painted with black/white brushes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_mask: Option<LayerMask>,
+    /// Optional commercial poster typography styling (applies when `kind` is `NodeKind::Text`).
+    #[serde(default, skip_serializing_if = "PosterTextStyle::is_default")]
+    pub text_style: PosterTextStyle,
     pub kind: NodeKind,
 }
 
@@ -463,6 +666,8 @@ impl DesignNode {
             clip_to_below: false,
             shadow: None,
             filters: LayerFilters::default(),
+            layer_mask: None,
+            text_style: PosterTextStyle::default(),
             kind,
         }
     }
@@ -1049,6 +1254,9 @@ pub struct DesignDocument {
     /// Multi-scale organic print paper grain overlay strength (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub paper_grain: f32,
+    /// Optional whole-poster cinema color grading / Gradient Map / Bloom post-processing.
+    #[serde(default, skip_serializing_if = "LayerFilters::is_default")]
+    pub post_grade: LayerFilters,
     /// Optional procedural source script ("Design-as-Code") attached to this artwork.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_script: Option<SourceScript>,
@@ -1118,6 +1326,7 @@ impl DesignDocument {
             links: Vec::new(),
             annotations: Vec::new(),
             paper_grain: 0.0,
+            post_grade: LayerFilters::default(),
             source_script: None,
         }
     }

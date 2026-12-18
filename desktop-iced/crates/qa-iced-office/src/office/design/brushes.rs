@@ -243,7 +243,6 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
-    let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let dark = p.bg_paper.r < 0.5;
     let border_c = rgba(p.ink_4).scale_alpha(0.32);
@@ -278,13 +277,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
                 .width(Length::Fill)
                 .height(Length::Fixed(52.0)),
             )
-            .style(move |_| {
-                flat_surface(p.bg_paper, 8.0.into()).border(Border {
-                    color: border_c,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                })
-            })
+            .style(move |_| flat_surface(p.bg_paper, 8.0.into()))
             .clip(true),
         ]
         .spacing(6),
@@ -299,8 +292,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
         for &preset in pair {
             let active = st.active_imported_brush_id.is_none() && st.brush.preset == preset;
             let p_settings = preset.default_settings();
-            let card_border = if active { brand } else { border_c };
-            let card_bg = if active { p.brand_mist } else { p.bg_paper };
+            let card_bg = if active { p.brand_soft } else { p.bg_tint_panel };
             let card = button(
                 column![
                     container(
@@ -313,6 +305,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
                         .width(Length::Fill)
                         .height(Length::Fixed(28.0)),
                     )
+                    .style(move |_| flat_surface(p.bg_paper, 6.0.into()))
                     .clip(true),
                     text(preset.label())
                         .size(11.0)
@@ -325,24 +318,12 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
                         .shaping(text::Shaping::Advanced)
                         .color(ink3),
                 ]
-                .spacing(2)
+                .spacing(3)
                 .width(Length::Fill),
             )
-            .width(Length::Fill)
-            .padding([6, 7])
-            .style(move |_, status| {
-                let hovered = matches!(status, button::Status::Hovered);
-                button::Style {
-                    background: Some(if hovered && !active { p.bg_tint_hover } else { card_bg }.into()),
-                    text_color: ink1,
-                    border: Border {
-                        color: if hovered { brand } else { card_border },
-                        width: if active { 1.6 } else { 1.0 },
-                        radius: 8.0.into(),
-                    },
-                    ..button::Style::default()
-                }
-            })
+            .width(Length::FillPortion(1))
+            .padding([7, 8])
+            .style(flat_button(card_bg, p.bg_tint_hover, ink1, 9.0.into()))
             .on_press(Message::Design(DesignMessage::SelectBrushPreset(preset)));
             r = r.push(card);
         }
@@ -591,8 +572,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             let mut r = row![].spacing(6).width(Length::Fill);
             for b in pair {
                 let active = st.active_imported_brush_id.as_deref() == Some(b.id.as_str());
-                let card_border = if active { brand } else { border_c };
-                let card_bg = if active { p.brand_mist } else { p.bg_paper };
+                let card_bg = if active { p.brand_soft } else { p.bg_tint_panel };
                 let role = if b.is_eraser {
                     "橡皮"
                 } else if b.is_smudge {
@@ -622,28 +602,14 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
                     .spacing(2)
                     .width(Length::Fill),
                 )
-                .width(Length::Fill)
-                .padding([6, 7])
-                .style(move |_, status| {
-                    let hovered = matches!(status, button::Status::Hovered);
-                    button::Style {
-                        background: Some(
-                            if hovered && !active { p.bg_tint_hover } else { card_bg }.into(),
-                        ),
-                        text_color: ink1,
-                        border: Border {
-                            color: if hovered { brand } else { card_border },
-                            width: if active { 1.6 } else { 1.0 },
-                            radius: 8.0.into(),
-                        },
-                        ..button::Style::default()
-                    }
-                })
+                .width(Length::FillPortion(1))
+                .padding([7, 8])
+                .style(flat_button(card_bg, p.bg_tint_hover, ink1, 9.0.into()))
                 .on_press(Message::Design(DesignMessage::SelectImportedBrush(id_clone)));
                 r = r.push(card);
             }
             if pair.len() == 1 {
-                r = r.push(space::horizontal().width(Length::Fill));
+                r = r.push(space().width(Length::FillPortion(1)));
             }
             imported_section = imported_section.push(r);
         }

@@ -104,8 +104,13 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "clip_to_below": { "type": "boolean", "description": "剪切蒙版：按下方基底图层（支持位图 Alpha 通道与矢量路径）裁剪本层" },
                     "filters": {
                         "type": "object",
-                        "description": "非破坏性图层滤镜：{ blur_px, motion_blur_px, motion_blur_angle_deg, bloom_strength, bloom_radius, chromatic_aberration_px, hue_shift_deg, saturation, lightness }"
+                        "description": "非破坏性图层滤镜：{ blur_px, motion_blur_px, motion_blur_angle_deg, bloom_strength, bloom_radius, chromatic_aberration_px, hue_shift_deg, saturation, lightness, brightness, contrast, gradient_map (teal_orange|warm_sunset|cyber_neon|ink_monochrome|sakura_pastel|emerald_noir), gradient_map_strength }"
                     },
+                    "text_style": {
+                        "type": "object",
+                        "description": "商业海报文字排版：{ font_style (sans|serif|display|mono), letter_spacing, line_height, vertical, stroke_color, stroke_width, glow_color, glow_radius }"
+                    },
+                    "layer_mask": { "type": "string", "enum": ["reveal_all", "hide_all", "invert", "remove"], "description": "图层黑白蒙版操作" },
                     "insert_index": { "type": "integer", "minimum": 0, "description": "可选插入层级索引（默认追加到最顶层）" }
                 },
                 "required": ["path", "kind"]
@@ -152,8 +157,13 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "clip_to_below": { "type": "boolean", "description": "剪切蒙版（支持位图 Alpha 通道与矢量路径基底）" },
                     "filters": {
                         "type": "object",
-                        "description": "非破坏性图层滤镜：{ reset?: true, blur_px?: 0..64, motion_blur_px?: 0..64, motion_blur_angle_deg?: -180..180, bloom_strength?: 0..2, bloom_radius?: 2..64, chromatic_aberration_px?: 0..12, hue_shift_deg?: -180..180, saturation?: -1..1, lightness?: -1..1 }"
+                        "description": "非破坏性图层滤镜：{ reset?: true, blur_px?: 0..64, motion_blur_px?: 0..64, motion_blur_angle_deg?: -180..180, bloom_strength?: 0..2, bloom_radius?: 2..64, chromatic_aberration_px?: 0..12, hue_shift_deg?: -180..180, saturation?: -1..1, lightness?: -1..1, brightness?: -0.5..0.5, contrast?: -0.5..0.5, gradient_map?: teal_orange|warm_sunset|cyber_neon|ink_monochrome|sakura_pastel|emerald_noir|none, gradient_map_strength?: 0..1 }"
                     },
+                    "text_style": {
+                        "type": "object",
+                        "description": "商业海报文字排版：{ font_style?: sans|serif|display|mono, letter_spacing?: -6..48, line_height?: 0.8..3, vertical?: true|false, stroke_color?: Hex|none, stroke_width?: 0..24, glow_color?: Hex|none, glow_radius?: 0..48 }"
+                    },
+                    "layer_mask": { "type": "string", "enum": ["reveal_all", "hide_all", "invert", "remove"], "description": "添加/反相/移除图层黑白蒙版" },
                     "visible": { "type": "boolean" },
                     "locked": { "type": "boolean" }
                 },

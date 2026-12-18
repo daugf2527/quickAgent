@@ -852,6 +852,7 @@ pub fn import_svg(svg_text: &str) -> Result<DesignDocument> {
         links: Vec::new(),
         annotations: Vec::new(),
         paper_grain: 0.0,
+        post_grade: crate::model::LayerFilters::default(),
         source_script: None,
     })
 }

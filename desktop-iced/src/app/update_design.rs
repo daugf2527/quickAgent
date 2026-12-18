@@ -206,6 +206,14 @@ impl QuickAgentApp {
             }
             SetInspectorTab(tab) => {
                 self.state.design_studio.inspector_tab = tab;
+                if tab == DesignInspectorTab::SvgSource {
+                    if self.state.design_studio.doc.source_script.is_some()
+                        && self.state.design_studio.source_editor_dirty
+                    {
+                        self.state.design_studio.show_source_script_tab = true;
+                    }
+                    self.state.design_studio.ensure_source_editor_synced();
+                }
                 Task::none()
             }
             OpenFile(path) => {
@@ -424,6 +432,88 @@ impl QuickAgentApp {
                 ));
                 self.update(Message::CopyToClipboard(svg, "已复制格式化 SVG 源码".into()))
             }
+            SourceEditorAction(action) => {
+                // Read-only navigation, selection, and clipboard copy using QuickAgent's native editor core.
+                if !action.is_edit() {
+                    self.state.design_studio.source_editor.perform(action);
+                }
+                Task::none()
+            }
+            OpenSourceInMainEditor => {
+                let ws_root = strip_verbatim_prefix(&self.state.active_workspace()).replace('\\', "/");
+                let show_script = self.state.design_studio.show_source_script_tab;
+                let target_path: Result<String, String> = if show_script {
+                    if let Some(script) = self.state.design_studio.doc.source_script.clone() {
+                        let existing = script.path.as_deref().and_then(|raw| {
+                            let p = std::path::PathBuf::from(raw);
+                            if p.is_absolute() && p.exists() {
+                                Some(p)
+                            } else {
+                                let joined = std::path::Path::new(&ws_root).join(raw);
+                                joined.exists().then_some(joined)
+                            }
+                        });
+                        if let Some(found) = existing {
+                            Ok(strip_verbatim_prefix(&found.to_string_lossy()).replace('\\', "/"))
+                        } else {
+                            let dir = std::path::Path::new(&ws_root)
+                                .join(".quickagent")
+                                .join("design-source");
+                            let base = self
+                                .state
+                                .design_studio
+                                .display_title()
+                                .trim_end_matches(".svg")
+                                .trim_end_matches(".qdesign")
+                                .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                            let dst = dir.join(format!("{base}.{}", script.file_extension()));
+                            std::fs::create_dir_all(&dir)
+                                .and_then(|()| std::fs::write(&dst, script.code.as_bytes()))
+                                .map(|()| {
+                                    strip_verbatim_prefix(&dst.to_string_lossy()).replace('\\', "/")
+                                })
+                                .map_err(|e| format!("写入源码缓存失败：{e}"))
+                        }
+                    } else {
+                        Err("当前画稿尚未绑定过程脚本".into())
+                    }
+                } else if let Some(cur) = self.state.design_studio.current_path.clone()
+                    && cur.to_ascii_lowercase().ends_with(".svg")
+                    && std::path::Path::new(&cur).exists()
+                {
+                    Ok(strip_verbatim_prefix(&cur).replace('\\', "/"))
+                } else {
+                    let dir = std::path::Path::new(&ws_root)
+                        .join(".quickagent")
+                        .join("design-source");
+                    let base = self
+                        .state
+                        .design_studio
+                        .display_title()
+                        .trim_end_matches(".svg")
+                        .trim_end_matches(".qdesign")
+                        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                    let dst = dir.join(format!("{base}.svg"));
+                    let svg = crate::views::office::format_pretty_svg(&export_svg(
+                        &self.state.design_studio.doc,
+                    ));
+                    std::fs::create_dir_all(&dir)
+                        .and_then(|()| std::fs::write(&dst, svg.as_bytes()))
+                        .map(|()| strip_verbatim_prefix(&dst.to_string_lossy()).replace('\\', "/"))
+                        .map_err(|e| format!("写入 SVG 缓存失败：{e}"))
+                };
+
+                match target_path {
+                    Ok(path) => {
+                        self.state.active_dock = ActiveDock::Workbench;
+                        self.update(Message::PreviewFile(path))
+                    }
+                    Err(err) => {
+                        self.state.design_studio.notice = Some(err);
+                        Task::none()
+                    }
+                }
+            }
 
             // Viewport & Tools
             SelectTool(tool) => {
@@ -526,6 +616,15 @@ impl QuickAgentApp {
             }
             ApplyCropDraft => self.design_apply_crop_draft(),
             CancelCropDraft => {
+                if self
+                    .state
+                    .design_studio
+                    .active_selection
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    return self.handle_design_poster(crate::state::DesignPosterMsg::ClearSelection);
+                }
                 if self.state.design_studio.tool == DesignTool::Crop {
                     self.state.design_studio.crop_rect_draft = None;
                     self.state.design_studio.tool = DesignTool::Select;
@@ -948,29 +1047,7 @@ impl QuickAgentApp {
                 Task::none()
             }
             CommitRasterStroke { points, erase } => {
-                if points.is_empty() {
-                    return Task::none();
-                }
-                self.state.design_studio.last_brush_doc_pt = points.last().copied();
-                self.state.design_studio.push_undo();
-                let layer_id = self.state.design_studio.ensure_active_raster_layer();
-                let mut brush = self.state.design_studio.brush;
-                brush.radius = self.state.design_studio.brush_radius;
-                brush.hardness = self.state.design_studio.brush_hardness;
-                let color = self.state.design_studio.brush_color;
-                let active_imported = self.state.design_studio.active_imported_brush().cloned();
-                if let Some(node) = self.state.design_studio.doc.find_node_mut(&layer_id)
-                    && let NodeKind::Raster { bitmap } = &mut node.kind
-                {
-                    if let Some(imp) = active_imported.as_ref() {
-                        bitmap.stroke_path_with_imported(&points, imp, &brush, color, erase);
-                    } else {
-                        bitmap.stroke_path_with_brush(&points, &brush, color, erase);
-                    }
-                }
-                self.state.design_studio.rebuild_single_raster_texture(&layer_id);
-                self.state.design_studio.mark_changed(false);
-                Task::none()
+                self.handle_commit_raster_stroke_poster(points, erase)
             }
 
             // Inspector properties
@@ -1326,6 +1403,7 @@ impl QuickAgentApp {
             ResetLayerFilters => {
                 self.handle_layer_filter_change(|fl| *fl = rust_design::LayerFilters::default())
             }
+            Poster(msg) => self.handle_design_poster(msg),
             CommitLassoFill(points) => self.handle_commit_lasso_fill(points),
             PickColorAt(pt) => self.handle_pick_color_at(pt),
             ConvertSelectedToPath => self.handle_convert_selected_to_path(),
@@ -1451,6 +1529,9 @@ impl QuickAgentApp {
                 Task::none()
             }
             SwapFillStroke => {
+                if self.state.design_studio.editing_layer_mask {
+                    return self.handle_design_poster(crate::state::DesignPosterMsg::SwapMaskBlackWhite);
+                }
                 std::mem::swap(
                     &mut self.state.design_studio.active_fill,
                     &mut self.state.design_studio.active_stroke,

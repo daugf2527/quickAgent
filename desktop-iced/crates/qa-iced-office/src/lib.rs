@@ -4,7 +4,7 @@
 pub(crate) use qa_iced_core::{icons, theme};
 pub(crate) use qa_iced_state::kernel;
 pub(crate) use qa_iced_state::state;
-pub(crate) use qa_iced_ui::{markdown_view, preview_syntax, text_cache, widgets};
+pub(crate) use qa_iced_ui::{markdown_view, numbered_editor, preview_syntax, text_cache, widgets};
 
 pub mod views {
     pub use crate::office;

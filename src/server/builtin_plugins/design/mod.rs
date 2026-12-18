@@ -25,10 +25,10 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
-    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, ImportedBrush,
-    LayerFilters, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign, TiledBitmap, export_png,
-    export_svg, format_svg_path_d, import_svg, load_brushes_from_dir, load_qdesign,
-    parse_svg_path_d, save_qdesign,
+    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, GradientMapPreset,
+    ImportedBrush, LayerFilters, LayerMask, NodeKind, Paint, PosterFontStyle, PosterTextStyle,
+    Rgba8, StrokeStyle, TextAlign, TiledBitmap, export_png, export_svg, format_svg_path_d,
+    import_svg, load_brushes_from_dir, load_qdesign, parse_svg_path_d, save_qdesign,
 };
 use serde_json::{Value, json};
 use std::{
@@ -367,8 +367,17 @@ fn node_summary(index: usize, node: &DesignNode) -> Value {
         if node.clip_to_below {
             map.insert("clip_to_below".into(), json!(true));
         }
+        if let Some(lm) = &node.layer_mask {
+            map.insert(
+                "layer_mask".into(),
+                json!({ "inverted": lm.inverted, "tiles_count": lm.bitmap.tiles.len() }),
+            );
+        }
         if !node.filters.is_default() {
             map.insert("filters".into(), json!(node.filters));
+        }
+        if !node.text_style.is_default() {
+            map.insert("text_style".into(), json!(node.text_style));
         }
     }
     obj
@@ -462,6 +471,94 @@ fn apply_layer_filters_from_args(filters: &mut LayerFilters, args: &Value) {
     }
     if let Some(v) = obj.get("lightness").and_then(Value::as_f64) {
         filters.lightness = (v as f32).clamp(-1.0, 1.0);
+    }
+    if let Some(v) = obj.get("brightness").and_then(Value::as_f64) {
+        filters.brightness = (v as f32).clamp(-0.5, 0.5);
+    }
+    if let Some(v) = obj.get("contrast").and_then(Value::as_f64) {
+        filters.contrast = (v as f32).clamp(-0.5, 0.5);
+    }
+    if let Some(gm) = obj.get("gradient_map").and_then(Value::as_str)
+        && let Some(preset) = GradientMapPreset::from_name(gm)
+    {
+        filters.gradient_map = preset;
+        if preset != GradientMapPreset::None && filters.gradient_map_strength <= 0.01 {
+            filters.gradient_map_strength = 0.65;
+        }
+    }
+    if let Some(v) = obj.get("gradient_map_strength").and_then(Value::as_f64) {
+        filters.gradient_map_strength = (v as f32).clamp(0.0, 1.0);
+    }
+}
+
+fn apply_poster_text_style_from_args(ts: &mut PosterTextStyle, args: &Value) {
+    let src = args.get("text_style").filter(|v| v.is_object()).unwrap_or(args);
+    if let Some(fs) = src.get("font_style").and_then(Value::as_str)
+        && let Some(parsed) = PosterFontStyle::from_name(fs)
+    {
+        ts.font_style = parsed;
+    }
+    if let Some(v) = src.get("letter_spacing").and_then(Value::as_f64) {
+        ts.letter_spacing = (v as f32).clamp(-6.0, 48.0);
+    }
+    if let Some(v) = src.get("line_height").and_then(Value::as_f64) {
+        ts.line_height = (v as f32).clamp(0.0, 3.0);
+    }
+    if let Some(v) = src.get("vertical").and_then(Value::as_bool) {
+        ts.vertical = v;
+    }
+    if let Some(sc) = src
+        .get("stroke_color")
+        .or_else(|| args.get("text_stroke_color"))
+        .and_then(Value::as_str)
+    {
+        if sc.eq_ignore_ascii_case("none") {
+            ts.stroke_color = None;
+            ts.stroke_width = 0.0;
+        } else if let Some(col) = Rgba8::from_hex(sc) {
+            ts.stroke_color = Some(col);
+            if ts.stroke_width <= 0.05 {
+                ts.stroke_width = 2.0;
+            }
+        }
+    }
+    if let Some(v) = src
+        .get("stroke_width")
+        .or_else(|| args.get("text_stroke_width"))
+        .and_then(Value::as_f64)
+    {
+        ts.stroke_width = (v as f32).clamp(0.0, 24.0);
+    }
+    if let Some(gc) = src.get("glow_color").and_then(Value::as_str) {
+        if gc.eq_ignore_ascii_case("none") {
+            ts.glow_color = None;
+            ts.glow_radius = 0.0;
+        } else if let Some(col) = Rgba8::from_hex(gc) {
+            ts.glow_color = Some(col);
+            if ts.glow_radius <= 0.05 {
+                ts.glow_radius = 8.0;
+            }
+        }
+    }
+    if let Some(v) = src.get("glow_radius").and_then(Value::as_f64) {
+        ts.glow_radius = (v as f32).clamp(0.0, 48.0);
+    }
+}
+
+fn apply_layer_mask_action(node: &mut DesignNode, args: &Value) {
+    let Some(raw) = args.get("layer_mask").and_then(Value::as_str) else {
+        return;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "reveal_all" | "add" | "white" => node.layer_mask = Some(LayerMask::reveal_all()),
+        "hide_all" | "black" => node.layer_mask = Some(LayerMask::hide_all()),
+        "invert" => {
+            if let Some(lm) = node.layer_mask.as_mut() {
+                lm.inverted = !lm.inverted;
+            }
+        }
+        "remove" | "delete" | "none" => node.layer_mask = None,
+        _ => {}
     }
 }
 
@@ -956,6 +1053,8 @@ fn handle_add_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
         node.clip_to_below = clip;
     }
     apply_layer_filters_from_args(&mut node.filters, args);
+    apply_poster_text_style_from_args(&mut node.text_style, args);
+    apply_layer_mask_action(&mut node, args);
     let layer_id = node.id.clone();
     let idx = if let Some(ins) = args["insert_index"].as_u64() {
         let pos = (ins as usize).min(doc.layers.len());
@@ -1003,6 +1102,8 @@ fn handle_update_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
         node.clip_to_below = clip;
     }
     apply_layer_filters_from_args(&mut node.filters, args);
+    apply_poster_text_style_from_args(&mut node.text_style, args);
+    apply_layer_mask_action(node, args);
 
     let dx = args["dx"].as_f64().unwrap_or(0.0) as f32;
     let dy = args["dy"].as_f64().unwrap_or(0.0) as f32;

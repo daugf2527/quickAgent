@@ -9,7 +9,8 @@ use super::canvas_draw::{
 use super::canvas_hit::{resize_cursor_for, stabilize_brush_point};
 use super::proto_draw;
 use crate::state::{
-    BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, DesignWorkspaceMode, Message,
+    BezierHandleKind, DesignMessage, DesignPosterMsg, DesignStudioState, DesignTool,
+    DesignWorkspaceMode, Message,
 };
 use crate::theme::Palette;
 use crate::views::{mono_font, ui_font};
@@ -619,6 +620,12 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         });
                         Some(canvas::Action::capture())
                     }
+                    DesignTool::MagicWand => Some(
+                        canvas::Action::publish(Message::Design(DesignMessage::Poster(
+                            DesignPosterMsg::MagicWandAt(doc_pt),
+                        )))
+                        .and_capture(),
+                    ),
                     DesignTool::LassoFill => {
                         interaction.drag = Some(DragMode::LassoDraw {
                             points: vec![doc_pt],
@@ -1320,6 +1327,11 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     draw_design_node(clipped, node, ab, scale, mirror_w, tex);
                 }
             }
+            }
+
+            // Active Magic Wand / Selection marching-ants overlay
+            if let Some(sel_handle) = &self.state.active_selection_overlay {
+                clipped.draw_image(ab, sel_handle);
             }
 
             // Live raster stroke preview while painting (WYSIWYG exact brush color & opacity)

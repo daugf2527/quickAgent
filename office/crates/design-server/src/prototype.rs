@@ -645,6 +645,7 @@ pub fn export_layer_slice_png(doc: &DesignDocument, layer_id: &str, scale: f32) 
         links: Vec::new(),
         annotations: Vec::new(),
         paper_grain: 0.0,
+        post_grade: crate::model::LayerFilters::default(),
         source_script: None,
     };
     let pixmap = render_document_pixmap(&slice_doc, scale.clamp(1.0, 4.0))?;
@@ -680,6 +681,7 @@ pub fn export_layer_slice_svg(doc: &DesignDocument, layer_id: &str) -> Result<St
         links: Vec::new(),
         annotations: Vec::new(),
         paper_grain: 0.0,
+        post_grade: crate::model::LayerFilters::default(),
         source_script: None,
     };
     Ok(export_svg(&slice_doc))
@@ -718,6 +720,7 @@ pub fn export_screen_svg(doc: &DesignDocument, screen: &UiScreen) -> String {
         links: Vec::new(),
         annotations: Vec::new(),
         paper_grain: 0.0,
+        post_grade: crate::model::LayerFilters::default(),
         source_script: None,
     };
     export_svg(&tmp)
@@ -1460,6 +1463,7 @@ pub fn build_mobile_prototype_flow_template() -> DesignDocument {
         links,
         annotations,
         paper_grain: 0.0,
+        post_grade: crate::model::LayerFilters::default(),
         source_script: None,
     }
 }

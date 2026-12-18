@@ -14,6 +14,7 @@ pub mod raster;
 pub mod region;
 pub mod render;
 pub mod scene3d;
+pub mod selection;
 pub mod svg_io;
 pub mod text_render;
 
@@ -38,8 +39,9 @@ pub use handoff::{
 };
 pub use model::{
     Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode,
-    DesignStepBookmark, DesignTemplate, DropShadow, GradientStop, LayerFilters, NodeKind, Paint,
-    Rgba8, SourceScript, StrokeStyle, TextAlign, default_swatches,
+    DesignStepBookmark, DesignTemplate, DropShadow, GradientMapPreset, GradientStop, LayerFilters,
+    LayerMask, NodeKind, Paint, PosterFontStyle, PosterTextStyle, Rgba8, SourceScript, StrokeStyle,
+    TextAlign, default_swatches,
 };
 pub use photo::{
     PhotoAdjustments, RgbaImageBuf,
@@ -71,6 +73,7 @@ pub use region::{
     paint_region,
 };
 pub use render::{export_png, render_document_pixmap};
+pub use selection::SelectionMask;
 pub use scene3d::{
     Callout3D, Camera3D, Face3D, LeafDab3D, Light3D, Mat4, Material3D, Mesh3D, Render3DReport,
     Render3DStyle, Scene3D, Scene3DProject, SceneObject3D, SculptOp, Tree3DParams, Vec3,
@@ -1305,6 +1308,103 @@ mod tests {
             corner_inside_bbox_outside_circle.green(),
             corner_inside_bbox_outside_circle.blue(),
             corner_inside_bbox_outside_circle.alpha()
+        );
+    }
+
+    #[test]
+    fn layer_mask_magic_wand_gradient_map_and_poster_typography_work() {
+        // 1. Non-destructive Layer Mask hides painted brush area while leaving rest visible
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.artboard.width = 200.0;
+        doc.artboard.height = 200.0;
+        doc.artboard.background = Rgba8::rgb(0x10, 0x18, 0x28);
+
+        let mut rect = DesignNode::new(
+            "海报主色块",
+            NodeKind::Rect {
+                x: 20.0,
+                y: 20.0,
+                width: 160.0,
+                height: 160.0,
+                radius: 12.0,
+                fill: Paint::solid(Rgba8::rgb(0xF5, 0x9E, 0x0B)),
+                stroke: None,
+            },
+        );
+        let mut lmask = LayerMask::reveal_all();
+        lmask.bitmap.stroke_segment(
+            [100.0, 100.0],
+            [100.0, 100.0],
+            22.0,
+            0.9,
+            Rgba8::BLACK,
+            false,
+        );
+        rect.layer_mask = Some(lmask);
+        doc.layers.push(rect);
+
+        let pm = render_document_pixmap(&doc, 1.0).expect("render with layer mask");
+        let hidden_center = pm.pixel(100, 100).unwrap();
+        let revealed_corner = pm.pixel(40, 40).unwrap();
+        assert!(
+            hidden_center.red() < 0x25,
+            "Layer mask painted center should reveal dark background, got r={}",
+            hidden_center.red()
+        );
+        assert!(
+            revealed_corner.red() > 0xD0,
+            "Unpainted layer mask region should remain amber, got r={}",
+            revealed_corner.red()
+        );
+
+        // 2. Magic Wand selects dark background around the amber card, feathers, inverts, and converts to LayerMask
+        let mut sel = SelectionMask::magic_wand_from_pixmap(&pm, 5, 5, 16, true);
+        assert!(sel.selected_pixel_count() > 5000);
+        assert_eq!(sel.alpha[40 * 200 + 40], 0, "Magic Wand should not spill into amber card");
+        sel.feather(3.0);
+        sel.invert();
+        let mut fill_bm = TiledBitmap::new();
+        sel.fill_on_bitmap(&mut fill_bm, Rgba8::rgb(0x10, 0xB9, 0x81), 0.9);
+        assert!(!fill_bm.is_empty());
+        let converted_mask = sel.to_layer_mask();
+        assert_eq!(converted_mask.visibility_at(40.0, 40.0), 255);
+
+        // 3. Commercial Poster Typography (vertical + outline + glow) & Global Gradient Map
+        let mut title = DesignNode::new(
+            "商业海报竖排主标题",
+            NodeKind::Text {
+                x: 110.0,
+                y: 24.0,
+                width: 72.0,
+                height: 150.0,
+                content: "商业海报".into(),
+                font_size: 28.0,
+                bold: true,
+                color: Rgba8::WHITE,
+                align: TextAlign::Center,
+            },
+        );
+        title.text_style = PosterTextStyle {
+            font_style: PosterFontStyle::Display,
+            letter_spacing: 4.0,
+            line_height: 1.25,
+            vertical: true,
+            stroke_color: Some(Rgba8::rgb(0x0F, 0x17, 0x2A)),
+            stroke_width: 2.5,
+            glow_color: Some(Rgba8::rgb(0x38, 0xBD, 0xF8)),
+            glow_radius: 6.0,
+        };
+        doc.layers.push(title);
+        doc.post_grade.gradient_map = GradientMapPreset::TealOrange;
+        doc.post_grade.gradient_map_strength = 0.65;
+        doc.post_grade.contrast = 0.12;
+
+        let graded = render_document_pixmap(&doc, 1.0).expect("render poster typography + gradient map");
+        let graded_corner = graded.pixel(40, 40).unwrap();
+        assert_ne!(
+            (graded_corner.red(), graded_corner.green(), graded_corner.blue()),
+            (revealed_corner.red(), revealed_corner.green(), revealed_corner.blue()),
+            "Global TealOrange Gradient Map should shift poster color grading"
         );
     }
 }

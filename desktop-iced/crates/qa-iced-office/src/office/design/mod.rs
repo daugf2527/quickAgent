@@ -19,8 +19,8 @@ mod tool_icons;
 
 use crate::icons::material_file_icon;
 use crate::state::{
-    ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool,
-    DesignWorkspaceMode, Message, RegionFillStyleKind,
+    ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignPosterMsg,
+    DesignTool, DesignWorkspaceMode, Message, RegionFillStyleKind,
 };
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
@@ -127,6 +127,7 @@ fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
         DesignTool::Select => "选择 (V)：框选/Shift+点击多选 · Shift 等比缩放/正交移动 · Alt 中心缩放/克隆 · 空格抓手 · 方向键微调".into(),
         DesignTool::DirectSelect => "锚点 (A)：双击折角切换尖角↔圆滑曲线 · 拖线段中段直接拽弯 · Alt+拖方块拉手柄 · Del 删点".into(),
         DesignTool::Crop => "裁剪 (C)：拖拽裁剪框边缘调整（Shift 等比），按 Enter 裁剪选中图层或画板，Esc 取消".into(),
+        DesignTool::MagicWand => "魔棒 (K)：点击画布按颜色容差抠选区域 · 顶部可羽化/反选/填充/清空/转图层蒙版 · Esc 取消选区".into(),
         DesignTool::Pen if pen_len > 0 => "钢笔 (P)：单击点折线 · 拖拽拉弧线(Alt折断尖角) · 点起点闭合 · 右键/Enter完成".into(),
         DesignTool::Pen => "钢笔 (P)：空白处点折线/弧线 · 悬停线段点(+)插点 · 点已有锚点(-)删点".into(),
         DesignTool::Pencil => "铅笔 (N)：自由手绘，松手自动平滑拟合为干净 SVG 贝塞尔路径".into(),
@@ -561,17 +562,26 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 Message::Design(DesignMessage::CancelCropDraft),
             ));
     } else if is_brush_mode {
-        // Compact 8-preset quick bar (full 16 built-in + imported Krita/PS library in right Brushes tab)
-        for preset in [
-            BrushPresetId::InkPen,
-            BrushPresetId::SoftAirbrush,
-            BrushPresetId::PencilHatch,
-            BrushPresetId::ImpastoMix,
-            BrushPresetId::PaletteKnife,
-            BrushPresetId::BristleRake,
-            BrushPresetId::Watercolor,
-            BrushPresetId::SmudgeBlender,
-        ] {
+        // Compact preset quick bar (3 mask-focused brushes when editing a Layer Mask so Row 2 never overflows)
+        let quick_presets: &[BrushPresetId] = if st.editing_layer_mask {
+            &[
+                BrushPresetId::InkPen,
+                BrushPresetId::SoftAirbrush,
+                BrushPresetId::PencilHatch,
+            ]
+        } else {
+            &[
+                BrushPresetId::InkPen,
+                BrushPresetId::SoftAirbrush,
+                BrushPresetId::PencilHatch,
+                BrushPresetId::ImpastoMix,
+                BrushPresetId::PaletteKnife,
+                BrushPresetId::BristleRake,
+                BrushPresetId::Watercolor,
+                BrushPresetId::SmudgeBlender,
+            ]
+        };
+        for &preset in quick_presets {
             let active = st.active_imported_brush_id.is_none() && st.brush.preset == preset;
             ctx_row = ctx_row.push(
                 button(
@@ -605,6 +615,29 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 DesignInspectorTab::Brushes,
             ))),
         );
+        if st.editing_layer_mask {
+            ctx_row = ctx_row
+                .push(top_btn(
+                    "蒙版编辑中 · 切换黑白(X)",
+                    true,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::SwapMaskBlackWhite)),
+                ))
+                .push(top_btn(
+                    "退出蒙版",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::ToggleEditLayerMask)),
+                ));
+        }
+        if st.active_selection.as_ref().is_some_and(|s| !s.is_empty()) {
+            ctx_row = ctx_row.push(top_btn(
+                "选区已锁定 · 取消(Esc)",
+                true,
+                p,
+                Message::Design(DesignMessage::Poster(DesignPosterMsg::ClearSelection)),
+            ));
+        }
         ctx_row = ctx_row
             .push(
                 text(format!("大小 {:.0}px", st.brush_radius))
@@ -633,6 +666,75 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             .push(compact_slider(0.0..=1.0, st.brush_stabilizer, 0.05, 68.0, p, |v| {
                 Message::Design(DesignMessage::SetBrushStabilizer(v))
             }));
+    } else if st.tool == DesignTool::MagicWand
+        || st.active_selection.as_ref().is_some_and(|s| !s.is_empty())
+    {
+        let has_sel = st.active_selection.as_ref().is_some_and(|s| !s.is_empty());
+        ctx_row = ctx_row
+            .push(
+                text(format!("容差 {}", st.wand_tolerance))
+                    .size(10.5)
+                    .font(mono_font())
+                    .color(ink2),
+            )
+            .push(compact_slider(0.0..=128.0, st.wand_tolerance as f32, 2.0, 80.0, p, |v| {
+                Message::Design(DesignMessage::Poster(DesignPosterMsg::SetWandTolerance(
+                    v.round().clamp(0.0, 255.0) as u8,
+                )))
+            }))
+            .push(top_btn(
+                if st.wand_contiguous { "连续区域:开" } else { "全局同色" },
+                st.wand_contiguous,
+                p,
+                Message::Design(DesignMessage::Poster(DesignPosterMsg::ToggleWandContiguous)),
+            ));
+        if has_sel {
+            ctx_row = ctx_row
+                .push(top_btn(
+                    "羽化 +4px",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::FeatherSelection(4.0))),
+                ))
+                .push(top_btn(
+                    "反选",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::InvertSelection)),
+                ))
+                .push(top_btn(
+                    "填充前景色",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::FillSelection)),
+                ))
+                .push(top_btn(
+                    "清空选区",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::ClearSelectionPixels)),
+                ))
+                .push(top_btn(
+                    "转为图层蒙版",
+                    true,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::SelectionToLayerMask)),
+                ))
+                .push(top_btn(
+                    "取消选区",
+                    false,
+                    p,
+                    Message::Design(DesignMessage::Poster(DesignPosterMsg::ClearSelection)),
+                ));
+        } else {
+            ctx_row = ctx_row.push(
+                text("点击画布任意颜色即可抠出选区，选区状态下画笔仅在选区内生效")
+                    .size(10.5)
+                    .font(ui_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            );
+        }
     } else if st.tool == DesignTool::LassoFill {
         let cfg = st.region_fill;
         for kind in RegionFillStyleKind::ALL {
@@ -890,7 +992,12 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     // 3. Vertical Left Tool Rail with Crisp Vector Icons + Illustrator Fill/Stroke Wells
     let mut tool_rail = column![].spacing(3).align_x(Alignment::Center);
     let groups: [&[DesignTool]; 4] = [
-        &[DesignTool::Select, DesignTool::DirectSelect, DesignTool::Crop],
+        &[
+            DesignTool::Select,
+            DesignTool::DirectSelect,
+            DesignTool::Crop,
+            DesignTool::MagicWand,
+        ],
         &[
             DesignTool::Pen,
             DesignTool::Pencil,
