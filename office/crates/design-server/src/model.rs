@@ -75,17 +75,29 @@ pub enum BlendMode {
     Screen,
     Overlay,
     ColorDodge,
+    LinearDodge,
     SoftLight,
+    HardLight,
+    ColorBurn,
+    Darken,
+    Color,
+    Luminosity,
 }
 
 impl BlendMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::Normal,
         Self::Multiply,
         Self::Screen,
         Self::Overlay,
         Self::ColorDodge,
+        Self::LinearDodge,
         Self::SoftLight,
+        Self::HardLight,
+        Self::ColorBurn,
+        Self::Darken,
+        Self::Color,
+        Self::Luminosity,
     ];
 
     pub fn label(self) -> &'static str {
@@ -95,7 +107,13 @@ impl BlendMode {
             Self::Screen => "滤色",
             Self::Overlay => "叠加",
             Self::ColorDodge => "颜色减淡",
+            Self::LinearDodge => "线性减淡",
             Self::SoftLight => "柔光",
+            Self::HardLight => "强光",
+            Self::ColorBurn => "颜色加深",
+            Self::Darken => "变暗",
+            Self::Color => "颜色",
+            Self::Luminosity => "明度",
         }
     }
 
@@ -106,7 +124,13 @@ impl BlendMode {
             Self::Screen => "screen",
             Self::Overlay => "overlay",
             Self::ColorDodge => "color-dodge",
+            Self::LinearDodge => "plus-lighter",
             Self::SoftLight => "soft-light",
+            Self::HardLight => "hard-light",
+            Self::ColorBurn => "color-burn",
+            Self::Darken => "darken",
+            Self::Color => "color",
+            Self::Luminosity => "luminosity",
         }
     }
 }
@@ -322,6 +346,71 @@ impl DropShadow {
     }
 }
 
+fn default_bloom_radius() -> f32 {
+    14.0
+}
+
+/// Non-destructive per-layer painterly post-processing filters (Gaussian blur,
+/// directional motion blur, luminous bloom/halation, RGB chromatic aberration, and HSL grading).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayerFilters {
+    /// Separable Gaussian blur radius in artboard pixels (`0.0..=64.0`).
+    #[serde(default)]
+    pub blur_px: f32,
+    /// Directional motion blur length in pixels (`0.0..=64.0`).
+    #[serde(default)]
+    pub motion_blur_px: f32,
+    /// Directional motion blur angle in degrees (`-180.0..=180.0`).
+    #[serde(default)]
+    pub motion_blur_angle_deg: f32,
+    /// Soft luminous bloom / warm halation intensity (`0.0..=2.0`).
+    #[serde(default)]
+    pub bloom_strength: f32,
+    /// Bloom blur radius in pixels (`2.0..=64.0`).
+    #[serde(default = "default_bloom_radius")]
+    pub bloom_radius: f32,
+    /// Subtle RGB chromatic aberration shift in pixels (`0.0..=12.0`).
+    #[serde(default)]
+    pub chromatic_aberration_px: f32,
+    /// Per-layer hue shift in degrees (`-180.0..=180.0`).
+    #[serde(default)]
+    pub hue_shift_deg: f32,
+    /// Per-layer saturation offset (`-1.0..=1.0`).
+    #[serde(default)]
+    pub saturation: f32,
+    /// Per-layer lightness offset (`-1.0..=1.0`).
+    #[serde(default)]
+    pub lightness: f32,
+}
+
+impl Default for LayerFilters {
+    fn default() -> Self {
+        Self {
+            blur_px: 0.0,
+            motion_blur_px: 0.0,
+            motion_blur_angle_deg: 0.0,
+            bloom_strength: 0.0,
+            bloom_radius: default_bloom_radius(),
+            chromatic_aberration_px: 0.0,
+            hue_shift_deg: 0.0,
+            saturation: 0.0,
+            lightness: 0.0,
+        }
+    }
+}
+
+impl LayerFilters {
+    pub fn is_default(&self) -> bool {
+        self.blur_px.abs() <= 0.05
+            && self.motion_blur_px.abs() <= 0.1
+            && self.bloom_strength.abs() <= 0.005
+            && self.chromatic_aberration_px.abs() <= 0.05
+            && self.hue_shift_deg.abs() <= 0.05
+            && self.saturation.abs() <= 0.002
+            && self.lightness.abs() <= 0.002
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesignNode {
     pub id: String,
@@ -346,6 +435,9 @@ pub struct DesignNode {
     /// Optional UI card/button elevation drop shadow (`box-shadow` in CSS / `<feDropShadow>` in SVG).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<DropShadow>,
+    /// Optional non-destructive layer filters (Gaussian blur, motion blur, bloom, chromatic aberration, HSL).
+    #[serde(default, skip_serializing_if = "LayerFilters::is_default")]
+    pub filters: LayerFilters,
     pub kind: NodeKind,
 }
 
@@ -370,6 +462,7 @@ impl DesignNode {
             clip_path: None,
             clip_to_below: false,
             shadow: None,
+            filters: LayerFilters::default(),
             kind,
         }
     }

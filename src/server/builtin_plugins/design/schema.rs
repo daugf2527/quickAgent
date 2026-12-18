@@ -100,7 +100,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "stroke_width": { "type": "number", "description": "描边线宽（px）" },
                     "dashed": { "type": "boolean", "description": "是否虚线描边" },
                     "opacity": { "type": "number", "description": "不透明度 0.0..1.0" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "soft_light"] },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "linear_dodge", "soft_light", "hard_light", "color_burn", "darken", "color", "luminosity"] },
+                    "clip_to_below": { "type": "boolean", "description": "剪切蒙版：按下方基底图层（支持位图 Alpha 通道与矢量路径）裁剪本层" },
+                    "filters": {
+                        "type": "object",
+                        "description": "非破坏性图层滤镜：{ blur_px, motion_blur_px, motion_blur_angle_deg, bloom_strength, bloom_radius, chromatic_aberration_px, hue_shift_deg, saturation, lightness }"
+                    },
                     "insert_index": { "type": "integer", "minimum": 0, "description": "可选插入层级索引（默认追加到最顶层）" }
                 },
                 "required": ["path", "kind"]
@@ -143,7 +148,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "stroke_width": { "type": "number" },
                     "dashed": { "type": "boolean" },
                     "opacity": { "type": "number" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "soft_light"] },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "linear_dodge", "soft_light", "hard_light", "color_burn", "darken", "color", "luminosity"] },
+                    "clip_to_below": { "type": "boolean", "description": "剪切蒙版（支持位图 Alpha 通道与矢量路径基底）" },
+                    "filters": {
+                        "type": "object",
+                        "description": "非破坏性图层滤镜：{ reset?: true, blur_px?: 0..64, motion_blur_px?: 0..64, motion_blur_angle_deg?: -180..180, bloom_strength?: 0..2, bloom_radius?: 2..64, chromatic_aberration_px?: 0..12, hue_shift_deg?: -180..180, saturation?: -1..1, lightness?: -1..1 }"
+                    },
                     "visible": { "type": "boolean" },
                     "locked": { "type": "boolean" }
                 },
@@ -219,10 +229,17 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "preset": {
                                     "type": "string",
-                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
+                                    "description": "画笔预设名（可选，默认 ink_pen）。支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / impasto_mix / palette_knife / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser）以及已安装的 Krita/PS 扩展笔刷名"
                                 },
-                                "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90，默认 -45°，适用于 pencil_hatch / cross_hatch / calligraphy）" },
-                                "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0，默认 0.24；值越小排线越密）" },
+                                "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90）" },
+                                "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0）" },
+                                "roundness": { "type": "number", "description": "笔尖扁圆度 0.15..1.0" },
+                                "grain": { "type": "number", "description": "画布肌理强度 0.0..1.0" },
+                                "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
+                                "wet_mix": { "type": "number", "description": "Oklab 湿混色沾色比例 0.0..1.0（类似 PS 混合器画笔/SAI 水彩笔）" },
+                                "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
+                                "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },
+                                "dry_edge": { "type": "number", "description": "干笔飞白破碎边缘强度 0.0..1.0（推荐 0.3..0.65）" },
                                 "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
                                 "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
                                 "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },
@@ -644,8 +661,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "style": {
                                     "type": "string",
-                                    "enum": ["charcoal_hatch", "charcoal_tone", "watercolor_wash", "glow_bloom", "soft_erase"],
-                                    "description": "物理介质：charcoal_hatch=真实价值驱动30°交叉炭笔排线块；charcoal_tone=纸纹炭粉柔和调子块；watercolor_wash=湿边水彩晕染块；glow_bloom=白芯+饱和内晕+柔外晕三层自发光；soft_erase=柔橡皮提亮块"
+                                    "enum": ["charcoal_hatch", "charcoal_tone", "watercolor_wash", "impasto_block", "glow_bloom", "soft_erase"],
+                                    "description": "物理介质：charcoal_hatch=交叉炭笔排线块；charcoal_tone=纸纹炭粉调子块；watercolor_wash=湿边水彩晕染块；impasto_block=方向性厚涂油画色块（带鬃毛纹理、冷暖色相抖动与干笔飞白边缘，可选 bristle_scale/hue_jitter/dry_edge/angle_deg）；glow_bloom=三层自发光光晕；soft_erase=柔橡皮提亮块"
                                 },
                                 "shading": {
                                     "type": "object",
@@ -1099,6 +1116,27 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "path": { "type": "string", "description": "目标 .qdesign 文件路径" },
                     "extract_to": { "type": "string", "description": "可选：将内嵌脚本还原写入工作区路径（例如 draw.mjs）以便直接编辑运行" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__exec_batch",
+            "description": "批量绘画剧本引擎（强烈推荐用于复杂插画、半厚涂肖像与多屏原型）：允许你先用 Python/JS 循环生成包含数百/上千条原生绘图指令的 `ops.json`（或直接传 `ops` 数组），一次调用直接驱动 QuickAgent 纯 Rust 绘图内核（支持 flat_painter 平头厚涂、bristle_rake 鬃毛排毛、foliage_scatter 树影光斑、color_dodge / soft_light 混合模式、原生可编辑图层与步骤书签），并可一步绑定 `source_script_path` 过程源码与自动打开设计工作台实时展示！",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 或 .svg 路径（ops 中未单写 path 的项自动继承）" },
+                    "ops": {
+                        "type": "array",
+                        "description": "内联批量操作数组，每项为 `{ \"tool\": \"paint_stroke\" | \"paint_region\" | \"add_layer\" | \"draw_structure\" | \"record_step\" | ..., ...参数 }`",
+                        "items": { "type": "object" }
+                    },
+                    "ops_file": { "type": "string", "description": "工作区内由 JS/Python 循环生成的 JSON 操作剧本文件路径（内容为数组或 `{ \"ops\": [...] }`）" },
+                    "source_script_path": { "type": "string", "description": "可选：生成该剧本的 .mjs/.py 源码路径，执行完自动内嵌进 .qdesign（Design-as-Code）" },
+                    "auto_focus": { "type": "boolean", "description": "执行完成后是否自动通知设计工作台展示（默认 true，每任务仅首次自动切入）" },
+                    "stop_on_error": { "type": "boolean", "description": "遇错是否立即中止（默认 true）" },
+                    "note": { "type": "string", "description": "本批绘画过程的中文说明（会展示在工具摘要顶层）" }
                 },
                 "required": ["path"]
             }

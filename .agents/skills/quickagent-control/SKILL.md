@@ -22,7 +22,7 @@ studios).
 - `qa_start_task` — Create a new session in QuickAgent (`kind`: `"code"` or `"chat"`) in the
   target `workspace` and send the task `prompt`. Supports `attachments` (local image/PDF/file
   paths uploaded natively as multimodal attachments), `provider`, `model`, `reasoning_effort`,
-  `permission_mode` (`"read_only"`, `"ask"`, `"workspace_write"`, `"full_access"`), and
+  `permission_mode` (`"ask"`, `"auto_review"`, `"full_access"`), and
   optional `wait=true`.
 - `qa_get_task` — Poll or long-poll (`wait_seconds` up to 300) a task for status, plan,
   recent tool calls, `pending_approvals`, `pending_question`, `latest_reply`, and file
@@ -53,8 +53,8 @@ studios).
      `reasoning_effort` values — or omit them to use QuickAgent's active default model.
 2. **Choose workspace & permission mode carefully**:
    - Always pass the exact absolute `workspace` path for coding tasks (`kind="code"`).
-   - Default to `permission_mode="workspace_write"` for normal coding tasks, `"read_only"`
-     for review/analysis, and only use `"full_access"` when the user explicitly requests it.
+   - Default to `permission_mode="auto_review"` for normal coding tasks, `"ask"`
+     when every command needs manual review, and `"full_access"` when the user explicitly requests it.
 3. **Avoid concurrent edit conflicts**:
    - While QuickAgent is running a write task in a workspace, do **not** edit the same files
      from Antigravity until QuickAgent finishes or is cancelled.

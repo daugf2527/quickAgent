@@ -849,7 +849,7 @@ impl QuickAgentApp {
                                 }
                             };
                             let res = client
-                                .send_prompt(&tid, &prompt, Some("workspace_write"), Vec::new(), None, false)
+                                .send_prompt(&tid, &prompt, Some("auto_review"), Vec::new(), None, false)
                                 .map_err(|e| format!("发送失败: {e:#}"));
                             (tid, res)
                         })

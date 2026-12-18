@@ -689,12 +689,16 @@ impl QuickAgentApp {
             }
             PickSourceScriptFile => Task::perform(
                 async {
-                    rfd::AsyncFileDialog::new()
-                        .set_title("绑定画作过程脚本（Design-as-Code）")
-                        .add_filter("过程脚本", &["mjs", "js", "ts", "py", "rs", "svg", "sh"])
-                        .pick_file()
-                        .await
-                        .map(|h| h.path().to_path_buf())
+                    tokio::task::spawn_blocking(|| {
+                        crate::kernel::pick_local_file_dialog_with_filter(
+                            "绑定画作过程脚本（Design-as-Code）",
+                            "过程脚本",
+                            &["mjs", "js", "ts", "py", "rs", "svg", "sh"],
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten()
                 },
                 |picked| Message::Design(DesignMessage::SourceScriptPicked(picked)),
             ),
@@ -730,6 +734,11 @@ impl QuickAgentApp {
                 Task::none()
             }
             SourceScriptPicked(None) => Task::none(),
+            ToggleTemplateBar => {
+                self.state.design_studio.show_template_bar =
+                    !self.state.design_studio.show_template_bar;
+                Task::none()
+            }
             _ => Task::none(),
         }
     }

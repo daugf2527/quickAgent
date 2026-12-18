@@ -5,6 +5,7 @@ pub mod analyze;
 pub mod bezier;
 pub mod brush;
 pub mod brush_pack;
+pub mod filters;
 pub mod handoff;
 pub mod model;
 pub mod photo;
@@ -37,8 +38,8 @@ pub use handoff::{
 };
 pub use model::{
     Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode,
-    DesignStepBookmark, DesignTemplate, DropShadow, GradientStop, NodeKind, Paint, Rgba8,
-    SourceScript, StrokeStyle, TextAlign, default_swatches,
+    DesignStepBookmark, DesignTemplate, DropShadow, GradientStop, LayerFilters, NodeKind, Paint,
+    Rgba8, SourceScript, StrokeStyle, TextAlign, default_swatches,
 };
 pub use photo::{
     PhotoAdjustments, RgbaImageBuf,
@@ -1151,5 +1152,159 @@ mod tests {
         let svg = export_svg(&doc);
         assert!(svg.contains("mix-blend-mode:color-dodge"));
         assert!(svg.contains("mix-blend-mode:soft-light"));
+    }
+
+    #[test]
+    fn impasto_wet_mix_color_jitter_raster_clip_mask_and_layer_filters_work() {
+        // 1. Wet Oklab paint mixing drags underlying indigo into warm peach impasto stroke
+        let mut bm = TiledBitmap::new();
+        let base_paint = RegionPaintParams {
+            shape: RegionShape::Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 90.0,
+                height: 120.0,
+                radius: 0.0,
+            },
+            shading: RegionShading::Flat {
+                color: Rgba8::rgb(0x28, 0x30, 0x6E),
+                opacity: 1.0,
+            },
+            style: RegionStyle::ImpastoBlock {
+                angle_deg: -25.0,
+                bristle_scale: 10.0,
+                hue_jitter: 6.0,
+                dry_edge: 0.45,
+                grain: 0.35,
+            },
+            feather_px: 6.0,
+            fade: None,
+            alpha_lock: false,
+            seed: 42,
+        };
+        let rep = paint_region(&mut bm, 200.0, 200.0, &base_paint, None);
+        assert!(rep.pixels_touched > 4000, "ImpastoBlock should paint block pixels");
+
+        // Paint an ImpastoMix stroke starting inside indigo block and sweeping onto empty right side
+        let impasto = BrushPresetId::ImpastoMix.default_settings();
+        bm.stroke_path_with_brush(
+            &[[40.0, 70.0], [95.0, 70.0], [160.0, 70.0]],
+            &impasto,
+            Rgba8::rgb(0xF6, 0xC4, 0xA8),
+            false,
+        );
+        // Verify palette knife also renders cleanly with dry edge breakup
+        let knife = BrushPresetId::PaletteKnife.default_settings();
+        bm.stroke_path_with_brush(
+            &[[40.0, 120.0], [150.0, 105.0]],
+            &knife,
+            Rgba8::rgb(0xFF, 0xD2, 0x5C),
+            false,
+        );
+
+        let (_, _, _, _, flat) = bm.flatten_tight().expect("flatten impasto");
+        let unique_colors: std::collections::HashSet<(u8, u8, u8)> = flat
+            .chunks_exact(4)
+            .filter(|px| px[3] > 200)
+            .map(|px| (px[0], px[1], px[2]))
+            .collect();
+        assert!(
+            unique_colors.len() > 25,
+            "ImpastoBlock + Oklab wet mix + Color Dynamics must yield rich chromatic variation, got {} colors",
+            unique_colors.len()
+        );
+
+        // 2. True Raster Alpha Clipping Mask + LinearDodge + Gaussian Blur + Bloom + Chromatic Aberration
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.artboard.width = 200.0;
+        doc.artboard.height = 200.0;
+        doc.artboard.background = Rgba8::rgb(0x18, 0x1A, 0x2E);
+
+        // Base raster circle at (100, 100) radius 50 (bounding box covers corners like (55, 55) which are OUTSIDE the circle!)
+        let mut base_bm = TiledBitmap::new();
+        paint_region(
+            &mut base_bm,
+            200.0,
+            200.0,
+            &RegionPaintParams {
+                shape: RegionShape::Ellipse {
+                    cx: 100.0,
+                    cy: 100.0,
+                    rx: 50.0,
+                    ry: 50.0,
+                    rotation_deg: 0.0,
+                },
+                shading: RegionShading::Flat {
+                    color: Rgba8::rgb(0x88, 0x58, 0x60),
+                    opacity: 1.0,
+                },
+                style: RegionStyle::CharcoalTone { grain: 0.0 },
+                feather_px: 0.0,
+                fade: None,
+                alpha_lock: false,
+                seed: 1,
+            },
+            None,
+        );
+        doc.layers.push(DesignNode::new(
+            "基底位图圆",
+            NodeKind::Raster { bitmap: base_bm },
+        ));
+
+        // Clipped sunlight raster layer covering the ENTIRE 200x200 canvas — must ONLY appear inside the base circle!
+        let mut glow_bm = TiledBitmap::new();
+        paint_region(
+            &mut glow_bm,
+            200.0,
+            200.0,
+            &RegionPaintParams {
+                shape: RegionShape::Rect {
+                    x: 20.0,
+                    y: 20.0,
+                    width: 160.0,
+                    height: 160.0,
+                    radius: 0.0,
+                },
+                shading: RegionShading::Flat {
+                    color: Rgba8::rgb(0xFF, 0xB8, 0x70),
+                    opacity: 0.85,
+                },
+                style: RegionStyle::CharcoalTone { grain: 0.0 },
+                feather_px: 0.0,
+                fade: None,
+                alpha_lock: false,
+                seed: 2,
+            },
+            None,
+        );
+        let mut glow_node = DesignNode::new("剪切光斑层", NodeKind::Raster { bitmap: glow_bm });
+        glow_node.clip_to_below = true;
+        glow_node.blend_mode = BlendMode::LinearDodge;
+        glow_node.filters = LayerFilters {
+            blur_px: 4.0,
+            bloom_strength: 0.55,
+            bloom_radius: 10.0,
+            chromatic_aberration_px: 1.5,
+            ..LayerFilters::default()
+        };
+        doc.layers.push(glow_node);
+
+        let pm = render_document_pixmap(&doc, 1.0).expect("render raster clip mask + filters");
+        let inside = pm.pixel(100, 100).unwrap();
+        let corner_inside_bbox_outside_circle = pm.pixel(54, 54).unwrap();
+        assert!(
+            inside.red() > 0xE0,
+            "LinearDodge clipped glow inside base raster circle should shine brightly, got r={}",
+            inside.red()
+        );
+        assert!(
+            corner_inside_bbox_outside_circle.red() < 0x28
+                && corner_inside_bbox_outside_circle.blue() < 0x40,
+            "Pixels inside bounding box but OUTSIDE base raster alpha circle must remain clipped (background #181A2E), got rgba=({},{},{},{})",
+            corner_inside_bbox_outside_circle.red(),
+            corner_inside_bbox_outside_circle.green(),
+            corner_inside_bbox_outside_circle.blue(),
+            corner_inside_bbox_outside_circle.alpha()
+        );
     }
 }

@@ -26,6 +26,13 @@ pub(super) fn build_style(cfg: &RegionFillConfig) -> RegionStyle {
             grain: cfg.grain,
             wet_edge: 0.55,
         },
+        RegionFillStyleKind::ImpastoBlock => RegionStyle::ImpastoBlock {
+            angle_deg: cfg.hatch_angle_deg,
+            bristle_scale: (cfg.spacing * 2.4).clamp(6.0, 28.0),
+            hue_jitter: 4.5,
+            dry_edge: 0.45,
+            grain: cfg.grain,
+        },
         RegionFillStyleKind::GlowBloom => RegionStyle::GlowBloom { core_boost: 0.65 },
         RegionFillStyleKind::SoftErase => RegionStyle::SoftErase { grain: cfg.grain * 0.6 },
     }
@@ -399,5 +406,17 @@ impl QuickAgentApp {
                 Task::none()
             }
         }
+    }
+
+    pub(super) fn handle_layer_filter_change(
+        &mut self,
+        f: impl FnOnce(&mut rust_design::LayerFilters),
+    ) -> Task<Message> {
+        if let Some(node) = self.state.design_studio.selected_node_mut() {
+            f(&mut node.filters);
+            self.state.design_studio.dirty = true;
+            self.state.design_studio.mark_changed(false);
+        }
+        Task::none()
     }
 }

@@ -606,12 +606,12 @@ TOOLS: List[Dict[str, Any]] = [
                 },
                 "permission_mode": {
                     "type": "string",
-                    "enum": ["read_only", "ask", "workspace_write", "full_access"],
+                    "enum": ["ask", "auto_review", "full_access"],
                     "description": (
-                        "Permission level for QuickAgent tool execution: 'read_only', 'ask', "
-                        "'workspace_write' (default), or 'full_access'."
+                        "Permission level for QuickAgent tool execution: 'ask' (执行前询问), "
+                        "'auto_review' (自动审批, default), or 'full_access' (完全权限)."
                     ),
-                    "default": "workspace_write",
+                    "default": "auto_review",
                 },
                 "wait": {
                     "type": "boolean",
@@ -681,7 +681,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "reasoning_effort": {"type": "string"},
                 "permission_mode": {
                     "type": "string",
-                    "enum": ["read_only", "ask", "workspace_write", "full_access"],
+                    "enum": ["ask", "auto_review", "full_access"],
                 },
                 "wait": {
                     "type": "boolean",
@@ -945,9 +945,12 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if not task_id:
             raise RuntimeError(f"POST /agent/sessions did not return task_id: {created}")
 
+        raw_perm = str(args.get("permission_mode") or "auto_review").strip()
+        if raw_perm == "workspace_write":
+            raw_perm = "auto_review"
         msg_body: Dict[str, Any] = {
             "prompt": prompt,
-            "permission_mode": str(args.get("permission_mode") or "workspace_write"),
+            "permission_mode": raw_perm,
         }
         content = _prepare_attachment_content(base_url, task_id, args.get("attachments"))
         if content:
@@ -1025,7 +1028,17 @@ def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "qa_approve":
         task_id = str(args.get("task_id") or "").strip()
         call_id = str(args.get("call_id") or "").strip()
-        decision = str(args.get("decision") or "allow").strip()
+        raw_decision = str(args.get("decision") or "once").strip()
+        decision_map = {
+            "allow": "once",
+            "once": "once",
+            "allow_session": "session",
+            "session": "session",
+            "allow_project": "project",
+            "project": "project",
+            "deny": "deny",
+        }
+        decision = decision_map.get(raw_decision, raw_decision)
         if not task_id or not call_id:
             raise ValueError("task_id and call_id are required")
         encoded_id = urllib.parse.quote(task_id, safe="")

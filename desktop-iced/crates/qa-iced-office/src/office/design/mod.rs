@@ -17,7 +17,7 @@ mod step_bar;
 pub(crate) mod svg_code;
 mod tool_icons;
 
-use crate::icons::material_studio_icon;
+use crate::icons::material_file_icon;
 use crate::state::{
     ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool,
     DesignWorkspaceMode, Message, RegionFillStyleKind,
@@ -141,6 +141,73 @@ fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
     }
 }
 
+fn v_divider<'a>(divider_c: Color, h: f32) -> Element<'a, Message> {
+    container(space::horizontal())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(h))
+        .style(move |_| flat_surface(divider_c, 0.0.into()))
+        .into()
+}
+
+fn truncate_title(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_owned()
+    } else {
+        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+fn mode_segment<'a>(
+    label: &'a str,
+    with_play: bool,
+    active: bool,
+    p: Palette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let fg = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+    let ink1 = rgba(p.ink_1);
+    let bg = if active { p.bg_paper } else { Color::TRANSPARENT };
+    let hover_bg = if active { p.bg_paper } else { p.bg_tint_hover };
+    let mut content = row![].spacing(4).align_y(Alignment::Center);
+    if with_play {
+        content = content.push(chrome_icon(StudioChromeIcon::Play, 10.5, fg));
+    }
+    content = content.push(
+        text(label)
+            .size(11.2)
+            .font(if active { semibold_font() } else { ui_font() })
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(fg),
+    );
+    button(content)
+        .padding([4, 11])
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            let mut st = button::Style {
+                background: Some(if hovered { hover_bg } else { bg }.into()),
+                text_color: if hovered && !active { ink1 } else { fg },
+                border: Border {
+                    radius: 6.5.into(),
+                    ..Border::default()
+                },
+                ..button::Style::default()
+            };
+            if active {
+                st.shadow = iced::Shadow {
+                    color: Color::from_rgba8(15, 23, 42, 0.08),
+                    offset: iced::Vector::new(0.0, 1.0),
+                    blur_radius: 3.0,
+                };
+            }
+            st
+        })
+        .on_press(msg)
+        .into()
+}
+
 pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     if app.active_dock != ActiveDock::Design {
         return space::horizontal().into();
@@ -152,78 +219,187 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     let brand_deep = rgba(p.brand_deep);
     let divider_c = rgba(p.ink_4).scale_alpha(0.24);
 
-    // 1. Top Studio Header
-    let dirty_mark = if st.dirty { " · 未保存" } else { "" };
-    let title_str = format!("{}{}", st.display_title(), dirty_mark);
-    let header = container(
+    // 1. Top Studio Header — Figma / Apple Craft 3-Zone Layout (fits cleanly even with AI chat open)
+    let title_str = truncate_title(&st.display_title(), 18);
+    let mut title_group = row![
+        material_file_icon("artwork.qdesign", 17.0),
+        text(title_str)
+            .size(12.8)
+            .font(bold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if st.dirty {
+        let dot_c = Color::from_rgb8(0xF5, 0x9E, 0x0B);
+        title_group = title_group.push(
+            container(space::horizontal())
+                .width(Length::Fixed(6.0))
+                .height(Length::Fixed(6.0))
+                .style(move |_| flat_surface(dot_c, 3.0.into())),
+        );
+    }
+
+    let new_tpl_btn = button(
         row![
-            top_btn("← 创作台", false, p, Message::Design(DesignMessage::Exit)),
-            material_studio_icon("design", 18.0),
-            text(title_str)
-                .size(13.0)
-                .font(bold_font())
+            chrome_icon(
+                StudioChromeIcon::Plus,
+                12.0,
+                if st.show_template_bar { brand_deep } else { ink2 },
+            ),
+            text("新建")
+                .size(11.0)
+                .font(if st.show_template_bar { semibold_font() } else { ui_font() })
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
-                .color(ink1),
-            space::horizontal(),
-            top_btn(
-                "空白画布",
-                false,
-                p,
-                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::BlankSvg512)),
-            ),
-            top_btn(
-                "SVG 徽标",
-                false,
-                p,
-                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::VectorLeafIcon)),
-            ),
-            top_btn(
-                "UI 卡片",
-                false,
-                p,
-                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::UiDashboardCard)),
-            ),
-            top_btn(
-                "移动端",
-                false,
-                p,
-                Message::Design(DesignMessage::LoadTemplate(DesignTemplate::MobileAppScreen)),
-            ),
-            top_btn(
-                "3屏原型",
-                st.doc.screens.len() > 1,
-                p,
-                Message::Design(DesignMessage::LoadTemplate(
-                    DesignTemplate::MobilePrototypeFlow,
-                )),
-            ),
-            container(space::horizontal())
-                .width(Length::Fixed(1.0))
-                .height(Length::Fixed(18.0))
-                .style(move |_| flat_surface(divider_c, 0.0.into())),
-            top_btn(
+                .color(if st.show_template_bar { brand_deep } else { ink2 }),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 8])
+    .style(flat_button(
+        if st.show_template_bar { p.brand_soft } else { p.bg_tint_solid },
+        p.bg_tint_hover,
+        ink1,
+        7.0.into(),
+    ))
+    .on_press(Message::Design(DesignMessage::ToggleTemplateBar));
+
+    // Center Segmented Control (`设计` | `标注` | `演示`)
+    let mode_segmented = container(
+        row![
+            mode_segment(
                 "设计",
+                false,
                 st.workspace_mode == DesignWorkspaceMode::Design,
                 p,
                 Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Design)),
             ),
-            top_btn(
+            mode_segment(
                 "标注",
+                false,
                 st.workspace_mode == DesignWorkspaceMode::Inspect,
                 p,
                 Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Inspect)),
             ),
-            top_btn(
-                "▶ 演示",
+            mode_segment(
+                "演示",
+                true,
                 st.workspace_mode == DesignWorkspaceMode::Preview,
                 p,
                 Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Preview)),
             ),
-            container(space::horizontal())
-                .width(Length::Fixed(1.0))
-                .height(Length::Fixed(18.0))
-                .style(move |_| flat_surface(divider_c, 0.0.into())),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center),
+    )
+    .padding(3)
+    .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into()));
+
+    // Unified Zoom Pill (`−  72%  +`)
+    let zoom_pill = container(
+        row![
+            button(chrome_icon(StudioChromeIcon::Minus, 11.5, ink2))
+                .padding([4, 5])
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+                .on_press(Message::Design(DesignMessage::ZoomOut)),
+            button(
+                text(format!("{:.0}%", st.zoom * 100.0))
+                    .size(10.8)
+                    .font(mono_font())
+                    .wrapping(text::Wrapping::None)
+                    .color(ink1),
+            )
+            .padding([3, 4])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+            .on_press(Message::Design(DesignMessage::ZoomReset)),
+            button(chrome_icon(StudioChromeIcon::Plus, 11.5, ink2))
+                .padding([4, 5])
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+                .on_press(Message::Design(DesignMessage::ZoomIn)),
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center),
+    )
+    .padding([1, 2])
+    .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()));
+
+    let save_btn = button(
+        row![
+            chrome_icon(StudioChromeIcon::Save, 13.0, if st.dirty { brand_deep } else { ink2 }),
+            text("保存")
+                .size(11.2)
+                .font(if st.dirty { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if st.dirty { brand_deep } else { ink2 }),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 9])
+    .style(flat_button(
+        if st.dirty { p.brand_soft } else { Color::TRANSPARENT },
+        p.bg_tint_hover,
+        ink1,
+        8.0.into(),
+    ))
+    .on_press(Message::Design(DesignMessage::Save));
+
+    let svg_dl_btn = tooltip(
+        button(
+            text("SVG")
+                .size(11.0)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .color(ink2),
+        )
+        .padding([5, 8])
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
+        .on_press(Message::Design(DesignMessage::ExportSvgDownload)),
+        container(
+            text("下载矢量 SVG")
+                .size(11.0)
+                .shaping(text::Shaping::Advanced)
+                .color(Color::WHITE),
+        )
+        .padding([4, 8])
+        .style(move |_| flat_surface(Color::from_rgba8(15, 23, 42, 0.92), 6.0.into())),
+        tooltip::Position::Bottom,
+    )
+    .gap(5);
+
+    let brand_solid = rgba(p.brand);
+    let brand_hover = rgba(p.brand_deep);
+    let export_png_btn = button(
+        row![
+            chrome_icon(StudioChromeIcon::Download, 13.0, Color::WHITE),
+            text("导出 PNG")
+                .size(11.2)
+                .font(semibold_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(Color::WHITE),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 11])
+    .style(flat_button(brand_solid, brand_hover, Color::WHITE, 8.0.into()))
+    .on_press(Message::Design(DesignMessage::ExportPng(2.0)));
+
+    let header = container(
+        row![
+            super::studio_back_button(p, Message::Design(DesignMessage::Exit)),
+            v_divider(divider_c, 16.0),
+            title_group,
+            new_tpl_btn,
+            space::horizontal(),
+            mode_segmented,
+            space::horizontal(),
             icon_btn(
                 StudioChromeIcon::Undo,
                 "撤销 (Ctrl+Z)",
@@ -238,61 +414,22 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 p,
                 Message::Design(DesignMessage::Redo),
             ),
-            if st.reveal_anim.is_some() {
-                top_btn(
-                    "跳过动画",
-                    true,
-                    p,
-                    Message::Design(DesignMessage::SkipReveal),
-                )
-            } else {
-                top_btn(
-                    "▶ 回放绘制",
-                    false,
-                    p,
-                    Message::Design(DesignMessage::ReplayDrawing),
-                )
-            },
-            top_btn(
-                "私教模式",
-                st.coach.active,
-                p,
-                Message::Design(DesignMessage::CoachStartQuickLesson),
-            ),
-            top_btn(
-                if st.mirror_view { "镜像:开(M)" } else { "镜像(M)" },
-                st.mirror_view,
-                p,
-                Message::Design(DesignMessage::ToggleMirrorView),
-            ),
-            top_btn(
-                if st.ref_image.open { "参考图:开" } else { "参考图" },
-                st.ref_image.open,
-                p,
-                Message::Design(DesignMessage::ToggleReferencePanel),
-            ),
-            top_btn("-", false, p, Message::Design(DesignMessage::ZoomOut)),
-            button(
-                text(format!("{:.0}%", st.zoom * 100.0))
-                    .size(11.0)
-                    .font(mono_font())
-                    .color(ink2),
-            )
-            .padding([5, 7])
-            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 7.0.into()))
-            .on_press(Message::Design(DesignMessage::ZoomReset)),
-            top_btn("+", false, p, Message::Design(DesignMessage::ZoomIn)),
-            top_btn("保存", st.dirty, p, Message::Design(DesignMessage::Save)),
-            top_btn("下载 SVG", false, p, Message::Design(DesignMessage::ExportSvgDownload)),
-            top_btn("导出 PNG", true, p, Message::Design(DesignMessage::ExportPng(2.0))),
-            top_btn(
-                if st.show_left_panel { "左栏" } else { "展开左栏" },
+            zoom_pill,
+            v_divider(divider_c, 16.0),
+            save_btn,
+            svg_dl_btn,
+            export_png_btn,
+            v_divider(divider_c, 16.0),
+            icon_btn(
+                StudioChromeIcon::PanelLeft,
+                if st.show_left_panel { "隐藏左侧图层栏" } else { "显示左侧图层栏" },
                 st.show_left_panel,
                 p,
                 Message::Design(DesignMessage::ToggleLeftPanel),
             ),
-            top_btn(
-                if st.show_inspector { "右栏" } else { "展开右栏" },
+            icon_btn(
+                StudioChromeIcon::PanelRight,
+                if st.show_inspector { "隐藏右侧属性栏" } else { "显示右侧属性栏" },
                 st.show_inspector,
                 p,
                 Message::Design(DesignMessage::ToggleInspector),
@@ -302,11 +439,79 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         .align_y(Alignment::Center)
         .width(Length::Fill),
     )
-    .height(Length::Fixed(42.0))
+    .height(Length::Fixed(44.0))
     .width(Length::Fill)
     .padding(Padding::from([0, 12]))
     .align_y(Alignment::Center)
     .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
+
+    // Optional clean Template Picker Drawer (toggled via `+ 新建`)
+    let template_bar_opt: Option<Element<'a, Message>> = if st.show_template_bar {
+        Some(
+            container(
+                row![
+                    text("新建模板")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                    top_btn(
+                        "空白画布 (512×512)",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::LoadTemplate(DesignTemplate::BlankSvg512)),
+                    ),
+                    top_btn(
+                        "SVG 矢量徽标",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::LoadTemplate(DesignTemplate::VectorLeafIcon)),
+                    ),
+                    top_btn(
+                        "桌面 UI 卡片",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::LoadTemplate(DesignTemplate::UiDashboardCard)),
+                    ),
+                    top_btn(
+                        "移动端界面",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::LoadTemplate(DesignTemplate::MobileAppScreen)),
+                    ),
+                    top_btn(
+                        "3屏蓝湖原型",
+                        true,
+                        p,
+                        Message::Design(DesignMessage::LoadTemplate(
+                            DesignTemplate::MobilePrototypeFlow,
+                        )),
+                    ),
+                    space::horizontal(),
+                    button(
+                        text("收起")
+                            .size(10.8)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([3, 8])
+                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+                    .on_press(Message::Design(DesignMessage::ToggleTemplateBar)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .height(Length::Fixed(36.0))
+            .width(Length::Fill)
+            .padding(Padding::from([0, 12]))
+            .align_y(Alignment::Center)
+            .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+            .into(),
+        )
+    } else {
+        None
+    };
 
     // 2. Context Tool Options Bar (Krita / Illustrator Top Control Strip)
     let is_brush_mode = matches!(st.tool, DesignTool::Brush | DesignTool::Eraser);
@@ -356,22 +561,18 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 Message::Design(DesignMessage::CancelCropDraft),
             ));
     } else if is_brush_mode {
-        // Quick Krita brush preset pills + live Size / Opacity / Hardness sliders!
+        // Compact 8-preset quick bar (full 16 built-in + imported Krita/PS library in right Brushes tab)
         for preset in [
             BrushPresetId::InkPen,
             BrushPresetId::SoftAirbrush,
-            BrushPresetId::CharcoalPencil,
             BrushPresetId::PencilHatch,
-            BrushPresetId::CrossHatch,
-            BrushPresetId::SmudgeBlender,
-            BrushPresetId::FlatPainter,
+            BrushPresetId::ImpastoMix,
+            BrushPresetId::PaletteKnife,
             BrushPresetId::BristleRake,
-            BrushPresetId::FoliageScatter,
             BrushPresetId::Watercolor,
-            BrushPresetId::Calligraphy,
-            BrushPresetId::SparkleScatter,
+            BrushPresetId::SmudgeBlender,
         ] {
-            let active = st.brush.preset == preset;
+            let active = st.active_imported_brush_id.is_none() && st.brush.preset == preset;
             ctx_row = ctx_row.push(
                 button(
                     text(preset.label())
@@ -390,6 +591,20 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 .on_press(Message::Design(DesignMessage::SelectBrushPreset(preset))),
             );
         }
+        ctx_row = ctx_row.push(
+            button(
+                text("全部画笔")
+                    .size(10.5)
+                    .font(ui_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 7])
+            .style(flat_button(p.bg_tint_solid, p.brand_soft, brand_deep, 6.0.into()))
+            .on_press(Message::Design(DesignMessage::SetInspectorTab(
+                DesignInspectorTab::Brushes,
+            ))),
+        );
         ctx_row = ctx_row
             .push(
                 text(format!("大小 {:.0}px", st.brush_radius))
@@ -603,8 +818,46 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             );
     }
 
+    ctx_row = ctx_row.push(space::horizontal());
+    if st.reveal_anim.is_some() {
+        ctx_row = ctx_row.push(top_btn(
+            "跳过动画",
+            true,
+            p,
+            Message::Design(DesignMessage::SkipReveal),
+        ));
+    } else {
+        ctx_row = ctx_row.push(icon_btn(
+            StudioChromeIcon::Play,
+            "回放绘制过程",
+            false,
+            p,
+            Message::Design(DesignMessage::ReplayDrawing),
+        ));
+    }
     ctx_row = ctx_row
-        .push(space::horizontal())
+        .push(icon_btn(
+            StudioChromeIcon::Coach,
+            if st.coach.active { "关闭私教模式" } else { "开启 AI 私教模式" },
+            st.coach.active,
+            p,
+            Message::Design(DesignMessage::CoachStartQuickLesson),
+        ))
+        .push(icon_btn(
+            StudioChromeIcon::Mirror,
+            if st.mirror_view { "关闭水平镜像检形 (M)" } else { "水平镜像检形 (M)" },
+            st.mirror_view,
+            p,
+            Message::Design(DesignMessage::ToggleMirrorView),
+        ))
+        .push(icon_btn(
+            StudioChromeIcon::RefImage,
+            if st.ref_image.open { "隐藏参考图浮窗" } else { "打开参考图浮窗" },
+            st.ref_image.open,
+            p,
+            Message::Design(DesignMessage::ToggleReferencePanel),
+        ))
+        .push(v_divider(divider_c, 15.0))
         .push(icon_btn(
             StudioChromeIcon::Ruler,
             "显示/隐藏像素标尺",
@@ -924,10 +1177,14 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         body = body.push(inspector::view_inspector(st, p));
     }
 
-    let mut root_col = column![header, options_bar]
+    let mut root_col = column![header]
         .spacing(1)
         .width(Length::Fill)
         .height(Length::Fill);
+    if let Some(tpl_strip) = template_bar_opt {
+        root_col = root_col.push(tpl_strip);
+    }
+    root_col = root_col.push(options_bar);
     if let Some(coach_strip) = coach_bar::view_coach_bar(st, p) {
         root_col = root_col.push(coach_strip);
     }

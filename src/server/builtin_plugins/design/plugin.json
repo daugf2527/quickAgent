@@ -50,6 +50,7 @@
     "design__proto_export_code",
     "design__proto_theme_variant",
     "design__attach_source_script",
-    "design__get_source_script"
+    "design__get_source_script",
+    "design__exec_batch"
   ]
 }

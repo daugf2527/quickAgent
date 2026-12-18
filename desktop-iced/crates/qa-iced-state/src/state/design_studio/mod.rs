@@ -149,15 +149,17 @@ pub enum RegionFillStyleKind {
     CharcoalHatch,
     CharcoalTone,
     WatercolorWash,
+    ImpastoBlock,
     GlowBloom,
     SoftErase,
 }
 
 impl RegionFillStyleKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::CharcoalHatch,
         Self::CharcoalTone,
         Self::WatercolorWash,
+        Self::ImpastoBlock,
         Self::GlowBloom,
         Self::SoftErase,
     ];
@@ -167,6 +169,7 @@ impl RegionFillStyleKind {
             Self::CharcoalHatch => "炭笔排线",
             Self::CharcoalTone => "柔炭粉",
             Self::WatercolorWash => "湿边水彩",
+            Self::ImpastoBlock => "厚涂色块",
             Self::GlowBloom => "自发光",
             Self::SoftErase => "柔橡皮",
         }
@@ -509,7 +512,15 @@ pub enum DesignMessage {
     SetBrushAngle(f32),
     SetBrushGrain(f32),
     SetBrushScatter(f32),
+    SetBrushWetMix(f32),
+    SetBrushHueJitter(f32),
+    SetBrushDryEdge(f32),
     SetBrushStabilizer(f32),
+    SetLayerBlur(f32),
+    SetLayerBloom(f32),
+    SetLayerMotionBlur(f32),
+    SetLayerChromaticAberration(f32),
+    ResetLayerFilters,
     ToggleBrushTaper,
     ToggleMirrorView,
     PickReferenceImage,
@@ -648,6 +659,7 @@ pub enum DesignMessage {
     ExportSourceScript,
     PickSourceScriptFile,
     SourceScriptPicked(Option<std::path::PathBuf>),
+    ToggleTemplateBar,
 }
 
 #[derive(Debug, Clone)]
@@ -771,6 +783,10 @@ pub struct DesignStudioState {
     // Cached textures & history
     pub raster_textures: HashMap<String, CachedRasterTexture>,
     pub mirrored_raster_textures: HashMap<String, CachedRasterTexture>,
+    /// True Photoshop-grade composited artboard texture (blend modes, raster alpha clip masks,
+    /// non-destructive layer filters & paper grain) rendered on demand via `render_document_pixmap`.
+    pub composited_canvas: Option<image::Handle>,
+    pub composited_canvas_mirror: Option<image::Handle>,
     pub undo_stack: Vec<DesignDocument>,
     pub redo_stack: Vec<DesignDocument>,
     pub canvas_revision: u64,
@@ -805,6 +821,8 @@ pub struct DesignStudioState {
     pub new_prd_body: String,
     /// Sub-tab inside the Code/SVG inspector: `false` = SVG markup, `true` = attached procedural script.
     pub show_source_script_tab: bool,
+    /// Toggleable clean template drawer beneath the top studio header (`+ 新建`).
+    pub show_template_bar: bool,
 }
 
 impl Default for DesignStudioState {
@@ -861,6 +879,8 @@ impl Default for DesignStudioState {
             svg_source_draft,
             raster_textures: HashMap::new(),
             mirrored_raster_textures: HashMap::new(),
+            composited_canvas: None,
+            composited_canvas_mirror: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             canvas_revision: 1,
@@ -890,6 +910,7 @@ impl Default for DesignStudioState {
             new_prd_title: String::new(),
             new_prd_body: String::new(),
             show_source_script_tab: false,
+            show_template_bar: false,
         };
         st.sync_inspector_inputs();
         st.rebuild_raster_textures();
@@ -940,6 +961,80 @@ impl DesignStudioState {
         if rebuild_rasters {
             self.rebuild_raster_textures();
         }
+        self.rebuild_composited_canvas();
+    }
+
+    pub fn doc_needs_true_composite(&self) -> bool {
+        if !self.doc.screens.is_empty() {
+            // Keep multi-screen UI prototype artboards crisp via vector canvas unless filters/blends are active.
+            return self.doc.layers.iter().any(|n| {
+                n.visible && (n.blend_mode != BlendMode::Normal || !n.filters.is_default())
+            });
+        }
+        if self.doc.paper_grain > 0.001 {
+            return true;
+        }
+        self.doc.layers.iter().enumerate().any(|(idx, n)| {
+            if !n.visible || n.opacity <= 0.001 {
+                return false;
+            }
+            if n.blend_mode != BlendMode::Normal || !n.filters.is_default() {
+                return true;
+            }
+            if let Some(bi) = self.doc.clip_base_index(idx)
+                && let Some(base) = self.doc.layers.get(bi)
+                && matches!(
+                    base.kind,
+                    NodeKind::Raster { .. } | NodeKind::Image { .. } | NodeKind::Text { .. }
+                )
+            {
+                return true;
+            }
+            false
+        })
+    }
+
+    /// Render a pixel-exact composited artboard texture when blend modes, raster alpha
+    /// clipping masks, layer filters, or paper grain are active so desktop live view matches PNG export.
+    pub fn rebuild_composited_canvas(&mut self) {
+        if !self.doc_needs_true_composite() {
+            self.composited_canvas = None;
+            self.composited_canvas_mirror = None;
+            return;
+        }
+        let max_dim = self.doc.artboard.width.max(self.doc.artboard.height).max(1.0);
+        let scale = if max_dim > 2048.0 {
+            (2048.0 / max_dim).clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        let Ok(pm) = rust_design::render_document_pixmap(&self.doc, scale) else {
+            self.composited_canvas = None;
+            self.composited_canvas_mirror = None;
+            return;
+        };
+        let w = pm.width();
+        let h = pm.height();
+        let mut straight = vec![0u8; pm.data().len()];
+        for (sp, dp) in pm.data().chunks_exact(4).zip(straight.chunks_exact_mut(4)) {
+            let a = sp[3];
+            if a == 255 {
+                dp.copy_from_slice(sp);
+            } else if a > 0 {
+                let inv = 255.0 / a as f32;
+                dp[0] = (sp[0] as f32 * inv).min(255.0).round() as u8;
+                dp[1] = (sp[1] as f32 * inv).min(255.0).round() as u8;
+                dp[2] = (sp[2] as f32 * inv).min(255.0).round() as u8;
+                dp[3] = a;
+            }
+        }
+        if self.mirror_view {
+            let flipped = flip_rgba_horizontal(&straight, w as usize, h as usize);
+            self.composited_canvas_mirror = Some(image::Handle::from_rgba(w, h, flipped));
+        } else {
+            self.composited_canvas_mirror = None;
+        }
+        self.composited_canvas = Some(image::Handle::from_rgba(w, h, straight));
     }
 
     pub fn apply_document(&mut self, path: Option<String>, doc: DesignDocument) {
@@ -1114,6 +1209,7 @@ impl DesignStudioState {
         for id in ids {
             self.rebuild_single_raster_texture(&id);
         }
+        self.rebuild_composited_canvas();
     }
 
     pub fn rebuild_single_raster_texture(&mut self, id: &str) {

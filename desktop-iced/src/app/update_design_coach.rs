@@ -170,9 +170,22 @@ impl QuickAgentApp {
                                 a == display
                             }
                         });
-                    let auto_open = self.state.active_dock == ActiveDock::Design
-                        && self.state.design_studio.current_path.is_none()
-                        && !self.state.design_studio.dirty;
+                    let focus_key = params["task_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|tid| format!("task:{tid}"))
+                        .unwrap_or_else(|| format!("path:{display}"));
+                    let first_for_task = self.state.design_studio.auto_entered_task_key.as_deref()
+                        != Some(focus_key.as_str());
+                    if first_for_task {
+                        self.state.design_studio.auto_entered_task_key = Some(focus_key);
+                        self.state.active_dock = ActiveDock::Design;
+                    }
+                    let auto_open = first_for_task
+                        || (self.state.active_dock == ActiveDock::Design
+                            && self.state.design_studio.current_path.is_none()
+                            && !self.state.design_studio.dirty);
                     if same_open || auto_open {
                         let layer_id = params["layer_id"].as_str().map(str::to_owned);
                         let source_tool = params["tool"].as_str().unwrap_or("design").to_owned();

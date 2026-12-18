@@ -284,10 +284,30 @@ impl TiledBitmap {
         }
         let mut walked = 0.0f32;
         let mut dab_idx: u32 = 0;
+        let wet_mix = if erase { 0.0 } else { override_settings.wet_mix.clamp(0.0, 1.0) };
+        let base_rgb = [
+            color.r as f32 / 255.0,
+            color.g as f32 / 255.0,
+            color.b as f32 / 255.0,
+        ];
+        let mut bristle_rgb = base_rgb;
 
         if points.len() == 1 {
             let cx = points[0][0] - self.offset[0];
             let cy = points[0][1] - self.offset[1];
+            let dab_color = self.resolve_wet_jitter_color(
+                cx,
+                cy,
+                base_r,
+                0.0,
+                color,
+                base_rgb,
+                &mut bristle_rgb,
+                wet_mix,
+                override_settings,
+                0,
+                erase,
+            );
             self.dab_tip_stamp(
                 cx,
                 cy,
@@ -296,7 +316,7 @@ impl TiledBitmap {
                 override_settings,
                 &imported.tips[0],
                 imported.paper_texture.as_ref(),
-                color,
+                dab_color,
                 erase,
                 alpha_lock,
                 0.0,
@@ -334,15 +354,29 @@ impl TiledBitmap {
                     }
                     let tip = &imported.tips[(dab_idx as usize) % imported.tips.len()];
                     let jitter_rot = ((hash_u32(dab_idx.wrapping_mul(2654435761)) & 0xFF) as f32 / 255.0 - 0.5) * 0.35;
+                    let dab_r = (base_r * taper_r).max(1.0);
+                    let dab_color = self.resolve_wet_jitter_color(
+                        sx,
+                        sy,
+                        dab_r,
+                        prog,
+                        color,
+                        base_rgb,
+                        &mut bristle_rgb,
+                        wet_mix,
+                        override_settings,
+                        dab_idx,
+                        erase,
+                    );
                     self.dab_tip_stamp(
                         sx,
                         sy,
-                        (base_r * taper_r).max(1.0),
+                        dab_r,
                         taper_a,
                         override_settings,
                         tip,
                         imported.paper_texture.as_ref(),
-                        color,
+                        dab_color,
                         erase,
                         alpha_lock,
                         seg_angle + jitter_rot,
@@ -429,6 +463,16 @@ impl TiledBitmap {
                         {
                             let pv = pat.sample_tiled(gx_i, gy_i);
                             mask *= (1.0 - grain) + grain * pv;
+                        } else if grain > 0.01 {
+                            let pv = organic_canvas_tooth(gx_i, gy_i, 0x4341_4E56);
+                            mask *= (1.0 - grain * 0.62) + grain * 0.62 * pv;
+                        }
+                        let dry_edge = brush.dry_edge.clamp(0.0, 1.0);
+                        if !erase && dry_edge > 0.01 {
+                            let tooth = paper
+                                .map(|p| p.sample_tiled(gx_i, gy_i))
+                                .unwrap_or_else(|| organic_canvas_tooth(gx_i, gy_i, 0x4452_5945));
+                            mask = apply_dry_edge_breakup(mask, tooth, dry_edge);
                         }
                         let alpha = (mask * src_a).clamp(0.0, 1.0);
                         if alpha <= 0.002 {
@@ -539,11 +583,31 @@ impl TiledBitmap {
         }
         let mut walked = 0.0f32;
         let mut dab_idx: u32 = 0;
+        let wet_mix = if erase { 0.0 } else { brush.wet_mix.clamp(0.0, 1.0) };
+        let base_rgb = [
+            color.r as f32 / 255.0,
+            color.g as f32 / 255.0,
+            color.b as f32 / 255.0,
+        ];
+        let mut bristle_rgb = base_rgb;
 
         if points.len() == 1 {
             let cx = points[0][0] - self.offset[0];
             let cy = points[0][1] - self.offset[1];
-            self.dab_advanced(cx, cy, base_r, 1.0, brush, color, erase, alpha_lock, 0, None);
+            let dab_color = self.resolve_wet_jitter_color(
+                cx,
+                cy,
+                base_r,
+                0.0,
+                color,
+                base_rgb,
+                &mut bristle_rgb,
+                wet_mix,
+                brush,
+                0,
+                erase,
+            );
+            self.dab_advanced(cx, cy, base_r, 1.0, brush, dab_color, erase, alpha_lock, 0, None);
         } else {
             for (seg_idx, w) in points.windows(2).enumerate() {
                 let fx = w[0][0] - self.offset[0];
@@ -581,13 +645,26 @@ impl TiledBitmap {
                     } else {
                         base_r * taper_r
                     };
+                    let dab_color = self.resolve_wet_jitter_color(
+                        sx,
+                        sy,
+                        dab_r.max(0.8),
+                        prog,
+                        color,
+                        base_rgb,
+                        &mut bristle_rgb,
+                        wet_mix,
+                        brush,
+                        dab_idx,
+                        erase,
+                    );
                     self.dab_advanced(
                         sx,
                         sy,
                         dab_r.max(0.8),
                         taper_a,
                         brush,
-                        color,
+                        dab_color,
                         erase,
                         alpha_lock,
                         dab_idx,
@@ -1199,24 +1276,34 @@ impl TiledBitmap {
         seed: u32,
         tangent_rad: Option<f32>,
     ) {
-        let min_x = (cx - radius - 1.0).floor() as i32;
-        let max_x = (cx + radius + 1.0).ceil() as i32;
-        let min_y = (cy - radius - 1.0).floor() as i32;
-        let max_y = (cy + radius + 1.0).ceil() as i32;
-        let min_tx = min_x.div_euclid(TILE_SIZE);
-        let max_tx = max_x.div_euclid(TILE_SIZE);
-        let min_ty = min_y.div_euclid(TILE_SIZE);
-        let max_ty = max_y.div_euclid(TILE_SIZE);
-
         let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0) * opacity_mul.clamp(0.0, 1.0);
         if src_a <= 0.001 {
             return;
         }
         let hardness = brush.hardness.clamp(0.0, 1.0);
         let roundness = brush.roundness.clamp(0.15, 1.0);
+        // Always reserve at least 1.1px smoothstep AA ramp so crisp hard strokes
+        // (`hardness >= 0.9`, small `radius`) never cliff-drop from 0.96 -> 0.0 at `d == radius`.
+        let feather = (radius * (1.0 - hardness)).max(1.1);
+        let outer = radius + 0.5;
+        let inner = (outer - feather).max(0.0);
+        let min_x = (cx - outer - 1.0).floor() as i32;
+        let max_x = (cx + outer + 1.0).ceil() as i32;
+        let min_y = (cy - outer - 1.0).floor() as i32;
+        let max_y = (cy + outer + 1.0).ceil() as i32;
+        let min_tx = min_x.div_euclid(TILE_SIZE);
+        let max_tx = max_x.div_euclid(TILE_SIZE);
+        let min_ty = min_y.div_euclid(TILE_SIZE);
+        let max_ty = max_y.div_euclid(TILE_SIZE);
+
         let rad_ang = match brush.preset {
-            BrushPresetId::BristleRake => {
+            BrushPresetId::BristleRake | BrushPresetId::ImpastoMix => {
                 tangent_rad.unwrap_or_else(|| brush.angle_deg.to_radians())
+            }
+            BrushPresetId::PaletteKnife => {
+                tangent_rad
+                    .map(|t| t + brush.angle_deg.to_radians() * 0.35)
+                    .unwrap_or_else(|| brush.angle_deg.to_radians())
             }
             BrushPresetId::FoliageScatter => {
                 let hr = hash_u32(seed.wrapping_mul(0x9E37_79B9) ^ 0x517C_C1B7);
@@ -1227,8 +1314,7 @@ impl TiledBitmap {
         let cos_a = rad_ang.cos();
         let sin_a = rad_ang.sin();
         let grain = brush.grain.clamp(0.0, 1.0);
-        let inner = radius * hardness;
-        let feather = (radius - inner).max(0.75);
+        let dry_edge = if erase { 0.0 } else { brush.dry_edge.clamp(0.0, 1.0) };
         let foliage_phase_a = ((hash_u32(seed ^ 0xA24B_AED4) & 0xFFFF) as f32 / 65535.0) * std::f32::consts::TAU;
         let foliage_phase_b = ((hash_u32(seed ^ 0x2F6E_2B11) & 0xFFFF) as f32 / 65535.0) * std::f32::consts::TAU;
 
@@ -1262,6 +1348,31 @@ impl TiledBitmap {
                         let rx = dx * cos_a + dy * sin_a;
                         let ry = (-dx * sin_a + dy * cos_a) / roundness;
                         let (d, mut preset_mul) = match brush.preset {
+                            BrushPresetId::ImpastoMix => {
+                                // Thick paint loaded flat-chisel with organic non-periodic hog-bristle tracks & crisp leading edge
+                                let nx = (rx / radius).abs();
+                                let ny = (ry / radius).abs();
+                                let sd = (nx.powf(3.6) + ny.powf(3.6)).powf(1.0 / 3.6) * radius;
+                                let lead = (0.78 + 0.22 * (rx / radius).clamp(-1.0, 1.0)).clamp(0.56, 1.0);
+                                let b_slot = ((ry / radius + 1.0) * 6.5).floor().max(0.0) as u32;
+                                let b_hash = (hash_u32(b_slot.wrapping_mul(0x9E37_79B1) ^ 0x517C_C1B7) & 0xFF) as f32 / 255.0;
+                                let bristle = 0.84 + 0.16 * b_hash;
+                                (sd, (lead * bristle).clamp(0.36, 1.0))
+                            }
+                            BrushPresetId::PaletteKnife => {
+                                // Razor-sharp angled oil palette knife: crisp paint ridge on leading edge, scraped dry tail
+                                let nx = (rx / radius).abs();
+                                let ny = (ry / radius).abs();
+                                let sd = (nx.powi(6) + ny.powi(6)).powf(1.0 / 6.0) * radius;
+                                let u_lead = (rx / radius).clamp(-1.0, 1.0);
+                                let ridge = if u_lead > 0.35 {
+                                    1.0
+                                } else {
+                                    (0.52 + 0.48 * ((u_lead + 1.0) / 1.35)).clamp(0.32, 1.0)
+                                };
+                                let scrape = 0.84 + 0.16 * ((ry / radius) * 14.0).cos();
+                                (sd, (ridge * scrape).clamp(0.24, 1.0))
+                            }
                             BrushPresetId::FlatPainter => {
                                 // Crisp square/chisel superellipse (p=4) with subtle hard-leading / soft-trailing edge
                                 let nx = (rx / radius).abs();
@@ -1296,7 +1407,7 @@ impl TiledBitmap {
                             }
                             _ => ((rx * rx + ry * ry).sqrt(), 1.0),
                         };
-                        if d >= radius {
+                        if d >= outer {
                             continue;
                         }
                         let mut falloff = if d <= inner {
@@ -1306,10 +1417,15 @@ impl TiledBitmap {
                             1.0 - (u * u * (3.0 - 2.0 * u))
                         };
                         falloff *= preset_mul;
-                        if grain > 0.01 {
+                        if grain > 0.01 || dry_edge > 0.01 {
                             let gx_i = tile_x0 + lx;
-                            let n = paper_grain_noise(gx_i, gy_i, seed);
-                            falloff *= (1.0 - grain) + grain * n;
+                            let tooth = organic_canvas_tooth(gx_i, gy_i, 0x4341_4E56);
+                            if grain > 0.01 {
+                                falloff *= (1.0 - grain * 0.62) + grain * 0.62 * tooth;
+                            }
+                            if dry_edge > 0.01 {
+                                falloff = apply_dry_edge_breakup(falloff, tooth, dry_edge);
+                            }
                         }
                         let _ = &mut preset_mul;
                         let alpha = (falloff * src_a).clamp(0.0, 1.0);
@@ -1511,6 +1627,18 @@ impl TiledBitmap {
         opacity: f32,
         blend: BlendMode,
     ) {
+        self.composite_onto_clipped(pixmap, scale, opacity, blend, None);
+    }
+
+    /// Composite sparse tiles onto a `tiny-skia::Pixmap` scaled by `scale` with optional `clip_mask`.
+    pub fn composite_onto_clipped(
+        &self,
+        pixmap: &mut tiny_skia::Pixmap,
+        scale: f32,
+        opacity: f32,
+        blend: BlendMode,
+        clip_mask: Option<&tiny_skia::Mask>,
+    ) {
         let Some((bx, by, w, h, rgba)) = self.flatten_tight() else {
             return;
         };
@@ -1532,7 +1660,103 @@ impl TiledBitmap {
         };
         let transform = tiny_skia::Transform::from_scale(scale, scale)
             .pre_translate(bx, by);
-        pixmap.draw_pixmap(0, 0, layer_pm.as_ref(), &paint, transform, None);
+        pixmap.draw_pixmap(0, 0, layer_pm.as_ref(), &paint, transform, clip_mask);
+    }
+
+    /// Sample average straight RGB + alpha under `(cx, cy)` across a 5-point cross for wet-paint bristle pickup.
+    fn sample_under_straight(&self, cx: f32, cy: f32, radius: f32) -> Option<([f32; 3], f32)> {
+        if self.tiles.is_empty() {
+            return None;
+        }
+        let r = (radius * 0.42).clamp(1.0, 28.0);
+        let probes = [
+            (cx, cy, 2.0f32),
+            (cx - r, cy, 1.0),
+            (cx + r, cy, 1.0),
+            (cx, cy - r, 1.0),
+            (cx, cy + r, 1.0),
+        ];
+        let mut pr = 0.0f32;
+        let mut pg = 0.0f32;
+        let mut pb = 0.0f32;
+        let mut pa = 0.0f32;
+        let mut w_sum = 0.0f32;
+        for (px, py, w) in probes {
+            let gx = px.floor() as i32;
+            let gy = py.floor() as i32;
+            let tx = gx.div_euclid(TILE_SIZE);
+            let ty = gy.div_euclid(TILE_SIZE);
+            w_sum += w;
+            let Some(tile) = self.tiles.get(&(tx, ty)) else {
+                continue;
+            };
+            let lx = gx.rem_euclid(TILE_SIZE) as usize;
+            let ly = gy.rem_euclid(TILE_SIZE) as usize;
+            let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
+            let a = tile[idx + 3] as f32 / 255.0;
+            if a <= 0.002 {
+                continue;
+            }
+            pr += (tile[idx] as f32 / 255.0) * a * w;
+            pg += (tile[idx + 1] as f32 / 255.0) * a * w;
+            pb += (tile[idx + 2] as f32 / 255.0) * a * w;
+            pa += a * w;
+        }
+        if pa <= 0.01 {
+            return None;
+        }
+        let inv_a = 1.0 / pa;
+        Some((
+            [
+                (pr * inv_a).clamp(0.0, 1.0),
+                (pg * inv_a).clamp(0.0, 1.0),
+                (pb * inv_a).clamp(0.0, 1.0),
+            ],
+            (pa / w_sum).clamp(0.0, 1.0),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_wet_jitter_color(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        prog: f32,
+        base_color: Rgba8,
+        base_rgb: [f32; 3],
+        bristle_rgb: &mut [f32; 3],
+        wet_mix: f32,
+        brush: &BrushSettings,
+        dab_idx: u32,
+        erase: bool,
+    ) -> Rgba8 {
+        if erase {
+            return base_color;
+        }
+        let mut rgb = base_rgb;
+        if wet_mix > 0.01 {
+            if let Some((under_rgb, under_a)) = self.sample_under_straight(cx, cy, radius)
+                && under_a > 0.03
+            {
+                let pull = (wet_mix * 0.44 * under_a).clamp(0.0, 0.74);
+                *bristle_rgb = mix_oklab_srgb(*bristle_rgb, under_rgb, pull);
+            }
+            let reload = ((1.0 - wet_mix * 0.72) * 0.48 * (1.0 - prog * 0.30)).clamp(0.06, 0.78);
+            *bristle_rgb = mix_oklab_srgb(*bristle_rgb, base_rgb, reload);
+            rgb = *bristle_rgb;
+        }
+        let mixed = Rgba8::new(
+            (rgb[0] * 255.0).clamp(0.0, 255.0).round() as u8,
+            (rgb[1] * 255.0).clamp(0.0, 255.0).round() as u8,
+            (rgb[2] * 255.0).clamp(0.0, 255.0).round() as u8,
+            base_color.a,
+        );
+        if brush.hue_jitter > 0.05 || brush.value_jitter > 0.002 {
+            jitter_brush_color(mixed, brush.hue_jitter, brush.value_jitter, dab_idx)
+        } else {
+            mixed
+        }
     }
 
     pub fn encode_png(&self) -> anyhow::Result<Option<(f32, f32, u32, u32, Vec<u8>)>> {
@@ -1558,8 +1782,152 @@ pub(crate) fn to_skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
         BlendMode::Screen => tiny_skia::BlendMode::Screen,
         BlendMode::Overlay => tiny_skia::BlendMode::Overlay,
         BlendMode::ColorDodge => tiny_skia::BlendMode::ColorDodge,
+        BlendMode::LinearDodge => tiny_skia::BlendMode::Plus,
         BlendMode::SoftLight => tiny_skia::BlendMode::SoftLight,
+        BlendMode::HardLight => tiny_skia::BlendMode::HardLight,
+        BlendMode::ColorBurn => tiny_skia::BlendMode::ColorBurn,
+        BlendMode::Darken => tiny_skia::BlendMode::Darken,
+        BlendMode::Color => tiny_skia::BlendMode::Color,
+        BlendMode::Luminosity => tiny_skia::BlendMode::Luminosity,
     }
+}
+
+#[inline]
+fn srgb_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[inline]
+fn srgb_to_oklab(rgb: [f32; 3]) -> [f32; 3] {
+    let r = srgb_to_linear(rgb[0]);
+    let g = srgb_to_linear(rgb[1]);
+    let b = srgb_to_linear(rgb[2]);
+    let l = (0.412_221_47 * r + 0.536_332_54 * g + 0.051_445_99 * b).max(0.0).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_55 * g + 0.107_396_96 * b).max(0.0).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).max(0.0).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_05 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_04 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+#[inline]
+fn oklab_to_srgb(lab: [f32; 3]) -> [f32; 3] {
+    let l_ = lab[0] + 0.396_337_78 * lab[1] + 0.215_803_76 * lab[2];
+    let m_ = lab[0] - 0.105_561_35 * lab[1] - 0.063_854_17 * lab[2];
+    let s_ = lab[0] - 0.089_484_18 * lab[1] - 1.291_485_5 * lab[2];
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+    let r = 4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_93 * s;
+    let g = -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s;
+    let b = -0.004_196_09 * l - 0.703_418_6 * m + 1.707_614_7 * s;
+    [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b)]
+}
+
+/// Perceptually uniform Oklab paint mixing: avoids muddy sRGB grey when mixing
+/// cool shadows (indigo/cobalt) with warm highlights (gold/peach).
+#[inline]
+pub(crate) fn mix_oklab_srgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let la = srgb_to_oklab(a);
+    let lb = srgb_to_oklab(b);
+    oklab_to_srgb([
+        la[0] + (lb[0] - la[0]) * t,
+        la[1] + (lb[1] - la[1]) * t,
+        la[2] + (lb[2] - la[2]) * t,
+    ])
+}
+
+/// Per-dab Color Dynamics: triangular-distributed hue/value/saturation micro-shift
+/// so impasto strokes have organic warm-cool vibration instead of flat digital RGB.
+#[inline]
+pub(crate) fn jitter_brush_color(base: Rgba8, hue_deg: f32, val_amp: f32, seed: u32) -> Rgba8 {
+    let h1 = hash_u32(seed.wrapping_mul(0x9E37_79B9) ^ 0xA3C5_9AC3);
+    let h2 = hash_u32(h1 ^ 0x517C_C1B7);
+    let u1 = (h1 & 0xFFFF) as f32 / 65535.0;
+    let u2 = ((h1 >> 16) & 0xFFFF) as f32 / 65535.0;
+    let v1 = (h2 & 0xFFFF) as f32 / 65535.0;
+    let v2 = ((h2 >> 16) & 0xFFFF) as f32 / 65535.0;
+    let tri_h = (u1 + u2) - 1.0; // -1..1 triangular centered at 0
+    let tri_v = (v1 + v2) - 1.0;
+
+    let r = base.r as f32 / 255.0;
+    let g = base.g as f32 / 255.0;
+    let b = base.b as f32 / 255.0;
+    let (mut h, mut s, mut l) = crate::filters::rgb_to_hsl(r, g, b);
+    h = (h + (tri_h * hue_deg.clamp(0.0, 35.0)) / 360.0).rem_euclid(1.0);
+    l = (l + tri_v * val_amp.clamp(0.0, 0.35)).clamp(0.02, 0.98);
+    s = (s + tri_h * val_amp.clamp(0.0, 0.35) * 0.45).clamp(0.0, 1.0);
+    let (nr, ng, nb) = crate::filters::hsl_to_rgb(h, s, l);
+    Rgba8::new(
+        (nr * 255.0).clamp(0.0, 255.0).round() as u8,
+        (ng * 255.0).clamp(0.0, 255.0).round() as u8,
+        (nb * 255.0).clamp(0.0, 255.0).round() as u8,
+        base.a,
+    )
+}
+
+/// Multi-octave organic canvas tooth (coarse linen + medium weave + subtle warp/weft)
+/// anchored in world pixel coordinates so consecutive dabs respect the same canvas peaks.
+#[inline]
+pub(crate) fn organic_canvas_tooth(x: i32, y: i32, seed: u32) -> f32 {
+    let smooth_v = |fx: f32, fy: f32, salt: u32| -> f32 {
+        let x0 = fx.floor() as i32;
+        let y0 = fy.floor() as i32;
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let sx = tx * tx * (3.0 - 2.0 * tx);
+        let sy = ty * ty * (3.0 - 2.0 * ty);
+        let sample = |ix: i32, iy: i32| -> f32 {
+            let h = hash_u32(
+                (ix as u32).wrapping_mul(374_761_393)
+                    ^ (iy as u32).wrapping_mul(668_265_263)
+                    ^ salt,
+            );
+            (h & 0xFFFF) as f32 / 65535.0
+        };
+        let a = sample(x0, y0);
+        let b = sample(x0 + 1, y0);
+        let c = sample(x0, y0 + 1);
+        let d = sample(x0 + 1, y0 + 1);
+        let top = a + (b - a) * sx;
+        let bot = c + (d - c) * sx;
+        top + (bot - top) * sy
+    };
+    let coarse = smooth_v(x as f32 * 0.14, y as f32 * 0.14, seed ^ 0x1B87_3593);
+    let mid = smooth_v(x as f32 * 0.34, y as f32 * 0.34, seed ^ 0x85EB_CA6B);
+    let fine = (hash_u32(
+        (x as u32).wrapping_mul(2_246_822_519) ^ (y as u32).wrapping_mul(3_266_489_917) ^ seed,
+    ) & 0xFFFF) as f32
+        / 65535.0;
+    let weave = 0.5 + 0.5 * ((x as f32 * 0.85).sin() * (y as f32 * 0.85).sin());
+    (coarse * 0.40 + mid * 0.32 + weave * 0.12 + fine * 0.16).clamp(0.0, 1.0)
+}
+
+/// Erodes low-coverage brush edges against canvas tooth to produce organic dry-brush "飞白" breakup.
+#[inline]
+pub(crate) fn apply_dry_edge_breakup(falloff: f32, tooth: f32, dry_edge: f32) -> f32 {
+    let thresh = dry_edge * (1.0 - falloff * 0.72) * 0.78;
+    let u = ((tooth - (thresh - 0.14)) / 0.32).clamp(0.0, 1.0);
+    let dry_mask = u * u * (3.0 - 2.0 * u);
+    falloff * ((1.0 - dry_edge * 0.72) + dry_edge * 0.72 * dry_mask)
 }
 
 #[inline]

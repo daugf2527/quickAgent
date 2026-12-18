@@ -330,13 +330,29 @@ fn parse_region_style(obj: &Value) -> Result<RegionStyle> {
             let wet_edge = obj["wet_edge"].as_f64().unwrap_or(0.55) as f32;
             Ok(RegionStyle::WatercolorWash { grain, wet_edge })
         }
+        "impasto_block" | "impasto" | "oil_block" | "painterly" => {
+            let angle_deg = obj["angle_deg"]
+                .as_f64()
+                .or_else(|| obj["hatch_angle_deg"].as_f64())
+                .unwrap_or(-28.0) as f32;
+            let bristle_scale = obj["bristle_scale"].as_f64().unwrap_or(12.0) as f32;
+            let hue_jitter = obj["hue_jitter"].as_f64().unwrap_or(4.5) as f32;
+            let dry_edge = obj["dry_edge"].as_f64().unwrap_or(0.45) as f32;
+            Ok(RegionStyle::ImpastoBlock {
+                angle_deg,
+                bristle_scale,
+                hue_jitter,
+                dry_edge,
+                grain,
+            })
+        }
         "glow_bloom" | "glow" | "bloom" | "rim_light" => {
             let core_boost = obj["core_boost"].as_f64().unwrap_or(0.65) as f32;
             Ok(RegionStyle::GlowBloom { core_boost })
         }
         "soft_erase" | "erase" | "eraser" => Ok(RegionStyle::SoftErase { grain }),
         other => bail!(
-            "unsupported style `{other}` (expected charcoal_tone|charcoal_hatch|watercolor_wash|glow_bloom|soft_erase)"
+            "unsupported style `{other}` (expected charcoal_tone|charcoal_hatch|watercolor_wash|impasto_block|glow_bloom|soft_erase)"
         ),
     }
 }

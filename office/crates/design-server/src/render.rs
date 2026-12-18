@@ -222,37 +222,63 @@ fn build_layer_clip_mask(
         return None;
     }
     let transform = Transform::from_scale(scale, scale);
-    let mut mask = tiny_skia::Mask::new(pix_w, pix_h)?;
-    let mut initialized = false;
+    let mut mask: Option<tiny_skia::Mask> = None;
 
     if let Some(bi) = base_idx
         && let Some(base_node) = doc.layers.get(bi)
-        && let Some(path) = node_clip_path(base_node)
     {
-        mask.fill_path(&path, FillRule::Winding, true, transform);
-        initialized = true;
+        match &base_node.kind {
+            NodeKind::Raster { .. } | NodeKind::Image { .. } | NodeKind::Text { .. } => {
+                // True Photoshop pixel-alpha clipping mask for Raster / Image / Text base layers!
+                if let Some(mut base_pm) = Pixmap::new(pix_w, pix_h) {
+                    let mut mask_node = base_node.clone();
+                    mask_node.visible = true;
+                    mask_node.opacity = 1.0;
+                    mask_node.blend_mode = BlendMode::Normal;
+                    draw_node_with_filters(&mut base_pm, &mask_node, scale, None);
+                    let alpha_data: Vec<u8> = base_pm
+                        .data()
+                        .chunks_exact(4)
+                        .map(|px| px[3])
+                        .collect();
+                    if let Some(size) = tiny_skia::IntSize::from_wh(pix_w, pix_h)
+                        && let Some(m) = tiny_skia::Mask::from_vec(alpha_data, size)
+                    {
+                        mask = Some(m);
+                    }
+                }
+            }
+            _ => {
+                if let Some(path) = node_clip_path(base_node)
+                    && let Some(mut m) = tiny_skia::Mask::new(pix_w, pix_h)
+                {
+                    m.fill_path(&path, FillRule::Winding, true, transform);
+                    mask = Some(m);
+                }
+            }
+        }
     }
     if let Some(pts) = node.clip_path.as_deref()
         && let Some(path) = build_bezier_path(pts, true)
     {
-        if initialized {
-            mask.intersect_path(&path, FillRule::Winding, true, transform);
-        } else {
-            mask.fill_path(&path, FillRule::Winding, true, transform);
-            initialized = true;
+        if let Some(m) = mask.as_mut() {
+            m.intersect_path(&path, FillRule::Winding, true, transform);
+        } else if let Some(mut m) = tiny_skia::Mask::new(pix_w, pix_h) {
+            m.fill_path(&path, FillRule::Winding, true, transform);
+            mask = Some(m);
         }
     }
     if let Some([cx, cy, cw, ch]) = node.clip_rect
         && let Some(path) = build_rounded_rect(cx, cy, cw, ch, 0.0)
     {
-        if initialized {
-            mask.intersect_path(&path, FillRule::Winding, true, transform);
-        } else {
-            mask.fill_path(&path, FillRule::Winding, true, transform);
-            initialized = true;
+        if let Some(m) = mask.as_mut() {
+            m.intersect_path(&path, FillRule::Winding, true, transform);
+        } else if let Some(mut m) = tiny_skia::Mask::new(pix_w, pix_h) {
+            m.fill_path(&path, FillRule::Winding, true, transform);
+            mask = Some(m);
         }
     }
-    initialized.then_some(mask)
+    mask
 }
 
 fn draw_soft_shadow(
@@ -389,7 +415,7 @@ fn draw_node(
             );
         }
         NodeKind::Raster { bitmap } => {
-            bitmap.composite_onto(pixmap, scale, node.opacity, node.blend_mode);
+            bitmap.composite_onto_clipped(pixmap, scale, node.opacity, node.blend_mode, clip_mask);
         }
         NodeKind::Image { x, y, width, height, png_base64, adjustments, .. } => {
             if let Ok(raw) = crate::photo::RgbaImageBuf::from_png_base64(png_base64) {
@@ -417,6 +443,36 @@ fn draw_node(
     }
 }
 
+fn draw_node_with_filters(
+    pixmap: &mut Pixmap,
+    node: &DesignNode,
+    scale: f32,
+    clip_mask: Option<&tiny_skia::Mask>,
+) {
+    if !node.visible || node.opacity <= 0.001 {
+        return;
+    }
+    if node.filters.is_default() {
+        draw_node(pixmap, node, scale, clip_mask);
+        return;
+    }
+    let Some(mut scratch) = Pixmap::new(pixmap.width(), pixmap.height()) else {
+        draw_node(pixmap, node, scale, clip_mask);
+        return;
+    };
+    let mut raw_node = node.clone();
+    raw_node.opacity = 1.0;
+    raw_node.blend_mode = BlendMode::Normal;
+    draw_node(&mut scratch, &raw_node, scale, None);
+    crate::filters::apply_layer_filters(&mut scratch, node.filters, scale);
+    let paint = tiny_skia::PixmapPaint {
+        opacity: node.opacity.clamp(0.0, 1.0),
+        blend_mode: to_skia_blend(node.blend_mode),
+        quality: tiny_skia::FilterQuality::Nearest,
+    };
+    pixmap.draw_pixmap(0, 0, scratch.as_ref(), &paint, Transform::identity(), clip_mask);
+}
+
 /// Composite the document artboard into a `tiny-skia::Pixmap` at the given scale factor.
 pub fn render_document_pixmap(doc: &DesignDocument, scale: f32) -> Result<Pixmap> {
     let scale = scale.clamp(0.25, 4.0);
@@ -426,7 +482,7 @@ pub fn render_document_pixmap(doc: &DesignDocument, scale: f32) -> Result<Pixmap
     pixmap.fill(skia_color(doc.artboard.background, 1.0));
     for (idx, node) in doc.layers.iter().enumerate() {
         let clip_mask = build_layer_clip_mask(doc, idx, w, h, scale);
-        draw_node(&mut pixmap, node, scale, clip_mask.as_ref());
+        draw_node_with_filters(&mut pixmap, node, scale, clip_mask.as_ref());
     }
     if doc.paper_grain > 0.001 {
         apply_paper_grain(&mut pixmap, doc.paper_grain.clamp(0.0, 1.0));

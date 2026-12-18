@@ -368,7 +368,7 @@ fn view_header_and_toolbar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, M
     };
 
     let top_row = row![
-        chip_btn("← 创作台", false, p, Message::Ppt(BackToHub)),
+        super::studio_back_button(p, Message::Ppt(BackToHub)),
         button(ui_icon(UiIcon::SidebarToggle, 14.0, ink2))
             .padding([5, 7])
             .style(flat_button(

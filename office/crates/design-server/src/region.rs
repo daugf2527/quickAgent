@@ -103,6 +103,15 @@ pub enum RegionStyle {
     },
     /// Translucent watercolor glaze with granulation and classic wet-edge pigment pooling.
     WatercolorWash { grain: f32, wet_edge: f32 },
+    /// Directional oil/gouache impasto color block with hog-bristle strokes,
+    /// warm-cool chromatic variation, and dry-brush broken edges ("一边实一边飞白").
+    ImpastoBlock {
+        angle_deg: f32,
+        bristle_scale: f32,
+        hue_jitter: f32,
+        dry_edge: f32,
+        grain: f32,
+    },
     /// Three-layer emissive light: white-hot core -> saturated inner halo -> wide soft bloom.
     GlowBloom { core_boost: f32 },
     /// Feathered kneaded-eraser lift (removes alpha cleanly with subtle paper tooth).
@@ -782,7 +791,7 @@ pub fn paint_region(
                         continue;
                     }
                     let mut mask = if feather <= 0.5 {
-                        smoothstep(0.6, -0.6, sdf)
+                        smoothstep(0.75, -0.75, sdf)
                     } else {
                         smoothstep(feather, -feather * 0.45, sdf)
                     };
@@ -872,6 +881,69 @@ pub fn paint_region(
                             let rim_band = (1.0 - (sdf + 2.2).abs() / 3.8).clamp(0.0, 1.0);
                             let rim_boost = 1.0 + rim_band * wet_edge.clamp(0.0, 1.0) * 0.55;
                             (intensity * gran * rim_boost).clamp(0.0, 0.95)
+                        }
+                        RegionStyle::ImpastoBlock {
+                            angle_deg,
+                            bristle_scale,
+                            hue_jitter,
+                            dry_edge,
+                            grain,
+                        } => {
+                            let ang = angle_deg.to_radians();
+                            let (sa, ca) = ang.sin_cos();
+                            let u = px * ca + py * sa;
+                            let v = -px * sa + py * ca;
+                            let bs = bristle_scale.clamp(4.0, 48.0);
+                            // Gentle hand-brush arc wobble + broad paint-stroke band id
+                            let wobble = (u * 0.018).sin() * (bs * 0.35)
+                                + (u * 0.047 + v * 0.012).cos() * (bs * 0.14);
+                            let band_pos = (v + wobble) / bs;
+                            let band_id = band_pos.floor() as i32;
+                            let stroke_seg = ((u + (band_id as f32 * 31.7)) / (bs * 4.5)).floor() as i32;
+                            let stroke_seed = (band_id as u32)
+                                .wrapping_mul(0x9E37_79B1)
+                                ^ (stroke_seg as u32).wrapping_mul(0x85EB_CA6B)
+                                ^ params.seed;
+                            // Per-stroke warm-cool Color Dynamics (subtle oil/impasto chromatic life)
+                            let hj = hue_jitter.clamp(0.0, 28.0);
+                            if hj > 0.05 {
+                                color = crate::raster::jitter_brush_color(
+                                    color,
+                                    hj,
+                                    (hj * 0.0085).clamp(0.015, 0.09),
+                                    stroke_seed,
+                                );
+                            }
+                            // Organic non-periodic bristle modulation (avoids barcode-like sine striping on smooth skin)
+                            let band_frac = band_pos - band_pos.floor();
+                            let h_br = ((stroke_seed.wrapping_mul(2_246_822_519) ^ (stroke_seed >> 13))
+                                & 0xFFFF) as f32
+                                / 65535.0;
+                            let h_ph = (((stroke_seed.wrapping_mul(3_266_489_917)) >> 16) & 0xFFFF)
+                                as f32
+                                / 65535.0;
+                            let edge_soft = 1.0 - ((band_frac - 0.5).abs() * 2.0).powi(3) * 0.14;
+                            let bristle_wave = 0.92
+                                + 0.08 * ((band_frac * (2.6 + h_br * 2.8) + h_ph * 6.283).sin()
+                                    * (0.60 + 0.40 * (u * 0.045 + h_ph * 3.14).cos()));
+                            let sub_bristle = (edge_soft * bristle_wave).clamp(0.76, 1.0);
+                            let tooth = if let Some(pat) = paper_texture {
+                                pat.sample_tiled(px.floor() as i32, py.floor() as i32)
+                            } else {
+                                crate::raster::organic_canvas_tooth(
+                                    px.floor() as i32,
+                                    py.floor() as i32,
+                                    params.seed ^ 0x494D_5041,
+                                )
+                            };
+                            let g = grain.clamp(0.0, 1.0);
+                            let tex = (1.0 - g * 0.45) + g * 0.45 * tooth;
+                            let mut a = (intensity * sub_bristle * tex).clamp(0.0, 1.0);
+                            let de = dry_edge.clamp(0.0, 1.0);
+                            if de > 0.01 {
+                                a = crate::raster::apply_dry_edge_breakup(a, tooth, de);
+                            }
+                            a.clamp(0.0, 1.0)
                         }
                         RegionStyle::GlowBloom { core_boost } => {
                             // Emissive 3-layer glow: push bright core smoothly toward luminous white.

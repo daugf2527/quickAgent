@@ -292,6 +292,75 @@ return out"#;
     Vec::new()
 }
 
+/// Cross-platform native single-file picker dialog with custom title and extension filter
+/// (Linux / macOS / Windows).
+pub fn pick_local_file_dialog_with_filter(
+    title: &str,
+    filter_label: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (filter_label, extensions);
+        let escaped = title.replace('"', "'");
+        let script = format!(r#"POSIX path of (choose file with prompt "{escaped}")"#);
+        if let Ok(out) = Command::new("osascript").args(["-e", &script]).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(strip_verbatim_prefix(&s)));
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if !extensions.is_empty() {
+                dialog = dialog.add_filter(filter_label, extensions);
+            }
+            return dialog
+                .pick_file()
+                .map(|p| PathBuf::from(strip_verbatim_prefix(&p.to_string_lossy())));
+        }
+        if let Ok(out) = Command::new("zenity")
+            .args(["--file-selection", &format!("--title={title}")])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(strip_verbatim_prefix(&s)));
+                }
+            }
+        }
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getopenfilename", ".", "--title", title])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(strip_verbatim_prefix(&s)));
+                }
+            }
+        }
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let _ = (filter_label, extensions);
+        return pick_windows_shell_dialog(title, false, false)
+            .into_iter()
+            .next()
+            .map(PathBuf::from);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Cross-platform native folder picker dialog for Workspace creation (Linux / macOS / Windows).
 pub fn pick_local_folder_dialog() -> Option<String> {
     pick_local_folder_dialog_with_title("选择项目文件夹")

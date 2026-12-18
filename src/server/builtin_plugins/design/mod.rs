@@ -1,6 +1,7 @@
 //! Built-in `design` plugin: gives the AI full, human-equivalent real-time control
 //! over QuickAgent's native Rust Vector / SVG / UI / Krita-style Tiled Raster Studio.
 
+mod batch_tools;
 mod model3d_tools;
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
@@ -24,9 +25,10 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
-    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, ImportedBrush, NodeKind,
-    Paint, Rgba8, StrokeStyle, TextAlign, TiledBitmap, export_png, export_svg, format_svg_path_d,
-    import_svg, load_brushes_from_dir, load_qdesign, parse_svg_path_d, save_qdesign,
+    BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, ImportedBrush,
+    LayerFilters, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign, TiledBitmap, export_png,
+    export_svg, format_svg_path_d, import_svg, load_brushes_from_dir, load_qdesign,
+    parse_svg_path_d, save_qdesign,
 };
 use serde_json::{Value, json};
 use std::{
@@ -166,6 +168,7 @@ fn dispatch_with_scope(
         "design__proto_theme_variant" => proto_tools::handle_proto_theme_variant(workspace, args),
         "design__attach_source_script" => proto_tools::handle_attach_source_script(workspace, args),
         "design__get_source_script" => proto_tools::handle_get_source_script(workspace, args),
+        "design__exec_batch" => batch_tools::handle_exec_batch(workspace, args, visual_scope),
         other => bail!("unknown design tool: {other}"),
     }?;
     if let Some(scope) = visual_scope
@@ -361,6 +364,12 @@ fn node_summary(index: usize, node: &DesignNode) -> Value {
                 map.insert("adjustments".into(), json!(adjustments));
             }
         }
+        if node.clip_to_below {
+            map.insert("clip_to_below".into(), json!(true));
+        }
+        if !node.filters.is_default() {
+            map.insert("filters".into(), json!(node.filters));
+        }
     }
     obj
 }
@@ -406,11 +415,53 @@ pub(super) fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
         "multiply" => Ok(BlendMode::Multiply),
         "screen" => Ok(BlendMode::Screen),
         "overlay" => Ok(BlendMode::Overlay),
-        "color_dodge" | "color-dodge" | "dodge" | "add_glow" => Ok(BlendMode::ColorDodge),
+        "color_dodge" | "color-dodge" | "dodge" => Ok(BlendMode::ColorDodge),
+        "linear_dodge" | "linear-dodge" | "add" | "plus" | "add_glow" => Ok(BlendMode::LinearDodge),
         "soft_light" | "soft-light" | "softlight" => Ok(BlendMode::SoftLight),
+        "hard_light" | "hard-light" | "hardlight" => Ok(BlendMode::HardLight),
+        "color_burn" | "color-burn" | "burn" => Ok(BlendMode::ColorBurn),
+        "darken" => Ok(BlendMode::Darken),
+        "color" => Ok(BlendMode::Color),
+        "luminosity" => Ok(BlendMode::Luminosity),
         other => bail!(
-            "unsupported blend_mode `{other}` (expected normal|multiply|screen|overlay|color_dodge|soft_light)"
+            "unsupported blend_mode `{other}` (expected normal|multiply|screen|overlay|color_dodge|linear_dodge|soft_light|hard_light|color_burn|darken|color|luminosity)"
         ),
+    }
+}
+
+fn apply_layer_filters_from_args(filters: &mut LayerFilters, args: &Value) {
+    let Some(obj) = args.get("filters").and_then(Value::as_object) else {
+        return;
+    };
+    if obj.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+        *filters = LayerFilters::default();
+    }
+    if let Some(v) = obj.get("blur_px").and_then(Value::as_f64) {
+        filters.blur_px = (v as f32).clamp(0.0, 64.0);
+    }
+    if let Some(v) = obj.get("motion_blur_px").and_then(Value::as_f64) {
+        filters.motion_blur_px = (v as f32).clamp(0.0, 64.0);
+    }
+    if let Some(v) = obj.get("motion_blur_angle_deg").and_then(Value::as_f64) {
+        filters.motion_blur_angle_deg = (v as f32).clamp(-180.0, 180.0);
+    }
+    if let Some(v) = obj.get("bloom_strength").and_then(Value::as_f64) {
+        filters.bloom_strength = (v as f32).clamp(0.0, 2.0);
+    }
+    if let Some(v) = obj.get("bloom_radius").and_then(Value::as_f64) {
+        filters.bloom_radius = (v as f32).clamp(2.0, 64.0);
+    }
+    if let Some(v) = obj.get("chromatic_aberration_px").and_then(Value::as_f64) {
+        filters.chromatic_aberration_px = (v as f32).clamp(0.0, 12.0);
+    }
+    if let Some(v) = obj.get("hue_shift_deg").and_then(Value::as_f64) {
+        filters.hue_shift_deg = (v as f32).clamp(-180.0, 180.0);
+    }
+    if let Some(v) = obj.get("saturation").and_then(Value::as_f64) {
+        filters.saturation = (v as f32).clamp(-1.0, 1.0);
+    }
+    if let Some(v) = obj.get("lightness").and_then(Value::as_f64) {
+        filters.lightness = (v as f32).clamp(-1.0, 1.0);
     }
 }
 
@@ -901,6 +952,10 @@ fn handle_add_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
     if let Some(bm) = args["blend_mode"].as_str() {
         node.blend_mode = parse_blend_mode(bm)?;
     }
+    if let Some(clip) = args["clip_to_below"].as_bool() {
+        node.clip_to_below = clip;
+    }
+    apply_layer_filters_from_args(&mut node.filters, args);
     let layer_id = node.id.clone();
     let idx = if let Some(ins) = args["insert_index"].as_u64() {
         let pos = (ins as usize).min(doc.layers.len());
@@ -944,6 +999,10 @@ fn handle_update_layer(workspace: &Workspace, args: &Value) -> Result<Value> {
     if let Some(bm) = args["blend_mode"].as_str() {
         node.blend_mode = parse_blend_mode(bm)?;
     }
+    if let Some(clip) = args["clip_to_below"].as_bool() {
+        node.clip_to_below = clip;
+    }
+    apply_layer_filters_from_args(&mut node.filters, args);
 
     let dx = args["dx"].as_f64().unwrap_or(0.0) as f32;
     let dy = args["dy"].as_f64().unwrap_or(0.0) as f32;
@@ -1258,6 +1317,27 @@ fn handle_paint_stroke(
             }
             if let Some(t) = stroke["taper"].as_bool() {
                 settings.taper = t;
+            }
+            if let Some(rn) = stroke["roundness"].as_f64() {
+                settings.roundness = (rn as f32).clamp(0.15, 1.0);
+            }
+            if let Some(g) = stroke["grain"].as_f64() {
+                settings.grain = (g as f32).clamp(0.0, 1.0);
+            }
+            if let Some(sc) = stroke["scatter"].as_f64() {
+                settings.scatter = (sc as f32).clamp(0.0, 2.5);
+            }
+            if let Some(wm) = stroke["wet_mix"].as_f64() {
+                settings.wet_mix = (wm as f32).clamp(0.0, 1.0);
+            }
+            if let Some(hj) = stroke["hue_jitter"].as_f64() {
+                settings.hue_jitter = (hj as f32).clamp(0.0, 30.0);
+            }
+            if let Some(vj) = stroke["value_jitter"].as_f64() {
+                settings.value_jitter = (vj as f32).clamp(0.0, 0.35);
+            }
+            if let Some(de) = stroke["dry_edge"].as_f64() {
+                settings.dry_edge = (de as f32).clamp(0.0, 1.0);
             }
             let alpha_lock = stroke["alpha_lock"].as_bool().unwrap_or(call_alpha_lock);
             let erase = stroke["erase"].as_bool().unwrap_or(

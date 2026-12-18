@@ -802,16 +802,7 @@ pub fn view_word_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     );
 
     let header = row![
-        button(
-            text("← 创作台")
-                .size(11.5)
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(ink2),
-        )
-        .padding([5, 9])
-        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 8.0.into()))
-        .on_press(Message::SelectDock(ActiveDock::Office)),
+        super::studio_back_button(p, Message::SelectDock(ActiveDock::Office)),
         button(ui_icon(
             UiIcon::SidebarToggle,
             14.0,

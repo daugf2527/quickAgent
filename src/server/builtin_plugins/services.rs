@@ -489,6 +489,12 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 | "color_grade_pro"
                 | "frequency_separation"
                 | "perspective_warp"
+                | "proto_add_screen"
+                | "proto_link"
+                | "proto_annotate"
+                | "proto_theme_variant"
+                | "attach_source_script"
+                | "exec_batch"
         )
     {
         let created = design_op == "create_document"

@@ -1241,6 +1241,24 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 clipped.draw_image(ab, handle);
                 return;
             }
+            let use_true_composite = reveal_anim.is_none()
+                && matches!(
+                    interaction.drag,
+                    None | Some(DragMode::RasterPaint { .. })
+                        | Some(DragMode::LassoDraw { .. })
+                        | Some(DragMode::Pan { .. })
+                );
+            let comp_handle = if self.state.mirror_view {
+                self.state
+                    .composited_canvas_mirror
+                    .as_ref()
+                    .or(self.state.composited_canvas.as_ref())
+            } else {
+                self.state.composited_canvas.as_ref()
+            };
+            if use_true_composite && let Some(handle) = comp_handle {
+                clipped.draw_image(ab, handle);
+            } else {
             for (idx, node) in self.state.doc.layers.iter().enumerate() {
                 let entering_progress = match reveal_anim.and_then(|a| a.layer_reveal_progress(idx)) {
                     Some(p) if p <= 0.0 => continue,
@@ -1301,6 +1319,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 } else {
                     draw_design_node(clipped, node, ab, scale, mirror_w, tex);
                 }
+            }
             }
 
             // Live raster stroke preview while painting (WYSIWYG exact brush color & opacity)

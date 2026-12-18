@@ -78,3 +78,6 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 - **比例与结构**：四极构图 + 1/2 中点法；头高 1/2 为眼线、中轴与眼线成 90° 直角、三庭五眼骨点精准；年轻正面柔光人像面部宁轻勿重、重色只落于闭塞骨点。
 - **光影八态与边缘速度**：`高光 → 顶光 → 灰面 → 明暗交界线 → 暗部 → 反光 → 闭塞重色 → 投影`；慢转球面用大羽化柔边，折角与接触缝用清晰硬边。
 - **交互式私教模式**：用户明确要求「一步步教我画 / 检查我的练习」时，配合 `design.coach_step`（`show_demo` → `practice` → `critique` → `next_step`）先示范结构与块面关系、再交给用户试画、最后在 `AI 红笔批注层` 指出比例或明暗关系问题。
+- **循环批量驱动原生画笔内核（`design__exec_batch`）**：需要绘制高密度插画、半厚涂人物或成百上千笔触时，**优先用 JS/Python 循环生成 `ops.json`**（在单个 `paint_stroke` 里可批量塞入数百条 `flat_painter` 平头厚涂 / `bristle_rake` 鬃毛排毛 / `foliage_scatter` 树影光斑笔触，并搭配 `color_dodge` / `soft_light` 混合模式与 `record_step`），然后用 **1 次 `design__exec_batch(path, ops_file, source_script_path)`** 直接灌入 QuickAgent 纯 Rust 绘图内核！这样既享受写代码循环的高速迭代，又 100% 产出原生可编辑图层、真实物理笔刷质感与实时画布同步，并自动把过程脚本内嵌进 `.qdesign`。
+- **画作即代码（Design-as-Code）**：检查已有 `.qdesign` 时若 `design__inspect` 提示存在 `source_script`，优先调用 `design__get_source_script` 取出原过程脚本精准修改局部再重跑，切勿整幅推倒重画。
+- **半厚涂高级色块管线**：大色块铺底用 `design__paint_region` 的 `style: "impasto_block"`（配 `fade` 可一次画出“一侧硬切面 + 一侧干笔飞白”），细节叠色用 `impasto_mix`（Oklab 湿混色沾底色）与 `palette_knife`（刮刀切面）并开启 `wet_mix` / `hue_jitter` / `dry_edge`；光影层善用 `clip_to_below: true`（支持位图层 Alpha 剪切蒙版）、`linear_dodge` / `color_burn` / `color_dodge` / `soft_light` 混合模式，以及 `filters`（`blur_px` / `bloom_strength` / `motion_blur_px` / `chromatic_aberration_px`）打造景深与阳光溢色氛围。

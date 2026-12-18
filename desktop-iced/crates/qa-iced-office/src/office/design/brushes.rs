@@ -488,6 +488,33 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             p,
             |v| Message::Design(DesignMessage::SetBrushSpacing(v)),
         ),
+        slider_row(
+            "湿混色（Oklab）",
+            format!("{:.0}%", st.brush.wet_mix * 100.0),
+            0.0..=1.0,
+            st.brush.wet_mix,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushWetMix(v)),
+        ),
+        slider_row(
+            "色相抖动",
+            format!("±{:.1}°", st.brush.hue_jitter),
+            0.0..=24.0,
+            st.brush.hue_jitter,
+            0.5,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushHueJitter(v)),
+        ),
+        slider_row(
+            "干笔飞白",
+            format!("{:.0}%", st.brush.dry_edge * 100.0),
+            0.0..=1.0,
+            st.brush.dry_edge,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushDryEdge(v)),
+        ),
     ]
     .spacing(7);
 

@@ -1,6 +1,7 @@
 //! Krita-inspired procedural multi-preset brush engine.
-//! Supports elliptical/calligraphic nibs, paper grain texture, scatter dabs,
-//! flow/opacity buildup, and start/end stroke taper.
+//! Supports elliptical/calligraphic nibs, Oklab wet-paint color mixing,
+//! Color Dynamics (hue/value jitter), dry-brush broken edges, paper grain texture,
+//! scatter dabs, flow/opacity buildup, and start/end stroke taper.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,10 +15,12 @@ pub enum BrushPresetId {
     PencilHatch,
     CrossHatch,
     SmudgeBlender,
-    MarkerChisel,
+    ImpastoMix,
+    PaletteKnife,
     FlatPainter,
     BristleRake,
     FoliageScatter,
+    MarkerChisel,
     Watercolor,
     Calligraphy,
     SparkleScatter,
@@ -25,13 +28,15 @@ pub enum BrushPresetId {
 }
 
 impl BrushPresetId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::InkPen,
         Self::SoftAirbrush,
         Self::CharcoalPencil,
         Self::PencilHatch,
         Self::CrossHatch,
         Self::SmudgeBlender,
+        Self::ImpastoMix,
+        Self::PaletteKnife,
         Self::FlatPainter,
         Self::BristleRake,
         Self::FoliageScatter,
@@ -54,6 +59,8 @@ impl BrushPresetId {
             Self::PencilHatch => "素描排线",
             Self::CrossHatch => "交叉排线",
             Self::SmudgeBlender => "涂抹擦笔",
+            Self::ImpastoMix => "厚涂混色",
+            Self::PaletteKnife => "油画刮刀",
             Self::FlatPainter => "平头厚涂",
             Self::BristleRake => "鬃毛排毛",
             Self::FoliageScatter => "树影光斑",
@@ -73,6 +80,8 @@ impl BrushPresetId {
             Self::PencilHatch => "世界坐标 · 平行排线",
             Self::CrossHatch => "60° 菱形 · 暗部叠线",
             Self::SmudgeBlender => "揉匀明暗 · 擦笔",
+            Self::ImpastoMix => "Oklab 湿混 · 暖冷块面",
+            Self::PaletteKnife => "硬切飞白 · 刮刀肌理",
             Self::FlatPainter => "方头切面 · 皮肤厚涂",
             Self::BristleRake => "多股拉丝 · 发丝花瓣",
             Self::FoliageScatter => "斑驳叶影 · 阳光散点",
@@ -92,6 +101,10 @@ impl BrushPresetId {
             "pencil_hatch" | "hatch" | "hatching" | "sketch_hatch" => Some(Self::PencilHatch),
             "cross_hatch" | "crosshatch" | "diamond_hatch" => Some(Self::CrossHatch),
             "smudge_blender" | "smudge" | "blender" | "rub" => Some(Self::SmudgeBlender),
+            "impasto_mix" | "mixer_brush" | "wet_impasto" | "oil_mix" | "oil_paint" => {
+                Some(Self::ImpastoMix)
+            }
+            "palette_knife" | "knife" | "scraper" | "impasto_knife" => Some(Self::PaletteKnife),
             "flat_painter" | "flat_brush" | "impasto" | "square_chalk" => Some(Self::FlatPainter),
             "bristle_rake" | "bristle" | "rake" | "hair_brush" => Some(Self::BristleRake),
             "foliage_scatter" | "foliage" | "dappled" | "dappled_light" | "leaf_scatter" => {
@@ -107,33 +120,39 @@ impl BrushPresetId {
     }
 
     pub fn default_settings(self) -> BrushSettings {
+        let base = |preset: Self| BrushSettings {
+            preset,
+            radius: 12.0,
+            hardness: 0.75,
+            opacity: 0.8,
+            spacing: 0.18,
+            roundness: 1.0,
+            angle_deg: 0.0,
+            grain: 0.0,
+            scatter: 0.0,
+            taper: false,
+            wet_mix: 0.0,
+            hue_jitter: 0.0,
+            value_jitter: 0.0,
+            dry_edge: 0.0,
+        };
         match self {
             Self::InkPen => BrushSettings {
-                preset: self,
                 radius: 4.5,
                 hardness: 0.92,
                 opacity: 1.0,
                 spacing: 0.16,
-                roundness: 1.0,
-                angle_deg: 0.0,
-                grain: 0.0,
-                scatter: 0.0,
                 taper: true,
+                ..base(self)
             },
             Self::SoftAirbrush => BrushSettings {
-                preset: self,
                 radius: 26.0,
                 hardness: 0.08,
                 opacity: 0.22,
                 spacing: 0.22,
-                roundness: 1.0,
-                angle_deg: 0.0,
-                grain: 0.0,
-                scatter: 0.0,
-                taper: false,
+                ..base(self)
             },
             Self::CharcoalPencil => BrushSettings {
-                preset: self,
                 radius: 6.5,
                 hardness: 0.58,
                 opacity: 0.72,
@@ -143,9 +162,10 @@ impl BrushPresetId {
                 grain: 0.68,
                 scatter: 0.14,
                 taper: true,
+                dry_edge: 0.35,
+                ..base(self)
             },
             Self::PencilHatch => BrushSettings {
-                preset: self,
                 radius: 26.0,
                 hardness: 0.36,
                 opacity: 0.72,
@@ -155,9 +175,9 @@ impl BrushPresetId {
                 grain: 0.65,
                 scatter: 0.18,
                 taper: true,
+                ..base(self)
             },
             Self::CrossHatch => BrushSettings {
-                preset: self,
                 radius: 24.0,
                 hardness: 0.34,
                 opacity: 0.76,
@@ -167,9 +187,9 @@ impl BrushPresetId {
                 grain: 0.68,
                 scatter: 0.20,
                 taper: true,
+                ..base(self)
             },
             Self::SmudgeBlender => BrushSettings {
-                preset: self,
                 radius: 18.0,
                 hardness: 0.22,
                 opacity: 0.62,
@@ -177,47 +197,84 @@ impl BrushPresetId {
                 roundness: 0.90,
                 angle_deg: 20.0,
                 grain: 0.22,
-                scatter: 0.0,
                 taper: true,
+                ..base(self)
+            },
+            Self::ImpastoMix => BrushSettings {
+                radius: 24.0,
+                hardness: 0.78,
+                opacity: 0.84,
+                spacing: 0.13,
+                roundness: 0.44,
+                angle_deg: -24.0,
+                grain: 0.34,
+                taper: true,
+                wet_mix: 0.56,
+                hue_jitter: 5.5,
+                value_jitter: 0.07,
+                dry_edge: 0.42,
+                ..base(self)
+            },
+            Self::PaletteKnife => BrushSettings {
+                radius: 28.0,
+                hardness: 0.88,
+                opacity: 0.90,
+                spacing: 0.12,
+                roundness: 0.24,
+                angle_deg: -18.0,
+                grain: 0.48,
+                taper: false,
+                wet_mix: 0.42,
+                hue_jitter: 4.0,
+                value_jitter: 0.09,
+                dry_edge: 0.65,
+                ..base(self)
             },
             Self::FlatPainter => BrushSettings {
-                preset: self,
                 radius: 20.0,
-                hardness: 0.74,
-                opacity: 0.68,
-                spacing: 0.15,
+                hardness: 0.76,
+                opacity: 0.74,
+                spacing: 0.14,
                 roundness: 0.42,
                 angle_deg: -24.0,
-                grain: 0.26,
-                scatter: 0.0,
+                grain: 0.28,
                 taper: true,
+                wet_mix: 0.28,
+                hue_jitter: 3.5,
+                value_jitter: 0.05,
+                dry_edge: 0.30,
+                ..base(self)
             },
             Self::BristleRake => BrushSettings {
-                preset: self,
                 radius: 18.0,
                 hardness: 0.72,
-                opacity: 0.74,
+                opacity: 0.76,
                 spacing: 0.14,
                 roundness: 0.48,
                 angle_deg: 0.0,
-                grain: 0.24,
+                grain: 0.26,
                 scatter: 0.04,
                 taper: true,
+                wet_mix: 0.22,
+                hue_jitter: 3.0,
+                value_jitter: 0.06,
+                dry_edge: 0.24,
+                ..base(self)
             },
             Self::FoliageScatter => BrushSettings {
-                preset: self,
                 radius: 22.0,
                 hardness: 0.66,
                 opacity: 0.62,
                 spacing: 0.92,
                 roundness: 0.78,
-                angle_deg: 0.0,
-                grain: 0.18,
+                grain: 0.20,
                 scatter: 1.15,
-                taper: false,
+                hue_jitter: 6.0,
+                value_jitter: 0.08,
+                dry_edge: 0.18,
+                ..base(self)
             },
             Self::MarkerChisel => BrushSettings {
-                preset: self,
                 radius: 16.0,
                 hardness: 0.85,
                 opacity: 0.34,
@@ -225,11 +282,9 @@ impl BrushPresetId {
                 roundness: 0.36,
                 angle_deg: -38.0,
                 grain: 0.06,
-                scatter: 0.0,
-                taper: false,
+                ..base(self)
             },
             Self::Watercolor => BrushSettings {
-                preset: self,
                 radius: 22.0,
                 hardness: 0.32,
                 opacity: 0.26,
@@ -238,43 +293,33 @@ impl BrushPresetId {
                 angle_deg: 15.0,
                 grain: 0.36,
                 scatter: 0.08,
-                taper: false,
+                ..base(self)
             },
             Self::Calligraphy => BrushSettings {
-                preset: self,
                 radius: 11.0,
                 hardness: 0.94,
                 opacity: 0.95,
                 spacing: 0.12,
                 roundness: 0.22,
                 angle_deg: -35.0,
-                grain: 0.0,
-                scatter: 0.0,
                 taper: true,
+                ..base(self)
             },
             Self::SparkleScatter => BrushSettings {
-                preset: self,
                 radius: 7.0,
                 hardness: 0.45,
                 opacity: 0.82,
                 spacing: 1.35,
-                roundness: 1.0,
-                angle_deg: 0.0,
-                grain: 0.0,
                 scatter: 1.85,
-                taper: false,
+                hue_jitter: 8.0,
+                ..base(self)
             },
             Self::SoftEraser => BrushSettings {
-                preset: self,
                 radius: 18.0,
                 hardness: 0.45,
                 opacity: 0.85,
                 spacing: 0.22,
-                roundness: 1.0,
-                angle_deg: 0.0,
-                grain: 0.0,
-                scatter: 0.0,
-                taper: false,
+                ..base(self)
             },
         }
     }
@@ -301,6 +346,18 @@ pub struct BrushSettings {
     pub scatter: f32,
     /// Taper stroke width smoothly near start & end of path.
     pub taper: bool,
+    /// Oklab wet paint mixing with underlying canvas (`0.0` = dry stamp, `0.0..=1.0` = Mixer Brush / SAI wet pickup).
+    #[serde(default)]
+    pub wet_mix: f32,
+    /// Color Dynamics: per-dab hue jitter in degrees (`0.0..=30.0`).
+    #[serde(default)]
+    pub hue_jitter: f32,
+    /// Color Dynamics: per-dab brightness/value jitter (`0.0..=0.35`).
+    #[serde(default)]
+    pub value_jitter: f32,
+    /// Dual-brush / dry-edge canvas tooth breakup (`0.0..=1.0`, creates organic "干笔飞白" edges).
+    #[serde(default)]
+    pub dry_edge: f32,
 }
 
 impl Default for BrushSettings {

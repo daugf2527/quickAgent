@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
-const MAX_TIP_EDGE: u32 = 128;
+const MAX_TIP_EDGE: u32 = 256;
 const MAX_PAPER_EDGE: u32 = 256;
 
 #[derive(Debug, Clone)]

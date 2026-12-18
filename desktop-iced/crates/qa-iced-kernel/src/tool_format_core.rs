@@ -279,6 +279,9 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "design__get_source_script" | "design.get_source_script" => {
             Some((ToolIcon::Read, "读取了画作过程脚本"))
         }
+        "design__exec_batch" | "design.exec_batch" => {
+            Some((ToolIcon::Edit, "批量执行了原生绘画剧本"))
+        }
         "design__render_3d_scene" | "design.render_3d_scene" => {
             Some((ToolIcon::Media, "3D 建模并转绘了画稿"))
         }

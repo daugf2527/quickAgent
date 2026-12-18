@@ -595,6 +595,58 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     bm_rows = bm_rows.push(bm_row);
                 }
                 col = col.push(bm_rows);
+
+                // Non-destructive Layer Filters (Gaussian blur, bloom, motion blur, chromatic aberration)
+                let fl = node.filters;
+                col = col.push(
+                    row![
+                        section_title("图层滤镜与光效", p),
+                        space::horizontal(),
+                        mini_pill(
+                            "重置",
+                            !fl.is_default(),
+                            p,
+                            Message::Design(DesignMessage::ResetLayerFilters),
+                        ),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+                col = col.push(prop_slider(
+                    "高斯模糊",
+                    format!("{:.1} px", fl.blur_px),
+                    0.0..=36.0,
+                    fl.blur_px.clamp(0.0, 36.0),
+                    0.5,
+                    p,
+                    |v| Message::Design(DesignMessage::SetLayerBlur(v)),
+                ));
+                col = col.push(prop_slider(
+                    "柔光辉光",
+                    format!("{:.0}%", fl.bloom_strength * 100.0),
+                    0.0..=1.5,
+                    fl.bloom_strength.clamp(0.0, 1.5),
+                    0.05,
+                    p,
+                    |v| Message::Design(DesignMessage::SetLayerBloom(v)),
+                ));
+                col = col.push(prop_slider(
+                    "动感模糊",
+                    format!("{:.1} px", fl.motion_blur_px),
+                    0.0..=32.0,
+                    fl.motion_blur_px.clamp(0.0, 32.0),
+                    0.5,
+                    p,
+                    |v| Message::Design(DesignMessage::SetLayerMotionBlur(v)),
+                ));
+                col = col.push(prop_slider(
+                    "边缘色差",
+                    format!("{:.1} px", fl.chromatic_aberration_px),
+                    0.0..=8.0,
+                    fl.chromatic_aberration_px.clamp(0.0, 8.0),
+                    0.2,
+                    p,
+                    |v| Message::Design(DesignMessage::SetLayerChromaticAberration(v)),
+                ));
             } else {
                 // Artboard presets & background when nothing selected
                 col = col.push(section_title("画板规格（UI / SVG 预设）", p));

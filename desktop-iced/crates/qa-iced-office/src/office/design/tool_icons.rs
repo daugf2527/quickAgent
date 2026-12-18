@@ -126,6 +126,16 @@ pub enum StudioChromeIcon {
     BrushSmall,
     Check,
     ClippingMask,
+    Plus,
+    Minus,
+    Play,
+    PanelLeft,
+    PanelRight,
+    Mirror,
+    RefImage,
+    Coach,
+    Save,
+    Download,
 }
 
 pub fn chrome_icon<'a, M: 'a>(icon: StudioChromeIcon, size: f32, color: Color) -> Element<'a, M> {
@@ -265,6 +275,66 @@ pub fn chrome_icon<'a, M: 'a>(icon: StudioChromeIcon, size: f32, color: Color) -
         StudioChromeIcon::ClippingMask => tinted_svg_icon(
             "sc_clip_mask",
             r#"<path d="M7 5V13.5A2.5 2.5 0 0 0 9.5 16H17.5"/><path d="M14 12.5L17.5 16L14 19.5"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Plus => tinted_svg_icon(
+            "sc_plus",
+            r#"<path d="M12 5.5V18.5M5.5 12H18.5" stroke-width="2.0"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Minus => tinted_svg_icon(
+            "sc_minus",
+            r#"<path d="M5.5 12H18.5" stroke-width="2.0"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Play => tinted_svg_icon(
+            "sc_play",
+            r#"<path d="M8.5 6.2L18 12L8.5 17.8Z" fill="currentColor" stroke="currentColor" stroke-width="1.3"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::PanelLeft => tinted_svg_icon(
+            "sc_panel_l",
+            r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5V19.5"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::PanelRight => tinted_svg_icon(
+            "sc_panel_r",
+            r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5V19.5"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Mirror => tinted_svg_icon(
+            "sc_mirror",
+            r#"<path d="M12 4V20" stroke-dasharray="2.4 2.2"/><path d="M9 7.5L4.5 16.5H9Z"/><path d="M15 7.5L19.5 16.5H15Z"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::RefImage => tinted_svg_icon(
+            "sc_ref_img",
+            r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.5" fill="currentColor" stroke="none"/><path d="M4.5 17.5L9.5 12.5L13 15.8L15.8 13.2L19.5 17.5"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Coach => tinted_svg_icon(
+            "sc_coach",
+            r#"<path d="M3 9.5L12 5L21 9.5L12 14Z"/><path d="M6.5 11.5V16.2C6.5 17.6 9 19 12 19C15 19 17.5 17.6 17.5 16.2V11.5"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Save => tinted_svg_icon(
+            "sc_save",
+            r#"<path d="M5 4.5H16.5L19.5 7.5V18.5A1.5 1.5 0 0 1 18 20H6A1.5 1.5 0 0 1 4.5 18.5V6A1.5 1.5 0 0 1 6 4.5Z"/><path d="M8.5 4.5V9.5H15V4.5"/><rect x="8.5" y="13.5" width="7" height="6.5" rx="0.8"/>"#,
+            size,
+            color,
+        ),
+        StudioChromeIcon::Download => tinted_svg_icon(
+            "sc_download",
+            r#"<path d="M12 4.5V14.5"/><path d="M8 10.8L12 14.8L16 10.8"/><path d="M4.5 16.5V18.2A1.8 1.8 0 0 0 6.3 20H17.7A1.8 1.8 0 0 0 19.5 18.2V16.5"/>"#,
             size,
             color,
         ),
