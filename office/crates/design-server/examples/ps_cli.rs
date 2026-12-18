@@ -109,6 +109,11 @@ fn main() -> Result<()> {
                     layers: vec![node],
                     swatches: default_swatches(),
                     steps: Vec::new(),
+                    screens: Vec::new(),
+                    links: Vec::new(),
+                    annotations: Vec::new(),
+                    paper_grain: 0.0,
+                    source_script: None,
                 });
                 println!("[{idx}] imported {}x{}", buf.width, buf.height);
             }
@@ -116,6 +121,21 @@ fn main() -> Result<()> {
                 let p = step["path"].as_str().context("load missing path")?;
                 doc = Some(load_qdesign(&fs::read_to_string(p)?)?);
                 println!("[{idx}] loaded {p}");
+            }
+            "load_svg" => {
+                let p = step["path"].as_str().context("load_svg missing path")?;
+                let mut d = rust_design::import_svg(&fs::read_to_string(p)?)?;
+                if let Some(g) = step["paper_grain"].as_f64() {
+                    d.paper_grain = g as f32;
+                }
+                println!(
+                    "[{idx}] imported SVG {p} ({}x{}, {} layers, grain={})",
+                    d.artboard.width,
+                    d.artboard.height,
+                    d.layers.len(),
+                    d.paper_grain
+                );
+                doc = Some(d);
             }
             "save" => {
                 let p = step["path"].as_str().context("save missing path")?;

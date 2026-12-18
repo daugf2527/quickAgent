@@ -3,12 +3,13 @@
 
 use super::canvas_draw::{
     ResizeHandle, build_canvas_bezier, compute_resized_bounds, constrain_shape_end,
-    draw_bezier_handles, draw_design_node, draw_design_node_animated, draw_pen_action_badge,
-    draw_pixel_rulers, ellipse_canvas_path, to_color,
+    draw_bezier_handles, draw_crop_overlay, draw_design_node, draw_design_node_animated,
+    draw_pen_action_badge, draw_pixel_rulers, ellipse_canvas_path, to_color,
 };
 use super::canvas_hit::{resize_cursor_for, stabilize_brush_point};
+use super::proto_draw;
 use crate::state::{
-    BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, Message,
+    BezierHandleKind, DesignMessage, DesignStudioState, DesignTool, DesignWorkspaceMode, Message,
 };
 use crate::theme::Palette;
 use crate::views::{mono_font, ui_font};
@@ -123,6 +124,11 @@ enum DragMode {
     },
     LassoDraw {
         points: Vec<[f32; 2]>,
+    },
+    MoveScreen {
+        screen_id: String,
+        last_doc: [f32; 2],
+        moved: bool,
     },
 }
 
@@ -258,6 +264,43 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 if interaction.space_held || self.state.tool == DesignTool::Hand {
                     interaction.drag = Some(DragMode::Pan { last_screen: pos });
                     return Some(canvas::Action::capture());
+                }
+                if let Some(screen_id) = proto_draw::hit_screen_header(self.state, pos, ab, scale) {
+                    interaction.drag = Some(DragMode::MoveScreen {
+                        screen_id,
+                        last_doc: doc_pt,
+                        moved: false,
+                    });
+                    return Some(canvas::Action::capture());
+                }
+                // Lanhu Inspect & Interactive Preview click handling
+                if self.state.workspace_mode == DesignWorkspaceMode::Preview {
+                    let link_target = self.state.doc.layers.iter().rev().find_map(|n| {
+                        n.hit_test(doc_pt[0], doc_pt[1]).then(|| {
+                            self.state
+                                .doc
+                                .links
+                                .iter()
+                                .find(|l| l.source_layer_id == n.id)
+                                .map(|l| l.target_screen_id.clone())
+                        })?
+                    });
+                    if let Some(target_id) = link_target {
+                        return Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::ProtoNavigateTo(target_id),
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    return None;
+                }
+                if self.state.workspace_mode == DesignWorkspaceMode::Inspect {
+                    let hit = self.state.doc.hit_test_top(doc_pt[0], doc_pt[1]);
+                    return Some(
+                        canvas::Action::publish(Message::Design(DesignMessage::SelectNode(hit)))
+                            .and_capture(),
+                    );
                 }
                 // Alt + Left Click in painting/drawing tools acts as instant canvas Eyedropper!
                 if interaction.alt_held
@@ -599,6 +642,23 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 let pos = local?;
                 let doc_pt = self.screen_to_doc(pos, bounds.size());
                 let Some(drag) = interaction.drag.as_mut() else {
+                    if self.state.workspace_mode != DesignWorkspaceMode::Design {
+                        let hit = if self.state.workspace_mode == DesignWorkspaceMode::Preview {
+                            self.state.doc.layers.iter().rev().find_map(|n| {
+                                (n.hit_test(doc_pt[0], doc_pt[1])
+                                    && self.state.doc.links.iter().any(|l| l.source_layer_id == n.id))
+                                .then(|| n.id.clone())
+                            })
+                        } else {
+                            self.state.doc.hit_test_top(doc_pt[0], doc_pt[1])
+                        };
+                        if self.state.hovered_inspect_id != hit {
+                            return Some(canvas::Action::publish(Message::Design(
+                                DesignMessage::InspectHoverNode(hit),
+                            )));
+                        }
+                        return None;
+                    }
                     interaction.pen_hover = None;
                     if self.state.tool == DesignTool::DirectSelect {
                         let next_hov = self
@@ -657,6 +717,31 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                     };
                 };
                 match drag {
+                    DragMode::MoveScreen {
+                        screen_id,
+                        last_doc,
+                        moved,
+                    } => {
+                        let dx = doc_pt[0] - last_doc[0];
+                        let dy = doc_pt[1] - last_doc[1];
+                        if dx.abs() < 0.25 && dy.abs() < 0.25 {
+                            return Some(canvas::Action::capture());
+                        }
+                        *last_doc = doc_pt;
+                        let commit_undo = !*moved;
+                        *moved = true;
+                        Some(
+                            canvas::Action::publish(Message::Design(
+                                DesignMessage::ProtoMoveScreen {
+                                    screen_id: screen_id.clone(),
+                                    dx,
+                                    dy,
+                                    commit_undo,
+                                },
+                            ))
+                            .and_capture(),
+                        )
+                    }
                     DragMode::Pan { last_screen } => {
                         let dx = pos.x - last_screen.x;
                         let dy = pos.y - last_screen.y;
@@ -1139,25 +1224,17 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             gy += step;
         }
 
-        // 2. Artboard shadow + surface (separate Geometry so iced_wgpu `with_clip` never Z-inverts)
+        // 2. Multi-screen / Artboard shadow + surface
         let ab = self.artboard_rect(bounds.size());
         let scale = self.scale(bounds.size());
-        bg_frame.fill_rectangle(
-            Point::new(ab.x + 6.0, ab.y + 8.0),
-            ab.size(),
-            Color::from_rgba8(0, 0, 0, if dark { 0.36 } else { 0.10 }),
-        );
-        bg_frame.fill_rectangle(
-            ab.position(),
-            ab.size(),
-            to_color(self.state.doc.artboard.background, 1.0),
-        );
+        proto_draw::draw_screens_background(&mut bg_frame, self.state, ab, scale, dark);
 
         // 3. Render either the selected Dynamic Art Textbook step snapshot or live layers
         let reveal_anim = self.state.reveal_anim.as_ref();
         let mirror_w = self.mirror_w();
+        let stage_clip = proto_draw::visible_screens_clip(self.state, ab, scale, bounds.size());
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
-        content_frame.with_clip(ab, |clipped| {
+        content_frame.with_clip(stage_clip, |clipped| {
             if let Some(step_idx) = self.state.active_step_index
                 && let Some(Some(handle)) = self.state.step_textures.get(step_idx)
             {
@@ -1172,7 +1249,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 if !node.visible || node.opacity <= 0.001 {
                     continue;
                 }
-                let mut eff_clip = ab;
+                let mut eff_clip = stage_clip;
                 if let Some(bi) = self.state.doc.clip_base_index(idx)
                     && let Some(base) = self.state.doc.layers.get(bi)
                 {
@@ -1191,6 +1268,14 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                         continue;
                     }
                 }
+                if let Some(cp) = node.clip_path.as_deref() {
+                    let cr = self.doc_rect_to_screen(rust_design::path_bounds(cp), ab, scale);
+                    if let Some(inter) = eff_clip.intersection(&cr) {
+                        eff_clip = inter;
+                    } else {
+                        continue;
+                    }
+                }
                 let tex = reveal_anim
                     .and_then(|a| a.raster_texture_override(&node.id))
                     .or_else(|| {
@@ -1203,7 +1288,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                             self.state.raster_textures.get(&node.id)
                         }
                     });
-                if eff_clip != ab {
+                if eff_clip != stage_clip {
                     clipped.with_clip(eff_clip, |sub| {
                         if let Some(p) = entering_progress {
                             let _ = draw_design_node_animated(sub, node, ab, scale, mirror_w, tex, p);
@@ -1248,39 +1333,13 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         // 4. Overlay Geometry: artboard frame, selection handles, Bezier controls, guides & cursors
         let mut frame = canvas::Frame::new(renderer, bounds.size());
 
-        // Artboard subtle border + dimension caption
-        frame.stroke(
-            &canvas::Path::rectangle(ab.position(), ab.size()),
-            canvas::Stroke::default()
-                .with_color(Color::from_rgba8(15, 23, 42, if dark { 0.35 } else { 0.14 }))
-                .with_width(1.0),
-        );
-        let mirror_tag = if self.state.mirror_view {
-            " · 镜像预览中 (M)"
-        } else {
-            ""
-        };
-        frame.fill_text(canvas::Text {
-            content: format!(
-                "{} · {}×{}{mirror_tag}",
-                self.state.doc.artboard.name,
-                self.state.doc.artboard.width.round() as i32,
-                self.state.doc.artboard.height.round() as i32
-            ),
-            position: Point::new(
-                ab.x,
-                (ab.y - 18.0).max(if self.state.show_rulers { 24.0 } else { 4.0 }),
-            ),
-            color: if self.state.mirror_view {
-                Color::from_rgb8(0xD9, 0x77, 0x06)
-            } else if dark {
-                Color::from_rgba8(203, 213, 225, 0.72)
-            } else {
-                Color::from_rgba8(71, 85, 105, 0.78)
-            },
-            size: Pixels(11.0),
-            font: ui_font(),
-            ..canvas::Text::default()
+        // Multi-screen borders, titles, interaction links, PRD pins, redlines & preview hotspots
+        frame.with_clip(Rectangle::new(Point::ORIGIN, bounds.size()), |clipped| {
+            proto_draw::draw_screens_chrome(clipped, self.state, ab, scale, dark);
+            proto_draw::draw_prototype_links(clipped, self.state, ab, scale);
+            proto_draw::draw_prd_annotations(clipped, self.state, ab, scale);
+            proto_draw::draw_inspect_redlines(clipped, self.state, ab, scale);
+            proto_draw::draw_preview_hotspots(clipped, self.state, ab, scale);
         });
 
         let accent = Color::from_rgb8(0x1D, 0x9E, 0x75);
@@ -1341,7 +1400,11 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
 
         // 5. Selection (single or multi-layer group), Crop overlay & DirectSelect Bezier handles
         let sel_ids = self.state.effective_selected_ids();
-        if self.state.tool != DesignTool::Crop && !sel_ids.is_empty() && reveal_anim.is_none() {
+        if self.state.workspace_mode == DesignWorkspaceMode::Design
+            && self.state.tool != DesignTool::Crop
+            && !sel_ids.is_empty()
+            && reveal_anim.is_none()
+        {
             // Subtle outline around each member when multi-selected
             if sel_ids.len() > 1 {
                 for id in &sel_ids {
@@ -1497,83 +1560,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             && let Some([cx, cy, cw, ch]) = self.state.crop_rect_draft
         {
             let cr = self.doc_rect_to_screen([cx, cy, cw, ch], ab, scale);
-            let scrim = Color::from_rgba8(10, 15, 22, 0.48);
-            // 4 darkened strips around the crop box within the artboard
-            let top_h = (cr.y - ab.y).max(0.0);
-            if top_h > 0.5 {
-                frame.fill_rectangle(ab.position(), Size::new(ab.width, top_h), scrim);
-            }
-            let bot_y = (cr.y + cr.height).max(ab.y);
-            let bot_h = (ab.y + ab.height - bot_y).max(0.0);
-            if bot_h > 0.5 {
-                frame.fill_rectangle(Point::new(ab.x, bot_y), Size::new(ab.width, bot_h), scrim);
-            }
-            let mid_y = cr.y.max(ab.y);
-            let mid_h = ((cr.y + cr.height).min(ab.y + ab.height) - mid_y).max(0.0);
-            let left_w = (cr.x - ab.x).max(0.0);
-            if left_w > 0.5 && mid_h > 0.5 {
-                frame.fill_rectangle(Point::new(ab.x, mid_y), Size::new(left_w, mid_h), scrim);
-            }
-            let right_x = (cr.x + cr.width).max(ab.x);
-            let right_w = (ab.x + ab.width - right_x).max(0.0);
-            if right_w > 0.5 && mid_h > 0.5 {
-                frame.fill_rectangle(Point::new(right_x, mid_y), Size::new(right_w, mid_h), scrim);
-            }
-
-            // Rule-of-Thirds grid lines inside crop rect
-            let grid_c = Color::from_rgba8(255, 255, 255, 0.48);
-            for k in [1.0 / 3.0, 2.0 / 3.0] {
-                frame.stroke(
-                    &canvas::Path::line(
-                        Point::new(cr.x + cr.width * k, cr.y),
-                        Point::new(cr.x + cr.width * k, cr.y + cr.height),
-                    ),
-                    canvas::Stroke::default().with_color(grid_c).with_width(0.9),
-                );
-                frame.stroke(
-                    &canvas::Path::line(
-                        Point::new(cr.x, cr.y + cr.height * k),
-                        Point::new(cr.x + cr.width, cr.y + cr.height * k),
-                    ),
-                    canvas::Stroke::default().with_color(grid_c).with_width(0.9),
-                );
-            }
-            frame.stroke(
-                &canvas::Path::rectangle(cr.position(), cr.size()),
-                canvas::Stroke::default().with_color(Color::WHITE).with_width(2.0),
-            );
-            for pt in [
-                Point::new(cr.x, cr.y),
-                Point::new(cr.center_x(), cr.y),
-                Point::new(cr.x + cr.width, cr.y),
-                Point::new(cr.x + cr.width, cr.center_y()),
-                Point::new(cr.x + cr.width, cr.y + cr.height),
-                Point::new(cr.center_x(), cr.y + cr.height),
-                Point::new(cr.x, cr.y + cr.height),
-                Point::new(cr.x, cr.center_y()),
-            ] {
-                let hr = Rectangle::new(Point::new(pt.x - 4.5, pt.y - 4.5), Size::new(9.0, 9.0));
-                frame.fill_rectangle(hr.position(), hr.size(), accent);
-                frame.stroke(
-                    &canvas::Path::rectangle(hr.position(), hr.size()),
-                    canvas::Stroke::default().with_color(Color::WHITE).with_width(1.6),
-                );
-            }
-            let crop_label = format!("裁剪 {:.0}×{:.0} px · Enter 确认 / Esc 取消", cw, ch);
-            let ly = (cr.y - 24.0).max(24.0);
-            frame.fill_rectangle(
-                Point::new(cr.x, ly),
-                Size::new(220.0, 20.0),
-                Color::from_rgba8(15, 23, 42, 0.88),
-            );
-            frame.fill_text(canvas::Text {
-                content: crop_label,
-                position: Point::new(cr.x + 8.0, ly + 4.0),
-                color: Color::WHITE,
-                size: Pixels(10.5),
-                font: ui_font(),
-                ..canvas::Text::default()
-            });
+            draw_crop_overlay(&mut frame, ab, cr, cw, ch, accent);
         }
 
         // 6. Live Pen draft overlay (WYSIWYG active stroke color/width + real-time cubic Bezier bend)
@@ -1929,6 +1916,20 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 | DragMode::CropResize { handle, .. },
             ) => return resize_cursor_for(*handle),
             _ => {}
+        }
+        if self.state.workspace_mode == DesignWorkspaceMode::Preview {
+            return if self.state.hovered_inspect_id.is_some() {
+                mouse::Interaction::Pointer
+            } else {
+                mouse::Interaction::default()
+            };
+        }
+        if self.state.workspace_mode == DesignWorkspaceMode::Inspect {
+            return if self.state.hovered_inspect_id.is_some() {
+                mouse::Interaction::Pointer
+            } else {
+                mouse::Interaction::Crosshair
+            };
         }
         self.hover_cursor(pos, bounds, interaction.space_held, interaction.pen_hover.is_some())
     }

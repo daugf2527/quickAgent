@@ -6,8 +6,11 @@ mod canvas_draw;
 mod canvas_hit;
 mod coach_bar;
 mod color_picker;
+mod handoff_code;
+mod handoff_panel;
 mod inspector;
 mod layers;
+mod proto_draw;
 mod ref_panel;
 mod region_panel;
 mod step_bar;
@@ -16,8 +19,8 @@ mod tool_icons;
 
 use crate::icons::material_studio_icon;
 use crate::state::{
-    ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool, Message,
-    RegionFillStyleKind,
+    ActiveDock, AppRuntime, DesignAlign, DesignInspectorTab, DesignMessage, DesignTool,
+    DesignWorkspaceMode, Message, RegionFillStyleKind,
 };
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
@@ -187,6 +190,36 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 p,
                 Message::Design(DesignMessage::LoadTemplate(DesignTemplate::MobileAppScreen)),
             ),
+            top_btn(
+                "3屏原型",
+                st.doc.screens.len() > 1,
+                p,
+                Message::Design(DesignMessage::LoadTemplate(
+                    DesignTemplate::MobilePrototypeFlow,
+                )),
+            ),
+            container(space::horizontal())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(18.0))
+                .style(move |_| flat_surface(divider_c, 0.0.into())),
+            top_btn(
+                "设计",
+                st.workspace_mode == DesignWorkspaceMode::Design,
+                p,
+                Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Design)),
+            ),
+            top_btn(
+                "标注",
+                st.workspace_mode == DesignWorkspaceMode::Inspect,
+                p,
+                Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Inspect)),
+            ),
+            top_btn(
+                "▶ 演示",
+                st.workspace_mode == DesignWorkspaceMode::Preview,
+                p,
+                Message::Design(DesignMessage::SetWorkspaceMode(DesignWorkspaceMode::Preview)),
+            ),
             container(space::horizontal())
                 .width(Length::Fixed(1.0))
                 .height(Length::Fixed(18.0))
@@ -331,6 +364,9 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             BrushPresetId::PencilHatch,
             BrushPresetId::CrossHatch,
             BrushPresetId::SmudgeBlender,
+            BrushPresetId::FlatPainter,
+            BrushPresetId::BristleRake,
+            BrushPresetId::FoliageScatter,
             BrushPresetId::Watercolor,
             BrushPresetId::Calligraphy,
             BrushPresetId::SparkleScatter,
@@ -756,8 +792,19 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         canvas_view
     };
 
+    let hint_text = match st.workspace_mode {
+        DesignWorkspaceMode::Inspect => {
+            "蓝湖标注模式：点击任意图层查参数/CSS/Tailwind/切图 · 选中后悬停其他图层或空白处即显红线间距 · 滚轮缩放/空格拖拽".to_string()
+        }
+        DesignWorkspaceMode::Preview => {
+            "交互原型演示模式：点击蓝框热区即可跳转目标页 · 支持右侧切换页面与导出独立交互 HTML".to_string()
+        }
+        DesignWorkspaceMode::Design => {
+            tool_hint(st.tool, st.pen_draft.len(), st.brush.preset.label())
+        }
+    };
     let mut status_row = row![
-        text(tool_hint(st.tool, st.pen_draft.len(), st.brush.preset.label()))
+        text(hint_text)
             .size(10.8)
             .shaping(text::Shaping::Advanced)
             .color(ink3)
@@ -765,6 +812,28 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+
+    if st.workspace_mode == DesignWorkspaceMode::Preview {
+        status_row = status_row
+            .push(top_btn(
+                "← 返回上一页",
+                !st.preview_history.is_empty(),
+                p,
+                Message::Design(DesignMessage::ProtoPreviewBack),
+            ))
+            .push(top_btn(
+                if st.show_preview_hotspots { "热点:开" } else { "热点:关" },
+                st.show_preview_hotspots,
+                p,
+                Message::Design(DesignMessage::ProtoToggleHotspots),
+            ))
+            .push(top_btn(
+                "导出交互 HTML",
+                true,
+                p,
+                Message::Design(DesignMessage::ExportPrototypeHtml),
+            ));
+    }
 
     if st.tool == DesignTool::Pen && !st.pen_draft.is_empty() {
         status_row = status_row
@@ -835,8 +904,11 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         .align_y(Alignment::Center)
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
-    let mut body = row![tool_rail_box].spacing(1).height(Length::Fill);
-    if st.show_left_panel {
+    let mut body = row![].spacing(1).height(Length::Fill);
+    if st.workspace_mode == DesignWorkspaceMode::Design {
+        body = body.push(tool_rail_box);
+    }
+    if st.show_left_panel && st.workspace_mode != DesignWorkspaceMode::Preview {
         body = body.push(layers::view_left_panel(st, p));
     }
     let mut center_col = column![stage]

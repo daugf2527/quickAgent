@@ -41,6 +41,15 @@
     "design__perspective_warp",
     "design__export_png",
     "design__focus_view",
-    "design__coach_step"
+    "design__coach_step",
+    "design__proto_add_screen",
+    "design__proto_link",
+    "design__proto_annotate",
+    "design__proto_export_html",
+    "design__proto_design_system",
+    "design__proto_export_code",
+    "design__proto_theme_variant",
+    "design__attach_source_script",
+    "design__get_source_script"
   ]
 }

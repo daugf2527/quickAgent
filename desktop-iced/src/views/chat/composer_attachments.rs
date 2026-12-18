@@ -1,9 +1,9 @@
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{FileOpenKind, classify_file_open_kind, resolve_preview_image_path, workspace_basename};
 use crate::state::{LightboxItem, Message, PermissionTarget, SideTranscriptAction};
-use crate::theme::{Palette, flat_surface, paper_scroll_x, rgba};
+use crate::theme::{Palette, paper_scroll_x, rgba};
 use crate::views::semibold_font;
-use iced::widget::{button, column, container, image, row, space, stack, svg, text};
+use iced::widget::{button, column, container, image, row, stack, svg, text};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 
 use super::composer::{composer_tip, scope_composer_links};
@@ -16,7 +16,7 @@ pub(super) fn view_composer_attachments<'a>(
     target: PermissionTarget,
     task_id: Option<&str>,
     p: Palette,
-) -> (Element<'a, Message>, Element<'a, Message>) {
+) -> Element<'a, Message> {
     let ws_ref = (!workspace.is_empty()).then_some(workspace);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -255,18 +255,14 @@ pub(super) fn view_composer_attachments<'a>(
         arow = arow.push(card);
     }
 
-    let strip = paper_scroll_x(
+    paper_scroll_x(
         arow.padding(Padding {
             bottom: 4.0,
             ..Padding::ZERO
         }),
         p,
-    );
-    let divider = container(space())
-        .width(Length::Fill)
-        .height(Length::Fixed(1.0))
-        .style(move |_| flat_surface(ring_border, 0.0.into()));
-    (strip.into(), divider.into())
+    )
+    .into()
 }
 
 pub(super) fn attachment_type_label(path: &str) -> String {

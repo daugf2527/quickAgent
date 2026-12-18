@@ -153,7 +153,76 @@ fn fill_canvas_path(
                 .add_stop(1.0, to_color(*to, opacity));
             frame.fill(path, grad);
         }
+        Paint::MultiLinearGradient { start, end, stops } => {
+            if stops.is_empty() {
+                return;
+            }
+            let p0 = Point::new(
+                screen_bounds.x + start[0] * screen_bounds.width,
+                screen_bounds.y + start[1] * screen_bounds.height,
+            );
+            let p1 = Point::new(
+                screen_bounds.x + end[0] * screen_bounds.width,
+                screen_bounds.y + end[1] * screen_bounds.height,
+            );
+            let mut grad = canvas::gradient::Linear::new(p0, p1);
+            for s in stops {
+                grad = grad.add_stop(s.offset.clamp(0.0, 1.0), to_color(s.color, opacity));
+            }
+            frame.fill(path, grad);
+        }
+        Paint::RadialGradient { center, radius, stops, .. } => {
+            if stops.is_empty() {
+                return;
+            }
+            if let Some(last) = stops.last()
+                && last.color.a > 0
+            {
+                frame.fill(path, to_color(last.color, opacity));
+            }
+            // Layered soft concentric elliptical falloff approximation for GPU live preview
+            let cx = screen_bounds.x + center[0] * screen_bounds.width;
+            let cy = screen_bounds.y + center[1] * screen_bounds.height;
+            let rx = (screen_bounds.width * radius.max(0.05)).max(1.0);
+            let ry = (screen_bounds.height * radius.max(0.05)).max(1.0);
+            let rings = 6usize;
+            for i in (0..rings).rev() {
+                let t = (i as f32 + 0.5) / rings as f32;
+                let col = sample_gradient_stop(stops, t);
+                if col.a == 0 {
+                    continue;
+                }
+                let r_rect = Rectangle::new(
+                    Point::new(cx - rx * t, cy - ry * t),
+                    Size::new(rx * t * 2.0, ry * t * 2.0),
+                );
+                let ring_path = ellipse_canvas_path(r_rect);
+                frame.fill(&ring_path, to_color(col, opacity * (1.0 / (rings as f32 * 0.45)).min(1.0)));
+            }
+        }
     }
+}
+
+fn sample_gradient_stop(stops: &[rust_design::GradientStop], t: f32) -> Rgba8 {
+    let t = t.clamp(0.0, 1.0);
+    if stops.len() == 1 || t <= stops[0].offset {
+        return stops[0].color;
+    }
+    for win in stops.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if t <= b.offset {
+            let span = (b.offset - a.offset).max(1e-4);
+            let u = ((t - a.offset) / span).clamp(0.0, 1.0);
+            let lerp = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * u).round() as u8 };
+            return Rgba8::new(
+                lerp(a.color.r, b.color.r),
+                lerp(a.color.g, b.color.g),
+                lerp(a.color.b, b.color.b),
+                lerp(a.color.a, b.color.a),
+            );
+        }
+    }
+    stops.last().map(|s| s.color).unwrap_or(Rgba8::TRANSPARENT)
 }
 
 fn stroke_canvas_path(
@@ -404,6 +473,44 @@ pub(super) fn draw_pen_action_badge(
     }
 }
 
+fn draw_canvas_shadow(
+    frame: &mut canvas::Frame,
+    rect: Rectangle,
+    radius: f32,
+    is_ellipse: bool,
+    shadow: rust_design::DropShadow,
+    opacity: f32,
+    scale: f32,
+) {
+    let base_a = shadow.color.alpha_f32() * opacity;
+    if base_a <= 0.002 {
+        return;
+    }
+    let blur = shadow.blur.clamp(0.0, 48.0) * scale;
+    let layers = if blur <= 1.0 { 1usize } else { 3usize };
+    for i in (0..layers).rev() {
+        let frac = (i as f32 + 1.0) / layers as f32;
+        let pad = blur * 0.36 * frac;
+        let sr = Rectangle::new(
+            Point::new(
+                rect.x + shadow.dx * scale - pad * 0.5,
+                rect.y + shadow.dy * scale - pad * 0.25,
+            ),
+            Size::new(rect.width + pad, rect.height + pad),
+        );
+        let p = if is_ellipse {
+            ellipse_canvas_path(sr)
+        } else {
+            rounded_rect_canvas_path(sr, radius + pad * 0.35)
+        };
+        let alpha = (base_a / (layers as f32 * 0.95)).clamp(0.0, 0.75);
+        frame.fill(
+            &p,
+            Color::from_rgba8(shadow.color.r, shadow.color.g, shadow.color.b, alpha),
+        );
+    }
+}
+
 pub(super) fn draw_design_node(
     frame: &mut canvas::Frame,
     node: &DesignNode,
@@ -415,11 +522,17 @@ pub(super) fn draw_design_node(
     let sr = map_doc_rect(node.bounds(), ab, scale, mirror_w);
     match &node.kind {
         NodeKind::Rect { radius, fill, stroke, .. } => {
+            if let Some(sh) = node.shadow {
+                draw_canvas_shadow(frame, sr, *radius * scale, false, sh, node.opacity, scale);
+            }
             let path = rounded_rect_canvas_path(sr, *radius * scale);
             fill_canvas_path(frame, &path, fill, sr, node.opacity);
             stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
         }
         NodeKind::Ellipse { fill, stroke, .. } => {
+            if let Some(sh) = node.shadow {
+                draw_canvas_shadow(frame, sr, 0.0, true, sh, node.opacity, scale);
+            }
             let path = ellipse_canvas_path(sr);
             fill_canvas_path(frame, &path, fill, sr, node.opacity);
             stroke_canvas_path(frame, &path, stroke.as_ref(), scale, node.opacity);
@@ -577,6 +690,9 @@ pub(super) fn draw_design_node_animated(
                 let sketch_color = match fill {
                     Paint::Solid { color } => *color,
                     Paint::LinearGradient { from, .. } => *from,
+                    Paint::MultiLinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => {
+                        stops.first().map(|s| s.color).unwrap_or(Rgba8::rgb(29, 158, 117))
+                    }
                     Paint::None => Rgba8::rgb(29, 158, 117),
                 };
                 let sketch = StrokeStyle::new(sketch_color, 2.0);
@@ -770,6 +886,92 @@ pub(super) fn draw_pixel_rulers(
         color: label_c,
         size: Pixels(9.0),
         font: mono_font(),
+        ..canvas::Text::default()
+    });
+}
+
+/// Interactive Photoshop-style Crop Tool overlay (darkened scrim + Rule-of-Thirds + 8 handles).
+pub(super) fn draw_crop_overlay(
+    frame: &mut canvas::Frame,
+    ab: Rectangle,
+    cr: Rectangle,
+    cw: f32,
+    ch: f32,
+    accent: Color,
+) {
+    let scrim = Color::from_rgba8(10, 15, 22, 0.48);
+    let top_h = (cr.y - ab.y).max(0.0);
+    if top_h > 0.5 {
+        frame.fill_rectangle(ab.position(), Size::new(ab.width, top_h), scrim);
+    }
+    let bot_y = (cr.y + cr.height).max(ab.y);
+    let bot_h = (ab.y + ab.height - bot_y).max(0.0);
+    if bot_h > 0.5 {
+        frame.fill_rectangle(Point::new(ab.x, bot_y), Size::new(ab.width, bot_h), scrim);
+    }
+    let mid_y = cr.y.max(ab.y);
+    let mid_h = ((cr.y + cr.height).min(ab.y + ab.height) - mid_y).max(0.0);
+    let left_w = (cr.x - ab.x).max(0.0);
+    if left_w > 0.5 && mid_h > 0.5 {
+        frame.fill_rectangle(Point::new(ab.x, mid_y), Size::new(left_w, mid_h), scrim);
+    }
+    let right_x = (cr.x + cr.width).max(ab.x);
+    let right_w = (ab.x + ab.width - right_x).max(0.0);
+    if right_w > 0.5 && mid_h > 0.5 {
+        frame.fill_rectangle(Point::new(right_x, mid_y), Size::new(right_w, mid_h), scrim);
+    }
+
+    let grid_c = Color::from_rgba8(255, 255, 255, 0.48);
+    for k in [1.0 / 3.0, 2.0 / 3.0] {
+        frame.stroke(
+            &canvas::Path::line(
+                Point::new(cr.x + cr.width * k, cr.y),
+                Point::new(cr.x + cr.width * k, cr.y + cr.height),
+            ),
+            canvas::Stroke::default().with_color(grid_c).with_width(0.9),
+        );
+        frame.stroke(
+            &canvas::Path::line(
+                Point::new(cr.x, cr.y + cr.height * k),
+                Point::new(cr.x + cr.width, cr.y + cr.height * k),
+            ),
+            canvas::Stroke::default().with_color(grid_c).with_width(0.9),
+        );
+    }
+    frame.stroke(
+        &canvas::Path::rectangle(cr.position(), cr.size()),
+        canvas::Stroke::default().with_color(Color::WHITE).with_width(2.0),
+    );
+    for pt in [
+        Point::new(cr.x, cr.y),
+        Point::new(cr.center_x(), cr.y),
+        Point::new(cr.x + cr.width, cr.y),
+        Point::new(cr.x + cr.width, cr.center_y()),
+        Point::new(cr.x + cr.width, cr.y + cr.height),
+        Point::new(cr.center_x(), cr.y + cr.height),
+        Point::new(cr.x, cr.y + cr.height),
+        Point::new(cr.x, cr.center_y()),
+    ] {
+        let hr = Rectangle::new(Point::new(pt.x - 4.5, pt.y - 4.5), Size::new(9.0, 9.0));
+        frame.fill_rectangle(hr.position(), hr.size(), accent);
+        frame.stroke(
+            &canvas::Path::rectangle(hr.position(), hr.size()),
+            canvas::Stroke::default().with_color(Color::WHITE).with_width(1.6),
+        );
+    }
+    let crop_label = format!("裁剪 {:.0}×{:.0} px · Enter 确认 / Esc 取消", cw, ch);
+    let ly = (cr.y - 24.0).max(24.0);
+    frame.fill_rectangle(
+        Point::new(cr.x, ly),
+        Size::new(220.0, 20.0),
+        Color::from_rgba8(15, 23, 42, 0.88),
+    );
+    frame.fill_text(canvas::Text {
+        content: crop_label,
+        position: Point::new(cr.x + 8.0, ly + 4.0),
+        color: Color::WHITE,
+        size: Pixels(10.5),
+        font: ui_font(),
         ..canvas::Text::default()
     });
 }

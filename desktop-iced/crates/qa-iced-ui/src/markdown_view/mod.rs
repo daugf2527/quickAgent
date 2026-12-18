@@ -155,6 +155,16 @@ fn render_blocks<'a>(
             MdBlock::ListItem { marker, checked, text: item } => {
                 if let Some((label, href, rest)) = extract_leading_file_link(&item) {
                     let icon_target = icon_path_for_link(&label, &href);
+                    let image_source = if let Some((task, artifact)) = visual_artifact_route(&href) {
+                        (media.task_id == Some(task)).then(|| DownloadAssetSource::VisualArtifact {
+                            task_id: task.to_owned(),
+                            artifact_id: artifact.to_owned(),
+                            suggested_name: Some(label.clone()),
+                        })
+                    } else {
+                        crate::kernel::is_image_path(strip_link_fragment_and_query(&href))
+                            .then(|| workspace_asset(media, href.clone()))
+                    };
                     let msg = on_link(href);
                     let file_btn = button(
                         row![
@@ -193,7 +203,10 @@ fn render_blocks<'a>(
                                 .color(brand),
                         );
                     }
-                    frow = frow.push(file_btn);
+                    frow = frow.push(match image_source {
+                        Some(source) => crate::views::ui::image_menu::target(file_btn, source),
+                        None => file_btn.into(),
+                    });
                     if !rest.is_empty() {
                         let rest_w = (max_width - 210.0).max(140.0);
                         frow = frow.push(render_media_inline(
@@ -471,8 +484,7 @@ fn render_blocks<'a>(
         }
     }
 
-    // Surface clickable external URLs and downloadable deliverable/media links as pills.
-    // Ordinary source/config files are already clickable inline and listed in the edited-files list.
+    // Keep external URLs and non-image downloads accessible below the message.
     let links: Vec<_> = extract_markdown_links(raw)
         .into_iter()
         .filter(|(_, href)| should_surface_link_pill(href))
@@ -521,30 +533,7 @@ fn render_blocks<'a>(
             if is_web {
                 lrow = lrow.push(open_pill);
             } else {
-                let artifact = visual_artifact_route(&href);
-                if artifact.is_some_and(|(task, _)| media.task_id != Some(task)) {
-                    lrow = lrow.push(open_pill);
-                    continue;
-                }
-                let is_image = artifact.is_some() || crate::kernel::is_image_path(&href);
-                let dl_source = if let Some((task, artifact)) = artifact {
-                    DownloadAssetSource::VisualArtifact {
-                        task_id: task.to_owned(),
-                        artifact_id: artifact.to_owned(),
-                        suggested_name: Some(label.clone()),
-                    }
-                } else {
-                    DownloadAssetSource::WorkspaceFile {
-                        workspace_root: media.workspace.to_owned(),
-                        task_id: media.task_id.map(str::to_owned),
-                        path: href,
-                        suggested_name: None,
-                    }
-                };
-                if is_image {
-                    lrow = lrow.push(crate::views::ui::image_menu::target(open_pill, dl_source));
-                    continue;
-                }
+                let dl_source = workspace_asset(media, href);
                 let dl_btn = button(
                     container(ui_icon(UiIcon::Download, 12.0, rgba(p.brand_deep)))
                         .width(Length::Fill)
@@ -584,23 +573,29 @@ fn render_blocks<'a>(
     col.into()
 }
 
-/// Only render the bottom link/download pill strip for external web URLs,
-/// visual artifacts, and downloadable binary/document deliverables — skip
-/// ordinary source/config files to avoid duplicating inline links and the
-/// edited-files summary right below the message.
+fn workspace_asset(media: MarkdownMedia<'_>, path: String) -> DownloadAssetSource {
+    DownloadAssetSource::WorkspaceFile {
+        workspace_root: media.workspace.to_owned(),
+        task_id: media.task_id.map(str::to_owned),
+        path,
+        suggested_name: None,
+    }
+}
+
+/// Images already have inline controls; never repeat them in the footer.
 pub(crate) fn should_surface_link_pill(href: &str) -> bool {
     let trimmed = href.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let clean = strip_link_fragment_and_query(trimmed);
+    if visual_artifact_route(clean).is_some() || crate::kernel::is_image_path(clean) {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return true;
     }
-    if visual_artifact_route(trimmed).is_some() {
-        return true;
-    }
-    let clean = strip_link_fragment_and_query(trimmed);
     let ext = clean
         .rsplit(['/', '\\'])
         .next()
@@ -623,13 +618,6 @@ pub(crate) fn should_surface_link_pill(href: &str) -> bool {
                 | "tgz"
                 | "7z"
                 | "rar"
-                | "png"
-                | "jpg"
-                | "jpeg"
-                | "webp"
-                | "gif"
-                | "bmp"
-                | "ico"
                 | "mp4"
                 | "webm"
                 | "mov"

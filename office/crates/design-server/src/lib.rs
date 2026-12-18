@@ -5,8 +5,10 @@ pub mod analyze;
 pub mod bezier;
 pub mod brush;
 pub mod brush_pack;
+pub mod handoff;
 pub mod model;
 pub mod photo;
+pub mod prototype;
 pub mod raster;
 pub mod region;
 pub mod render;
@@ -19,19 +21,24 @@ pub use analyze::{
     ReferenceAnchor, analyze_reference_file, analyze_reference_rgba,
 };
 pub use bezier::{
-    bend_path_segment, closest_point_on_path, eval_cubic, format_svg_path_d,
-    insert_point_on_path, parse_svg_path_d, path_bounds, remove_point_from_path,
-    smooth_freehand_to_bezier,
+    bend_path_segment, closest_point_on_path, ellipse_to_bezier, eval_cubic, format_svg_path_d,
+    insert_point_on_path, parse_svg_path_d, parse_svg_subpaths, path_bounds,
+    remove_point_from_path, rounded_rect_to_bezier, smooth_freehand_to_bezier,
 };
 pub use brush::{BrushPresetId, BrushSettings};
 pub use brush_pack::{
     BrushTipMask, ImportedBrush, load_brush_file, load_brushes_from_dir, parse_gbr, parse_gih,
     parse_krita_bundle, parse_photoshop_abr,
 };
+pub use handoff::{
+    ColorToken, DesignTokensSummary, HandoffUnit, SemanticCodeTarget, TypographyToken,
+    apply_theme_variant, extract_design_tokens, generate_css_tokens, generate_design_md,
+    generate_semantic_screen_code,
+};
 pub use model::{
     Artboard, ArtboardPreset, BezierPoint, BlendMode, DesignDocument, DesignNode,
-    DesignStepBookmark, DesignTemplate, NodeKind, Paint, Rgba8, StrokeStyle, TextAlign,
-    default_swatches,
+    DesignStepBookmark, DesignTemplate, DropShadow, GradientStop, NodeKind, Paint, Rgba8,
+    SourceScript, StrokeStyle, TextAlign, default_swatches,
 };
 pub use photo::{
     PhotoAdjustments, RgbaImageBuf,
@@ -49,6 +56,13 @@ pub use photo::{
     perspective::{PerspectiveParams, apply_perspective_warp},
     rasterize_regions_mask,
     retouch::{FrequencySeparationParams, apply_frequency_separation},
+};
+pub use prototype::{
+    PrdAnnotation, PrototypeLink, RedlineSegment, UiScreen, build_mobile_prototype_flow_template,
+    compute_redlines, export_interactive_html_prototype, export_layer_slice_png,
+    export_layer_slice_svg, export_screen_svg, generate_css_snippet,
+    generate_css_snippet_with_unit, generate_iced_snippet, generate_tailwind_snippet,
+    generate_tailwind_snippet_with_unit,
 };
 pub use raster::{TILE_SIZE, TiledBitmap};
 pub use region::{
@@ -1017,5 +1031,125 @@ mod tests {
                 assert!(!wbm.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn svg_advanced_gradients_transforms_clip_path_and_paper_grain_render_natively() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 200 150">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#123953"/>
+              <stop offset="50%" stop-color="#207674"/>
+              <stop offset="100%" stop-color="#111d3b"/>
+            </linearGradient>
+            <radialGradient id="blush">
+              <stop offset="0%" stop-color="#ff535d" stop-opacity="0.95"/>
+              <stop offset="60%" stop-color="#ff666d" stop-opacity="0.5"/>
+              <stop offset="100%" stop-color="#e84672" stop-opacity="0"/>
+            </radialGradient>
+            <clipPath id="face-clip">
+              <path d="M 40 20 C 140 20 160 130 100 135 C 40 130 40 20 40 20 Z"/>
+            </clipPath>
+          </defs>
+          <path d="M0 0H200V150H0Z" fill="url(#sky)"/>
+          <g transform="rotate(-6 100 75)">
+            <g clip-path="url(#face-clip)">
+              <ellipse cx="100" cy="80" rx="45" ry="30" transform="rotate(-15 100 80)" fill="url(#blush)"/>
+              <path d="M 60 60 L 85 60 M 115 60 L 140 60" fill="none" stroke="#261934" stroke-width="2"/>
+            </g>
+          </g>
+        </svg>"##;
+
+        let mut doc = import_svg(svg).expect("import advanced SVG");
+        assert_eq!(doc.artboard.width, 400.0);
+        assert_eq!(doc.artboard.height, 300.0);
+        // 1 sky + 1 rotated blush ellipse (as Bezier path) + 2 disconnected subpaths = 4 layers
+        assert_eq!(doc.layers.len(), 4);
+        assert!(doc.layers.iter().any(|l| matches!(
+            &l.kind,
+            NodeKind::Path { fill: Paint::MultiLinearGradient { stops, .. }, .. } if stops.len() == 3
+        )));
+        assert!(doc.layers.iter().any(|l| matches!(
+            &l.kind,
+            NodeKind::Path { fill: Paint::RadialGradient { stops, .. }, .. } if stops.len() == 3
+        ) && l.clip_path.is_some()));
+
+        // Round-trip SVG export preserves radialGradient, multi-stop linearGradient, and clipPath
+        let exported = export_svg(&doc);
+        assert!(exported.contains("<radialGradient"));
+        assert!(exported.contains("<clipPath"));
+
+        // Pure-Rust PNG render with and without 3-scale paper grain
+        let clean_png = export_png(&doc, 1.0).expect("render clean PNG");
+        doc.paper_grain = 0.75;
+        let grain_png = export_png(&doc, 1.0).expect("render grained PNG");
+        assert!(clean_png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert!(grain_png.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_ne!(clean_png, grain_png);
+    }
+
+    #[test]
+    fn painterly_brushes_and_color_dodge_soft_light_blend_modes_work() {
+        // 1. Verify all 3 new impasto/rake/foliage brushes parse and render distinct strokes
+        for (name, expected) in [
+            ("flat_painter", BrushPresetId::FlatPainter),
+            ("bristle_rake", BrushPresetId::BristleRake),
+            ("foliage_scatter", BrushPresetId::FoliageScatter),
+        ] {
+            assert_eq!(BrushPresetId::from_name(name), Some(expected));
+            let mut bm = TiledBitmap::new();
+            let settings = expected.default_settings();
+            bm.stroke_path_with_brush(
+                &[[30.0, 50.0], [110.0, 62.0], [170.0, 55.0]],
+                &settings,
+                Rgba8::rgb(0xFF, 0x8A, 0x3D),
+                false,
+            );
+            assert!(!bm.is_empty(), "preset {name} produced empty bitmap");
+        }
+
+        // 2. Verify ColorDodge & SoftLight compositing brighten warm sunlight over skin base
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.artboard.width = 200.0;
+        doc.artboard.height = 200.0;
+        doc.artboard.background = Rgba8::rgb(0xB8, 0x6F, 0x72); // muted cool-shaded skin
+
+        let mut dodge_bm = TiledBitmap::new();
+        let foliage = BrushPresetId::FoliageScatter.default_settings();
+        dodge_bm.stroke_path_with_brush(
+            &[[100.0, 100.0]],
+            &foliage,
+            Rgba8::rgb(0xE0, 0x68, 0x32),
+            false,
+        );
+        let mut dodge_node = DesignNode::new("斑驳阳光", NodeKind::Raster { bitmap: dodge_bm });
+        dodge_node.blend_mode = BlendMode::ColorDodge;
+        doc.layers.push(dodge_node);
+
+        let mut soft_node = DesignNode::new(
+            "柔光反光",
+            NodeKind::Rect {
+                x: 20.0,
+                y: 20.0,
+                width: 40.0,
+                height: 40.0,
+                radius: 8.0,
+                fill: Paint::solid(Rgba8::rgb(0xFF, 0xE6, 0xB8)),
+                stroke: None,
+            },
+        );
+        soft_node.blend_mode = BlendMode::SoftLight;
+        doc.layers.push(soft_node);
+
+        let pm = render_document_pixmap(&doc, 1.0).expect("render ColorDodge + SoftLight");
+        let center_px = pm.pixel(100, 100).unwrap();
+        assert!(
+            center_px.red() > 0xD0,
+            "ColorDodge sunlight over shaded skin should glow brightly, got r={}",
+            center_px.red()
+        );
+        let svg = export_svg(&doc);
+        assert!(svg.contains("mix-blend-mode:color-dodge"));
+        assert!(svg.contains("mix-blend-mode:soft-light"));
     }
 }

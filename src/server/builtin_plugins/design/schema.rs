@@ -25,13 +25,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "path": { "type": "string", "description": "目标路径（以 .svg 或 .qdesign 结尾）" },
                     "template": {
                         "type": "string",
-                        "enum": ["vector_leaf_icon", "ui_dashboard_card", "mobile_app_screen", "blank_svg_512"],
+                        "enum": ["vector_leaf_icon", "ui_dashboard_card", "mobile_app_screen", "mobile_prototype_flow", "blank_svg_512"],
                         "description": "内置起步模板（默认 blank_svg_512）"
                     },
                     "name": { "type": "string", "description": "可选画板名称" },
                     "width": { "type": "number", "description": "可选画板宽度（像素）" },
                     "height": { "type": "number", "description": "可选画板高度（像素）" },
-                    "background": { "type": "string", "description": "可选画板底色 Hex（如 #FFFFFF / #0F172A）" }
+                    "background": { "type": "string", "description": "可选画板底色 Hex（如 #FFFFFF / #0F172A）" },
+                    "paper_grain": { "type": "number", "description": "可选印刷级 3 尺度纸纹颗粒质感强度（0.0..1.0，默认 0.0；插画/画册风推荐 0.45~0.85）" }
                 },
                 "required": ["path"]
             }
@@ -49,7 +50,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "enum": ["create", "append"],
                         "description": "create=新建或整幅替换（默认）；append=把 SVG 解析出的图层追加到现有画稿顶层"
                     },
-                    "name": { "type": "string", "description": "可选画板名称" }
+                    "name": { "type": "string", "description": "可选画板名称" },
+                    "paper_grain": { "type": "number", "description": "可选 3 尺度印刷纸纹颗粒强度（0.0..1.0，插画/水彩风推荐 0.6~1.0）" }
                 },
                 "required": ["path", "svg"]
             }
@@ -98,7 +100,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "stroke_width": { "type": "number", "description": "描边线宽（px）" },
                     "dashed": { "type": "boolean", "description": "是否虚线描边" },
                     "opacity": { "type": "number", "description": "不透明度 0.0..1.0" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "soft_light"] },
                     "insert_index": { "type": "integer", "minimum": 0, "description": "可选插入层级索引（默认追加到最顶层）" }
                 },
                 "required": ["path", "kind"]
@@ -141,7 +143,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "stroke_width": { "type": "number" },
                     "dashed": { "type": "boolean" },
                     "opacity": { "type": "number" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "soft_light"] },
                     "visible": { "type": "boolean" },
                     "locked": { "type": "boolean" }
                 },
@@ -217,7 +219,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 },
                                 "preset": {
                                     "type": "string",
-                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
+                                    "description": "画笔预设名（可选，默认 ink_pen）。既支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser），也支持已安装的 Krita/PS 扩展笔刷名（见 design__inspect 返回的 installed_brushes，如 Charcoal 14 Comp-Shader，支持大小写不敏感匹配）"
                                 },
                                 "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90，默认 -45°，适用于 pencil_hatch / cross_hatch / calligraphy）" },
                                 "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0，默认 0.24；值越小排线越密）" },
@@ -626,7 +628,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "layer_id": { "type": "string" },
                     "layer_name": { "type": "string", "description": "目标位图图层名（不存在时自动新建）" },
                     "note": { "type": "string", "description": "强烈推荐：1 句简短中文过程解说（实时浮现在画布新块面上，告诉用户这块在干什么，如「铺正方体右暗面 30° 交叉炭笔排线，拉开三大面对比」）" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay"] },
+                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "color_dodge", "soft_light"] },
                     "layer_opacity": { "type": "number", "description": "图层不透明度 0..1" },
                     "alpha_lock": { "type": "boolean", "description": "锁透明像素：只在已有底形内部上色，边缘刀切干净不溢出" },
                     "brush": { "type": "string", "description": "可选已安装 Krita 笔刷名（用于采样真实纸纹肌理）" },
@@ -957,6 +959,148 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "max_size": { "type": "integer", "description": "单面板最大边长 px（256..1024，默认 560）" },
                     "output_path": { "type": "string", "description": "可选保存 PNG 路径（默认 <stem>_ruler.png）" }
                 }
+            }
+        }),
+        json!({
+            "name": "design__proto_add_screen",
+            "description": "蓝湖/Google Stitch 式多屏 UI 原型画板工具：向 .qdesign 添加或更新页面画板（如「01 登录页」「02 首页」「03 详情页」），不传 x 时自动按间距横向排开。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "id": { "type": "string", "description": "可选页面 ID（传入已有 ID 则更新该页）" },
+                    "name": { "type": "string", "description": "页面名称（如 02 今日工作台）" },
+                    "x": { "type": "number", "description": "可选世界坐标 X（省略则自动排在最右侧页面之后）" },
+                    "y": { "type": "number", "description": "可选世界坐标 Y（默认 0）" },
+                    "width": { "type": "number", "description": "页面宽度 px（默认沿用主画板宽，如 390 / 1440）" },
+                    "height": { "type": "number", "description": "页面高度 px（默认沿用主画板高，如 844 / 900）" },
+                    "background": { "type": "string", "description": "页面背景色 Hex（如 #F8FAFC）" },
+                    "description": { "type": "string", "description": "页面职责/交互说明" },
+                    "gap": { "type": "number", "description": "自动排布时与上一页的水平间距 px（默认 80）" }
+                },
+                "required": ["path", "name"]
+            }
+        }),
+        json!({
+            "name": "design__proto_link",
+            "description": "绑定或删除蓝湖式原型跳转连线：将指定按钮/卡片图层链接到目标页面画板，支持在演示模式和导出的 HTML 原型中真实点击跳转。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "source_layer_id": { "type": "string", "description": "触发跳转的源图层 ID" },
+                    "source_layer_name": { "type": "string", "description": "触发跳转的源图层名称（当未提供 ID 时匹配）" },
+                    "target_screen_id": { "type": "string", "description": "目标页面 ID" },
+                    "target_screen_name": { "type": "string", "description": "目标页面名称" },
+                    "label": { "type": "string", "description": "连线上的交互标签（如「点击登录」「查看详情」）" },
+                    "transition": { "type": "string", "enum": ["push", "modal", "fade", "back"] },
+                    "delete": { "type": "boolean", "description": "设为 true 时按 link_id 或 source_layer_id 删除连线" },
+                    "link_id": { "type": "string" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__proto_annotate",
+            "description": "添加或删除蓝湖式编号 PRD 需求批注红点（自动编号 1/2/3，可自动吸附到目标图层右上角），用于产品评审与研发交付。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "title": { "type": "string", "description": "批注标题" },
+                    "body": { "type": "string", "description": "详细 PRD 交互/校验/边界说明" },
+                    "target_layer_id": { "type": "string", "description": "可选吸附的目标图层 ID" },
+                    "target_layer_name": { "type": "string" },
+                    "screen_id": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "delete": { "type": "boolean" },
+                    "annotation_id": { "type": "string" },
+                    "number": { "type": "integer" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__proto_export_html",
+            "description": "将当前多屏 UI 原型导出为单文件离线可点击交互的 HTML 原型包（内置页面切换、可点热点、返回栈与蓝湖 PRD 侧栏，可直接发给同事/客户浏览器打开评审）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "output_path": { "type": "string", "description": "可选输出 .html 路径（默认同目录 <stem>_prototype.html）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__proto_design_system",
+            "description": "Google Stitch 风格设计系统锁：从当前设计稿提取全局色板、字阶与圆角规范，生成可读可复用的 `DESIGN.md`（供后续多屏生成严格保持风格一致）以及可选 `design-tokens.css` CSS 变量表（支持 px/rem/rpx/dp）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "unit": { "type": "string", "enum": ["px", "rem", "rpx", "dp"] },
+                    "write_design_md": { "type": "boolean", "description": "是否落盘 DESIGN.md（默认 true）" },
+                    "write_css_tokens": { "type": "boolean", "description": "是否同时落盘 design-tokens.css（默认 false）" },
+                    "output_path": { "type": "string" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__proto_export_code",
+            "description": "原型直出语义化工程代码：自动推导页面画板的 Flexbox/容器层级结构（识别 button/input/card/row/col），导出可直接放进项目的 React+Tailwind (.tsx)、HTML+Tailwind (.html) 或 Rust Iced (.rs) 组件代码。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "screen_id": { "type": "string", "description": "可选目标页面 ID 或名称（省略默认首页）" },
+                    "target": { "type": "string", "enum": ["react_tailwind", "html_tailwind", "rust_iced"] },
+                    "output_path": { "type": "string" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__proto_theme_variant",
+            "description": "Google Stitch 式一键深/浅主题变体转换：保留品牌主色与渐变高光，自动翻转画板底色、卡片表面、边框与正文字色，生成暗黑/浅色主题对照版。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "theme": { "type": "string", "enum": ["dark", "light"] },
+                    "output_path": { "type": "string", "description": "可选另存路径（省略则原地切换）" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__attach_source_script",
+            "description": "画作即代码（Design-as-Code）：将生成此画稿/原型/3D 场景的过程源码脚本（如 draw.mjs / scene.py）内嵌并绑定进 .qdesign 文件中。之后在任何新会话或目录打开该 .qdesign 时，都能直接调出当年源码做局部精准修改而非重画。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 文件路径" },
+                    "script_path": { "type": "string", "description": "工作区内的过程脚本文件路径（如 iris-sunshower/draw.mjs）；若未传 code 则自动读取该文件内容" },
+                    "code": { "type": "string", "description": "可选直接传入的脚本完整源码文本" },
+                    "language": { "type": "string", "description": "可选语言标识（js/ts/py/rs/svg，默认按扩展名推断）" },
+                    "run_command": { "type": "string", "description": "可选重跑命令提示（如 node iris-sunshower/draw.mjs）" },
+                    "note": { "type": "string", "description": "可选版本/局部修改备注" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "design__get_source_script",
+            "description": "读取 .qdesign 中绑定的过程生成源码脚本（Design-as-Code）。当用户要求修改已有画作的某一局部（如眼睛、花朵、配色、光影或布局）时，优先调用此工具取出原脚本，精准改动对应几行后重跑，确保其余部位零跑偏；也可通过 extract_to 将内嵌源码一键还原到磁盘编辑。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "目标 .qdesign 文件路径" },
+                    "extract_to": { "type": "string", "description": "可选：将内嵌脚本还原写入工作区路径（例如 draw.mjs）以便直接编辑运行" }
+                },
+                "required": ["path"]
             }
         }),
     ]

@@ -7,7 +7,7 @@ use crate::raster::to_skia_blend;
 use anyhow::{Context, Result};
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint as SkiaPaint,
-    PathBuilder, Pixmap, Point, SpreadMode, Stroke, StrokeDash, Transform,
+    PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
 fn skia_color(c: Rgba8, layer_opacity: f32) -> Color {
@@ -51,17 +51,76 @@ fn fill_paint(paint: &Paint, bounds: [f32; 4], opacity: f32, blend: BlendMode) -
                 sp.set_color(skia_color(*from, opacity));
             }
         }
+        Paint::MultiLinearGradient { start, end, stops } => {
+            if stops.is_empty() {
+                return None;
+            }
+            let [bx, by, bw, bh] = bounds;
+            let p0 = Point::from_xy(bx + start[0] * bw, by + start[1] * bh);
+            let p1 = Point::from_xy(bx + end[0] * bw, by + end[1] * bh);
+            let sk_stops: Vec<GradientStop> = stops
+                .iter()
+                .map(|s| GradientStop::new(s.offset.clamp(0.0, 1.0), skia_color(s.color, opacity)))
+                .collect();
+            if sk_stops.len() >= 2
+                && let Some(shader) =
+                    LinearGradient::new(p0, p1, sk_stops, SpreadMode::Pad, Transform::identity())
+            {
+                sp.shader = shader;
+            } else {
+                sp.set_color(skia_color(stops[0].color, opacity));
+            }
+        }
+        Paint::RadialGradient { center, focal, radius, stops } => {
+            if stops.is_empty() {
+                return None;
+            }
+            let [bx, by, bw, bh] = bounds;
+            let f = focal.unwrap_or(*center);
+            let sk_stops: Vec<GradientStop> = stops
+                .iter()
+                .map(|s| GradientStop::new(s.offset.clamp(0.0, 1.0), skia_color(s.color, opacity)))
+                .collect();
+            let unit_to_bbox = Transform::from_row(bw.max(0.5), 0.0, 0.0, bh.max(0.5), bx, by);
+            if sk_stops.len() >= 2
+                && let Some(shader) = RadialGradient::new(
+                    Point::from_xy(f[0], f[1]),
+                    Point::from_xy(center[0], center[1]),
+                    radius.max(0.01),
+                    sk_stops,
+                    SpreadMode::Pad,
+                    unit_to_bbox,
+                )
+            {
+                sp.shader = shader;
+            } else {
+                sp.set_color(skia_color(stops[0].color, opacity));
+            }
+        }
     }
     Some(sp)
 }
 
-fn stroke_paint(style: &StrokeStyle, opacity: f32, blend: BlendMode) -> (SkiaPaint<'static>, Stroke) {
-    let mut sp = SkiaPaint {
-        anti_alias: true,
-        blend_mode: to_skia_blend(blend),
-        ..SkiaPaint::default()
-    };
-    sp.set_color(skia_color(style.color, opacity));
+fn stroke_paint(
+    style: &StrokeStyle,
+    bounds: [f32; 4],
+    opacity: f32,
+    blend: BlendMode,
+) -> (SkiaPaint<'static>, Stroke) {
+    let mut sp = style
+        .paint
+        .as_ref()
+        .and_then(|p| fill_paint(p, bounds, opacity, blend))
+        .unwrap_or_else(|| {
+            let mut fallback = SkiaPaint {
+                anti_alias: true,
+                blend_mode: to_skia_blend(blend),
+                ..SkiaPaint::default()
+            };
+            fallback.set_color(skia_color(style.color, opacity));
+            fallback
+        });
+    sp.anti_alias = true;
     let mut stroke = Stroke {
         width: style.width.max(0.5),
         line_cap: LineCap::Round,
@@ -159,30 +218,87 @@ fn build_layer_clip_mask(
 ) -> Option<tiny_skia::Mask> {
     let node = doc.layers.get(layer_idx)?;
     let base_idx = doc.clip_base_index(layer_idx);
-    if node.clip_rect.is_none() && base_idx.is_none() {
+    if node.clip_rect.is_none() && node.clip_path.is_none() && base_idx.is_none() {
         return None;
     }
     let transform = Transform::from_scale(scale, scale);
     let mut mask = tiny_skia::Mask::new(pix_w, pix_h)?;
+    let mut initialized = false;
 
     if let Some(bi) = base_idx
         && let Some(base_node) = doc.layers.get(bi)
         && let Some(path) = node_clip_path(base_node)
     {
         mask.fill_path(&path, FillRule::Winding, true, transform);
-    } else if let Some([cx, cy, cw, ch]) = node.clip_rect
-        && let Some(path) = build_rounded_rect(cx, cy, cw, ch, 0.0)
-    {
-        mask.fill_path(&path, FillRule::Winding, true, transform);
-        return Some(mask);
+        initialized = true;
     }
-
+    if let Some(pts) = node.clip_path.as_deref()
+        && let Some(path) = build_bezier_path(pts, true)
+    {
+        if initialized {
+            mask.intersect_path(&path, FillRule::Winding, true, transform);
+        } else {
+            mask.fill_path(&path, FillRule::Winding, true, transform);
+            initialized = true;
+        }
+    }
     if let Some([cx, cy, cw, ch]) = node.clip_rect
         && let Some(path) = build_rounded_rect(cx, cy, cw, ch, 0.0)
     {
-        mask.intersect_path(&path, FillRule::Winding, true, transform);
+        if initialized {
+            mask.intersect_path(&path, FillRule::Winding, true, transform);
+        } else {
+            mask.fill_path(&path, FillRule::Winding, true, transform);
+            initialized = true;
+        }
     }
-    Some(mask)
+    initialized.then_some(mask)
+}
+
+fn draw_soft_shadow(
+    pixmap: &mut Pixmap,
+    path: &tiny_skia::Path,
+    shadow: crate::model::DropShadow,
+    opacity: f32,
+    scale: f32,
+    clip_mask: Option<&tiny_skia::Mask>,
+) {
+    let blur = shadow.blur.clamp(0.0, 64.0);
+    let layers = if blur <= 1.0 { 1usize } else { 4usize };
+    let base_a = shadow.color.alpha_f32() * opacity;
+    if base_a <= 0.002 {
+        return;
+    }
+    for i in (0..layers).rev() {
+        let frac = (i as f32 + 1.0) / layers as f32;
+        let spread = blur * 0.45 * frac;
+        let step_a = base_a / (layers as f32 * 0.72);
+        let mut sp = SkiaPaint {
+            anti_alias: true,
+            ..SkiaPaint::default()
+        };
+        sp.set_color(
+            Color::from_rgba(
+                shadow.color.r as f32 / 255.0,
+                shadow.color.g as f32 / 255.0,
+                shadow.color.b as f32 / 255.0,
+                step_a.clamp(0.0, 0.9),
+            )
+            .unwrap_or(Color::TRANSPARENT),
+        );
+        let tr = Transform::from_translate(shadow.dx * scale, (shadow.dy + spread * 0.25) * scale)
+            .pre_scale(scale, scale);
+        pixmap.fill_path(path, &sp, FillRule::Winding, tr, clip_mask);
+        if spread > 0.5 {
+            let st = Stroke {
+                width: (spread * 1.1).max(0.5),
+                line_join: LineJoin::Round,
+                line_cap: LineCap::Round,
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(path, &sp, &st, tr, clip_mask);
+        }
+    }
 }
 
 fn draw_node(
@@ -199,22 +315,28 @@ fn draw_node(
     match &node.kind {
         NodeKind::Rect { x, y, width, height, radius, fill, stroke } => {
             if let Some(path) = build_rounded_rect(*x, *y, *width, *height, *radius) {
+                if let Some(sh) = node.shadow {
+                    draw_soft_shadow(pixmap, &path, sh, node.opacity, scale, clip_mask);
+                }
                 if let Some(sp) = fill_paint(fill, bounds, node.opacity, node.blend_mode) {
                     pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
-                    let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
+                    let (sp, sk) = stroke_paint(st, bounds, node.opacity, node.blend_mode);
                     pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
         }
         NodeKind::Ellipse { x, y, width, height, fill, stroke } => {
             if let Some(path) = build_ellipse(*x, *y, *width, *height) {
+                if let Some(sh) = node.shadow {
+                    draw_soft_shadow(pixmap, &path, sh, node.opacity, scale, clip_mask);
+                }
                 if let Some(sp) = fill_paint(fill, bounds, node.opacity, node.blend_mode) {
                     pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
-                    let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
+                    let (sp, sk) = stroke_paint(st, bounds, node.opacity, node.blend_mode);
                     pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
@@ -224,7 +346,7 @@ fn draw_node(
             pb.move_to(*x1, *y1);
             pb.line_to(*x2, *y2);
             if let Some(path) = pb.finish() {
-                let (sp, sk) = stroke_paint(stroke, node.opacity, node.blend_mode);
+                let (sp, sk) = stroke_paint(stroke, bounds, node.opacity, node.blend_mode);
                 pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
             }
         }
@@ -234,7 +356,7 @@ fn draw_node(
                     pixmap.fill_path(&path, &sp, FillRule::Winding, transform, clip_mask);
                 }
                 if let Some(st) = stroke {
-                    let (sp, sk) = stroke_paint(st, node.opacity, node.blend_mode);
+                    let (sp, sk) = stroke_paint(st, bounds, node.opacity, node.blend_mode);
                     pixmap.stroke_path(&path, &sp, &sk, transform, clip_mask);
                 }
             }
@@ -306,7 +428,65 @@ pub fn render_document_pixmap(doc: &DesignDocument, scale: f32) -> Result<Pixmap
         let clip_mask = build_layer_clip_mask(doc, idx, w, h, scale);
         draw_node(&mut pixmap, node, scale, clip_mask.as_ref());
     }
+    if doc.paper_grain > 0.001 {
+        apply_paper_grain(&mut pixmap, doc.paper_grain.clamp(0.0, 1.0));
+    }
     Ok(pixmap)
+}
+
+/// Apply deterministic 3-scale organic print paper grain (fine 1× + mid 1/3× + coarse 1/8×)
+/// so crisp vector art gains warm art-book print tactile texture.
+fn apply_paper_grain(pixmap: &mut Pixmap, strength: f32) {
+    let w = pixmap.width() as usize;
+    let h = pixmap.height() as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let hash_n = |x: u32, y: u32, salt: u32| -> f32 {
+        let mut v = x.wrapping_mul(374_761_393)
+            ^ y.wrapping_mul(668_265_263)
+            ^ salt.wrapping_mul(2_246_822_519);
+        v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+        let u = (v ^ (v >> 16)) & 0xFFFF;
+        (u as f32 / 32767.5) - 1.0
+    };
+    let sample_smooth = |fx: f32, fy: f32, salt: u32| -> f32 {
+        let x0 = fx.floor() as u32;
+        let y0 = fy.floor() as u32;
+        let tx = fx - fx.floor();
+        let ty = fy - fy.floor();
+        let a = hash_n(x0, y0, salt);
+        let b = hash_n(x0 + 1, y0, salt);
+        let c = hash_n(x0, y0 + 1, salt);
+        let d = hash_n(x0 + 1, y0 + 1, salt);
+        let top = a + (b - a) * tx;
+        let bot = c + (d - c) * tx;
+        top + (bot - top) * ty
+    };
+
+    let fine_amp = 9.0 * strength;
+    let mid_amp = 6.0 * strength;
+    let coarse_amp = 4.0 * strength;
+    let data = pixmap.data_mut();
+    for y in 0..h {
+        let fy_mid = y as f32 * 0.32;
+        let fy_coarse = y as f32 * 0.14;
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let a = data[idx + 3];
+            if a == 0 {
+                continue;
+            }
+            let n_fine = hash_n(x as u32, y as u32, 7799) * fine_amp;
+            let n_mid = sample_smooth(x as f32 * 0.32, fy_mid, 9137) * mid_amp;
+            let n_coarse = sample_smooth(x as f32 * 0.14, fy_coarse, 14231) * coarse_amp;
+            let delta = (n_fine + n_mid + n_coarse) * (a as f32 / 255.0);
+            for ch in 0..3 {
+                let v = (data[idx + ch] as f32 + delta).clamp(0.0, a as f32);
+                data[idx + ch] = v.round() as u8;
+            }
+        }
+    }
 }
 
 /// Encode the composited document as PNG bytes.

@@ -94,9 +94,50 @@ pub enum DesignLeftTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DesignWorkspaceMode {
+    #[default]
+    Design,
+    Inspect,
+    Preview,
+}
+
+impl DesignWorkspaceMode {
+    pub const ALL: [Self; 3] = [Self::Design, Self::Inspect, Self::Preview];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Design => "设计",
+            Self::Inspect => "标注",
+            Self::Preview => "演示",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HandoffCodeLang {
+    #[default]
+    Css,
+    Tailwind,
+    Iced,
+}
+
+impl HandoffCodeLang {
+    pub const ALL: [Self; 3] = [Self::Css, Self::Tailwind, Self::Iced];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Css => "CSS",
+            Self::Tailwind => "Tailwind",
+            Self::Iced => "Rust Iced",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DesignInspectorTab {
     #[default]
     Properties,
+    Handoff,
     Brushes,
     RegionFill,
     SvgSource,
@@ -561,6 +602,52 @@ pub enum DesignMessage {
         source_tool: String,
         message: Option<String>,
     },
+
+    // Lanhu UI Prototyping, Redline Inspection & Click-Through Preview
+    SetWorkspaceMode(DesignWorkspaceMode),
+    SetHandoffCodeLang(HandoffCodeLang),
+    CopyHandoffCode,
+    ExportSelectedSlicePng(f32),
+    ExportSelectedSliceSvg,
+    ExportPrototypeHtml,
+    ProtoAddScreen,
+    ProtoFocusScreen(String),
+    ProtoNavigateTo(String),
+    ProtoPreviewBack,
+    ProtoToggleLinks,
+    ProtoTogglePrdPins,
+    ProtoToggleHotspots,
+    ProtoBindLink {
+        source_layer_id: String,
+        target_screen_id: String,
+        label: String,
+    },
+    ProtoRemoveLink(String),
+    ProtoPrdTitleChanged(String),
+    ProtoPrdBodyChanged(String),
+    ProtoAddAnnotation,
+    ProtoDeleteAnnotation(String),
+    InspectHoverNode(Option<String>),
+    SetHandoffUnit(rust_design::HandoffUnit),
+    ExportDesignMd,
+    ExportDesignTokensCss,
+    ExportBatchSlices,
+    ExportSemanticScreenCode(rust_design::SemanticCodeTarget),
+    ToggleProtoThemeVariant,
+    ToggleSelectedShadow,
+    ProtoMoveScreen {
+        screen_id: String,
+        dx: f32,
+        dy: f32,
+        commit_undo: bool,
+    },
+
+    // Design-as-Code: embedded/linked procedural source script inside `.qdesign`
+    SetCodeSubTab(bool),
+    CopySourceScript,
+    ExportSourceScript,
+    PickSourceScriptFile,
+    SourceScriptPicked(Option<std::path::PathBuf>),
 }
 
 #[derive(Debug, Clone)]
@@ -702,6 +789,22 @@ pub struct DesignStudioState {
     pub active_imported_brush_id: Option<String>,
     pub brushes_loaded: bool,
     pub region_fill: RegionFillConfig,
+
+    // Lanhu UI Prototyping, Redline Inspect & Interactive Preview state
+    pub workspace_mode: DesignWorkspaceMode,
+    pub handoff_lang: HandoffCodeLang,
+    pub handoff_unit: rust_design::HandoffUnit,
+    pub proto_dark_variant: bool,
+    pub show_proto_links: bool,
+    pub show_prd_pins: bool,
+    pub show_preview_hotspots: bool,
+    pub active_screen_id: Option<String>,
+    pub preview_history: Vec<String>,
+    pub hovered_inspect_id: Option<String>,
+    pub new_prd_title: String,
+    pub new_prd_body: String,
+    /// Sub-tab inside the Code/SVG inspector: `false` = SVG markup, `true` = attached procedural script.
+    pub show_source_script_tab: bool,
 }
 
 impl Default for DesignStudioState {
@@ -774,6 +877,19 @@ impl Default for DesignStudioState {
             active_imported_brush_id: None,
             brushes_loaded: false,
             region_fill: RegionFillConfig::default(),
+            workspace_mode: DesignWorkspaceMode::Design,
+            handoff_lang: HandoffCodeLang::Css,
+            handoff_unit: rust_design::HandoffUnit::Px,
+            proto_dark_variant: false,
+            show_proto_links: true,
+            show_prd_pins: true,
+            show_preview_hotspots: true,
+            active_screen_id: None,
+            preview_history: Vec::new(),
+            hovered_inspect_id: None,
+            new_prd_title: String::new(),
+            new_prd_body: String::new(),
+            show_source_script_tab: false,
         };
         st.sync_inspector_inputs();
         st.rebuild_raster_textures();

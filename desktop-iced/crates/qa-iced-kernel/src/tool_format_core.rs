@@ -252,6 +252,33 @@ fn base_icon_and_title(name: &str, args: &Value, result: &Value) -> (ToolIcon, S
         "design__ruler_view" | "design.ruler_view" => {
             Some((ToolIcon::Media, "生成了像素标尺对照图"))
         }
+        "design__proto_add_screen" | "design.proto_add_screen" => {
+            Some((ToolIcon::Edit, "添加了原型页面画板"))
+        }
+        "design__proto_link" | "design.proto_link" => {
+            Some((ToolIcon::Edit, "绑定了原型跳转连线"))
+        }
+        "design__proto_annotate" | "design.proto_annotate" => {
+            Some((ToolIcon::Edit, "添加了 PRD 批注红点"))
+        }
+        "design__proto_export_html" | "design.proto_export_html" => {
+            Some((ToolIcon::Media, "导出了交互原型 HTML"))
+        }
+        "design__proto_design_system" | "design.proto_design_system" => {
+            Some((ToolIcon::Media, "生成了 DESIGN.md 设计规范"))
+        }
+        "design__proto_export_code" | "design.proto_export_code" => {
+            Some((ToolIcon::Edit, "导出了语义化原型组件代码"))
+        }
+        "design__proto_theme_variant" | "design.proto_theme_variant" => {
+            Some((ToolIcon::Edit, "切换了原型深/浅主题变体"))
+        }
+        "design__attach_source_script" | "design.attach_source_script" => {
+            Some((ToolIcon::Edit, "绑定了画作过程脚本"))
+        }
+        "design__get_source_script" | "design.get_source_script" => {
+            Some((ToolIcon::Read, "读取了画作过程脚本"))
+        }
         "design__render_3d_scene" | "design.render_3d_scene" => {
             Some((ToolIcon::Media, "3D 建模并转绘了画稿"))
         }

@@ -543,7 +543,7 @@ impl TiledBitmap {
         if points.len() == 1 {
             let cx = points[0][0] - self.offset[0];
             let cy = points[0][1] - self.offset[1];
-            self.dab_advanced(cx, cy, base_r, 1.0, brush, color, erase, alpha_lock, 0);
+            self.dab_advanced(cx, cy, base_r, 1.0, brush, color, erase, alpha_lock, 0, None);
         } else {
             for (seg_idx, w) in points.windows(2).enumerate() {
                 let fx = w[0][0] - self.offset[0];
@@ -551,6 +551,7 @@ impl TiledBitmap {
                 let tx = w[1][0] - self.offset[0];
                 let ty = w[1][1] - self.offset[1];
                 let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
+                let seg_angle = if seg_len > 0.5 { Some((ty - fy).atan2(tx - fx)) } else { None };
                 let steps = ((seg_len / spacing).ceil() as usize).max(1);
                 let start_i = if seg_idx == 0 { 0 } else { 1 };
                 for i in start_i..=steps {
@@ -580,7 +581,18 @@ impl TiledBitmap {
                     } else {
                         base_r * taper_r
                     };
-                    self.dab_advanced(sx, sy, dab_r.max(0.8), taper_a, brush, color, erase, alpha_lock, dab_idx);
+                    self.dab_advanced(
+                        sx,
+                        sy,
+                        dab_r.max(0.8),
+                        taper_a,
+                        brush,
+                        color,
+                        erase,
+                        alpha_lock,
+                        dab_idx,
+                        seg_angle,
+                    );
                     dab_idx = dab_idx.wrapping_add(1);
                 }
                 walked += seg_len;
@@ -645,7 +657,7 @@ impl TiledBitmap {
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
             // Safety fallback for gigantic canvas-wide strokes
             for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, 1.0, brush, color, false, false, idx as u32);
+                self.dab_advanced(cx, cy, base_r, 1.0, brush, color, false, false, idx as u32, None);
             }
             return;
         }
@@ -1185,6 +1197,7 @@ impl TiledBitmap {
         erase: bool,
         alpha_lock: bool,
         seed: u32,
+        tangent_rad: Option<f32>,
     ) {
         let min_x = (cx - radius - 1.0).floor() as i32;
         let max_x = (cx + radius + 1.0).ceil() as i32;
@@ -1201,12 +1214,23 @@ impl TiledBitmap {
         }
         let hardness = brush.hardness.clamp(0.0, 1.0);
         let roundness = brush.roundness.clamp(0.15, 1.0);
-        let rad_ang = brush.angle_deg.to_radians();
+        let rad_ang = match brush.preset {
+            BrushPresetId::BristleRake => {
+                tangent_rad.unwrap_or_else(|| brush.angle_deg.to_radians())
+            }
+            BrushPresetId::FoliageScatter => {
+                let hr = hash_u32(seed.wrapping_mul(0x9E37_79B9) ^ 0x517C_C1B7);
+                (hr as f32 / u32::MAX as f32) * std::f32::consts::TAU
+            }
+            _ => brush.angle_deg.to_radians(),
+        };
         let cos_a = rad_ang.cos();
         let sin_a = rad_ang.sin();
         let grain = brush.grain.clamp(0.0, 1.0);
         let inner = radius * hardness;
         let feather = (radius - inner).max(0.75);
+        let foliage_phase_a = ((hash_u32(seed ^ 0xA24B_AED4) & 0xFFFF) as f32 / 65535.0) * std::f32::consts::TAU;
+        let foliage_phase_b = ((hash_u32(seed ^ 0x2F6E_2B11) & 0xFFFF) as f32 / 65535.0) * std::f32::consts::TAU;
 
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
@@ -1234,10 +1258,44 @@ impl TiledBitmap {
                     for lx in lx0..=lx1 {
                         let px = (tile_x0 + lx) as f32 + 0.5;
                         let dx = px - cx;
-                        // Rotate into nib-local space for calligraphic / chisel brush tips
+                        // Rotate into nib-local space for calligraphic / chisel / painter tips
                         let rx = dx * cos_a + dy * sin_a;
                         let ry = (-dx * sin_a + dy * cos_a) / roundness;
-                        let d = (rx * rx + ry * ry).sqrt();
+                        let (d, mut preset_mul) = match brush.preset {
+                            BrushPresetId::FlatPainter => {
+                                // Crisp square/chisel superellipse (p=4) with subtle hard-leading / soft-trailing edge
+                                let nx = (rx / radius).abs();
+                                let ny = (ry / radius).abs();
+                                let sd = (nx.powi(4) + ny.powi(4)).powf(0.25) * radius;
+                                let lead = (0.86 + 0.14 * (rx / radius).clamp(-1.0, 1.0)).clamp(0.72, 1.0);
+                                (sd, lead)
+                            }
+                            BrushPresetId::BristleRake => {
+                                // Multi-filament dry bristle rake aligned along stroke direction
+                                let nx = (rx / radius).abs();
+                                let ny = (ry / radius).abs();
+                                let sd = (nx * nx + ny * ny).sqrt() * radius;
+                                let strand = (ry / radius) * 7.5 * std::f32::consts::PI;
+                                let rake = 0.52 + 0.48 * strand.sin();
+                                let bristle_id = ((ry / radius + 1.0) * 8.0).floor().max(0.0) as u32;
+                                let b_var = 0.65
+                                    + 0.35
+                                        * ((hash_u32(bristle_id.wrapping_mul(2654435761)) & 0xFF) as f32
+                                            / 255.0);
+                                (sd, (rake * b_var).clamp(0.08, 1.0))
+                            }
+                            BrushPresetId::FoliageScatter => {
+                                // Irregular 3/5-lobe organic gouache leaf-dapple silhouette
+                                let theta = ry.atan2(rx);
+                                let mod_r = (0.76
+                                    + 0.19 * (3.0 * theta + foliage_phase_a).sin()
+                                    + 0.13 * (5.0 * theta + foliage_phase_b).cos())
+                                    .clamp(0.45, 1.05);
+                                let sd = (rx * rx + ry * ry).sqrt() / mod_r;
+                                (sd, 1.0)
+                            }
+                            _ => ((rx * rx + ry * ry).sqrt(), 1.0),
+                        };
                         if d >= radius {
                             continue;
                         }
@@ -1247,11 +1305,13 @@ impl TiledBitmap {
                             let u = ((d - inner) / feather).clamp(0.0, 1.0);
                             1.0 - (u * u * (3.0 - 2.0 * u))
                         };
+                        falloff *= preset_mul;
                         if grain > 0.01 {
                             let gx_i = tile_x0 + lx;
                             let n = paper_grain_noise(gx_i, gy_i, seed);
                             falloff *= (1.0 - grain) + grain * n;
                         }
+                        let _ = &mut preset_mul;
                         let alpha = (falloff * src_a).clamp(0.0, 1.0);
                         if alpha <= 0.001 {
                             continue;
@@ -1497,6 +1557,8 @@ pub(crate) fn to_skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
         BlendMode::Multiply => tiny_skia::BlendMode::Multiply,
         BlendMode::Screen => tiny_skia::BlendMode::Screen,
         BlendMode::Overlay => tiny_skia::BlendMode::Overlay,
+        BlendMode::ColorDodge => tiny_skia::BlendMode::ColorDodge,
+        BlendMode::SoftLight => tiny_skia::BlendMode::SoftLight,
     }
 }
 

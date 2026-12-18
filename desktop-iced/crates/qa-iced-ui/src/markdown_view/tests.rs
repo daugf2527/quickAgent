@@ -256,8 +256,15 @@ fn markdown_math_parses_display_and_inline_without_breaking_prices() {
 }
 
 #[test]
-fn bottom_link_pills_hide_source_files_but_keep_deliverables_and_web_urls() {
+fn bottom_link_pills_hide_images_and_sources_but_keep_other_downloads_and_web_urls() {
     for hidden in [
+        "desktop-iced/assets/icons/icon.png",
+        "desktop-iced/assets/icons/icon.ico",
+        "file:///C:/Users/Admin/preview.png",
+        r"C:\repo\icons\app.ICO#preview",
+        r"\\?\D:\exports\photo.PNG?v=1",
+        "https://example.com/photo.webp?size=2#top",
+        "/agent/tasks/task_1/visual-artifacts/visual-1/image",
         "desktop-iced/src/views/chat/mod.rs",
         "file:///D:/repo/desktop-iced/src/icons.rs#L10-L20",
         r"\\?\C:\repo\design\agent-foreground.svg",
@@ -270,11 +277,10 @@ fn bottom_link_pills_hide_source_files_but_keep_deliverables_and_web_urls() {
     for shown in [
         "https://example.com/spec",
         "http://127.0.0.1:8080/health",
-        "/agent/tasks/task_1/visual-artifacts/visual-1/image",
         "dist/QuickAgent-portable.zip",
         r"C:\Users\Admin\report.xlsx",
         r"\\?\D:\exports\deck.pptx",
-        "file:///C:/Users/Admin/preview.png",
+        "exports/report.pdf",
         "exports/banner.qdesign",
     ] {
         assert!(should_surface_link_pill(shown), "should keep pill for {shown}");

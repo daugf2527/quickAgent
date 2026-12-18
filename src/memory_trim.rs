@@ -26,6 +26,52 @@ fn thp_option(version: c_int) -> Option<c_int> {
     }
 }
 
+/// Extract `(start_addr, len)` pairs for `[anon:mimalloc]` mappings from `/proc/self/maps`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_mimalloc_arena_ranges(maps: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for line in maps.lines() {
+        let trimmed = line.trim_end();
+        if !trimmed.ends_with("[anon:mimalloc]") {
+            continue;
+        }
+        let Some(addr_part) = trimmed.split_whitespace().next() else {
+            continue;
+        };
+        let Some((start_hex, end_hex)) = addr_part.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            usize::from_str_radix(start_hex, 16),
+            usize::from_str_radix(end_hex, 16),
+        ) else {
+            continue;
+        };
+        if end > start {
+            ranges.push((start, end - start));
+        }
+    }
+    ranges
+}
+
+/// mimalloc reserves its primary 1 GiB arena during pre-`main` initialization with default
+/// `allow_thp = 1`, which stamps `MADV_HUGEPAGE` (`VmFlags: hg`) onto the VMA before
+/// `configure_allocator()` runs. Retroactively apply `MADV_NOHUGEPAGE` to every existing
+/// `[anon:mimalloc]` arena so 2 MiB THPs do not pin RSS, without altering child-process policy.
+#[cfg(target_os = "linux")]
+fn disable_thp_on_existing_mimalloc_arenas() {
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return;
+    };
+    for (start, len) in parse_mimalloc_arena_ranges(&maps) {
+        // SAFETY: `(start, len)` comes directly from `/proc/self/maps` for an existing
+        // anonymous mimalloc arena; `MADV_NOHUGEPAGE` only updates VMA huge-page policy.
+        unsafe {
+            let _ = libc::madvise(start as *mut libc::c_void, len, libc::MADV_NOHUGEPAGE);
+        }
+    }
+}
+
 /// Call on the main thread before constructing any runtimes or renderers.
 pub fn configure_allocator() {
     static CONFIGURE: Once = Once::new();
@@ -41,7 +87,15 @@ pub fn configure_allocator() {
             if let Some(option) = thp_option(mi_version()) {
                 mi_option_set(option, 0);
             }
+            // Cap glibc per-thread malloc arenas used by C/C++ graphics/system libraries
+            // (Mesa/Vulkan/fontconfig) inside this process without affecting child tools.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            {
+                let _ = libc::mallopt(libc::M_ARENA_MAX, 2);
+            }
         }
+        #[cfg(target_os = "linux")]
+        disable_thp_on_existing_mimalloc_arenas();
     });
 }
 
@@ -172,6 +226,44 @@ mod tests {
             thp_option(version).is_some(),
             "mimalloc version {version} is not mapped; verify the option IDs against mimalloc.h"
         );
+    }
+
+    #[test]
+    fn parse_mimalloc_arena_ranges_matches_only_mimalloc_vmas() {
+        let sample = "\
+34899400000-348d9400000 rw-p 00000000 00:00 0                            [anon:mimalloc]
+7d47d4000000-7d47d57cb000 rw-p 00000000 00:00 0
+348df800000-348e5800000 rw-p 00000000 00:00 0                            [anon:mimalloc]
+7fff00000000-7fff00021000 rw-p 00000000 00:00 0                          [stack]
+";
+        let ranges = parse_mimalloc_arena_ranges(sample);
+        assert_eq!(
+            ranges,
+            vec![
+                (0x34899400000, 0x40000000),
+                (0x348df800000, 0x6000000),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn configure_allocator_clears_thp_flag_on_mimalloc_arenas() {
+        super::configure_allocator();
+        let _touch: Vec<u8> = vec![42u8; 64 * 1024];
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("read /proc/self/smaps");
+        let mut in_mimalloc = false;
+        for line in smaps.lines() {
+            if line.contains('-') && line.contains(' ') && !line.starts_with(char::is_uppercase) {
+                in_mimalloc = line.trim_end().ends_with("[anon:mimalloc]");
+            } else if in_mimalloc && let Some(flags) = line.strip_prefix("VmFlags:") {
+                let has_hg = flags.split_whitespace().any(|flag| flag == "hg");
+                assert!(
+                    !has_hg,
+                    "mimalloc arena must not retain VM_HUGEPAGE (hg) flag after configure_allocator(): {flags}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use super::brushes::view_brushes_panel;
 use super::color_picker::view_hsv_color_picker;
+use super::handoff_panel::view_handoff_panel;
 use super::region_panel::view_region_fill_panel;
 use super::svg_code::view_svg_source_panel;
 use super::tool_icons::{StudioChromeIcon, chrome_icon};
@@ -157,6 +158,12 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
             Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Properties)),
         ),
         mini_pill(
+            "标注",
+            st.inspector_tab == DesignInspectorTab::Handoff,
+            p,
+            Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::Handoff)),
+        ),
+        mini_pill(
             "画笔",
             st.inspector_tab == DesignInspectorTab::Brushes,
             p,
@@ -169,15 +176,16 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
             Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::RegionFill)),
         ),
         mini_pill(
-            "SVG 源码",
+            if st.doc.source_script.is_some() { "源码●" } else { "源码" },
             st.inspector_tab == DesignInspectorTab::SvgSource,
             p,
             Message::Design(DesignMessage::SetInspectorTab(DesignInspectorTab::SvgSource)),
         ),
     ]
-    .spacing(5);
+    .spacing(4);
 
     let content: Element<'a, Message> = match st.inspector_tab {
+        DesignInspectorTab::Handoff => view_handoff_panel(st, p),
         DesignInspectorTab::Brushes => view_brushes_panel(st, p),
         DesignInspectorTab::RegionFill => view_region_fill_panel(st, p),
         DesignInspectorTab::SvgSource => view_svg_source_panel(st, p),
@@ -573,16 +581,20 @@ pub(super) fn view_inspector<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
                     p,
                     |v| Message::Design(DesignMessage::SetOpacity(v)),
                 ));
-                let mut bm_row = row![].spacing(4);
-                for bm in BlendMode::ALL {
-                    bm_row = bm_row.push(mini_pill(
-                        bm.label(),
-                        node.blend_mode == bm,
-                        p,
-                        Message::Design(DesignMessage::SetBlendMode(bm)),
-                    ));
+                let mut bm_rows = column![].spacing(4);
+                for chunk in BlendMode::ALL.chunks(3) {
+                    let mut bm_row = row![].spacing(4);
+                    for &bm in chunk {
+                        bm_row = bm_row.push(mini_pill(
+                            bm.label(),
+                            node.blend_mode == bm,
+                            p,
+                            Message::Design(DesignMessage::SetBlendMode(bm)),
+                        ));
+                    }
+                    bm_rows = bm_rows.push(bm_row);
                 }
-                col = col.push(bm_row);
+                col = col.push(bm_rows);
             } else {
                 // Artboard presets & background when nothing selected
                 col = col.push(section_title("画板规格（UI / SVG 预设）", p));

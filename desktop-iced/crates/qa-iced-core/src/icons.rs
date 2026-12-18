@@ -1319,6 +1319,7 @@ const MAT_MARKDOWN: &[u8] = include_bytes!("../../../assets/material-icons/markd
 const MAT_PDF: &[u8] = include_bytes!("../../../assets/material-icons/pdf.svg");
 const MAT_POWERPOINT: &[u8] = include_bytes!("../../../assets/material-icons/powerpoint.svg");
 const MAT_PYTHON: &[u8] = include_bytes!("../../../assets/material-icons/python.svg");
+const MAT_QDESIGN: &[u8] = include_bytes!("../../../assets/material-icons/qdesign.svg");
 const MAT_REACT: &[u8] = include_bytes!("../../../assets/material-icons/react.svg");
 const MAT_REACT_TS: &[u8] = include_bytes!("../../../assets/material-icons/react_ts.svg");
 const MAT_RUST: &[u8] = include_bytes!("../../../assets/material-icons/rust.svg");
@@ -1377,7 +1378,8 @@ pub fn material_file_icon_bytes(path_or_name: &str) -> &'static [u8] {
     };
 
     match ext {
-        // Office & Documents
+        // Office, Design & Documents
+        "qdesign" => MAT_QDESIGN,
         "pdf" => MAT_PDF,
         "doc" | "docx" | "rtf" => MAT_WORD,
         "xls" | "xlsx" | "csv" | "tsv" => MAT_TABLE,
@@ -1710,6 +1712,7 @@ mod tests {
     #[test]
     fn material_file_icon_resolves_code_images_office_and_windows_paths() {
         assert_eq!(material_file_icon_bytes("desktop-iced/src/main.rs"), MAT_RUST);
+        assert_eq!(material_file_icon_bytes("mobile_flow.qdesign"), MAT_QDESIGN);
         assert_eq!(material_file_icon_bytes(r"C:\repo\frontend\App.tsx"), MAT_REACT_TS);
         assert_eq!(material_file_icon_bytes("docs/spec.PDF"), MAT_PDF);
         assert_eq!(material_file_icon_bytes("report.docx"), MAT_WORD);

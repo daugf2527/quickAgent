@@ -5,6 +5,7 @@ mod model3d_tools;
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
 mod preview;
+mod proto_tools;
 mod region_tools;
 mod scene3d_tools;
 mod schema;
@@ -156,6 +157,15 @@ fn dispatch_with_scope(
         "design__export_png" => handle_export_png(workspace, args),
         "design__focus_view" => handle_focus_view(workspace, args),
         "design__coach_step" => handle_coach_step(workspace, args),
+        "design__proto_add_screen" => proto_tools::handle_proto_add_screen(workspace, args),
+        "design__proto_link" => proto_tools::handle_proto_link(workspace, args),
+        "design__proto_annotate" => proto_tools::handle_proto_annotate(workspace, args),
+        "design__proto_export_html" => proto_tools::handle_proto_export_html(workspace, args),
+        "design__proto_design_system" => proto_tools::handle_proto_design_system(workspace, args),
+        "design__proto_export_code" => proto_tools::handle_proto_export_code(workspace, args),
+        "design__proto_theme_variant" => proto_tools::handle_proto_theme_variant(workspace, args),
+        "design__attach_source_script" => proto_tools::handle_attach_source_script(workspace, args),
+        "design__get_source_script" => proto_tools::handle_get_source_script(workspace, args),
         other => bail!("unknown design tool: {other}"),
     }?;
     if let Some(scope) = visual_scope
@@ -366,6 +376,19 @@ fn paint_summary(paint: &Paint) -> Value {
             "start": start,
             "end": end,
         }),
+        Paint::MultiLinearGradient { start, end, stops } => json!({
+            "type": "multi_linear_gradient",
+            "start": start,
+            "end": end,
+            "stops": stops.iter().map(|s| json!({ "offset": s.offset, "color": s.color.to_hex() })).collect::<Vec<_>>(),
+        }),
+        Paint::RadialGradient { center, focal, radius, stops } => json!({
+            "type": "radial_gradient",
+            "center": center,
+            "focal": focal,
+            "radius": radius,
+            "stops": stops.iter().map(|s| json!({ "offset": s.offset, "color": s.color.to_hex() })).collect::<Vec<_>>(),
+        }),
     }
 }
 
@@ -383,7 +406,11 @@ pub(super) fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
         "multiply" => Ok(BlendMode::Multiply),
         "screen" => Ok(BlendMode::Screen),
         "overlay" => Ok(BlendMode::Overlay),
-        other => bail!("unsupported blend_mode `{other}` (expected normal|multiply|screen|overlay)"),
+        "color_dodge" | "color-dodge" | "dodge" | "add_glow" => Ok(BlendMode::ColorDodge),
+        "soft_light" | "soft-light" | "softlight" => Ok(BlendMode::SoftLight),
+        other => bail!(
+            "unsupported blend_mode `{other}` (expected normal|multiply|screen|overlay|color_dodge|soft_light)"
+        ),
     }
 }
 
@@ -455,7 +482,7 @@ fn parse_stroke_from_args(args: &Value, existing: Option<&StrokeStyle>) -> Resul
         .and_then(Value::as_bool)
         .or_else(|| existing.map(|e| e.dashed))
         .unwrap_or(false);
-    Ok(Some(Some(StrokeStyle { color, width, dashed })))
+    Ok(Some(Some(StrokeStyle { color, width, dashed, paint: None })))
 }
 
 pub(super) fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
@@ -642,6 +669,18 @@ fn handle_inspect(workspace: &Workspace, args: &Value) -> Result<Value> {
         "swatches": doc.swatches.iter().map(|c| c.to_hex()).collect::<Vec<_>>(),
         "installed_brushes": installed_brushes,
         "steps": steps_summary,
+        "screens": doc.effective_screens(),
+        "links": doc.links,
+        "annotations": doc.annotations,
+        "source_script": doc.source_script.as_ref().map(|s| json!({
+            "attached": true,
+            "language": s.language,
+            "path": s.path,
+            "run_command": s.run_command,
+            "line_count": s.line_count(),
+            "note": s.note,
+            "hint": "此画稿内置了过程生成源码脚本！需要局部修改时请先调用 design__get_source_script 读取源码，精准修改对应部位代码后重跑，切勿整幅推倒重画。",
+        })),
     });
     if include_svg && let Some(obj) = out.as_object_mut() {
         obj.insert("svg".into(), json!(export_svg(&doc)));
@@ -656,11 +695,15 @@ fn handle_create_document(workspace: &Workspace, args: &Value) -> Result<Value> 
         "vector_leaf_icon" => DesignTemplate::VectorLeafIcon,
         "ui_dashboard_card" => DesignTemplate::UiDashboardCard,
         "mobile_app_screen" => DesignTemplate::MobileAppScreen,
+        "mobile_prototype_flow" => DesignTemplate::MobilePrototypeFlow,
         _ => DesignTemplate::BlankSvg512,
     };
     let mut doc = DesignDocument::from_template(tpl);
     if let Some(name) = args["name"].as_str().filter(|s| !s.trim().is_empty()) {
         doc.artboard.name = name.trim().to_owned();
+    }
+    if let Some(grain) = args["paper_grain"].as_f64() {
+        doc.paper_grain = (grain as f32).clamp(0.0, 1.0);
     }
     if let Some(w) = args["width"].as_f64() {
         doc.artboard.width = (w as f32).clamp(32.0, 8192.0);
@@ -671,6 +714,9 @@ fn handle_create_document(workspace: &Workspace, args: &Value) -> Result<Value> 
     if let Some(bg) = args["background"].as_str() {
         doc.artboard.background = Rgba8::from_hex(bg)
             .ok_or_else(|| anyhow!("invalid background color `{bg}`"))?;
+    }
+    if let Some(grain) = args["paper_grain"].as_f64() {
+        doc.paper_grain = (grain as f32).clamp(0.0, 1.0);
     }
     write_doc(&path, &doc)?;
     Ok(json!({
@@ -708,6 +754,9 @@ fn handle_compose_svg(workspace: &Workspace, args: &Value) -> Result<Value> {
     };
     if let Some(name) = args["name"].as_str().filter(|s| !s.trim().is_empty()) {
         doc.artboard.name = name.trim().to_owned();
+    }
+    if let Some(grain) = args["paper_grain"].as_f64() {
+        doc.paper_grain = (grain as f32).clamp(0.0, 1.0);
     }
     write_doc(&path, &doc)?;
     let layers: Vec<Value> = doc
@@ -2420,5 +2469,85 @@ mod tests {
         assert_eq!(rv_zoom["ruler_step_x"], json!([20, 5]));
         assert_eq!(rv_zoom["panels"], json!(["REF", "CANVAS"]));
         assert!(ws.root().join("zoom_ruler.png").exists());
+    }
+
+    #[test]
+    fn proto_tools_manage_screens_links_annotations_and_html_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+
+        let created = dispatch(
+            &ws,
+            "design__create_document",
+            &json!({
+                "path": "app_flow.qdesign",
+                "template": "mobile_prototype_flow"
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["created"], true);
+
+        let added = dispatch(
+            &ws,
+            "design__proto_add_screen",
+            &json!({
+                "path": "app_flow.qdesign",
+                "id": "screen_settings",
+                "name": "04 设置页",
+                "description": "个人偏好与通知设置"
+            }),
+        )
+        .unwrap();
+        assert_eq!(added["screen_count"], 4);
+        assert_eq!(added["screen"]["id"], "screen_settings");
+
+        let linked = dispatch(
+            &ws,
+            "design__proto_link",
+            &json!({
+                "path": "app_flow.qdesign",
+                "source_layer_id": "s2_task_card_2",
+                "target_screen_id": "screen_settings",
+                "label": "进入设置"
+            }),
+        )
+        .unwrap();
+        assert_eq!(linked["linked"], true);
+        assert_eq!(linked["link_count"], 6);
+
+        let ann = dispatch(
+            &ws,
+            "design__proto_annotate",
+            &json!({
+                "path": "app_flow.qdesign",
+                "title": "设置项实时生效",
+                "body": "切换开关后无需点击保存按钮，立即落盘。",
+                "target_layer_id": "s2_task_card_2"
+            }),
+        )
+        .unwrap();
+        assert_eq!(ann["annotated"], true);
+        assert_eq!(ann["annotation"]["number"], 4);
+
+        let inspected = dispatch(
+            &ws,
+            "design__inspect",
+            &json!({ "path": "app_flow.qdesign" }),
+        )
+        .unwrap();
+        assert_eq!(inspected["screens"].as_array().unwrap().len(), 4);
+        assert_eq!(inspected["links"].as_array().unwrap().len(), 6);
+        assert_eq!(inspected["annotations"].as_array().unwrap().len(), 4);
+
+        let exported = dispatch(
+            &ws,
+            "design__proto_export_html",
+            &json!({ "path": "app_flow.qdesign" }),
+        )
+        .unwrap();
+        assert_eq!(exported["exported"], true);
+        let html = fs::read_to_string(ws.root().join("app_flow_prototype.html")).unwrap();
+        assert!(html.contains("04 设置页"));
+        assert!(html.contains("设置项实时生效"));
     }
 }

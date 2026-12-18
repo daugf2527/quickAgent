@@ -238,8 +238,25 @@ impl QuickAgentApp {
             }
             LoadTemplate(tpl) => {
                 let doc = DesignDocument::from_template(tpl);
+                let is_proto = tpl == rust_design::DesignTemplate::MobilePrototypeFlow;
                 self.state.design_studio.apply_document(None, doc);
-                self.state.design_studio.notice = Some(format!("已载入模板：{}", tpl.label()));
+                if is_proto {
+                    self.state.design_studio.zoom = 0.56;
+                    self.state.design_studio.focus_doc_center = Some([665.0, 422.0]);
+                    self.state.design_studio.pan = [0.0, 0.0];
+                    self.state.design_studio.active_screen_id = Some("screen_login".into());
+                    self.state.design_studio.workspace_mode = crate::state::DesignWorkspaceMode::Inspect;
+                    self.state.design_studio.inspector_tab = DesignInspectorTab::Handoff;
+                    self.state.design_studio.selected_id = Some("s1_btn_login".into());
+                    self.state.design_studio.selected_ids = vec!["s1_btn_login".into()];
+                    self.state.design_studio.notice = Some(
+                        "已载入「3屏蓝湖原型」：悬停图层看红线间距/复制代码，点「▶ 演示」体验点击跳转！"
+                            .into(),
+                    );
+                } else {
+                    self.state.design_studio.workspace_mode = crate::state::DesignWorkspaceMode::Design;
+                    self.state.design_studio.notice = Some(format!("已载入模板：{}", tpl.label()));
+                }
                 Task::none()
             }
             NewFilePathChanged(v) => {
@@ -1815,6 +1832,39 @@ impl QuickAgentApp {
                 source_tool,
                 message,
             ),
+            proto_msg @ (SetWorkspaceMode(_)
+            | SetHandoffCodeLang(_)
+            | CopyHandoffCode
+            | ExportSelectedSlicePng(_)
+            | ExportSelectedSliceSvg
+            | ExportPrototypeHtml
+            | ProtoAddScreen
+            | ProtoFocusScreen(_)
+            | ProtoNavigateTo(_)
+            | ProtoPreviewBack
+            | ProtoToggleLinks
+            | ProtoTogglePrdPins
+            | ProtoToggleHotspots
+            | ProtoBindLink { .. }
+            | ProtoRemoveLink(_)
+            | ProtoPrdTitleChanged(_)
+            | ProtoPrdBodyChanged(_)
+            | ProtoAddAnnotation
+            | ProtoDeleteAnnotation(_)
+            | InspectHoverNode(_)
+            | SetHandoffUnit(_)
+            | ExportDesignMd
+            | ExportDesignTokensCss
+            | ExportBatchSlices
+            | ExportSemanticScreenCode(_)
+            | ToggleProtoThemeVariant
+            | ToggleSelectedShadow
+            | ProtoMoveScreen { .. }
+            | SetCodeSubTab(_)
+            | CopySourceScript
+            | ExportSourceScript
+            | PickSourceScriptFile
+            | SourceScriptPicked(_)) => self.handle_design_proto_message(proto_msg),
         }
     }
 }

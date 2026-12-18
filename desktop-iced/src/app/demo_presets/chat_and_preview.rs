@@ -653,7 +653,9 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                             "task_id":"demo-markdown-image", "title":"Markdown 图片预览",
                             "status":"completed", "kind":"code", "workspace": workspace,
                         })).unwrap());
-                        let markdown = "## Markdown 图片预览\n\n![聊天图片预览](desktop-iced/assets/icons/icon.png)\n\n![找不到文件](desktop/icons/not-found.png)";
+                        let markdown = "## Markdown 图片预览\n\n![聊天图片预览](desktop-iced/assets/icons/icon.png)\n\n![找不到文件](desktop/icons/not-found.png)\n\n\
+                            - [应用图标 PNG](desktop-iced/assets/icons/icon.png)\n\
+                            - [Windows 图标 ICO](desktop-iced/assets/icons/icon.ico)";
                         self.state.apply_chat_events(vec![
                             AgentEventItem { seq:1,time:0,event_type:"user/message".into(),data:json!({"turn":1,"text":"展示 Markdown 图片。"}) },
                             AgentEventItem { seq:2,time:0,event_type:"assistant/message".into(),data:json!({"turn":1,"message":{"content":markdown}}) },

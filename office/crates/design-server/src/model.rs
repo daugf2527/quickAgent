@@ -74,10 +74,19 @@ pub enum BlendMode {
     Multiply,
     Screen,
     Overlay,
+    ColorDodge,
+    SoftLight,
 }
 
 impl BlendMode {
-    pub const ALL: [Self; 4] = [Self::Normal, Self::Multiply, Self::Screen, Self::Overlay];
+    pub const ALL: [Self; 6] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::ColorDodge,
+        Self::SoftLight,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -85,6 +94,8 @@ impl BlendMode {
             Self::Multiply => "正片叠底",
             Self::Screen => "滤色",
             Self::Overlay => "叠加",
+            Self::ColorDodge => "颜色减淡",
+            Self::SoftLight => "柔光",
         }
     }
 
@@ -94,8 +105,16 @@ impl BlendMode {
             Self::Multiply => "multiply",
             Self::Screen => "screen",
             Self::Overlay => "overlay",
+            Self::ColorDodge => "color-dodge",
+            Self::SoftLight => "soft-light",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    pub offset: f32,
+    pub color: Rgba8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +129,20 @@ pub enum Paint {
         from: Rgba8,
         to: Rgba8,
     },
+    MultiLinearGradient {
+        start: [f32; 2],
+        end: [f32; 2],
+        stops: Vec<GradientStop>,
+    },
+    RadialGradient {
+        /// Normalized 0..1 center in objectBoundingBox space (default `[0.5, 0.5]`).
+        center: [f32; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focal: Option<[f32; 2]>,
+        /// Normalized radius in objectBoundingBox space (default `0.5`).
+        radius: f32,
+        stops: Vec<GradientStop>,
+    },
 }
 
 impl Paint {
@@ -121,7 +154,24 @@ impl Paint {
         match self {
             Self::Solid { color } => Some(*color),
             Self::LinearGradient { from, .. } => Some(*from),
+            Self::MultiLinearGradient { stops, .. } | Self::RadialGradient { stops, .. } => {
+                stops.first().map(|s| s.color)
+            }
             Self::None => None,
+        }
+    }
+
+    pub fn effective_stops(&self) -> Vec<GradientStop> {
+        match self {
+            Self::LinearGradient { from, to, .. } => vec![
+                GradientStop { offset: 0.0, color: *from },
+                GradientStop { offset: 1.0, color: *to },
+            ],
+            Self::MultiLinearGradient { stops, .. } | Self::RadialGradient { stops, .. } => {
+                stops.clone()
+            }
+            Self::Solid { color } => vec![GradientStop { offset: 0.0, color: *color }],
+            Self::None => Vec::new(),
         }
     }
 }
@@ -132,6 +182,9 @@ pub struct StrokeStyle {
     pub width: f32,
     #[serde(default)]
     pub dashed: bool,
+    /// Optional gradient paint override for SVG `stroke="url(#...)"` (falls back to `color`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<Paint>,
 }
 
 impl StrokeStyle {
@@ -140,6 +193,7 @@ impl StrokeStyle {
             color,
             width,
             dashed: false,
+            paint: None,
         }
     }
 }
@@ -249,6 +303,25 @@ pub enum NodeKind {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DropShadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+    pub color: Rgba8,
+}
+
+impl DropShadow {
+    pub fn soft(dy: f32, blur: f32, alpha: u8) -> Self {
+        Self {
+            dx: 0.0,
+            dy,
+            blur,
+            color: Rgba8::new(15, 23, 42, alpha),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesignNode {
     pub id: String,
@@ -264,9 +337,15 @@ pub struct DesignNode {
     /// Optional non-destructive rectangular crop region `[x, y, w, h]` in artboard space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_rect: Option<[f32; 4]>,
+    /// Optional arbitrary vector `<clipPath>` closed cubic-Bezier mask in document space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_path: Option<Vec<BezierPoint>>,
     /// Photoshop Clipping Mask (`剪切蒙版`): clip this layer's rendering to the base layer below it.
     #[serde(default)]
     pub clip_to_below: bool,
+    /// Optional UI card/button elevation drop shadow (`box-shadow` in CSS / `<feDropShadow>` in SVG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<DropShadow>,
     pub kind: NodeKind,
 }
 
@@ -288,9 +367,17 @@ impl DesignNode {
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
             clip_rect: None,
+            clip_path: None,
             clip_to_below: false,
+            shadow: None,
             kind,
         }
+    }
+
+    pub fn with_id(id: impl Into<String>, name: impl Into<String>, kind: NodeKind) -> Self {
+        let mut node = Self::new(name, kind);
+        node.id = id.into();
+        node
     }
 
     pub fn kind_badge(&self) -> &'static str {
@@ -368,6 +455,20 @@ impl DesignNode {
             cr[0] += dx;
             cr[1] += dy;
         }
+        if let Some(cp) = &mut self.clip_path {
+            for pt in cp.iter_mut() {
+                pt.anchor[0] += dx;
+                pt.anchor[1] += dy;
+                if let Some(h) = &mut pt.handle_in {
+                    h[0] += dx;
+                    h[1] += dy;
+                }
+                if let Some(h) = &mut pt.handle_out {
+                    h[0] += dx;
+                    h[1] += dy;
+                }
+            }
+        }
     }
 
     pub fn set_bounds(&mut self, nx: f32, ny: f32, nw: f32, nh: f32) {
@@ -432,6 +533,22 @@ impl DesignNode {
             cr[1] = ny + (cr[1] - oy_all) * sy;
             cr[2] = (cr[2] * sx).max(2.0);
             cr[3] = (cr[3] * sy).max(2.0);
+        }
+        if let Some(cp) = &mut self.clip_path {
+            let sx = if ow_all > 0.001 { nw / ow_all } else { 1.0 };
+            let sy = if oh_all > 0.001 { nh / oh_all } else { 1.0 };
+            for pt in cp.iter_mut() {
+                pt.anchor[0] = nx + (pt.anchor[0] - ox_all) * sx;
+                pt.anchor[1] = ny + (pt.anchor[1] - oy_all) * sy;
+                if let Some(h) = &mut pt.handle_in {
+                    h[0] = nx + (h[0] - ox_all) * sx;
+                    h[1] = ny + (h[1] - oy_all) * sy;
+                }
+                if let Some(h) = &mut pt.handle_out {
+                    h[0] = nx + (h[0] - ox_all) * sx;
+                    h[1] = ny + (h[1] - oy_all) * sy;
+                }
+            }
         }
     }
 
@@ -565,6 +682,17 @@ impl DesignNode {
         if let Some(cr) = &mut self.clip_rect {
             cr[0] = mirror(cr[0] + cr[2]);
         }
+        if let Some(cp) = &mut self.clip_path {
+            for pt in cp.iter_mut() {
+                pt.anchor[0] = mirror(pt.anchor[0]);
+                if let Some(h) = &mut pt.handle_in {
+                    h[0] = mirror(h[0]);
+                }
+                if let Some(h) = &mut pt.handle_out {
+                    h[0] = mirror(h[0]);
+                }
+            }
+        }
     }
 
     /// Mirror this layer vertically around `pivot_y` in artboard space.
@@ -633,6 +761,17 @@ impl DesignNode {
         }
         if let Some(cr) = &mut self.clip_rect {
             cr[1] = mirror(cr[1] + cr[3]);
+        }
+        if let Some(cp) = &mut self.clip_path {
+            for pt in cp.iter_mut() {
+                pt.anchor[1] = mirror(pt.anchor[1]);
+                if let Some(h) = &mut pt.handle_in {
+                    h[1] = mirror(h[1]);
+                }
+                if let Some(h) = &mut pt.handle_out {
+                    h[1] = mirror(h[1]);
+                }
+            }
         }
     }
 
@@ -711,6 +850,94 @@ pub struct DesignStepBookmark {
     pub height: u32,
 }
 
+/// Procedural generator script ("Design-as-Code" DNA) attached to a `.qdesign` document.
+/// Enables reopening any past artwork, prototype, or 3D scene in a fresh session and making
+/// surgical edits to the generator code instead of blind pixel re-generation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceScript {
+    /// Language tag: `"js"`, `"ts"`, `"py"`, `"rs"`, `"svg"`, etc.
+    pub language: String,
+    /// Optional normalized POSIX relative/workspace path (e.g. `"iris-sunshower/draw.mjs"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Optional command hint to re-run the script (e.g. `"node iris-sunshower/draw.mjs"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_command: Option<String>,
+    /// Embedded full source snapshot so `.qdesign` stays self-contained even if moved.
+    pub code: String,
+    /// Optional note describing the latest surgical edit or revision.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl SourceScript {
+    /// Infer a canonical short language tag from a script path or filename.
+    pub fn infer_language(path: &str) -> String {
+        let lower = path.trim().to_ascii_lowercase();
+        let ext = lower
+            .rsplit(['/', '\\'])
+            .next()
+            .and_then(|base| base.rsplit_once('.').map(|(_, e)| e))
+            .unwrap_or("");
+        match ext {
+            "mjs" | "cjs" | "js" | "jsx" => "js",
+            "ts" | "tsx" | "mts" => "ts",
+            "py" | "pyw" => "py",
+            "rs" => "rs",
+            "svg" | "xml" => "svg",
+            "json" => "json",
+            "sh" | "bash" | "zsh" => "sh",
+            other if !other.is_empty() => other,
+            _ => "js",
+        }
+        .to_string()
+    }
+
+    /// Infer a sensible default execution command from language & normalized path.
+    pub fn infer_run_command(path: &str, language: &str) -> Option<String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let quoted = if trimmed.contains(' ') {
+            format!("\"{trimmed}\"")
+        } else {
+            trimmed.to_string()
+        };
+        match language {
+            "js" => Some(format!("node {quoted}")),
+            "py" => Some(format!("python3 {quoted}")),
+            "sh" => Some(format!("bash {quoted}")),
+            _ => None,
+        }
+    }
+
+    /// Canonical filename extension for syntax highlighting and export.
+    pub fn file_extension(&self) -> &str {
+        if let Some(p) = self.path.as_deref()
+            && let Some(base) = p.rsplit(['/', '\\']).next()
+            && let Some((_, ext)) = base.rsplit_once('.')
+            && !ext.is_empty()
+        {
+            return ext;
+        }
+        match self.language.as_str() {
+            "js" | "javascript" => "mjs",
+            "ts" | "typescript" => "ts",
+            "py" | "python" => "py",
+            "rs" | "rust" => "rs",
+            "svg" => "svg",
+            "sh" | "bash" => "sh",
+            other if !other.is_empty() => other,
+            _ => "mjs",
+        }
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.code.lines().count()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesignDocument {
     pub version: u32,
@@ -720,6 +947,18 @@ pub struct DesignDocument {
     pub swatches: Vec<Rgba8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<DesignStepBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<crate::prototype::UiScreen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::prototype::PrototypeLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<crate::prototype::PrdAnnotation>,
+    /// Multi-scale organic print paper grain overlay strength (`0.0..=1.0`, default `0.0`).
+    #[serde(default)]
+    pub paper_grain: f32,
+    /// Optional procedural source script ("Design-as-Code") attached to this artwork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_script: Option<SourceScript>,
 }
 
 pub fn default_swatches() -> Vec<Rgba8> {
@@ -745,13 +984,15 @@ pub enum DesignTemplate {
     VectorLeafIcon,
     UiDashboardCard,
     MobileAppScreen,
+    MobilePrototypeFlow,
 }
 
 impl DesignTemplate {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::VectorLeafIcon,
         Self::UiDashboardCard,
         Self::MobileAppScreen,
+        Self::MobilePrototypeFlow,
         Self::BlankSvg512,
     ];
 
@@ -760,6 +1001,7 @@ impl DesignTemplate {
             Self::VectorLeafIcon => "SVG 矢量徽标",
             Self::UiDashboardCard => "桌面 UI 卡片",
             Self::MobileAppScreen => "移动端界面",
+            Self::MobilePrototypeFlow => "3屏蓝湖原型",
             Self::BlankSvg512 => "空白画布",
         }
     }
@@ -779,6 +1021,11 @@ impl DesignDocument {
             layers: Vec::new(),
             swatches: default_swatches(),
             steps: Vec::new(),
+            screens: Vec::new(),
+            links: Vec::new(),
+            annotations: Vec::new(),
+            paper_grain: 0.0,
+            source_script: None,
         }
     }
 
@@ -792,7 +1039,62 @@ impl DesignDocument {
             DesignTemplate::VectorLeafIcon => Self::starter_svg_icon(),
             DesignTemplate::UiDashboardCard => Self::starter_ui_dashboard(),
             DesignTemplate::MobileAppScreen => Self::starter_mobile_screen(),
+            DesignTemplate::MobilePrototypeFlow => {
+                crate::prototype::build_mobile_prototype_flow_template()
+            }
         }
+    }
+
+    /// Returns explicit multi-screen pages if present, otherwise synthesizes a single screen
+    /// from the primary `artboard` at `(0, 0)` so single-artboard docs work seamlessly.
+    pub fn effective_screens(&self) -> Vec<crate::prototype::UiScreen> {
+        if !self.screens.is_empty() {
+            return self.screens.clone();
+        }
+        vec![crate::prototype::UiScreen {
+            id: "screen_main".to_string(),
+            name: self.artboard.name.clone(),
+            x: 0.0,
+            y: 0.0,
+            width: self.artboard.width,
+            height: self.artboard.height,
+            background: self.artboard.background,
+            description: String::new(),
+        }]
+    }
+
+    /// Finds the UI screen enclosing document point `(px, py)`, falling back to the primary screen.
+    pub fn screen_for_point(&self, px: f32, py: f32) -> crate::prototype::UiScreen {
+        let screens = self.effective_screens();
+        if let Some(found) = screens.iter().find(|s| s.contains_point(px, py)) {
+            return found.clone();
+        }
+        screens.into_iter().next().unwrap()
+    }
+
+    /// Finds the UI screen enclosing a layer's center point.
+    pub fn screen_for_node(&self, node: &DesignNode) -> crate::prototype::UiScreen {
+        let [x, y, w, h] = node.bounds();
+        self.screen_for_point(x + w * 0.5, y + h * 0.5)
+    }
+
+    /// Union bounding box `[x, y, width, height]` covering the primary artboard and all screens.
+    pub fn world_bounds(&self) -> [f32; 4] {
+        let screens = self.effective_screens();
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for s in screens {
+            min_x = min_x.min(s.x);
+            min_y = min_y.min(s.y);
+            max_x = max_x.max(s.x + s.width);
+            max_y = max_y.max(s.y + s.height);
+        }
+        if !min_x.is_finite() {
+            return [0.0, 0.0, self.artboard.width, self.artboard.height];
+        }
+        [min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0)]
     }
 
     fn starter_svg_icon() -> Self {
@@ -832,6 +1134,7 @@ impl DesignDocument {
                     color: Rgba8::new(255, 255, 255, 80),
                     width: 2.0,
                     dashed: true,
+                    paint: None,
                 }),
             },
         ));

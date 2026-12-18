@@ -27,6 +27,9 @@ tokio-util = { version = "0.7.18", features = ["rt", "io"] }
 [dev-dependencies]
 rand = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

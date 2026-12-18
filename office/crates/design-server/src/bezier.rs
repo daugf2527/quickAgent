@@ -150,10 +150,68 @@ pub fn format_svg_path_d(points: &[BezierPoint], closed: bool) -> String {
     out
 }
 
-/// Parse common SVG path `d` commands (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `Q/q`, `Z/z`)
-/// into editable cubic `BezierPoint`s + `closed` flag.
-pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
+/// Convert an axis-aligned ellipse into an exact 4-point closed cubic Bezier path
+/// (so rotated/skewed SVG `<ellipse>` / `<circle>` transforms with 100% geometric fidelity).
+pub fn ellipse_to_bezier(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<BezierPoint> {
+    let kx = rx * 0.552_284_8;
+    let ky = ry * 0.552_284_8;
+    vec![
+        BezierPoint {
+            anchor: [cx, cy - ry],
+            handle_in: Some([cx - kx, cy - ry]),
+            handle_out: Some([cx + kx, cy - ry]),
+        },
+        BezierPoint {
+            anchor: [cx + rx, cy],
+            handle_in: Some([cx + rx, cy - ky]),
+            handle_out: Some([cx + rx, cy + ky]),
+        },
+        BezierPoint {
+            anchor: [cx, cy + ry],
+            handle_in: Some([cx + kx, cy + ry]),
+            handle_out: Some([cx - kx, cy + ry]),
+        },
+        BezierPoint {
+            anchor: [cx - rx, cy],
+            handle_in: Some([cx - rx, cy + ky]),
+            handle_out: Some([cx - rx, cy - ky]),
+        },
+    ]
+}
+
+/// Convert a rectangle (optionally rounded) into a closed cubic Bezier path.
+pub fn rounded_rect_to_bezier(x: f32, y: f32, w: f32, h: f32, r: f32) -> Vec<BezierPoint> {
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    if rad <= 0.5 {
+        return vec![
+            BezierPoint::corner(x, y),
+            BezierPoint::corner(x + w, y),
+            BezierPoint::corner(x + w, y + h),
+            BezierPoint::corner(x, y + h),
+        ];
+    }
+    let k = rad * 0.552_284_8;
+    let x0 = x;
+    let y0 = y;
+    let x1 = x + w;
+    let y1 = y + h;
+    vec![
+        BezierPoint { anchor: [x0 + rad, y0], handle_in: Some([x0 + rad - k, y0]), handle_out: None },
+        BezierPoint { anchor: [x1 - rad, y0], handle_in: None, handle_out: Some([x1 - rad + k, y0]) },
+        BezierPoint { anchor: [x1, y0 + rad], handle_in: Some([x1, y0 + rad - k]), handle_out: None },
+        BezierPoint { anchor: [x1, y1 - rad], handle_in: None, handle_out: Some([x1, y1 - rad + k]) },
+        BezierPoint { anchor: [x1 - rad, y1], handle_in: Some([x1 - rad + k, y1]), handle_out: None },
+        BezierPoint { anchor: [x0 + rad, y1], handle_in: None, handle_out: Some([x0 + rad - k, y1]) },
+        BezierPoint { anchor: [x0, y1 - rad], handle_in: Some([x0, y1 - rad + k]), handle_out: None },
+        BezierPoint { anchor: [x0, y0 + rad], handle_in: None, handle_out: Some([x0, y0 + rad - k]) },
+    ]
+}
+
+/// Parse an SVG path `d` string into one or more independent subpaths (splitting cleanly on
+/// every `M`/`m` move command so disconnected strokes never bridge together).
+pub fn parse_svg_subpaths(d: &str) -> Vec<(Vec<BezierPoint>, bool)> {
     let tokens = tokenize_svg_path(d);
+    let mut subpaths: Vec<(Vec<BezierPoint>, bool)> = Vec::new();
     let mut points: Vec<BezierPoint> = Vec::new();
     let mut closed = false;
     let mut cur = [0.0f32, 0.0f32];
@@ -171,6 +229,15 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
         }
     };
 
+    let flush = |subpaths: &mut Vec<(Vec<BezierPoint>, bool)>,
+                 points: &mut Vec<BezierPoint>,
+                 closed: &mut bool| {
+        if !points.is_empty() {
+            subpaths.push((std::mem::take(points), *closed));
+        }
+        *closed = false;
+    };
+
     while idx < tokens.len() {
         if let PathToken::Cmd(c) = tokens[idx] {
             cmd = c;
@@ -180,6 +247,7 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
             'M' | 'm' => {
                 let Some(x) = next_num(&tokens, &mut idx) else { break };
                 let Some(y) = next_num(&tokens, &mut idx) else { break };
+                flush(&mut subpaths, &mut points, &mut closed);
                 cur = if cmd == 'm' { [cur[0] + x, cur[1] + y] } else { [x, y] };
                 start = cur;
                 points.push(BezierPoint::corner(cur[0], cur[1]));
@@ -241,7 +309,6 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
                 } else {
                     ([qx, qy], [x, y])
                 };
-                // Exact degree elevation from quadratic to cubic Bezier
                 let c1 = [
                     cur[0] + (2.0 / 3.0) * (q[0] - cur[0]),
                     cur[1] + (2.0 / 3.0) * (q[1] - cur[1]),
@@ -263,7 +330,6 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
             'Z' | 'z' => {
                 closed = true;
                 cur = start;
-                // Merge duplicate closing point into first anchor if coincident
                 if points.len() > 2 {
                     let first = points[0].anchor;
                     let last = points[points.len() - 1];
@@ -274,6 +340,7 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
                         points.pop();
                     }
                 }
+                flush(&mut subpaths, &mut points, &mut closed);
                 cmd = '\0';
             }
             _ => {
@@ -281,7 +348,18 @@ pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
             }
         }
     }
-    (points, closed)
+    flush(&mut subpaths, &mut points, &mut closed);
+    subpaths
+}
+
+/// Parse common SVG path `d` commands (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `Q/q`, `Z/z`)
+/// into editable cubic `BezierPoint`s + `closed` flag.
+pub fn parse_svg_path_d(d: &str) -> (Vec<BezierPoint>, bool) {
+    let mut subs = parse_svg_subpaths(d);
+    if subs.is_empty() {
+        return (Vec::new(), false);
+    }
+    subs.remove(0)
 }
 
 #[derive(Debug)]

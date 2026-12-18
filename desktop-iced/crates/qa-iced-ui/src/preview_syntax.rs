@@ -40,14 +40,15 @@ impl PreviewSyntax {
     }
 }
 
-/// Highlight a Shell command without changing any of the source text used for copying.
-pub fn shell_spans(
+/// Highlight any source code snippet by filename/extension without changing source text used for copying.
+pub fn code_spans(
+    filename_or_ext: &str,
     source: &str,
     dark: bool,
     foreground: Color,
     font: Font,
 ) -> Vec<OwnedTextSpan> {
-    let mut highlighter = Highlighter::new(&settings("command.sh", dark));
+    let mut highlighter = Highlighter::new(&settings(filename_or_ext, dark));
     let mut spans = Vec::new();
     for chunk in source.split_inclusive('\n') {
         let line = chunk.strip_suffix('\n').unwrap_or(chunk);
@@ -70,6 +71,16 @@ pub fn shell_spans(
     spans
 }
 
+/// Highlight a Shell command without changing any of the source text used for copying.
+pub fn shell_spans(
+    source: &str,
+    dark: bool,
+    foreground: Color,
+    font: Font,
+) -> Vec<OwnedTextSpan> {
+    code_spans("command.sh", source, dark, foreground, font)
+}
+
 pub fn settings(path: &str, dark: bool) -> Settings {
     let name = path
         .rsplit(['/', '\\'])
@@ -81,7 +92,11 @@ pub fn settings(path: &str, dark: bool) -> Settings {
         "dockerfile" | "containerfile" => "dockerfile",
         ".bashrc" | ".bash_profile" => "sh",
         ".zshrc" | ".zprofile" => "zsh",
-        _ => name.rsplit_once('.').map_or("", |(_, ext)| ext),
+        _ => match name.rsplit_once('.').map_or(name.as_str(), |(_, ext)| ext) {
+            "mjs" | "cjs" => "js",
+            "mts" | "cts" => "ts",
+            ext => ext,
+        },
     };
     Settings {
         theme: if dark {

@@ -1,12 +1,13 @@
 //! Pretty-formatted, syntax-highlighted SVG source viewer (VS Code / Figma Dev Mode style)
 //! with line numbers, selectable rich text, and 2D horizontal+vertical scrolling.
 
+use crate::preview_syntax::code_spans;
 use crate::state::{DesignMessage, DesignStudioState, Message};
 use crate::theme::{Palette, flat_button, flat_surface, rgba};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use crate::widgets::{OwnedTextSpan, selectable_rich_text};
 use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Border, Color, Element, Font, Length, font};
+use iced::{Alignment, Color, Element, Font, Length, font};
 
 /// Pretty-formats compact SVG markup into cleanly indented XML with aligned attributes
 /// so tags never wrap awkwardly mid-attribute inside narrow inspector panels.
@@ -417,6 +418,44 @@ pub fn view_svg_source_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
     let brand_deep = rgba(p.brand_deep);
     let border_c = rgba(p.ink_4).scale_alpha(0.28);
 
+    let sub_pill = |label: &'a str, active: bool, target: bool| -> Element<'a, Message> {
+        let bg = if active { p.brand_soft } else { p.bg_tint_solid };
+        let fg = if active { brand_deep } else { ink2 };
+        button(
+            text(label)
+                .size(10.2)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(fg),
+        )
+        .padding([3, 8])
+        .style(flat_button(bg, p.bg_tint_hover, ink1, 6.0.into()))
+        .on_press(Message::Design(DesignMessage::SetCodeSubTab(target)))
+        .into()
+    };
+
+    let script_label = if st.doc.source_script.is_some() {
+        "过程脚本 ●"
+    } else {
+        "过程脚本"
+    };
+    let sub_switcher = row![
+        sub_pill("SVG 源码", !st.show_source_script_tab, false),
+        sub_pill(script_label, st.show_source_script_tab, true),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+
+    if st.show_source_script_tab {
+        let script_card = view_source_script_card(st, p, sp, dark);
+        return column![sub_switcher, script_card]
+            .spacing(6)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+
     let formatted = format_pretty_svg(&st.svg_source_draft);
     let line_count = formatted.lines().count().max(1);
     let max_line_chars = formatted
@@ -519,13 +558,9 @@ pub fn view_svg_source_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
         .width(Length::Fill)
         .height(Length::Fill);
 
-    container(
+    let svg_card: Element<'a, Message> = container(
         column![
             editor_header,
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(move |_| flat_surface(border_c, 0.0.into())),
             scroll,
         ]
         .spacing(0)
@@ -533,13 +568,217 @@ pub fn view_svg_source_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Eleme
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(move |_| {
-        flat_surface(p.bg_code, 9.0.into()).border(Border {
-            color: border_c,
-            width: 1.0,
-            radius: 9.0.into(),
-        })
-    })
+    .style(move |_| flat_surface(p.bg_code, 9.0.into()))
     .clip(true)
-    .into()
+    .into();
+
+    column![sub_switcher, svg_card]
+        .spacing(6)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn view_source_script_card<'a>(
+    st: &'a DesignStudioState,
+    p: Palette,
+    sp: SvgSyntaxPalette,
+    dark: bool,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink2 = rgba(p.ink_2);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let border_c = rgba(p.ink_4).scale_alpha(0.22);
+
+    let Some(script) = st.doc.source_script.as_ref() else {
+        return container(
+            column![
+                text("画作即代码（Design-as-Code）")
+                    .size(12.0)
+                    .font(bold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                text("将生成当前画作的过程脚本（如 draw.mjs / scene.py）内嵌绑定进 .qdesign 后，未来在任意会话打开此文件，AI 都能直接读源码并精准改某一部分而不跑偏。")
+                    .size(11.0)
+                    .line_height(1.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                button(
+                    text("绑定本地脚本 (.js / .py / .ts)")
+                        .size(11.0)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(brand_deep),
+                )
+                .padding([6, 12])
+                .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 7.0.into()))
+                .on_press(Message::Design(DesignMessage::PickSourceScriptFile)),
+            ]
+            .spacing(10)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([14, 12])
+        .style(move |_| flat_surface(p.bg_code, 9.0.into()))
+        .into();
+    };
+
+    let line_count = script.code.lines().count().max(1);
+    let max_cols = script
+        .code
+        .lines()
+        .map(|l| l.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>())
+        .max()
+        .unwrap_or(24);
+    let code_min_w = (max_cols as f32 * 6.5 + 20.0).max(200.0);
+
+    let gutter_nums: String = (1..=line_count)
+        .map(|n| format!("{n:>3}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let ext_hint = format!("script.{}", script.file_extension());
+    let spans = code_spans(&ext_hint, &script.code, dark, sp.plain_text, mono_font());
+    let code_view = selectable_rich_text(
+        spans,
+        10.8,
+        16.5,
+        f32::INFINITY,
+        mono_font(),
+        sp.plain_text,
+        sp.selection,
+    );
+
+    let lang_badge = script.language.to_ascii_uppercase();
+    let header = container(
+        row![
+            container(
+                text(lang_badge)
+                    .size(9.5)
+                    .font(bold_font())
+                    .wrapping(text::Wrapping::None)
+                    .color(brand_deep),
+            )
+            .padding([2, 6])
+            .style(move |_| flat_surface(p.brand_soft, 5.0.into())),
+            text(format!("{line_count} 行"))
+                .size(10.0)
+                .font(mono_font())
+                .wrapping(text::Wrapping::None)
+                .color(ink3),
+            space::horizontal(),
+            button(
+                text("复制")
+                    .size(10.2)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(brand_deep),
+            )
+            .padding([3, 7])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, ink1, 5.0.into()))
+            .on_press(Message::Design(DesignMessage::CopySourceScript)),
+            button(
+                text("导出")
+                    .size(10.2)
+                    .font(ui_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            )
+            .padding([3, 7])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 5.0.into()))
+            .on_press(Message::Design(DesignMessage::ExportSourceScript)),
+            button(
+                text("换绑")
+                    .size(10.2)
+                    .font(ui_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+            )
+            .padding([3, 7])
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 5.0.into()))
+            .on_press(Message::Design(DesignMessage::PickSourceScriptFile)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 8])
+    .width(Length::Fill)
+    .style(move |_| flat_surface(sp.gutter_bg, 0.0.into()));
+
+    let mut meta_lines = column![].spacing(2).width(Length::Fill);
+    if let Some(ref spath) = script.path {
+        meta_lines = meta_lines.push(
+            text(format!("来源：{spath}"))
+                .size(10.0)
+                .font(mono_font())
+                .color(ink2),
+        );
+    }
+    if let Some(ref cmd) = script.run_command {
+        meta_lines = meta_lines.push(
+            text(format!("重跑：{cmd}"))
+                .size(10.0)
+                .font(mono_font())
+                .color(brand_deep),
+        );
+    }
+    if !script.note.trim().is_empty() {
+        meta_lines = meta_lines.push(
+            text(script.note.as_str())
+                .size(10.2)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        );
+    }
+
+    let code_body = row![
+        container(
+            text(gutter_nums)
+                .size(10.8)
+                .line_height(text::LineHeight::Absolute(iced::Pixels(16.5)))
+                .font(mono_font())
+                .color(sp.line_num),
+        )
+        .padding([8, 6])
+        .style(move |_| flat_surface(sp.gutter_bg, 0.0.into())),
+        container(space::horizontal())
+            .width(Length::Fixed(1.0))
+            .height(Length::Fill)
+            .style(move |_| flat_surface(border_c, 0.0.into())),
+        container(code_view)
+            .width(Length::Fixed(code_min_w))
+            .padding([8, 10]),
+    ]
+    .spacing(0)
+    .align_y(Alignment::Start);
+
+    let scroll = scrollable(code_body)
+        .direction(scrollable::Direction::Both {
+            vertical: scrollable::Scrollbar::new().width(6).scroller_width(5),
+            horizontal: scrollable::Scrollbar::new().width(6).scroller_width(5),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    let mut card_col = column![header].spacing(0).height(Length::Fill);
+    if script.path.is_some() || script.run_command.is_some() || !script.note.trim().is_empty() {
+        card_col = card_col.push(
+            container(meta_lines)
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(move |_| flat_surface(p.bg_tint_solid, 0.0.into())),
+        );
+    }
+    card_col = card_col.push(scroll);
+
+    container(card_col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| flat_surface(p.bg_code, 9.0.into()))
+        .clip(true)
+        .into()
 }

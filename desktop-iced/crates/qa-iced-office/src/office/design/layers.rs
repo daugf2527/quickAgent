@@ -137,27 +137,32 @@ pub(super) fn view_left_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Elem
             // Krita-style quick Blend Mode + Opacity slider for active layer
             let mut docker_top = column![].spacing(6);
             if let Some(sel) = st.selected_node() {
-                let mut blend_row = row![].spacing(3);
-                for bm in BlendMode::ALL {
-                    let active = sel.blend_mode == bm;
-                    blend_row = blend_row.push(
-                        button(
-                            text(bm.label())
-                                .size(9.8)
-                                .font(if active { semibold_font() } else { ui_font() })
-                                .shaping(text::Shaping::Advanced)
-                                .color(if active { brand_deep } else { ink2 }),
-                        )
-                        .padding([3, 6])
-                        .style(flat_button(
-                            if active { p.brand_soft } else { p.bg_tint_solid },
-                            p.bg_tint_hover,
-                            ink1,
-                            5.0.into(),
-                        ))
-                        .on_press(Message::Design(DesignMessage::SetBlendMode(bm))),
-                    );
+                let mut blend_rows = column![].spacing(3);
+                for chunk in BlendMode::ALL.chunks(3) {
+                    let mut blend_row = row![].spacing(3);
+                    for &bm in chunk {
+                        let active = sel.blend_mode == bm;
+                        blend_row = blend_row.push(
+                            button(
+                                text(bm.label())
+                                    .size(9.8)
+                                    .font(if active { semibold_font() } else { ui_font() })
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if active { brand_deep } else { ink2 }),
+                            )
+                            .padding([3, 6])
+                            .style(flat_button(
+                                if active { p.brand_soft } else { p.bg_tint_solid },
+                                p.bg_tint_hover,
+                                ink1,
+                                5.0.into(),
+                            ))
+                            .on_press(Message::Design(DesignMessage::SetBlendMode(bm))),
+                        );
+                    }
+                    blend_rows = blend_rows.push(blend_row);
                 }
+                let blend_row = blend_rows;
                 let opacity_row = row![
                     text("不透明度")
                         .size(10.2)

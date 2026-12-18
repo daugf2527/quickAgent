@@ -384,7 +384,7 @@ pub(in crate::views) fn view_target_composer<'a>(
             .filter(|ws| !ws.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| app.active_workspace());
-        let (strip, divider) = view_composer_attachments(
+        let strip = view_composer_attachments(
             attachments,
             &workspace,
             app.tone.ring_track(),
@@ -392,7 +392,7 @@ pub(in crate::views) fn view_target_composer<'a>(
             app.permission_task(target),
             p,
         );
-        card_inner = card_inner.push(strip).push(divider);
+        card_inner = card_inner.push(strip);
     }
 
     let editor_h = if compact {
