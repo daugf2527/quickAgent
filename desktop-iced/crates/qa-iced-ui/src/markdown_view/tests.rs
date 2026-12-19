@@ -286,3 +286,168 @@ fn bottom_link_pills_hide_images_and_sources_but_keep_other_downloads_and_web_ur
         assert!(should_surface_link_pill(shown), "should keep pill for {shown}");
     }
 }
+
+#[test]
+fn markdown_surface_tokens_match_paper_booktabs_and_frosted_code_across_all_tones() {
+    use crate::theme::PaperTone;
+
+    for tone in [PaperTone::PureWhite, PaperTone::WarmCotton, PaperTone::FlatInk] {
+        let off = markdown_surface_tokens(tone.palette(), false);
+        assert!(
+            off.code_bg.a >= 0.82 && off.code_bg.a <= 0.94,
+            "code paper inset should shield background glare for {tone:?}, got {}",
+            off.code_bg.a
+        );
+        assert_eq!(off.card_border_width, 1.0);
+        assert_eq!(off.card_shadow.blur_radius, 0.0);
+        assert!(
+            off.table_header_rule.a >= 0.12 && off.table_header_rule.a <= 0.30,
+            "booktabs header rule should be crisp for {tone:?}, got {}",
+            off.table_header_rule.a
+        );
+        assert!(
+            off.table_bottom_rule.a >= 0.10 && off.table_bottom_rule.a <= 0.25,
+            "booktabs bottom rule should be subtle yet clear for {tone:?}, got {}",
+            off.table_bottom_rule.a
+        );
+        assert!(
+            off.table_header_rule.a >= off.table_bottom_rule.a,
+            "header rule should be at least as strong as bottom rule for {tone:?}"
+        );
+        assert!(
+            off.card_border.a > 0.03 && off.card_border.a < 0.15,
+            "card hairline border should stay quiet for {tone:?}, got {}",
+            off.card_border.a
+        );
+        assert!(
+            off.math_bg.a > 0.50 && off.math_bg.a < 0.80,
+            "math card should remain legible over bright wallpaper for {tone:?}, got {}",
+            off.math_bg.a
+        );
+
+        let on = markdown_surface_tokens(tone.palette(), true);
+        assert_eq!(on.card_border_width, 0.0, "weather mode replaces border with shadow");
+        assert!(on.card_shadow.blur_radius >= 8.0, "weather mode should apply a fine shadow");
+        assert!(on.card_shadow.color.a > 0.04, "weather mode shadow must be visible");
+        assert_eq!(on.code_bg.a, 1.0, "weather mode code block should be fully opaque");
+        assert_eq!(on.math_bg.a, 1.0, "weather mode math block should be fully opaque");
+        if !tone.is_dark() {
+            assert_eq!(on.code_bg, iced::Color::WHITE, "light weather mode uses pure white");
+            assert_eq!(on.math_bg, iced::Color::WHITE, "light weather mode math uses pure white");
+        }
+    }
+}
+
+#[test]
+fn booktabs_table_normalizes_status_and_keeps_short_two_column_tables_compact() {
+    use table_block::{CellStatus, classify_cell_status, compute_column_widths};
+
+    assert_eq!(classify_cell_status("✅ 已实现"), CellStatus::Done("已实现"));
+    assert_eq!(
+        classify_cell_status("✅ `Skill` 与蓝图已实现"),
+        CellStatus::Done("`Skill` 与蓝图已实现")
+    );
+    assert_eq!(
+        classify_cell_status("尚未实现，依赖视觉观察与辅助测量"),
+        CellStatus::Todo("尚未实现，依赖视觉观察与辅助测量")
+    );
+    assert_eq!(classify_cell_status("虚拟数位笔与逐点压感"), CellStatus::Plain("虚拟数位笔与逐点压感"));
+
+    let headers = vec!["能力".to_owned(), "实现情况".to_owned()];
+    let rows = vec![
+        vec!["虚拟数位笔与逐点压感".to_owned(), "✅ 已实现".to_owned()],
+        vec!["局部比例坐标系".to_owned(), "✅ 已实现".to_owned()],
+    ];
+    let widths = compute_column_widths(&headers, &rows, 2, 820.0);
+    let total: f32 = widths.iter().sum();
+    assert!(
+        total < 520.0,
+        "short 2-column table should stay compact instead of stretching across 820px, got {total} ({widths:?})"
+    );
+}
+
+#[test]
+fn vertical_flow_parser_detects_arrow_steps_and_skips_ascii_diagrams() {
+    let flow = "观察参考图\n↓\n明确关键形体与测量基准\n↓\n建立整体比例关系\n↓\n检查各个部位之间的比例";
+    let steps = code_block::parse_vertical_flow(flow).expect("should parse vertical step flow");
+    assert_eq!(
+        steps,
+        vec![
+            "观察参考图",
+            "明确关键形体与测量基准",
+            "建立整体比例关系",
+            "检查各个部位之间的比例",
+        ]
+    );
+
+    let ascii_box = "观察参考图\n↓\n┌── 是否合格? ──┐\n│              │\n否             是";
+    assert!(code_block::parse_vertical_flow(ascii_box).is_none());
+
+    let plain_notes = "第一行\n第二行\n第三行";
+    assert!(code_block::parse_vertical_flow(plain_notes).is_none());
+}
+
+#[test]
+fn code_block_resolves_languages_formats_json_and_highlights_code_and_diagrams() {
+    use crate::theme::PaperTone;
+    use iced::Font;
+
+    let rust_spec = code_block::resolve_code_spec("rust", "fn main() {}");
+    assert_eq!(rust_spec.badge, "RUST");
+    assert_eq!(rust_spec.syntax_hint.as_deref(), Some("snippet.rs"));
+    assert!(!rust_spec.is_plain_text);
+
+    let ts_spec = code_block::resolve_code_spec("ts", "const x = 42;");
+    assert_eq!(ts_spec.badge, "TYPESCRIPT");
+    assert!(!ts_spec.is_plain_text);
+
+    let json_raw = r#"{"ok":true,"items":[1,2]}"#;
+    let json_spec = code_block::resolve_code_spec("", json_raw);
+    assert_eq!(json_spec.badge, "JSON");
+    assert!(json_spec.is_json);
+    let formatted_json = code_block::format_code_for_display(&json_spec, json_raw);
+    assert!(formatted_json.contains('\n'), "minified JSON should be pretty-printed");
+    assert!(formatted_json.contains("\"ok\": true"));
+
+    let rust_src = "fn greet(name: &str) -> String {\n    // comment\n    format!(\"hi {name}\")\n}";
+    for (lang, src) in [
+        ("rust", rust_src),
+        ("python", "def add(a, b):\n    # sum\n    return \"ok\" if a > 0 else b"),
+        ("typescript", "const total = 42;\n// label\nexport function run(x) { return \"done\"; }"),
+        ("json", &formatted_json),
+        ("bash", "# comment\nif [ -n \"$HOME\" ]; then echo \"ok\"; fi"),
+        ("sql", "-- query\nSELECT id, 'ok' FROM users WHERE active = 1;"),
+    ] {
+        let spec = code_block::resolve_code_spec(lang, src);
+        for tone in [PaperTone::PureWhite, PaperTone::FlatInk] {
+            let p = tone.palette();
+            let spans = code_block::highlight_code_spans(&spec, src, p, Font::MONOSPACE);
+            assert_eq!(spans.iter().map(|s| s.text.as_str()).collect::<String>(), src);
+            let distinct_colors = spans
+                .iter()
+                .map(|s| {
+                    (
+                        (s.color.r * 255.0) as u8,
+                        (s.color.g * 255.0) as u8,
+                        (s.color.b * 255.0) as u8,
+                    )
+                })
+                .collect::<std::collections::HashSet<_>>();
+            assert!(
+                distinct_colors.len() >= 3,
+                "expected rich syntax coloring for lang={lang} {tone:?}, got only {distinct_colors:?}"
+            );
+        }
+    }
+
+    let diagram = "观察参考图\n   ↓\n┌── 是否合格? ──┐\n│              │\n否             是";
+    let diag_spec = code_block::resolve_code_spec("text", diagram);
+    assert!(diag_spec.is_plain_text);
+    let p = PaperTone::PureWhite.palette();
+    let diag_spans = code_block::highlight_code_spans(&diag_spec, diagram, p, Font::MONOSPACE);
+    assert_eq!(diag_spans.iter().map(|s| s.text.as_str()).collect::<String>(), diagram);
+    let arrow_span = diag_spans.iter().find(|s| s.text.contains('↓')).unwrap();
+    let label_span = diag_spans.iter().find(|s| s.text.contains("观察参考图")).unwrap();
+    assert_eq!(arrow_span.color, rgba(p.brand));
+    assert_eq!(label_span.color, rgba(p.ink_1));
+}

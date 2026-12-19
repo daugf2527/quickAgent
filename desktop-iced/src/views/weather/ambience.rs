@@ -1,6 +1,9 @@
 //! Full-width weather: light behind the text, falling rain above the transcript.
 mod paper;
 mod sky;
+pub fn is_active(app: &AppRuntime) -> bool {
+    sky::active_scene(app).is_some()
+}
 pub fn view(app: &AppRuntime) -> Element<'static, Message> {
     sky::view(app)
 }

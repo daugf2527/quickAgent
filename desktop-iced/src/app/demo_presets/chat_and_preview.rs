@@ -25,6 +25,31 @@ impl QuickAgentApp {
         tasks_out: &mut Vec<Task<Message>>,
     ) -> bool {
         match shot_state {
+                    Some("flow_blueprint_sky") => {
+                        self.try_apply_chat_and_preview_preset(Some("flow_blueprint"), tasks_out);
+                        self.state.weather.scene = crate::weather::Scene::Clear;
+                        self.state.weather.ui.preview_minute = Some(720);
+                    }
+                    Some("chat_weather_blocks") => {
+                        const TASK: &str = "demo-weather-blocks";
+                        let workspace = self.state.active_workspace();
+                        let task = serde_json::from_value(json!({
+                            "task_id": TASK, "status": "completed", "title": "天气纸面排版验收", "workspace": workspace,
+                        })).expect("weather blocks mock task");
+                        self.state.tasks.push(task);
+                        let body = "### 六、绘画经验现在可以按照形体比例复用\n\n现在的检索键：\n\n```text\n画风 → 对象 → 视角 → 比例特征 → 问题 → 绘画策略\n```\n\n例如以后遇到一只细长眼睛，可以这样检索：\n\n```javascript\ndesign.recall_strategies({\n  subject: \"eye\",\n  view: \"three_quarter\",\n  proportions: { eyeOpening: 0.28, irisOverEye: 0.36 },\n  include_evidence: true\n})\n```\n\n| 能力 | 实现情况 |\n| --- | --- |\n| 虚拟数位笔与逐点压感 | ✅ 已实现 |\n| 自主阶段验收与局部返工 | ✅ `Skill` 与蓝图已实现 |\n| 自动识别人脸解剖关键点 | 尚未实现，依赖视觉观察 |";
+                        let events: Vec<AgentEventItem> = [
+                            json!({"seq":1,"type":"turn/start","data":{"turn":1}}),
+                            json!({"seq":2,"type":"user/message","data":{"text":"看看天气开启下的代码块和表格"}}),
+                            json!({"seq":3,"type":"assistant/message","data":{"text":body}}),
+                        ].into_iter().map(|event| serde_json::from_value(event).expect("weather blocks mock event")).collect();
+                        self.state.active_task_id = Some(TASK.into());
+                        self.state.hero_mode = false;
+                        self.state.right_open = false;
+                        self.state.weather.scene = crate::weather::Scene::Clear;
+                        self.state.weather.ui.preview_minute = Some(720);
+                        self.state.apply_chat_events(events);
+                    }
                     Some(name @ ("sky_dawn" | "sky_day" | "sky_dusk" | "sky_night")) => {
                         self.try_apply_chat_and_preview_preset(Some("shared_chat_main"), tasks_out);
                         let weather = &mut self.state.weather;

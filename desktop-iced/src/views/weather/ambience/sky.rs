@@ -10,11 +10,22 @@ use iced::widget::{
 use iced::{Element, Event, Length, Rectangle, mouse, wgpu, window};
 use std::time::{Duration, Instant};
 
-pub(super) fn view(app: &AppRuntime) -> Element<'static, Message> {
+pub(super) fn active_scene(app: &AppRuntime) -> Option<Scene> {
     let scene = if app.snow.enabled {
         Scene::Snow
     } else {
         app.weather.effect()
+    };
+    matches!(
+        scene,
+        Scene::Clear | Scene::Cloud | Scene::Mist | Scene::Rain | Scene::Snow
+    )
+    .then_some(scene)
+}
+
+pub(super) fn view(app: &AppRuntime) -> Element<'static, Message> {
+    let Some(scene) = active_scene(app) else {
+        return space().width(Length::Fill).height(Length::Fill).into();
     };
     let kind = match scene {
         Scene::Clear => 0.,
@@ -22,7 +33,7 @@ pub(super) fn view(app: &AppRuntime) -> Element<'static, Message> {
         Scene::Mist => 2.,
         Scene::Rain => 3.,
         Scene::Snow => 4.,
-        _ => return space().width(Length::Fill).height(Length::Fill).into(),
+        _ => unreachable!(),
     };
     let dark = app.tone.is_dark();
     let light = app.weather.lighting();

@@ -1,6 +1,6 @@
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{FileOpenKind, VisualEvidenceItem, classify_file_open_kind, workspace_basename};
-use crate::markdown_view::{MarkdownMedia, render_markdown, render_reasoning};
+use crate::markdown_view::{MarkdownMedia, render_markdown_with_weather, render_reasoning_with_weather};
 use crate::state::{
     AppRuntime, CompactText, ConfirmAction, ConfirmDialogState, Message, PermissionTarget,
     TranscriptBlock, UserQuestion,
@@ -75,11 +75,12 @@ pub(super) fn view_message_block<'a>(
             question,
             ..
         } => {
+            let weather_active = main && crate::views::weather::ambience::is_active(app);
             let mut acol = column![].spacing(10);
             if detail && !reasoning.trim().is_empty() {
                 acol = acol.push(
-                    container(render_reasoning(
-                        reasoning, (content_w - 28.0).max(160.0), p, cache,
+                    container(render_reasoning_with_weather(
+                        reasoning, (content_w - 28.0).max(160.0), p, weather_active, cache,
                         MarkdownMedia { workspace: markdown_workspace, document: None, visual_cache: Some(&app.visual_cache_paths), task_id },
                     ))
                     .padding(Padding { left: 20.0, ..Padding::ZERO }),
@@ -106,10 +107,11 @@ pub(super) fn view_message_block<'a>(
             if show_body && let Some(question) = question {
                 acol = acol.push(view_user_question(app, target, seq, question, p));
             } else if show_body && !body.trim().is_empty() {
-                acol = acol.push(render_markdown(
+                acol = acol.push(render_markdown_with_weather(
                     body,
                     (content_w - 8.0).max(100.0),
                     p,
+                    weather_active,
                     cache,
                     MarkdownMedia { workspace: markdown_workspace, document: None, visual_cache: Some(&app.visual_cache_paths), task_id },
                     |code| Message::CopyToClipboard(code, "已复制代码块".into()),

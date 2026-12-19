@@ -12,11 +12,13 @@ use crate::theme::{Palette, flat_button, flat_surface, ghost_button, rgba};
 use crate::widgets::leaf_dot;
 use cosmic_text::Weight as CosmicWeight;
 use iced::widget::{Id, button, column, container, image, row, space, svg, text};
-use iced::{Alignment, Color, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow, Vector};
 
 
+mod code_block;
 mod formula;
 mod parser;
+mod table_block;
 #[cfg(test)]
 mod tests;
 
@@ -47,7 +49,7 @@ pub fn render_user_message<'a>(
     let sanitized = crate::math_format::sanitize_pasted_katex_text(raw);
     let blocks = parse_markdown_blocks(&sanitized);
     if has_user_markup(&blocks) {
-        render_blocks(&sanitized, blocks, max_width, p, cache, false, media, on_copy, on_link)
+        render_blocks(&sanitized, blocks, max_width, p, cache, false, false, media, on_copy, on_link)
     } else {
         cache.render_selectable_text(&sanitized, 14.0, 23.0, max_width, p.ink_1, CosmicWeight::MEDIUM, false)
     }
@@ -62,7 +64,21 @@ pub fn render_markdown<'a>(
     on_copy: impl Fn(String) -> Message + 'a,
     on_link: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
-    render_blocks(raw, parse_markdown_blocks(raw), max_width, p, cache, false, media, on_copy, on_link)
+    render_markdown_with_weather(raw, max_width, p, false, cache, media, on_copy, on_link)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_markdown_with_weather<'a>(
+    raw: &str,
+    max_width: f32,
+    p: Palette,
+    weather_active: bool,
+    cache: &MacTextCache,
+    media: MarkdownMedia<'_>,
+    on_copy: impl Fn(String) -> Message + 'a,
+    on_link: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    render_blocks(raw, parse_markdown_blocks(raw), max_width, p, cache, false, weather_active, media, on_copy, on_link)
 }
 
 pub fn reasoning_summary(raw: &str) -> Option<String> {
@@ -78,13 +94,117 @@ pub fn render_reasoning<'a>(
     cache: &MacTextCache,
     media: MarkdownMedia<'_>,
 ) -> Element<'a, Message> {
+    render_reasoning_with_weather(raw, max_width, p, false, cache, media)
+}
+
+pub fn render_reasoning_with_weather<'a>(
+    raw: &str,
+    max_width: f32,
+    p: Palette,
+    weather_active: bool,
+    cache: &MacTextCache,
+    media: MarkdownMedia<'_>,
+) -> Element<'a, Message> {
     let raw = crate::state::normalize_reasoning(raw);
     render_blocks(
-        &raw, parse_markdown_blocks(&raw), max_width, p, cache, true, media,
+        &raw, parse_markdown_blocks(&raw), max_width, p, cache, true, weather_active, media,
         |code| Message::CopyToClipboard(code, "已复制代码块".into()), Message::OpenLink,
     )
 }
 
+pub(super) fn is_dark_palette(p: Palette) -> bool {
+    (p.bg_paper.r + p.bg_paper.g + p.bg_paper.b) < 1.5
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MarkdownSurfaceTokens {
+    pub(super) card_border: Color,
+    pub(super) card_border_width: f32,
+    pub(super) card_shadow: Shadow,
+    pub(super) code_bg: Color,
+    pub(super) math_bg: Color,
+    pub(super) math_border: Color,
+    pub(super) table_header_rule: Color,
+    pub(super) table_bottom_rule: Color,
+    pub(super) table_divider: Color,
+    pub(super) rule_bg: Color,
+}
+
+pub(super) fn markdown_surface_tokens(p: Palette, weather_active: bool) -> MarkdownSurfaceTokens {
+    let dark = is_dark_palette(p);
+    let ink = |a: f32| Color::from_rgba8(p.ink_1[0], p.ink_1[1], p.ink_1[2], a);
+    let (card_border, card_border_width, card_shadow, code_bg, math_bg, math_border) =
+        if weather_active {
+            // Over live weather ambience, lift cards as crisp opaque paper sheets
+            // with a delicate ambient shadow instead of a hard hairline border.
+            let shadow = if dark {
+                Shadow {
+                    color: Color::from_rgba8(0, 0, 0, 0.36),
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 12.0,
+                }
+            } else {
+                Shadow {
+                    color: ink(0.085),
+                    offset: Vector::new(0.0, 1.5),
+                    blur_radius: 10.0,
+                }
+            };
+            let elevated = if dark {
+                Color { a: 1.0, ..p.bg_code }
+            } else {
+                Color::WHITE
+            };
+            (Color::TRANSPARENT, 0.0, shadow, elevated, elevated, Color::TRANSPARENT)
+        } else {
+            (
+                ink(if dark { 0.09 } else { 0.055 }),
+                1.0,
+                Shadow::default(),
+                Color { a: if dark { 0.86 } else { 0.88 }, ..p.bg_code },
+                Color { a: if dark { 0.62 } else { 0.68 }, ..p.brand_mist },
+                Color::from_rgba8(
+                    p.brand[0],
+                    p.brand[1],
+                    p.brand[2],
+                    if dark { 0.22 } else { 0.14 },
+                ),
+            )
+        };
+    MarkdownSurfaceTokens {
+        card_border,
+        card_border_width,
+        card_shadow,
+        code_bg,
+        math_bg,
+        math_border,
+        table_header_rule: ink(if dark { 0.24 } else { 0.14 }),
+        table_bottom_rule: ink(if dark { 0.18 } else { 0.12 }),
+        table_divider: ink(if dark { 0.10 } else { 0.07 }),
+        rule_bg: ink(if dark { 0.14 } else { 0.10 }),
+    }
+}
+
+pub(super) fn surface_card(
+    bg: Color,
+    border_color: Color,
+    border_width: f32,
+    shadow: Shadow,
+    radius: iced::border::Radius,
+) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius,
+        },
+        shadow,
+        ..container::Style::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_blocks<'a>(
     raw: &str,
     blocks: Vec<MdBlock>,
@@ -92,6 +212,7 @@ fn render_blocks<'a>(
     p: Palette,
     cache: &MacTextCache,
     compact: bool,
+    weather_active: bool,
     media: MarkdownMedia<'_>,
     on_copy: impl Fn(String) -> Message + 'a,
     on_link: impl Fn(String) -> Message + 'a,
@@ -105,6 +226,7 @@ fn render_blocks<'a>(
     let ink1 = rgba(p.ink_1);
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
+    let surface = markdown_surface_tokens(p, weather_active);
 
     for (block_idx, block) in blocks.into_iter().enumerate() {
         match block {
@@ -258,45 +380,9 @@ fn render_blocks<'a>(
                 }
             }
             MdBlock::Code { lang, code } => {
-                let header_label = if lang.is_empty() {
-                    "CODE".to_string()
-                } else {
-                    lang.to_uppercase()
-                };
-                let copy_msg = on_copy(code.clone());
-                let code_el = cache.render_selectable_text(
-                    &code,
-                    12.5,
-                    20.0,
-                    (max_width - 36.0).max(160.0),
-                    p.ink_1,
-                    CosmicWeight::NORMAL,
-                    true,
-                );
-                let card = container(
-                    column![
-                        row![
-                            text(header_label).size(10.5).color(ink3),
-                            space::horizontal(),
-                            button(
-                                text("复制代码")
-                                    .size(11.5)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(brand),
-                            )
-                            .padding([2, 4])
-                            .style(ghost_button(brand, ink1))
-                            .on_press(copy_msg),
-                        ]
-                        .align_y(Alignment::Center),
-                        code_el,
-                    ]
-                    .spacing(8),
-                )
-                .padding(Padding::from([12, 16]))
-                .width(Length::Fixed(max_width))
-                .style(move |_| flat_surface(p.bg_code, 18.0.into()));
-                col = col.push(card);
+                col = col.push(code_block::render_code_block(
+                    &lang, &code, max_width, p, surface, cache, &on_copy,
+                ));
             }
             MdBlock::Math(latex) => {
                 let math_el = formula::render(&latex, compact, p, cache);
@@ -331,154 +417,28 @@ fn render_blocks<'a>(
                 )
                 .padding(Padding::from([10, 16]))
                 .width(Length::Fixed(max_width))
-                .style(move |_| flat_surface(p.brand_mist, 16.0.into()));
+                .style(move |_| {
+                    surface_card(
+                        surface.math_bg,
+                        surface.math_border,
+                        surface.card_border_width,
+                        surface.card_shadow,
+                        14.0.into(),
+                    )
+                });
                 col = col.push(card);
             }
             MdBlock::Table { headers, rows } => {
-                let col_count = headers
-                    .len()
-                    .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
-                    .max(1);
-
-                // Estimate natural width per column (CJK counts ~2 display units, Latin ~1)
-                let display_units = |s: &str| -> usize {
-                    s.chars()
-                        .map(|c| if c.is_ascii() { 1 } else { 2 })
-                        .sum()
-                };
-                let mut natural_widths: Vec<f32> = vec![84.0; col_count];
-                for (ci, h) in headers.iter().enumerate().take(col_count) {
-                    let w = (display_units(h) as f32 * 7.8 + 26.0).clamp(84.0, 240.0);
-                    natural_widths[ci] = natural_widths[ci].max(w);
-                }
-                for r in &rows {
-                    for (ci, cell) in r.iter().enumerate().take(col_count) {
-                        let w = (display_units(cell) as f32 * 7.4 + 26.0).clamp(84.0, 260.0);
-                        natural_widths[ci] = natural_widths[ci].max(w);
-                    }
-                }
-                let natural_sum: f32 = natural_widths.iter().sum();
-                let target_w = max_width.max(240.0);
-                let col_widths: Vec<f32> = if natural_sum < target_w {
-                    let scale = target_w / natural_sum.max(1.0);
-                    natural_widths.iter().map(|w| w * scale).collect()
-                } else {
-                    natural_widths
-                };
-                let table_total_w: f32 = col_widths.iter().sum();
-
-                let mut tcol = column![].spacing(0);
-
-                // Header row (`bg_tint_solid`, bold `ink_1`, zero borders)
-                let mut hrow = row![].spacing(0).align_y(Alignment::Center);
-                for ci in 0..col_count {
-                    let htxt = headers.get(ci).cloned().unwrap_or_default();
-                    let cw = col_widths[ci];
-                    hrow = hrow.push(
-                        container(
-                            text(htxt)
-                                .size(12.2)
-                                .font(crate::views::semibold_font())
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink1),
-                        )
-                        .width(Length::Fixed(cw))
-                        .padding(Padding::from([8, 12])),
-                    );
-                }
-                tcol = tcol.push(
-                    container(hrow)
-                        .width(Length::Fixed(table_total_w))
-                        .style(move |_| {
-                            flat_surface(
-                                p.bg_tint_solid,
-                                iced::border::Radius {
-                                    top_left: 12.0,
-                                    top_right: 12.0,
-                                    bottom_right: 0.0,
-                                    bottom_left: 0.0,
-                                },
-                            )
-                        }),
-                );
-
-                // Alternating zebra rows (`bg_paper` / `bg_tint_panel`, zero borders)
-                let row_len = rows.len();
-                for (ri, r) in rows.into_iter().enumerate() {
-                    let is_odd = ri % 2 == 1;
-                    let is_last = ri + 1 == row_len;
-                    let mut rrow = row![].spacing(0).align_y(Alignment::Start);
-                    for ci in 0..col_count {
-                        let cell_raw = r.get(ci).cloned().unwrap_or_default();
-                        let cell_clean = cell_raw.replace("**", "").replace('`', "");
-                        let cw = col_widths[ci];
-                        let cell_color = if ci == 0 { p.ink_1 } else { p.ink_2 };
-                        let cell_weight = if ci == 0 {
-                            CosmicWeight::SEMIBOLD
-                        } else {
-                            CosmicWeight::NORMAL
-                        };
-                        rrow = rrow.push(
-                            container(cache.render_selectable_text(
-                                &cell_clean,
-                                12.5,
-                                19.0,
-                                (cw - 24.0).max(48.0),
-                                cell_color,
-                                cell_weight,
-                                false,
-                            ))
-                            .width(Length::Fixed(cw))
-                            .padding(Padding::from([8, 12])),
-                        );
-                    }
-                    let row_bg = if is_odd { p.bg_tint_panel } else { p.bg_paper };
-                    let radius = if is_last {
-                        iced::border::Radius {
-                            top_left: 0.0,
-                            top_right: 0.0,
-                            bottom_right: 12.0,
-                            bottom_left: 12.0,
-                        }
-                    } else {
-                        0.0.into()
-                    };
-                    tcol = tcol.push(
-                        container(rrow)
-                            .width(Length::Fixed(table_total_w))
-                            .style(move |_| flat_surface(row_bg, radius)),
-                    );
-                }
-
-                let table_box: Element<'a, Message> = if table_total_w > target_w + 1.0 {
-                    crate::theme::paper_scroll_x(
-                        tcol.padding(Padding {
-                            bottom: 6.0,
-                            ..Padding::ZERO
-                        }),
-                        p,
-                    )
-                    .width(Length::Fixed(target_w))
-                    .into()
-                } else {
-                    container(tcol)
-                        .width(Length::Fixed(target_w))
-                        .into()
-                };
-
-                col = col.push(
-                    container(table_box)
-                        .padding(2)
-                        .width(Length::Fixed(max_width))
-                        .style(move |_| flat_surface(p.bg_code, 14.0.into())),
-                );
+                col = col.push(table_block::render_table_block(
+                    &headers, rows, max_width, p, surface, cache,
+                ));
             }
             MdBlock::Rule => {
                 col = col.push(
                     container(space())
                         .width(Length::Fixed(max_width * 0.45))
-                        .height(Length::Fixed(1.5))
-                        .style(move |_| flat_surface(p.bg_tint_hover, 1.0.into())),
+                        .height(Length::Fixed(1.0))
+                        .style(move |_| flat_surface(surface.rule_bg, 1.0.into())),
                 );
             }
         }

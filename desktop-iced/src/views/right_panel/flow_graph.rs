@@ -12,7 +12,7 @@ use crate::views::chat::view_user_text;
 use crate::views::{bold_font, mono_font, panel_resizer, semibold_font};
 use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
 
 use super::flow_edges::{
     FlowEdgeSpec, RowOutgoingEdge, branch_col_center_ratio, edge_style_for_status,
@@ -95,28 +95,96 @@ fn view_edge_legend<'a>(has_subagent: bool, p: Palette) -> Element<'a, Message> 
         .into()
 }
 
+fn flow_elevation_shadow(p: Palette) -> Shadow {
+    if p.bg_paper.r < 0.5 {
+        Shadow {
+            color: Color::from_rgba8(0, 0, 0, 0.36),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 12.0,
+        }
+    } else {
+        Shadow {
+            color: Color::from_rgba8(p.ink_1[0], p.ink_1[1], p.ink_1[2], 0.085),
+            offset: Vector::new(0.0, 1.5),
+            blur_radius: 10.0,
+        }
+    }
+}
+
+fn flow_elevated_bg(p: Palette) -> Color {
+    if p.bg_paper.r < 0.5 {
+        Color { a: 1.0, ..p.bg_code }
+    } else {
+        Color::WHITE
+    }
+}
+
+fn flow_card_style(
+    bg: Color,
+    border_color: Color,
+    border_width: f32,
+    radius: iced::border::Radius,
+    weather_active: bool,
+    p: Palette,
+) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius,
+        },
+        shadow: if weather_active {
+            flow_elevation_shadow(p)
+        } else {
+            Shadow::default()
+        },
+        ..container::Style::default()
+    }
+}
+
 fn view_standard_node<'a>(
     node: &FlowCardNode,
     is_sel: bool,
+    weather_active: bool,
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
+    let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
     let dot_c = status_dot_color(node.status, p);
 
     let is_progress = node.kind == "progress";
     let base_bg = if is_sel {
         p.brand_soft
+    } else if weather_active {
+        flow_elevated_bg(p)
     } else if node.kind == "request" {
         p.bg_user
     } else if node.kind == "plan_hub" {
         p.brand_mist
-    } else if is_progress {
-        p.bg_tint_solid
     } else {
-        p.bg_paper
+        p.bg_tint_solid
+    };
+    let hover_bg = if is_sel {
+        p.brand_soft
+    } else if weather_active {
+        p.brand_mist
+    } else {
+        p.bg_tint_hover
+    };
+    let border_c = if is_sel && weather_active {
+        brand
+    } else {
+        Color::TRANSPARENT
+    };
+    let border_w = if is_sel && weather_active { 1.5 } else { 0.0 };
+    let shadow = if weather_active {
+        flow_elevation_shadow(p)
+    } else {
+        Shadow::default()
     };
     let eyebrow_c = match node.kind {
         "request" | "plan_hub" => brand_deep,
@@ -188,7 +256,23 @@ fn view_standard_node<'a>(
     button(inner)
         .width(Length::Fill)
         .padding(Padding::from(if is_progress { [10, 14] } else { [12, 16] }))
-        .style(flat_button(base_bg, p.bg_tint_hover, ink1, 15.0.into()))
+        .style(move |_theme, status| {
+            let fill = match status {
+                button::Status::Hovered | button::Status::Pressed => hover_bg,
+                _ => base_bg,
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: ink1,
+                border: Border {
+                    color: border_c,
+                    width: border_w,
+                    radius: 15.0.into(),
+                },
+                shadow,
+                ..button::Style::default()
+            }
+        })
         .on_press(Message::SelectFlowFrame(Some(node.id.clone())))
         .into()
 }
@@ -196,6 +280,7 @@ fn view_standard_node<'a>(
 fn view_branch_card<'a>(
     branch: &FlowBranchLane,
     selected_id: Option<&str>,
+    weather_active: bool,
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
@@ -383,14 +468,20 @@ fn view_branch_card<'a>(
         );
     }
 
-    let border_c = if is_branch_sel {
-        brand
-    } else if branch.node.status == "running" {
-        rgba(p.ochre)
+    let bg = if weather_active {
+        flow_elevated_bg(p)
     } else {
-        p.bg_tint_hover
+        p.bg_paper
     };
-    let border_w = if is_branch_sel { 1.6 } else { 1.0 };
+    let (border_c, border_w) = if is_branch_sel {
+        (brand, 1.6)
+    } else if branch.node.status == "running" {
+        (rgba(p.ochre), 1.4)
+    } else if weather_active {
+        (Color::TRANSPARENT, 0.0)
+    } else {
+        (p.bg_tint_hover, 1.0)
+    };
 
     container(card_col)
         .width(Length::Fill)
@@ -400,15 +491,7 @@ fn view_branch_card<'a>(
             bottom: 10.0,
             left: 4.0,
         })
-        .style(move |_| container::Style {
-            background: Some(Background::Color(p.bg_paper)),
-            border: Border {
-                color: border_c,
-                width: border_w,
-                radius: 16.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| flow_card_style(bg, border_c, border_w, 16.0.into(), weather_active, p))
         .into()
 }
 
@@ -416,6 +499,7 @@ fn view_final_reply_hero<'a>(
     node: &FlowCardNode,
     turn_summary: String,
     is_sel: bool,
+    weather_active: bool,
     p: Palette,
 ) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
@@ -424,9 +508,25 @@ fn view_final_reply_hero<'a>(
     let brand = rgba(p.brand);
     let brand_deep = rgba(p.brand_deep);
 
-    let bg = if is_sel { p.brand_soft } else { p.brand_mist };
-    let border_c = if is_sel { brand_deep } else { brand };
-    let border_w = if is_sel { 2.0 } else { 1.5 };
+    let bg = if is_sel {
+        p.brand_soft
+    } else if weather_active {
+        flow_elevated_bg(p)
+    } else {
+        p.brand_mist
+    };
+    let (border_c, border_w) = if is_sel {
+        (brand_deep, if weather_active { 1.6 } else { 2.0 })
+    } else if weather_active {
+        (Color::TRANSPARENT, 0.0)
+    } else {
+        (brand, 1.5)
+    };
+    let action_pill_bg = if weather_active && !is_sel {
+        p.bg_tint_solid
+    } else {
+        p.bg_paper
+    };
 
     let header = row![
         container(
@@ -457,7 +557,7 @@ fn view_final_reply_hero<'a>(
                 .color(brand_deep),
         )
         .padding([3, 9])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 999.0.into()))
+        .style(flat_button(action_pill_bg, p.bg_tint_hover, ink1, 999.0.into()))
         .on_press(Message::CopyToClipboard(
             node.full_detail.clone(),
             "已复制最终回复".into(),
@@ -470,7 +570,7 @@ fn view_final_reply_hero<'a>(
                 .color(brand_deep),
         )
         .padding([3, 9])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 999.0.into()))
+        .style(flat_button(action_pill_bg, p.bg_tint_hover, ink1, 999.0.into()))
         .on_press(Message::SelectChatSubView(ChatSubView::Transcript)),
     ]
     .spacing(7)
@@ -531,15 +631,7 @@ fn view_final_reply_hero<'a>(
     container(column![header, body_btn].spacing(9).width(Length::Fill))
         .width(Length::Fill)
         .padding(Padding::from([14, 18]))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                color: border_c,
-                width: border_w,
-                radius: 18.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_| flow_card_style(bg, border_c, border_w, 18.0.into(), weather_active, p))
         .into()
 }
 
@@ -548,6 +640,7 @@ pub fn view_flow_canvas<'a>(
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
+    let weather_active = crate::views::weather::ambience::is_active(app);
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
     let ink3 = rgba(p.ink_3);
@@ -759,8 +852,7 @@ pub fn view_flow_canvas<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(move |_| flat_surface(p.bg_tint_panel, 20.0.into())),
+                .align_y(Alignment::Center),
             ]
             .spacing(12)
             .height(Length::Fill),
@@ -833,7 +925,7 @@ pub fn view_flow_canvas<'a>(
         let is_sel = selected_id == Some(req.id.as_str());
         let bot = has_after_req.then(|| (edge_style_for_status(next_after_req_status, "step", p).0, is_sel));
         flow_col = flow_col.push(
-            container(with_card_ports(view_standard_node(req, is_sel, p), None, bot, p))
+            container(with_card_ports(view_standard_node(req, is_sel, weather_active, p), None, bot, p))
                 .width(Length::Fixed(trunk_w)),
         );
         has_prev = true;
@@ -867,7 +959,7 @@ pub fn view_flow_canvas<'a>(
         };
         let bot = next_st.map(|st| (edge_style_for_status(st, "step", p).0, is_sel));
         flow_col = flow_col.push(
-            container(with_card_ports(view_standard_node(node, is_sel, p), top, bot, p))
+            container(with_card_ports(view_standard_node(node, is_sel, weather_active, p), top, bot, p))
                 .width(Length::Fixed(trunk_w)),
         );
         has_prev = true;
@@ -892,7 +984,7 @@ pub fn view_flow_canvas<'a>(
             Some((c, emph))
         });
         flow_col = flow_col.push(
-            container(with_card_ports(view_standard_node(hub, hub_sel, p), top, hub_bot, p))
+            container(with_card_ports(view_standard_node(hub, hub_sel, weather_active, p), top, hub_bot, p))
                 .width(Length::Fixed(trunk_w)),
         );
 
@@ -944,7 +1036,7 @@ pub fn view_flow_canvas<'a>(
                 let top_p = Some((b_color, b_sel || (ri == 0 && hub_sel)));
                 // Outgoing bottom port socket is welded directly onto each card's own actual bottom
                 // border by `view_branch_row_with_edges`, so unequal card heights stay compact & natural.
-                with_card_ports(view_branch_card(branch, selected_id, p), top_p, None, p)
+                with_card_ports(view_branch_card(branch, selected_id, weather_active, p), top_p, None, p)
             };
 
             let (outgoing, gap_h) = if !is_last_row {
@@ -1087,7 +1179,7 @@ pub fn view_flow_canvas<'a>(
         };
         let bot = next_st.map(|st| (edge_style_for_status(st, "step", p).0, is_sel));
         flow_col = flow_col.push(
-            container(with_card_ports(view_standard_node(node, is_sel, p), top, bot, p))
+            container(with_card_ports(view_standard_node(node, is_sel, weather_active, p), top, bot, p))
                 .width(Length::Fixed(trunk_w)),
         );
         has_prev = true;
@@ -1119,7 +1211,7 @@ pub fn view_flow_canvas<'a>(
         );
         flow_col = flow_col.push(
             container(with_card_ports(
-                view_final_reply_hero(final_node, turn_sum, is_sel, p),
+                view_final_reply_hero(final_node, turn_sum, is_sel, weather_active, p),
                 top,
                 bot,
                 p,
@@ -1161,7 +1253,7 @@ pub fn view_flow_canvas<'a>(
                 .align_y(Alignment::Center),
             )
             .padding([6, 16])
-            .style(move |_| flat_surface(bg, 999.0.into()))
+            .style(move |_| flow_card_style(bg, Color::TRANSPARENT, 0.0, 999.0.into(), weather_active, p))
             .into(),
             Some(end_top),
             None,
@@ -1236,7 +1328,14 @@ pub fn view_flow_canvas<'a>(
                 container(result_content)
                     .width(Length::Fixed(trunk_w))
                     .padding([9, 12])
-                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                    .style(move |_| {
+                        let bg = if weather_active {
+                            flow_elevated_bg(p)
+                        } else {
+                            p.bg_tint_solid
+                        };
+                        flow_card_style(bg, Color::TRANSPARENT, 0.0, 12.0.into(), weather_active, p)
+                    }),
             );
     }
 
@@ -1274,8 +1373,7 @@ pub fn view_flow_canvas<'a>(
 
     let stage = container(stage_body)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_panel, 18.0.into()));
+        .height(Length::Fill);
 
     let selected_node = selected_id.and_then(|id| turn_group.find_node(id));
 
@@ -1597,7 +1695,14 @@ pub fn view_flow_canvas<'a>(
             .width(Length::Fixed(drawer_w))
             .height(Length::Fill)
             .padding(14)
-            .style(move |_| flat_surface(p.bg_paper, 18.0.into()));
+            .style(move |_| {
+                let (bg, border_c, border_w) = if weather_active {
+                    (flow_elevated_bg(p), Color::TRANSPARENT, 0.0)
+                } else {
+                    (p.bg_paper, p.bg_tint_hover, 1.0)
+                };
+                flow_card_style(bg, border_c, border_w, 18.0.into(), weather_active, p)
+            });
 
         row![
             stage,

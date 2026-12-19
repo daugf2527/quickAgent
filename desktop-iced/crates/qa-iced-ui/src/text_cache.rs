@@ -118,6 +118,28 @@ impl MacTextCache {
             self.selection_color(),
         )
     }
+
+    /// Render pre-tokenized owned spans (e.g. syntax-highlighted code blocks) with
+    /// 1:1 mouse drag-to-select & copy using the current theme's selection highlight.
+    pub fn render_selectable_owned_spans<'a, M: Clone + 'a>(
+        &self,
+        spans: Vec<OwnedTextSpan>,
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        base_font: Font,
+        default_color: iced::Color,
+    ) -> Element<'a, M> {
+        selectable_rich_text(
+            spans,
+            font_size,
+            line_height,
+            max_width,
+            base_font,
+            default_color,
+            self.selection_color(),
+        )
+    }
 }
 
 fn resolve_iced_font(weight: CosmicWeight, italic: bool, mono: bool) -> Font {
