@@ -1,4 +1,8 @@
-//! Task-scoped native desktop tools. Calls without the host's task context fail closed.
+//! Task-scoped visual-ruler + anchor-tracking + procedural desktop control plugin.
+//! Replaces legacy accessibility-tree single-step computer use with:
+//! 1. Offscreen precision pixel rulers & crop/zoom (`desktop__capture`)
+//! 2. Local button/landmark patch pinning & millisecond drift matching (`desktop__pin_anchor` / `desktop__locate_anchor`)
+//! 3. Procedural multi-step batch execution with live window tracking & visual verification (`desktop__act`)
 use crate::{
     media::visual_artifacts::{self, VisualContext},
     server::{
@@ -14,10 +18,10 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
-mod grid;
 mod guard;
 #[cfg(target_os = "linux")]
 mod kwin;
@@ -25,28 +29,35 @@ mod kwin;
 mod linux;
 #[cfg(target_os = "linux")]
 mod portal;
-#[cfg(target_os = "windows")]
-mod windows;
+mod ruler;
 #[cfg(test)]
 pub(crate) mod tests;
+mod vision_match;
+#[cfg(target_os = "windows")]
+mod windows;
+
+const MAX_SNAPSHOTS: usize = 12;
+const SNAPSHOT_TTL: Duration = Duration::from_secs(300);
+const MAX_ANCHORS: usize = 64;
+const ANCHOR_TTL: Duration = Duration::from_secs(1800);
+const MAX_ACT_STEPS: usize = 32;
 
 pub(crate) fn permission(name: &str) -> Option<ToolPermission> {
     use ToolPermission::*;
     Some(match name {
         "desktop__list_windows"
-        | "desktop__screenshot_window"
-        | "desktop__read_tree"
+        | "desktop__capture"
+        | "desktop__pin_anchor"
+        | "desktop__locate_anchor"
         | "desktop__clipboard_read" => ReadOnly,
-        "desktop__focus_window"
+        "desktop__act"
         | "desktop__clipboard_write"
         | "desktop__notify"
-        | "desktop__open_app"
-        | "desktop__invoke"
-        | "desktop__mouse"
-        | "desktop__keyboard" => Execution,
+        | "desktop__open_app" => Execution,
         _ => return None,
     })
 }
+
 pub(crate) fn requires_confirmation(name: &str) -> bool {
     matches!(permission(name), Some(ToolPermission::Execution))
 }
@@ -111,11 +122,13 @@ struct Window {
     visible: bool,
     pid: Option<u32>,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Point {
     x: i32,
     y: i32,
 }
+
 #[derive(Clone, Copy, Debug)]
 enum Pointer {
     Click(u8),
@@ -124,6 +137,7 @@ enum Pointer {
     Drag(Point),
     Scroll(i32),
 }
+
 #[derive(Debug)]
 enum Keyboard {
     Text(String),
@@ -131,18 +145,6 @@ enum Keyboard {
         modifiers: Vec<&'static str>,
         key: String,
     },
-}
-#[derive(Clone)]
-struct SemanticRef {
-    bus: String,
-    sender: String,
-    path: String,
-}
-struct SemanticNode {
-    name: String,
-    role: String,
-    depth: u16,
-    action: Option<SemanticRef>,
 }
 
 #[allow(dead_code)] // Unsupported platforms use the default degradation for each capability.
@@ -153,6 +155,12 @@ trait DesktopBackend: Send + Sync + 'static {
     }
     fn screenshot(&self, _window: Option<&Window>) -> impl Future<Output = Result<Vec<u8>>> + Send {
         async { Err(unavailable()) }
+    }
+    fn cursor_position(&self) -> impl Future<Output = Result<Option<Point>>> + Send {
+        async { Ok(None) }
+    }
+    fn restore_cursor(&self, _point: Point) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
     }
     fn clipboard_read(&self) -> impl Future<Output = Result<String>> + Send {
         async { Err(unavailable()) }
@@ -189,21 +197,6 @@ trait DesktopBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<()>> + Send {
         async { Err(unavailable()) }
     }
-    fn read_tree(
-        &self,
-        _window: &Window,
-        _limit: usize,
-    ) -> impl Future<Output = Result<Vec<SemanticNode>>> + Send {
-        async { Err(unavailable()) }
-    }
-    fn invoke(
-        &self,
-        _window: &Window,
-        _node: &SemanticRef,
-        _cancel: &CancellationToken,
-    ) -> impl Future<Output = Result<()>> + Send {
-        async { Err(unavailable()) }
-    }
     fn mouse(
         &self,
         _window: &Window,
@@ -222,140 +215,651 @@ trait DesktopBackend: Send + Sync + 'static {
         async { Err(unavailable()) }
     }
 }
-#[cfg(not(target_os = "windows"))]
+
 fn unavailable() -> anyhow::Error {
     fault(
         "DEPENDENCY_MISSING",
         "Requires a supported local Linux or Windows desktop session and its helper tools",
     )
 }
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-fn unavailable() -> anyhow::Error {
-    fault(
-        "DEPENDENCY_MISSING",
-        "Requires a supported local Linux or Windows desktop session and its helper tools",
-    )
-}
+
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 struct Unsupported;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 impl DesktopBackend for Unsupported {}
 
-struct CachedTree {
+#[derive(Clone)]
+struct ScopeKey {
     root: PathBuf,
     task: String,
     mount: Option<crate::server::plugin_runtime::ScopeId>,
-    window: Window,
-    refs: BTreeMap<String, SemanticRef>,
-    expires: std::time::Instant,
 }
+
+impl ScopeKey {
+    fn current(root: &Path, task: &Task) -> Self {
+        Self {
+            root: root.to_owned(),
+            task: task.visual.task_id().to_owned(),
+            mount: crate::server::skill_packages::current_native_mount(),
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.mount == other.mount && self.root == other.root && self.task == other.task
+    }
+}
+
+#[derive(Clone)]
+struct StoredSnapshot {
+    id: String,
+    scope: ScopeKey,
+    window: Option<Window>,
+    raw: Arc<vision_match::RawCapture>,
+    expires: Instant,
+}
+
+#[derive(Clone)]
+struct StoredAnchor {
+    id: String,
+    scope: ScopeKey,
+    window_id: String,
+    app_class: String,
+    pid: Option<u32>,
+    orig_window_w: u32,
+    orig_window_h: u32,
+    orig_x: u32,
+    orig_y: u32,
+    edge: vision_match::AnchorEdge,
+    edge_offset: (i32, i32),
+    patch: Arc<vision_match::Patch>,
+    expires: Instant,
+}
+
 struct Desktop<B> {
     backend: B,
-    tree: Mutex<VecDeque<CachedTree>>,
+    snapshots: Mutex<VecDeque<StoredSnapshot>>,
+    anchors: Mutex<VecDeque<StoredAnchor>>,
     input: guard::InputGate,
 }
+
 impl<B: DesktopBackend> Desktop<B> {
     fn new(backend: B) -> Self {
         Self {
             backend,
-            tree: Mutex::default(),
+            snapshots: Mutex::default(),
+            anchors: Mutex::default(),
             input: guard::InputGate::default(),
         }
     }
 
+    fn store_snapshot(
+        &self,
+        scope: ScopeKey,
+        window: Option<Window>,
+        raw: Arc<vision_match::RawCapture>,
+    ) -> String {
+        let id = format!("snap-{}", visual_artifacts::new_id());
+        let mut snaps = self.snapshots.lock().unwrap();
+        let now = Instant::now();
+        snaps.retain(|s| s.expires > now);
+        while snaps.len() >= MAX_SNAPSHOTS {
+            snaps.pop_front();
+        }
+        snaps.push_back(StoredSnapshot {
+            id: id.clone(),
+            scope,
+            window,
+            raw,
+            expires: now + SNAPSHOT_TTL,
+        });
+        id
+    }
+
+    fn get_snapshot(&self, scope: &ScopeKey, id: &str) -> Result<StoredSnapshot> {
+        let now = Instant::now();
+        let snaps = self.snapshots.lock().unwrap();
+        snaps
+            .iter()
+            .rev()
+            .find(|s| s.id == id && s.scope.matches(scope) && s.expires > now)
+            .cloned()
+            .ok_or_else(|| {
+                fault(
+                    "SNAPSHOT_EXPIRED",
+                    format!("snapshot '{id}' not found or expired; call desktop.capture again"),
+                )
+            })
+    }
+
+    fn store_anchor(&self, anchor: StoredAnchor) {
+        let mut list = self.anchors.lock().unwrap();
+        let now = Instant::now();
+        list.retain(|a| {
+            a.expires > now && !(a.id == anchor.id && a.scope.matches(&anchor.scope))
+        });
+        while list.len() >= MAX_ANCHORS {
+            list.pop_front();
+        }
+        list.push_back(anchor);
+    }
+
+    fn get_anchor(&self, scope: &ScopeKey, id: &str) -> Result<StoredAnchor> {
+        let now = Instant::now();
+        let list = self.anchors.lock().unwrap();
+        list.iter()
+            .rev()
+            .find(|a| a.id == id && a.scope.matches(scope) && a.expires > now)
+            .cloned()
+            .ok_or_else(|| {
+                fault(
+                    "ANCHOR_NOT_FOUND",
+                    format!("anchor '{id}' not found or expired; call desktop.pin_anchor again"),
+                )
+            })
+    }
+
+    async fn capture_raw(&self, window: Option<&Window>) -> Result<Arc<vision_match::RawCapture>> {
+        let bytes = self.backend.screenshot(window).await?;
+        let raw = tokio::task::spawn_blocking(move || {
+            let rgba = ruler::decode_png(&bytes)?;
+            Ok::<_, anyhow::Error>(Arc::new(vision_match::RawCapture::from_rgba(&rgba)))
+        })
+        .await??;
+        Ok(raw)
+    }
+
+    async fn capture_and_render(
+        &self,
+        root: &Path,
+        task: &Task,
+        scope: &ScopeKey,
+        window: Option<Window>,
+        opts: ruler::RenderOptions,
+        source_tag: &'static str,
+    ) -> Result<Value> {
+        let raw = self.capture_raw(window.as_ref()).await?;
+        let snapshot_id = self.store_snapshot(scope.clone(), window.clone(), raw.clone());
+        let context = task.visual.clone();
+        let root_owned = root.to_owned();
+        let win_clone = window.clone();
+        let snap_id_clone = snapshot_id.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let rgba = raw.to_rgba();
+            let rendered = ruler::render(&rgba, opts)?;
+            let meta = json!({
+                "source": source_tag,
+                "snapshot_id": snap_id_clone,
+                "window_id": win_clone.as_ref().map(|w| &w.window_id),
+                "ruler": rendered.ruler,
+                "step_px": rendered.step_px,
+                "zoom": rendered.zoom,
+                "crop": [rendered.crop.x, rendered.crop.y, rendered.crop.width, rendered.crop.height],
+                "orig_width": rendered.orig_width,
+                "orig_height": rendered.orig_height,
+                "ruler_margin": if rendered.ruler {
+                    json!({"left": ruler::RULER_LEFT, "top": ruler::RULER_TOP})
+                } else {
+                    json!({"left": 0, "top": 0})
+                },
+            });
+            let artifact = visual_artifacts::save(&root_owned, &context, meta, &rendered.png_bytes)?;
+            Ok(json!({
+                "ok": true,
+                "snapshot_id": snapshot_id,
+                "artifact_id": artifact["artifact_id"],
+                "window_id": win_clone.as_ref().map(|w| &w.window_id),
+                "window_rect": win_clone.as_ref().map(|w| json!({"x": w.x, "y": w.y, "width": w.width, "height": w.height})),
+                "width": rendered.orig_width,
+                "height": rendered.orig_height,
+                "image_width": rendered.image_width,
+                "image_height": rendered.image_height,
+                "crop": [rendered.crop.x, rendered.crop.y, rendered.crop.width, rendered.crop.height],
+                "zoom": rendered.zoom,
+                "ruler": rendered.ruler,
+                "step_px": rendered.step_px,
+                "visual_artifact": artifact,
+            }))
+        })
+        .await?
+    }
+
+    async fn resolve_live_window(
+        &self,
+        window_id: Option<&str>,
+        require_active: bool,
+    ) -> Result<Window> {
+        guard::window(&self.backend.windows().await?, window_id, require_active)
+    }
+
+    async fn ensure_focused(
+        &self,
+        window_id: Option<&str>,
+        auto_focus: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Window> {
+        let windows = self.backend.windows().await?;
+        let current = match window_id {
+            Some(id) => guard::focus_window(&windows, id)?,
+            None => guard::window(&windows, None, true)?,
+        };
+        if current.active && current.visible {
+            return Ok(current);
+        }
+        if !auto_focus {
+            return Err(fault(
+                "WINDOW_UNAVAILABLE",
+                "target window is not foreground; set auto_focus:true or add a focus step",
+            ));
+        }
+        let target = self.backend.focus_target(&current.window_id).await?;
+        self.backend.focus(&target, cancel).await?;
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        guard::cancelled(cancel)?;
+        let refreshed = self.backend.windows().await?;
+        guard::window(&refreshed, Some(&current.window_id), true)
+    }
+
+    async fn locate_stored_anchor(
+        &self,
+        anchor: &StoredAnchor,
+        live_window: &Window,
+        live_raw: Option<Arc<vision_match::RawCapture>>,
+        opts: vision_match::MatchOptions,
+    ) -> Result<(vision_match::MatchResult, Arc<vision_match::RawCapture>)> {
+        if live_window.window_id == anchor.window_id
+            && (live_window.pid != anchor.pid || live_window.app_class != anchor.app_class)
+        {
+            return Err(fault(
+                "WINDOW_CHANGED",
+                format!(
+                    "window '{}' identity changed since anchor '{}' was pinned",
+                    anchor.window_id, anchor.id
+                ),
+            ));
+        }
+        let raw = match live_raw {
+            Some(r) => r,
+            None => self.capture_raw(Some(live_window)).await?,
+        };
+        let (exp_x, exp_y) = anchor.edge.predict(anchor.edge_offset, raw.width, raw.height);
+        let patch = anchor.patch.clone();
+        let raw_clone = raw.clone();
+        let m = tokio::task::spawn_blocking(move || {
+            vision_match::locate_patch(&raw_clone, &patch, exp_x, exp_y, opts)
+        })
+        .await?;
+        Ok((m, raw))
+    }
+
+    fn parse_match_options(args: &Value) -> vision_match::MatchOptions {
+        vision_match::MatchOptions {
+            min_score: args["min_score"]
+                .as_f64()
+                .map(|v| (v as f32).clamp(0.4, 0.99))
+                .unwrap_or(vision_match::DEFAULT_MIN_SCORE),
+            search_radius: args["search_radius"]
+                .as_u64()
+                .map(|v| v.clamp(24, 2000) as u32)
+                .unwrap_or(vision_match::DEFAULT_SEARCH_RADIUS),
+            full_window: args["full_window"].as_bool().unwrap_or(false),
+            multi_scale: args["multi_scale"].as_bool().unwrap_or(true),
+            allow_theme_shift: args["allow_theme_shift"].as_bool().unwrap_or(false),
+        }
+    }
+
+    /// Resolve a step's window-relative `(rx, ry)` coordinate using one of three modes:
+    /// 1. `anchor`: locate pinned target button patch in live window (verifies & drift-corrects)
+    /// 2. `landmark` + `offset_x/y`: locate distinctive nearby icon, then apply DPI-scaled relative offset
+    /// 3. Direct `(x, y)` + optional `verify_snapshot`: live window-relative coordinate,
+    ///    optionally auto-slicing a verify patch from `verify_snapshot` to track drift & guard against occlusion.
+    async fn resolve_step_point(
+        &self,
+        scope: &ScopeKey,
+        live_window: &Window,
+        step: &Value,
+    ) -> Result<(i32, i32, Value)> {
+        let match_opts = Self::parse_match_options(step);
+
+        if let Some(anchor_id) = guard::optional_key(step, "anchor")? {
+            let anchor = self.get_anchor(scope, anchor_id)?;
+            let (m, _) = self
+                .locate_stored_anchor(&anchor, live_window, None, match_opts)
+                .await?;
+            if !m.found {
+                return Err(fault(
+                    "ANCHOR_NOT_FOUND",
+                    format!(
+                        "anchor '{anchor_id}' not matched on live window (score={:.3} < min_score={:.3})",
+                        m.score, match_opts.min_score
+                    ),
+                ));
+            }
+            let ox = step["offset_x"].as_i64().unwrap_or(0) as i32;
+            let oy = step["offset_y"].as_i64().unwrap_or(0) as i32;
+            let scaled_ox = ((ox as f32) * m.scale).round() as i32;
+            let scaled_oy = ((oy as f32) * m.scale).round() as i32;
+            let rx = m.x as i32 + scaled_ox;
+            let ry = m.y as i32 + scaled_oy;
+            let meta = json!({
+                "mode": "anchor",
+                "anchor_id": anchor_id,
+                "score": (m.score * 1000.0).round() / 1000.0,
+                "rgb_cosine": (m.rgb_cosine * 1000.0).round() / 1000.0,
+                "grad_cosine": (m.grad_cosine * 1000.0).round() / 1000.0,
+                "scale": (m.scale * 1000.0).round() / 1000.0,
+                "matched_x": m.x,
+                "matched_y": m.y,
+                "dx": m.x as i32 - anchor.orig_x as i32,
+                "dy": m.y as i32 - anchor.orig_y as i32,
+                "x": rx,
+                "y": ry,
+            });
+            return Ok((rx, ry, meta));
+        }
+
+        if let Some(landmark_id) = guard::optional_key(step, "landmark")? {
+            let landmark = self.get_anchor(scope, landmark_id)?;
+            let (m, _) = self
+                .locate_stored_anchor(&landmark, live_window, None, match_opts)
+                .await?;
+            if !m.found {
+                return Err(fault(
+                    "ANCHOR_NOT_FOUND",
+                    format!(
+                        "landmark '{landmark_id}' not matched on live window (score={:.3} < min_score={:.3})",
+                        m.score, match_opts.min_score
+                    ),
+                ));
+            }
+            let ox = step["offset_x"]
+                .as_i64()
+                .ok_or_else(|| fault("INVALID_ARGUMENT", "landmark targeting requires integer offset_x"))?
+                as i32;
+            let oy = step["offset_y"]
+                .as_i64()
+                .ok_or_else(|| fault("INVALID_ARGUMENT", "landmark targeting requires integer offset_y"))?
+                as i32;
+            // Automatically scale relative landmark offset when matched across a different DPI monitor!
+            let scaled_ox = ((ox as f32) * m.scale).round() as i32;
+            let scaled_oy = ((oy as f32) * m.scale).round() as i32;
+            let rx = m.x as i32 + scaled_ox;
+            let ry = m.y as i32 + scaled_oy;
+            let meta = json!({
+                "mode": "landmark",
+                "landmark_id": landmark_id,
+                "score": (m.score * 1000.0).round() / 1000.0,
+                "rgb_cosine": (m.rgb_cosine * 1000.0).round() / 1000.0,
+                "grad_cosine": (m.grad_cosine * 1000.0).round() / 1000.0,
+                "scale": (m.scale * 1000.0).round() / 1000.0,
+                "landmark_x": m.x,
+                "landmark_y": m.y,
+                "dx": m.x as i32 - landmark.orig_x as i32,
+                "dy": m.y as i32 - landmark.orig_y as i32,
+                "x": rx,
+                "y": ry,
+            });
+            return Ok((rx, ry, meta));
+        }
+
+        let x = step["x"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| fault("INVALID_ARGUMENT", "step requires (x, y), anchor, or landmark"))?;
+        let y = step["y"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| fault("INVALID_ARGUMENT", "step requires (x, y), anchor, or landmark"))?;
+
+        if let Some(snap_id) = guard::optional_key(step, "verify_snapshot")? {
+            let snap = self.get_snapshot(scope, snap_id)?;
+            let pw = step["patch_width"]
+                .as_u64()
+                .map(|v| v as u32)
+                .unwrap_or(vision_match::DEFAULT_PATCH_W);
+            let ph = step["patch_height"]
+                .as_u64()
+                .map(|v| v as u32)
+                .unwrap_or(vision_match::DEFAULT_PATCH_H);
+            ensure!(x >= 0 && y >= 0, "verify_snapshot coordinates must be non-negative");
+            let orig_x = x as u32;
+            let orig_y = y as u32;
+            let patch = vision_match::extract_patch(&snap.raw, orig_x, orig_y, pw, ph)
+                .map_err(|e| fault("COORDINATE_OUT_OF_BOUNDS", e.to_string()))?;
+            let edge = vision_match::AnchorEdge::auto_for(orig_x, orig_y, snap.raw.width, snap.raw.height);
+            let edge_offset = edge.edge_offset(orig_x, orig_y, snap.raw.width, snap.raw.height);
+            let live_raw = self.capture_raw(Some(live_window)).await?;
+            let (exp_x, exp_y) = edge.predict(edge_offset, live_raw.width, live_raw.height);
+            let live_clone = live_raw.clone();
+            let m = tokio::task::spawn_blocking(move || {
+                vision_match::locate_patch(&live_clone, &patch, exp_x, exp_y, match_opts)
+            })
+            .await?;
+            if !m.found {
+                return Err(fault(
+                    "ANCHOR_NOT_FOUND",
+                    format!(
+                        "verify_snapshot '{snap_id}' patch at ({x},{y}) not matched on live window (score={:.3} < min_score={:.3})",
+                        m.score, match_opts.min_score
+                    ),
+                ));
+            }
+            let rx = m.x as i32;
+            let ry = m.y as i32;
+            return Ok((
+                rx,
+                ry,
+                json!({
+                    "mode": "verified_coords",
+                    "verify_snapshot": snap_id,
+                    "score": (m.score * 1000.0).round() / 1000.0,
+                    "rgb_cosine": (m.rgb_cosine * 1000.0).round() / 1000.0,
+                    "grad_cosine": (m.grad_cosine * 1000.0).round() / 1000.0,
+                    "scale": (m.scale * 1000.0).round() / 1000.0,
+                    "dx": rx - x,
+                    "dy": ry - y,
+                    "x": rx,
+                    "y": ry,
+                }),
+            ));
+        }
+
+        Ok((x, y, json!({"mode": "relative_coords", "x": x, "y": y})))
+    }
+
     async fn execute(&self, root: &Path, task: &Task, name: &str, args: &Value) -> Result<Value> {
         guard::cancelled(&task.cancel)?;
-        let mount = crate::server::skill_packages::current_native_mount();
+        let scope = ScopeKey::current(root, task);
         let window_id = guard::optional_id(args)?;
-        let target = async { guard::window(&self.backend.windows().await?, window_id, false) };
+
         match name {
             "desktop__list_windows" => {
-                return Ok(json!({"ok":true,"windows":self.backend.windows().await?}));
+                let mut windows = self.backend.windows().await?;
+                if let Some(q) = args["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+                    let needle = q.to_ascii_lowercase();
+                    windows.retain(|w| {
+                        w.title.to_ascii_lowercase().contains(&needle)
+                            || w.app_class.to_ascii_lowercase().contains(&needle)
+                    });
+                }
+                return Ok(json!({"ok": true, "windows": windows}));
             }
-            "desktop__screenshot_window" => {
+            "desktop__capture" => {
                 let window = if window_id.is_some() {
-                    Some(target.await?)
+                    Some(self.resolve_live_window(window_id, false).await?)
                 } else {
                     None
                 };
-                let grid = args["grid"].as_bool().unwrap_or(false);
-                let bytes = self.backend.screenshot(window.as_ref()).await?;
-                let context = task.visual.clone();
-                let root = root.to_owned();
-                return tokio::task::spawn_blocking(move || {
-                    let bytes = if grid {grid::overlay(&bytes)?} else {bytes};
-                    let artifact = visual_artifacts::save(&root, &context,
-                        json!({"source":"desktop.screenshot_window", "window_id":window.as_ref().map(|w| &w.window_id),"grid":grid,"grid_step_px":grid.then_some(grid::STEP)}), &bytes)?;
-                    Ok(json!({"ok":true,"artifact_id":artifact["artifact_id"],"width":artifact["width"],"height":artifact["height"],"visual_artifact":artifact}))
-                }).await?;
+                let opts = ruler::RenderOptions {
+                    crop: guard::optional_crop(args, "crop")?,
+                    zoom: args["zoom"].as_u64().map(|v| v.clamp(1, 4) as u32).unwrap_or(1),
+                    ruler: args["ruler"].as_bool().unwrap_or(true),
+                    step_px: args["step_px"].as_u64().map(|v| v.clamp(10, 500) as u32),
+                };
+                return self
+                    .capture_and_render(root, task, &scope, window, opts, "desktop.capture")
+                    .await;
             }
-            "desktop__clipboard_read" => {
-                return Ok(json!({"ok":true,"text":self.backend.clipboard_read().await?}));
-            }
-            "desktop__read_tree" => {
-                let id = window_id.context("window_id is required")?;
-                let nodes = async {
-                    let window = target.await?;
-                    let nodes = self
-                        .backend
-                        .read_tree(
-                            &window,
-                            args["max_nodes"].as_u64().unwrap_or(80).clamp(1, 200) as usize,
+            "desktop__pin_anchor" => {
+                let snap = if let Some(snap_id) = guard::optional_key(args, "snapshot_id")? {
+                    self.get_snapshot(&scope, snap_id)?
+                } else {
+                    let id = window_id.ok_or_else(|| {
+                        fault(
+                            "INVALID_ARGUMENT",
+                            "pin_anchor requires snapshot_id or window_id",
                         )
-                        .await?;
-                    Ok::<_, anyhow::Error>((window, nodes))
-                }
-                .await;
-                let mut trees = self.tree.lock().unwrap();
-                trees.retain(|old| {
-                    old.expires > std::time::Instant::now()
-                        && !(old.mount == mount
-                            && old.root == root
-                            && old.task == task.visual.task_id()
-                            && old.window.window_id == id)
-                });
-                let (window, nodes) = match nodes {
-                    Ok(tree) => tree,
-                    Err(error) => {
-                        return Ok(json!({"available":false,"reason":error.to_string(),
-                        "fallback":"Use desktop.screenshot_window({grid:true}) and desktop.mouse/keyboard when the target can be verified."}));
+                    })?;
+                    let win = self.resolve_live_window(Some(id), false).await?;
+                    let raw = self.capture_raw(Some(&win)).await?;
+                    let sid = self.store_snapshot(scope.clone(), Some(win.clone()), raw.clone());
+                    StoredSnapshot {
+                        id: sid,
+                        scope: scope.clone(),
+                        window: Some(win),
+                        raw,
+                        expires: Instant::now() + SNAPSHOT_TTL,
                     }
                 };
-                let prefix = visual_artifacts::new_id();
-                let mut refs = BTreeMap::new();
-                let nodes: Vec<_> = nodes.into_iter().enumerate().map(|(i,node)| {
-                    let reference = node.action.map(|action| { let key = format!("{prefix}-{i}"); refs.insert(key.clone(),action); key });
-                    json!({"ref":reference,"role":node.role,"name":node.name,"depth":node.depth})
-                }).collect();
-                if trees.len() >= 16 {
-                    trees.pop_front();
-                }
-                trees.push_back(CachedTree {
-                    root: root.to_owned(),
-                    task: task.visual.task_id().to_owned(),
-                    mount,
-                    window,
-                    refs,
-                    expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                let win = snap.window.clone().ok_or_else(|| {
+                    fault(
+                        "INVALID_ARGUMENT",
+                        "pin_anchor requires a window capture (provide window_id to desktop.capture)",
+                    )
+                })?;
+                let x = args["x"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| fault("INVALID_ARGUMENT", "x must be a non-negative integer"))?;
+                let y = args["y"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| fault("INVALID_ARGUMENT", "y must be a non-negative integer"))?;
+                let pw = args["width"]
+                    .as_u64()
+                    .map(|v| v as u32)
+                    .unwrap_or(vision_match::DEFAULT_PATCH_W);
+                let ph = args["height"]
+                    .as_u64()
+                    .map(|v| v as u32)
+                    .unwrap_or(vision_match::DEFAULT_PATCH_H);
+                let patch = Arc::new(
+                    vision_match::extract_patch(&snap.raw, x, y, pw, ph)
+                        .map_err(|e| fault("COORDINATE_OUT_OF_BOUNDS", e.to_string()))?,
+                );
+                let edge = match args["edge"].as_str() {
+                    Some(s) => vision_match::AnchorEdge::parse(s).ok_or_else(|| {
+                        fault(
+                            "INVALID_ARGUMENT",
+                            "edge must be one of top_left, top_right, bottom_left, bottom_right",
+                        )
+                    })?,
+                    None => vision_match::AnchorEdge::auto_for(x, y, snap.raw.width, snap.raw.height),
+                };
+                let edge_offset = edge.edge_offset(x, y, snap.raw.width, snap.raw.height);
+                let anchor_id = match guard::optional_key(args, "name")? {
+                    Some(custom) => custom.to_owned(),
+                    None => format!("anchor-{}", visual_artifacts::new_id()),
+                };
+                let contrast = (patch.contrast_score() * 1000.0).round() / 1000.0;
+                let low_contrast = patch.is_low_contrast();
+                let (actual_w, actual_h) = (patch.width, patch.height);
+                self.store_anchor(StoredAnchor {
+                    id: anchor_id.clone(),
+                    scope,
+                    window_id: win.window_id.clone(),
+                    app_class: win.app_class.clone(),
+                    pid: win.pid,
+                    orig_window_w: snap.raw.width,
+                    orig_window_h: snap.raw.height,
+                    orig_x: x,
+                    orig_y: y,
+                    edge,
+                    edge_offset,
+                    patch,
+                    expires: Instant::now() + ANCHOR_TTL,
                 });
-                return Ok(json!({"ok":true,"available":true,"window_id":id,"nodes":nodes}));
+                let mut res = json!({
+                    "ok": true,
+                    "anchor_id": anchor_id,
+                    "window_id": win.window_id,
+                    "x": x,
+                    "y": y,
+                    "patch_width": actual_w,
+                    "patch_height": actual_h,
+                    "edge": edge,
+                    "contrast_score": contrast,
+                });
+                if low_contrast {
+                    res["warning"] = json!("Low-contrast patch (flat area); consider pinning a distinctive nearby icon as a landmark and using offset_x/offset_y.");
+                }
+                return Ok(res);
+            }
+            "desktop__locate_anchor" => {
+                let anchor_id = guard::optional_key(args, "anchor_id")?
+                    .ok_or_else(|| fault("INVALID_ARGUMENT", "anchor_id is required"))?;
+                let anchor = self.get_anchor(&scope, anchor_id)?;
+                let target_win_id = window_id.unwrap_or(&anchor.window_id);
+                let live_window = self.resolve_live_window(Some(target_win_id), false).await?;
+                let match_opts = Self::parse_match_options(args);
+                let capture_on_miss = args["capture_on_miss"].as_bool().unwrap_or(false);
+
+                let (m, live_raw) = self
+                    .locate_stored_anchor(&anchor, &live_window, None, match_opts)
+                    .await?;
+                let mut out = json!({
+                    "ok": true,
+                    "found": m.found,
+                    "anchor_id": anchor.id,
+                    "window_id": live_window.window_id,
+                    "score": (m.score * 1000.0).round() / 1000.0,
+                    "rgb_cosine": (m.rgb_cosine * 1000.0).round() / 1000.0,
+                    "grad_cosine": (m.grad_cosine * 1000.0).round() / 1000.0,
+                    "scale": (m.scale * 1000.0).round() / 1000.0,
+                    "x": m.x,
+                    "y": m.y,
+                    "dx": m.x as i32 - anchor.orig_x as i32,
+                    "dy": m.y as i32 - anchor.orig_y as i32,
+                    "window_rect": {
+                        "x": live_window.x,
+                        "y": live_window.y,
+                        "width": live_window.width,
+                        "height": live_window.height,
+                    },
+                    "window_resized": live_raw.width != anchor.orig_window_w || live_raw.height != anchor.orig_window_h,
+                });
+                if !m.found && capture_on_miss {
+                    let diag = self
+                        .capture_and_render(
+                            root,
+                            task,
+                            &scope,
+                            Some(live_window),
+                            ruler::RenderOptions::default(),
+                            "desktop.locate_anchor.miss",
+                        )
+                        .await?;
+                    out["miss_snapshot_id"] = diag["snapshot_id"].clone();
+                    out["miss_artifact_id"] = diag["artifact_id"].clone();
+                }
+                return Ok(out);
+            }
+            "desktop__clipboard_read" => {
+                return Ok(json!({"ok": true, "text": self.backend.clipboard_read().await?}));
             }
             _ => {}
         }
+
+        // Execution tools serialize through InputGate.
         let cancel = &task.cancel;
         let _input = self.input.acquire(cancel).await?;
         match name {
-            "desktop__focus_window" => {
-                let id = window_id.context("window_id is required")?;
-                self.backend
-                    .focus(&self.backend.focus_target(id).await?, cancel)
-                    .await?;
-            }
+            "desktop__act" => self.execute_act(root, task, &scope, window_id, args, cancel).await,
             "desktop__clipboard_write" => {
                 self.backend
                     .clipboard_write(guard::text(args, "text", 16384)?, cancel)
-                    .await?
+                    .await?;
+                Ok(json!({"ok": true}))
             }
             "desktop__notify" => {
                 self.backend
@@ -364,7 +868,8 @@ impl<B: DesktopBackend> Desktop<B> {
                         guard::text(args, "body", 1024)?,
                         cancel,
                     )
-                    .await?
+                    .await?;
+                Ok(json!({"ok": true}))
             }
             "desktop__open_app" => {
                 self.backend
@@ -372,47 +877,343 @@ impl<B: DesktopBackend> Desktop<B> {
                         &guard::open_target(guard::text(args, "target", 2048)?)?,
                         cancel,
                     )
-                    .await?
+                    .await?;
+                Ok(json!({"ok": true}))
             }
-            "desktop__invoke" => {
-                window_id.context("window_id is required")?;
-                let window = guard::window(&self.backend.windows().await?, window_id, true)?;
-                let reference = guard::text(args, "ref", 128)?;
-                let node = self
-                    .tree
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|old| {
-                        old.mount == mount
-                            && old.root == root
-                            && old.task == task.visual.task_id()
-                            && old.window == window
-                            && old.expires > std::time::Instant::now()
-                    })
-                    .and_then(|old| old.refs.get(reference))
-                    .cloned()
-                    .ok_or_else(|| {
-                        fault("STALE_REF", "Call desktop.read_tree for this window again")
-                    })?;
-                guard::cancelled(cancel)?;
-                self.backend.invoke(&window, &node, cancel).await?;
-            }
-            "desktop__mouse" => {
-                let window = guard::window(&self.backend.windows().await?, window_id, true)?;
-                let (point, action) = guard::pointer(args, &window, window_id.is_some())?;
-                guard::cancelled(cancel)?;
-                self.backend.mouse(&window, point, action, cancel).await?;
-            }
-            "desktop__keyboard" => {
-                let input = guard::keyboard(args)?;
-                let window = guard::window(&self.backend.windows().await?, None, true)?;
-                guard::cancelled(cancel)?;
-                self.backend.keyboard(&window, &input, cancel).await?;
-            }
-            _ => return Err(fault("INVALID_ARGUMENT", "unknown desktop method")),
+            _ => Err(fault("INVALID_ARGUMENT", "unknown desktop method")),
         }
-        Ok(json!({"ok":true}))
+    }
+
+    async fn execute_act(
+        &self,
+        root: &Path,
+        task: &Task,
+        scope: &ScopeKey,
+        window_id: Option<&str>,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
+        let actions = args["actions"]
+            .as_array()
+            .filter(|a| !a.is_empty() && a.len() <= MAX_ACT_STEPS)
+            .ok_or_else(|| {
+                fault(
+                    "INVALID_ARGUMENT",
+                    format!("actions must be an array of 1..={MAX_ACT_STEPS} steps"),
+                )
+            })?;
+        let auto_focus = args["auto_focus"].as_bool().unwrap_or(true);
+        let restore_cursor = args["restore_cursor"].as_bool().unwrap_or(false);
+        let capture_on_failure = args["capture_on_failure"].as_bool().unwrap_or(true);
+
+        let saved_cursor = if restore_cursor {
+            self.backend.cursor_position().await.ok().flatten()
+        } else {
+            None
+        };
+
+        let mut results = Vec::with_capacity(actions.len());
+        let mut last_baseline: Option<Arc<vision_match::RawCapture>> = None;
+
+        for (idx, step) in actions.iter().enumerate() {
+            if let Err(err) = guard::cancelled(cancel) {
+                if let Some(pt) = saved_cursor {
+                    let _ = self.backend.restore_cursor(pt).await;
+                }
+                return Err(err);
+            }
+            let op = step["op"]
+                .as_str()
+                .ok_or_else(|| fault("INVALID_ARGUMENT", format!("actions[{idx}].op is required")))?;
+
+            // Capture baseline right before a mutating op if the next op is `wait_change`.
+            let next_is_wait_change = actions
+                .get(idx + 1)
+                .and_then(|s| s["op"].as_str())
+                == Some("wait_change");
+            if next_is_wait_change
+                && matches!(
+                    op,
+                    "click" | "double_click" | "right_click" | "drag" | "scroll" | "type" | "keys"
+                )
+                && let Ok(win) = self.resolve_live_window(window_id, false).await
+            {
+                last_baseline = self.capture_raw(Some(&win)).await.ok();
+            }
+
+            let step_res: Result<Value> = async {
+                match op {
+                    "focus" => {
+                        let id = window_id
+                            .or(guard::optional_id(step)?)
+                            .ok_or_else(|| fault("INVALID_ARGUMENT", "focus step requires window_id"))?;
+                        let target = self.backend.focus_target(id).await?;
+                        self.backend.focus(&target, cancel).await?;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        Ok(json!({"step": idx, "op": op, "ok": true, "window_id": id}))
+                    }
+                    "click" | "double_click" | "right_click" | "move" | "drag" | "scroll" => {
+                        let live = self.ensure_focused(window_id, auto_focus, cancel).await?;
+                        let (rx, ry, meta) = self.resolve_step_point(scope, &live, step).await?;
+                        let start = guard::rel_to_screen(&live, rx, ry)?;
+                        let pointer = match op {
+                            "click" => Pointer::Click(1),
+                            "right_click" => Pointer::Click(3),
+                            "double_click" => Pointer::DoubleClick,
+                            "move" => Pointer::Move,
+                            "scroll" => {
+                                let delta = step["delta_y"]
+                                    .as_i64()
+                                    .filter(|n| *n != 0 && n.unsigned_abs() <= 600)
+                                    .ok_or_else(|| {
+                                        fault(
+                                            "INVALID_ARGUMENT",
+                                            "scroll requires nonzero delta_y between -600 and 600",
+                                        )
+                                    })? as i32;
+                                Pointer::Scroll(delta)
+                            }
+                            "drag" => {
+                                let to_x = step["to_x"]
+                                    .as_i64()
+                                    .and_then(|n| i32::try_from(n).ok())
+                                    .ok_or_else(|| fault("INVALID_ARGUMENT", "drag requires integer to_x"))?;
+                                let to_y = step["to_y"]
+                                    .as_i64()
+                                    .and_then(|n| i32::try_from(n).ok())
+                                    .ok_or_else(|| fault("INVALID_ARGUMENT", "drag requires integer to_y"))?;
+                                let end = guard::rel_to_screen(&live, to_x, to_y)?;
+                                Pointer::Drag(end)
+                            }
+                            _ => unreachable!(),
+                        };
+                        self.backend.mouse(&live, start, pointer, cancel).await?;
+                        Ok(json!({"step": idx, "op": op, "ok": true, "target": meta}))
+                    }
+                    "type" => {
+                        let live = self.ensure_focused(window_id, auto_focus, cancel).await?;
+                        let paste = step["paste"].as_bool().unwrap_or(false);
+                        if paste {
+                            let text = guard::text(step, "text", 4096)?;
+                            if text.is_empty() {
+                                return Err(fault("INVALID_ARGUMENT", "type text must be nonempty"));
+                            }
+                            let prev_clip = self.backend.clipboard_read().await.ok();
+                            self.backend.clipboard_write(text, cancel).await?;
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            let chord = Keyboard::Key {
+                                modifiers: vec!["ctrl"],
+                                key: "v".into(),
+                            };
+                            self.backend.keyboard(&live, &chord, cancel).await?;
+                            if let Some(prev) = prev_clip {
+                                tokio::time::sleep(Duration::from_millis(45)).await;
+                                let _ = self.backend.clipboard_write(&prev, cancel).await;
+                            }
+                            Ok(json!({"step": idx, "op": op, "ok": true, "paste": true, "chars": text.chars().count()}))
+                        } else {
+                            let input = guard::keyboard(step)?;
+                            self.backend.keyboard(&live, &input, cancel).await?;
+                            Ok(json!({"step": idx, "op": op, "ok": true, "paste": false}))
+                        }
+                    }
+                    "keys" => {
+                        let live = self.ensure_focused(window_id, auto_focus, cancel).await?;
+                        let input = guard::keyboard(step)?;
+                        self.backend.keyboard(&live, &input, cancel).await?;
+                        Ok(json!({"step": idx, "op": op, "ok": true}))
+                    }
+                    "wait" => {
+                        let ms = step["ms"]
+                            .as_u64()
+                            .filter(|&v| v <= 5000)
+                            .ok_or_else(|| fault("INVALID_ARGUMENT", "wait ms must be 0..=5000"))?;
+                        tokio::select! { biased;
+                            _ = cancel.cancelled() => return Err(fault("CANCELLED", "desktop task cancelled")),
+                            _ = tokio::time::sleep(Duration::from_millis(ms)) => {}
+                        }
+                        Ok(json!({"step": idx, "op": op, "ok": true, "ms": ms}))
+                    }
+                    "wait_change" => {
+                        let timeout_ms = step["timeout_ms"].as_u64().unwrap_or(3000).clamp(50, 10_000);
+                        let threshold = step["threshold"]
+                            .as_f64()
+                            .map(|v| (v as f32).clamp(0.001, 0.9))
+                            .unwrap_or(0.02);
+                        let rect = guard::optional_crop(step, "rect")?
+                            .map(|c| [c.x, c.y, c.width, c.height]);
+                        let live = self.resolve_live_window(window_id, false).await?;
+                        let before = match last_baseline.take() {
+                            Some(b) => b,
+                            None => self.capture_raw(Some(&live)).await?,
+                        };
+                        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                        let (changed, last_diff) = loop {
+                            guard::cancelled(cancel)?;
+                            let live_now = self.resolve_live_window(window_id, false).await?;
+                            let after = self.capture_raw(Some(&live_now)).await?;
+                            let diff = vision_match::region_diff_ratio(&before, &after, rect);
+                            if diff >= threshold {
+                                break (true, diff);
+                            }
+                            if Instant::now() >= deadline {
+                                break (false, diff);
+                            }
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => return Err(fault("CANCELLED", "desktop task cancelled")),
+                                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+                            }
+                        };
+                        if !changed {
+                            Err(fault(
+                                "WAIT_TIMEOUT",
+                                format!("region did not change within {timeout_ms}ms (diff={last_diff:.4} < {threshold:.4})"),
+                            ))
+                        } else {
+                            Ok(json!({"step": idx, "op": op, "ok": true, "diff": (last_diff * 10000.0).round() / 10000.0}))
+                        }
+                    }
+                    "wait_anchor" => {
+                        let anchor_id = guard::optional_key(step, "anchor")?
+                            .ok_or_else(|| fault("INVALID_ARGUMENT", "wait_anchor requires anchor"))?;
+                        let anchor = self.get_anchor(scope, anchor_id)?;
+                        let timeout_ms = step["timeout_ms"].as_u64().unwrap_or(3000).clamp(50, 10_000);
+                        let match_opts = Self::parse_match_options(step);
+                        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                        let m = loop {
+                            guard::cancelled(cancel)?;
+                            let live_now = self
+                                .resolve_live_window(Some(window_id.unwrap_or(&anchor.window_id)), false)
+                                .await?;
+                            let (m, _) = self
+                                .locate_stored_anchor(&anchor, &live_now, None, match_opts)
+                                .await?;
+                            if m.found || Instant::now() >= deadline {
+                                break m;
+                            }
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => return Err(fault("CANCELLED", "desktop task cancelled")),
+                                _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+                            }
+                        };
+                        if !m.found {
+                            Err(fault(
+                                "WAIT_TIMEOUT",
+                                format!("anchor '{anchor_id}' did not appear within {timeout_ms}ms (best_score={:.3})", m.score),
+                            ))
+                        } else {
+                            Ok(json!({
+                                "step": idx,
+                                "op": op,
+                                "ok": true,
+                                "anchor_id": anchor_id,
+                                "score": (m.score * 1000.0).round() / 1000.0,
+                                "scale": (m.scale * 1000.0).round() / 1000.0,
+                                "x": m.x,
+                                "y": m.y,
+                            }))
+                        }
+                    }
+                    "capture" => {
+                        let win = if window_id.is_some() {
+                            Some(self.resolve_live_window(window_id, false).await?)
+                        } else {
+                            None
+                        };
+                        let opts = ruler::RenderOptions {
+                            crop: guard::optional_crop(step, "crop")?,
+                            zoom: step["zoom"].as_u64().map(|v| v.clamp(1, 4) as u32).unwrap_or(1),
+                            ruler: step["ruler"].as_bool().unwrap_or(true),
+                            step_px: step["step_px"].as_u64().map(|v| v.clamp(10, 500) as u32),
+                        };
+                        let cap = self
+                            .capture_and_render(root, task, scope, win, opts, "desktop.act.capture")
+                            .await?;
+                        Ok(json!({
+                            "step": idx,
+                            "op": op,
+                            "ok": true,
+                            "snapshot_id": cap["snapshot_id"],
+                            "artifact_id": cap["artifact_id"],
+                            "width": cap["width"],
+                            "height": cap["height"],
+                        }))
+                    }
+                    _ => Err(fault("INVALID_ARGUMENT", format!("unknown desktop.act op '{op}'"))),
+                }
+            }
+            .await;
+
+            match step_res {
+                Ok(val) => {
+                    results.push(val);
+                    // Micro-pace between mutating steps so the target app processes events cleanly.
+                    if idx + 1 < actions.len()
+                        && matches!(
+                            op,
+                            "click" | "double_click" | "right_click" | "drag" | "scroll" | "type" | "keys"
+                        )
+                    {
+                        tokio::select! { biased;
+                            _ = cancel.cancelled() => {
+                                if let Some(pt) = saved_cursor {
+                                    let _ = self.backend.restore_cursor(pt).await;
+                                }
+                                return Err(fault("CANCELLED", "desktop task cancelled"));
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                        }
+                    }
+                }
+                Err(err) => {
+                    if let Some(pt) = saved_cursor {
+                        let _ = self.backend.restore_cursor(pt).await;
+                    }
+                    // If it's a cancellation or non-Fault error, bubble up directly.
+                    let fault_err = match err.downcast::<Fault>() {
+                        Ok(f) if f.code == "CANCELLED" => return Err(f.into()),
+                        Ok(f) => f,
+                        Err(other) => return Err(other),
+                    };
+                    let mut out = json!({
+                        "ok": false,
+                        "error_code": fault_err.code,
+                        "reason": fault_err.message,
+                        "failed_step": idx,
+                        "failed_op": op,
+                        "completed_steps": results.len(),
+                        "results": results,
+                    });
+                    if capture_on_failure
+                        && fault_err.code != "SENSITIVE_WINDOW"
+                        && let Ok(win) = self.resolve_live_window(window_id, false).await
+                        && let Ok(diag) = self
+                            .capture_and_render(
+                                root,
+                                task,
+                                scope,
+                                Some(win),
+                                ruler::RenderOptions::default(),
+                                "desktop.act.failure",
+                            )
+                            .await
+                    {
+                        out["failure_snapshot_id"] = diag["snapshot_id"].clone();
+                        out["failure_artifact_id"] = diag["artifact_id"].clone();
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+
+        if let Some(pt) = saved_cursor {
+            let _ = self.backend.restore_cursor(pt).await;
+        }
+        Ok(json!({
+            "ok": true,
+            "completed_steps": results.len(),
+            "results": results,
+        }))
     }
 }
 
@@ -462,6 +1263,7 @@ fn with_backend<B: DesktopBackend>(backend: B) -> Result<Package> {
         }),
     )
 }
+
 pub(super) fn package() -> Result<Package> {
     #[cfg(target_os = "linux")]
     return with_backend(linux::Linux::default());

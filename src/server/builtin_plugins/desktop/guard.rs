@@ -58,6 +58,80 @@ pub(super) fn optional_id(args: &Value) -> Result<Option<&str>> {
     Ok(Some(id))
 }
 
+pub(super) fn optional_key<'a>(args: &'a Value, field: &str) -> Result<Option<&'a str>> {
+    if args[field].is_null() {
+        return Ok(None);
+    }
+    let val = text(args, field, 64)?;
+    if val.is_empty()
+        || !val
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(fault(
+            "INVALID_ARGUMENT",
+            format!("{field} must be 1..=64 ASCII alphanumeric/[-_.] characters"),
+        ));
+    }
+    Ok(Some(val))
+}
+
+pub(super) fn optional_crop(args: &Value, field: &str) -> Result<Option<ruler::CropRect>> {
+    if args[field].is_null() {
+        return Ok(None);
+    }
+    let arr = args[field]
+        .as_array()
+        .filter(|a| a.len() == 4)
+        .ok_or_else(|| {
+            fault(
+                "INVALID_ARGUMENT",
+                format!("{field} must be a 4-element integer array [x, y, width, height]"),
+            )
+        })?;
+    let mut vals = [0u32; 4];
+    for (i, item) in arr.iter().enumerate() {
+        let n = item
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                fault(
+                    "INVALID_ARGUMENT",
+                    format!("{field}[{i}] must be a non-negative integer"),
+                )
+            })?;
+        vals[i] = n;
+    }
+    if vals[2] == 0 || vals[3] == 0 {
+        return Err(fault(
+            "INVALID_ARGUMENT",
+            format!("{field} width and height must be positive"),
+        ));
+    }
+    Ok(Some(ruler::CropRect {
+        x: vals[0],
+        y: vals[1],
+        width: vals[2],
+        height: vals[3],
+    }))
+}
+
+pub(super) fn rel_to_screen(window: &Window, rx: i32, ry: i32) -> Result<Point> {
+    if rx < 0 || ry < 0 || rx >= window.width as i32 || ry >= window.height as i32 {
+        return Err(fault(
+            "COORDINATE_OUT_OF_BOUNDS",
+            format!(
+                "window-relative point ({rx}, {ry}) falls outside {}x{} window",
+                window.width, window.height
+            ),
+        ));
+    }
+    Ok(Point {
+        x: window.x.checked_add(rx).ok_or_else(|| fault("COORDINATE_OUT_OF_BOUNDS", "x overflow"))?,
+        y: window.y.checked_add(ry).ok_or_else(|| fault("COORDINATE_OUT_OF_BOUNDS", "y overflow"))?,
+    })
+}
+
 pub(super) const SENSITIVE_WINDOWS: &[&str] = &[
     "polkit",
     "policykit",
@@ -179,29 +253,6 @@ pub(super) fn point(
         x: i32::try_from(i64::from(window.x) + dx)?,
         y: i32::try_from(i64::from(window.y) + dy)?,
     })
-}
-pub(super) fn pointer(args: &Value, window: &Window, relative: bool) -> Result<(Point, Pointer)> {
-    let from = point(args, "x", "y", window, relative)?;
-    let action = match args["action"].as_str() {
-        Some("click") => Pointer::Click(1),
-        Some("right_click") => Pointer::Click(3),
-        Some("double_click") => Pointer::DoubleClick,
-        Some("move") => Pointer::Move,
-        Some("drag") => Pointer::Drag(point(args, "to_x", "to_y", window, relative)?),
-        Some("scroll") => Pointer::Scroll(
-            args["delta_y"]
-                .as_i64()
-                .filter(|n| *n != 0 && n.unsigned_abs() <= 600)
-                .ok_or_else(|| {
-                    fault(
-                        "INVALID_ARGUMENT",
-                        "delta_y must be a nonzero pixel delta between -600 and 600",
-                    )
-                })? as i32,
-        ),
-        _ => return Err(fault("INVALID_ARGUMENT", "unknown pointer action")),
-    };
-    Ok((from, action))
 }
 
 pub(super) fn keyboard(args: &Value) -> Result<Keyboard> {

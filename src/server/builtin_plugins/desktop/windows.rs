@@ -1,4 +1,4 @@
-//! Native Win32 + PowerShell 7 UI Automation backend for local Windows desktop control.
+//! Native Win32 backend for local Windows desktop control (ruler capture, visual anchor tracking, SendInput).
 use super::*;
 use std::{
     ffi::{OsStr, OsString},
@@ -43,7 +43,7 @@ use windows_sys::Win32::{
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-            GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+            GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
             GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
             IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
             SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
@@ -57,7 +57,6 @@ const CF_UNICODETEXT: u32 = 13;
 const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 const MAX_IMAGE: usize = visual_artifacts::MAX_ORIGINAL_BYTES;
 const MAX_TEXT: usize = 64 * 1024;
-const MAX_UIA_OUTPUT: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Windows;
@@ -274,12 +273,6 @@ fn verify_live_window(window: &Window, require_active: bool) -> Result<(HWND, Wi
     let live = guard::window(&list_windows_sync(), Some(&window.window_id), require_active)?;
     if live.pid != window.pid || live.app_class != window.app_class {
         return Err(fault("WINDOW_CHANGED", "window identity changed"));
-    }
-    if require_active && live != *window {
-        return Err(fault(
-            "WINDOW_CHANGED",
-            "target focus or geometry changed; refresh desktop.list_windows",
-        ));
     }
     Ok((hwnd, live))
 }
@@ -924,114 +917,25 @@ Start-Sleep -Milliseconds 300
 $icon.Dispose()
 "#;
 
-const UIA_READ_TREE_SCRIPT: &str = r#"
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$hwnd = [IntPtr]::new([Int64]$env:QA_DESKTOP_HWND)
-$limit = [Int32]$env:QA_DESKTOP_LIMIT
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) { throw 'AutomationElement.FromHandle returned null' }
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$queue = [System.Collections.Generic.Queue[object]]::new()
-$queue.Enqueue(@($root, 0))
-$nodes = [System.Collections.Generic.List[object]]::new()
-while ($queue.Count -gt 0 -and $nodes.Count -lt $limit) {
-  $pair = $queue.Dequeue()
-  $el = $pair[0]
-  $depth = [Int32]$pair[1]
-  try {
-    $cur = $el.Current
-    $name = if ($null -ne $cur.Name) { [string]$cur.Name } else { '' }
-    $role = if ($null -ne $cur.ControlType) { [string]$cur.ControlType.ProgrammaticName } else { '' }
-    $role = $role -replace '^ControlType\.', ''
-    $rid = ''
-    try {
-      $arr = $el.GetRuntimeId()
-      if ($null -ne $arr -and $arr.Length -gt 0) { $rid = ($arr -join ',') }
-    } catch {}
-    $invokable = $false
-    if (-not $cur.IsPassword -and $cur.IsEnabled) {
-      foreach ($pat in @([System.Windows.Automation.InvokePattern]::Pattern, [System.Windows.Automation.TogglePattern]::Pattern, [System.Windows.Automation.SelectionItemPattern]::Pattern)) {
-        try {
-          if ($el.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsControlElementProperty)) {
-            $tmp = $null
-            if ($el.TryGetCurrentPattern($pat, [ref]$tmp)) { $invokable = $true; break }
-          }
-        } catch {}
-      }
-    }
-    $nodes.Add([PSCustomObject]@{
-      name = $name
-      role = $role
-      depth = $depth
-      runtime_id = $rid
-      invokable = $invokable
-    })
-    if ($depth -lt 10) {
-      $child = $walker.GetFirstChild($el)
-      $siblingCount = 0
-      while ($null -ne $child -and $siblingCount -lt 64 -and ($nodes.Count + $queue.Count) -lt ($limit * 3)) {
-        $queue.Enqueue(@($child, ($depth + 1)))
-        $siblingCount++
-        $child = $walker.GetNextSibling($child)
-      }
-    }
-  } catch {}
-}
-ConvertTo-Json -InputObject @($nodes) -Depth 4 -Compress
-"#;
-
-const UIA_INVOKE_SCRIPT: &str = r#"
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$hwnd = [IntPtr]::new([Int64]$env:QA_DESKTOP_HWND)
-$targetRid = [string]$env:QA_DESKTOP_RUNTIME_ID
-$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-if ($null -eq $root) { throw 'STALE_REF: window UIA root unavailable' }
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$queue = [System.Collections.Generic.Queue[object]]::new()
-$queue.Enqueue(@($root, 0))
-$found = $null
-$visited = 0
-while ($queue.Count -gt 0 -and $visited -lt 800) {
-  $pair = $queue.Dequeue()
-  $el = $pair[0]
-  $depth = [Int32]$pair[1]
-  $visited++
-  try {
-    $arr = $el.GetRuntimeId()
-    if ($null -ne $arr -and ($arr -join ',') -eq $targetRid) {
-      $found = $el
-      break
-    }
-    if ($depth -lt 10) {
-      $child = $walker.GetFirstChild($el)
-      $siblingCount = 0
-      while ($null -ne $child -and $siblingCount -lt 64) {
-        $queue.Enqueue(@($child, ($depth + 1)))
-        $siblingCount++
-        $child = $walker.GetNextSibling($child)
-      }
-    }
-  } catch {}
-}
-if ($null -eq $found) { throw 'STALE_REF: UIA control no longer exists' }
-if ($found.Current.IsPassword) { throw 'SENSITIVE_WINDOW: password field cannot be invoked' }
-$pat = $null
-if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
-  $pat.Invoke()
-} elseif ($found.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {
-  $pat.Toggle()
-} elseif ($found.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
-  $pat.Select()
-} else {
-  throw 'STALE_REF: UIA control has no supported invoke pattern'
-}
-"#;
-
 impl DesktopBackend for Windows {
+    async fn cursor_position(&self) -> Result<Option<Point>> {
+        tokio::task::spawn_blocking(|| {
+            ensure_dpi_aware();
+            let mut pt = POINT { x: 0, y: 0 };
+            // SAFETY: `GetCursorPos` writes a `POINT` struct.
+            let ok = unsafe { GetCursorPos(&mut pt) };
+            Ok((ok != 0).then_some(Point { x: pt.x, y: pt.y }))
+        })
+        .await?
+    }
+
+    async fn restore_cursor(&self, point: Point) -> Result<()> {
+        tokio::task::spawn_blocking(move || {
+            ensure_dpi_aware();
+            send_inputs(&[virtual_mouse_move(point)])
+        })
+        .await?
+    }
     async fn windows(&self) -> Result<Vec<Window>> {
         Ok(tokio::task::spawn_blocking(list_windows_sync).await?)
     }
@@ -1254,114 +1158,6 @@ impl DesktopBackend for Windows {
         })
         .await?
     }
-
-    async fn read_tree(&self, window: &Window, limit: usize) -> Result<Vec<SemanticNode>> {
-        let win = window.clone();
-        let (hwnd_raw, live) = tokio::task::spawn_blocking(move || {
-            let (hwnd, live) = verify_live_window(&win, false)?;
-            Ok::<_, anyhow::Error>((hwnd as usize, live))
-        })
-        .await??;
-        let out = run_powershell(
-            UIA_READ_TREE_SCRIPT,
-            &[
-                ("QA_DESKTOP_HWND", hwnd_raw.to_string()),
-                ("QA_DESKTOP_LIMIT", limit.clamp(1, 200).to_string()),
-            ],
-            Duration::from_secs(8),
-            MAX_UIA_OUTPUT,
-        )
-        .await?;
-        let raw_text = String::from_utf8_lossy(&out);
-        let trimmed = raw_text.trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
-        let parsed: Value = serde_json::from_str(trimmed).map_err(|err| {
-            fault(
-                "DESKTOP_BACKEND_FAILED",
-                format!("invalid UIA tree JSON: {err}"),
-            )
-        })?;
-        let items = match parsed {
-            Value::Array(arr) => arr,
-            Value::Object(_) => vec![parsed],
-            _ => Vec::new(),
-        };
-        let pid_str = live.pid.map(|p| p.to_string()).unwrap_or_default();
-        let mut nodes = Vec::with_capacity(items.len());
-        for item in items.into_iter().take(limit) {
-            let name = trim_utf8(item["name"].as_str().unwrap_or(""), 240);
-            let role = trim_utf8(item["role"].as_str().unwrap_or(""), 120);
-            let depth = item["depth"].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;
-            let rid = item["runtime_id"].as_str().unwrap_or("").trim();
-            let invokable = item["invokable"].as_bool().unwrap_or(false)
-                && !rid.is_empty()
-                && !pid_str.is_empty()
-                && !guard::sensitive(&role, &name);
-            nodes.push(SemanticNode {
-                name,
-                role,
-                depth,
-                action: invokable.then(|| SemanticRef {
-                    bus: "uia".into(),
-                    sender: pid_str.clone(),
-                    path: rid.to_owned(),
-                }),
-            });
-        }
-        Ok(nodes)
-    }
-
-    async fn invoke(
-        &self,
-        window: &Window,
-        node: &SemanticRef,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
-        guard::cancelled(cancel)?;
-        if node.bus != "uia" || node.path.trim().is_empty() {
-            return Err(fault("STALE_REF", "invalid UIA semantic reference"));
-        }
-        let win = window.clone();
-        let (hwnd_raw, live) = tokio::task::spawn_blocking(move || {
-            let (hwnd, live) = verify_live_window(&win, true)?;
-            Ok::<_, anyhow::Error>((hwnd as usize, live))
-        })
-        .await??;
-        if live.pid.map(|p| p.to_string()).as_deref() != Some(node.sender.as_str()) {
-            return Err(fault(
-                "STALE_REF",
-                "UIA application no longer matches the window",
-            ));
-        }
-        let res = run_powershell(
-            UIA_INVOKE_SCRIPT,
-            &[
-                ("QA_DESKTOP_HWND", hwnd_raw.to_string()),
-                ("QA_DESKTOP_RUNTIME_ID", node.path.clone()),
-            ],
-            Duration::from_secs(6),
-            4096,
-        )
-        .await;
-        match res {
-            Ok(_) => Ok(()),
-            Err(err) => {
-                let msg = err.to_string();
-                if msg.contains("STALE_REF") {
-                    Err(fault("STALE_REF", "UIA control is stale or unavailable"))
-                } else if msg.contains("SENSITIVE_WINDOW") {
-                    Err(fault(
-                        "SENSITIVE_WINDOW",
-                        "UIA control is protected and cannot be invoked",
-                    ))
-                } else {
-                    Err(err)
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1410,7 +1206,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_desktop_screenshot_and_uia_tree_work_on_interactive_windows() {
+    async fn full_desktop_screenshot_works_on_interactive_windows() {
         let backend = Windows;
         if let Ok(png) = backend.screenshot(None).await {
             let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
@@ -1422,9 +1218,11 @@ mod tests {
             .iter()
             .find(|w| w.visible && !guard::sensitive(&w.title, &w.app_class))
         {
-            let nodes = backend.read_tree(target, 15).await.expect("UIA read_tree");
-            assert!(!nodes.is_empty(), "expected UIA nodes for {}", target.title);
-            assert!(nodes.len() <= 15);
+            if let Ok(png) = backend.screenshot(Some(target)).await {
+                let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                    .expect("valid window PNG bytes");
+                assert!(decoded.width() > 0 && decoded.height() > 0);
+            }
         }
     }
 }

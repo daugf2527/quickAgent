@@ -15,21 +15,21 @@ async fn desktop_js_vm_dispatches_and_keeps_contracts_out_of_the_static_header()
     let task = "desktop-vm";
     init_task_row(work.path(), task);
     let (_runtime, catalog) = mock_catalog();
-    let (mut state,captured,server) = spawn_mock_provider(work.path(),|step, request| match step {
-        0 => run_js("const row=desktop.list_windows({}).windows[0]; const types=host.contracts({methods:['desktop.mouse']}); [row.title, types.declarations];"),
+    let (mut state, captured, server) = spawn_mock_provider(work.path(), |step, request| match step {
+        0 => run_js("const row=desktop.list_windows({query:'wechat'}).windows[0]; const types=host.contracts({methods:['desktop.act','desktop.capture']}); [row.title, types.declarations];"),
         1 => {
             let last = last_tool_output(&request);
-            assert!(last.contains("Editor") && last.contains("mouse"), "{last}");
-            run_js("await desktop.promises.mouse({action:'click',x:0,y:0,window_id:'x1'});")
+            assert!(last.contains("WeChat") && last.contains("act") && last.contains("capture"), "{last}");
+            run_js("await desktop.promises.act({window_id:'x1',actions:[{op:'click',x:240,y:170}]});")
         }
         2 => {
             let last = last_tool_output(&request);
             assert!(last.contains("permission_denied"), "{last}");
-            run_js("const out=await desktop.promises.screenshot_window({window_id:'x1',grid:true}); out.artifact_id;")
+            run_js("const out=await desktop.promises.capture({window_id:'x1',ruler:true}); const pin=await desktop.promises.pin_anchor({snapshot_id:out.snapshot_id,name:'send_btn',x:240,y:170}); [out.artifact_id, pin.edge];")
         }
         3 => {
             let last = last_tool_output(&request);
-            assert!(last.contains("visual-"), "{last}");
+            assert!(last.contains("visual-") && last.contains("bottom_right"), "{last}");
             completion("done")
         }
         _ => panic!("unexpected request {step}"),
@@ -52,7 +52,7 @@ async fn desktop_js_vm_dispatches_and_keeps_contracts_out_of_the_static_header()
     let requests = captured.lock().unwrap();
     assert_eq!(requests.len(), 4);
     let header = requests[0]["messages"][0]["content"].as_str().unwrap();
-    assert!(header.contains("desktop") && !header.contains("screenshot_window"));
+    assert!(header.contains("desktop") && !header.contains("pin_anchor"));
     let artifacts = crate::media::visual_artifacts::task_artifact_ids(work.path(), task).unwrap();
     assert_eq!(artifacts.len(), 1);
 }
@@ -96,8 +96,8 @@ async fn desktop_write_requires_a_fresh_human_decision_in_ask_and_auto_review() 
         let raw = super::super::business_tool(
             &session,
             "node",
-            "desktop__mouse",
-            json!({"action":"click","window_id":"x1","x":1,"y":2}),
+            "desktop__act",
+            json!({"window_id":"x1","actions":[{"op":"click","x":10,"y":20}]}),
             "call",
         );
         let deny = async {
@@ -108,7 +108,7 @@ async fn desktop_write_requires_a_fresh_human_decision_in_ask_and_auto_review() 
                     let data: Value =
                         serde_json::from_str(&row.get::<_, String>(0).unwrap()).unwrap();
                     assert_eq!(data["once_only"], true);
-                    assert_eq!(data["tool"], "desktop__mouse");
+                    assert_eq!(data["tool"], "desktop__act");
                     db.execute(
                         "INSERT INTO tool_approvals VALUES (?1,'call','deny')",
                         [task],
