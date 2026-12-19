@@ -471,6 +471,7 @@ pub(crate) fn forward_tool_ui_action_with_owner(
                 | "paint_region"
                 | "draw_structure"
                 | "record_step"
+                | "restore_checkpoint"
                 | "render_3d_scene"
                 | "model3d_init"
                 | "model3d_add"

@@ -528,6 +528,26 @@ impl QuickAgentApp {
         let ab_h = self.state.design_studio.doc.artboard.height.max(64.0);
         let cfg = self.state.design_studio.region_fill;
 
+        if self.state.design_studio.lasso_selection_mode {
+            let mut sel = rust_design::SelectionMask::from_polygon(
+                ab_w.round() as u32,
+                ab_h.round() as u32,
+                &poly,
+            );
+            if cfg.feather_px > 0.5 {
+                sel.feather(cfg.feather_px);
+            }
+            let count = sel.selected_pixel_count();
+            self.state.design_studio.active_selection = if count > 0 { Some(sel) } else { None };
+            self.state.design_studio.rebuild_selection_overlay();
+            self.state.design_studio.canvas_revision =
+                self.state.design_studio.canvas_revision.wrapping_add(1);
+            self.state.design_studio.notice = Some(format!(
+                "套索选区已锁定（{count} px）：切画笔(B)可在选区内自由上色不越界 · Esc 取消"
+            ));
+            return Task::none();
+        }
+
         self.state.design_studio.push_undo();
         let target_id = self.state.design_studio.ensure_active_raster_layer();
         let shape = RegionShape::Polygon {

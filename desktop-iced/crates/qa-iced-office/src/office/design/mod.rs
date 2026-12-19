@@ -136,7 +136,7 @@ fn tool_hint(tool: DesignTool, pen_len: usize, brush_label: &str) -> String {
         DesignTool::Line => "直线 (L)：拖拽绘制矢量直线".into(),
         DesignTool::Text => "文字 (T)：点击画板放置可编辑排版文字".into(),
         DesignTool::Brush => format!("画笔 (B) · {brush_label}：Shift 两点直排线 · [ ] 调大小 · Alt 吸色 · 顶部可调防抖"),
-        DesignTool::LassoFill => "套索铺调 (W)：鼠标随手圈选区域，松手即按当前炭笔/柔炭/水彩参数一键铺调 · Alt 吸色".into(),
+        DesignTool::LassoFill => "套索 (W)：顶部可切换「套索选区」(圈定后切画笔 B 在选区内自由上色不越界) 或「直接铺调」 · Esc 取消选区".into(),
         DesignTool::Eraser => "橡皮 (E)：柔和擦除位图图层 · Shift 拉直擦除 · [ ] 调大小 · 顶部可调防抖".into(),
         DesignTool::Hand => "抓手 (H)：拖拽平移画布，滚轮缩放视口".into(),
     }
@@ -667,7 +667,8 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 Message::Design(DesignMessage::SetBrushStabilizer(v))
             }));
     } else if st.tool == DesignTool::MagicWand
-        || st.active_selection.as_ref().is_some_and(|s| !s.is_empty())
+        || (st.tool != DesignTool::LassoFill
+            && st.active_selection.as_ref().is_some_and(|s| !s.is_empty()))
     {
         let has_sel = st.active_selection.as_ref().is_some_and(|s| !s.is_empty());
         ctx_row = ctx_row
@@ -737,6 +738,88 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         }
     } else if st.tool == DesignTool::LassoFill {
         let cfg = st.region_fill;
+        let has_sel = st.active_selection.as_ref().is_some_and(|s| !s.is_empty());
+        ctx_row = ctx_row
+            .push(top_btn(
+                "套索选区",
+                st.lasso_selection_mode,
+                p,
+                Message::Design(DesignMessage::Poster(
+                    DesignPosterMsg::SetLassoSelectionMode(true),
+                )),
+            ))
+            .push(top_btn(
+                "直接铺调",
+                !st.lasso_selection_mode,
+                p,
+                Message::Design(DesignMessage::Poster(
+                    DesignPosterMsg::SetLassoSelectionMode(false),
+                )),
+            ))
+            .push(v_divider(divider_c, 16.0));
+        if st.lasso_selection_mode {
+            ctx_row = ctx_row
+                .push(
+                    text(format!("羽化 {:.0}px", cfg.feather_px))
+                        .size(10.5)
+                        .font(mono_font())
+                        .color(ink2),
+                )
+                .push(compact_slider(0.0..=32.0, cfg.feather_px, 1.0, 62.0, p, |v| {
+                    Message::Design(DesignMessage::SetRegionFillFeather(v))
+                }));
+            if has_sel {
+                ctx_row = ctx_row
+                    .push(top_btn(
+                        "去画笔涂色(B)",
+                        true,
+                        p,
+                        Message::Design(DesignMessage::SelectTool(DesignTool::Brush)),
+                    ))
+                    .push(top_btn(
+                        "羽化 +4px",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(
+                            DesignPosterMsg::FeatherSelection(4.0),
+                        )),
+                    ))
+                    .push(top_btn(
+                        "反选",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(DesignPosterMsg::InvertSelection)),
+                    ))
+                    .push(top_btn(
+                        "填充前景色",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(DesignPosterMsg::FillSelection)),
+                    ))
+                    .push(top_btn(
+                        "转为图层蒙版",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(
+                            DesignPosterMsg::SelectionToLayerMask,
+                        )),
+                    ))
+                    .push(top_btn(
+                        "取消选区",
+                        false,
+                        p,
+                        Message::Design(DesignMessage::Poster(DesignPosterMsg::ClearSelection)),
+                    ));
+            } else {
+                ctx_row = ctx_row.push(
+                    text("在画布上随手圈出闭合区域，松手即锁定选区，再切画笔(B)在选区内自由上色")
+                        .size(10.5)
+                        .font(ui_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink3),
+                );
+            }
+        } else {
         for kind in RegionFillStyleKind::ALL {
             let active = cfg.style == kind;
             ctx_row = ctx_row.push(
@@ -790,6 +873,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                     DesignInspectorTab::RegionFill,
                 )),
             ));
+        }
     } else {
         // Illustrator-style quick alignment icons + brush drawer shortcut + stroke readout
         ctx_row = ctx_row
@@ -937,7 +1021,36 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
             Message::Design(DesignMessage::ReplayDrawing),
         ));
     }
+    let mut value_strip = row![].spacing(2).align_y(Alignment::Center);
+    for vm in rust_design::ValueCheckMode::ALL {
+        let active = st.value_check_mode == vm;
+        value_strip = value_strip.push(
+            button(
+                text(vm.label())
+                    .size(10.2)
+                    .font(if active { semibold_font() } else { ui_font() })
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(if active { brand_deep } else { ink2 }),
+            )
+            .padding([3, 6])
+            .style(flat_button(
+                if active { p.brand_soft } else { Color::TRANSPARENT },
+                p.bg_tint_hover,
+                ink1,
+                5.0.into(),
+            ))
+            .on_press(Message::Design(DesignMessage::Poster(
+                DesignPosterMsg::SetValueCheckMode(vm),
+            ))),
+        );
+    }
+    let value_pill = container(value_strip)
+        .padding([1, 2])
+        .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into()));
+
     ctx_row = ctx_row
+        .push(value_pill)
         .push(icon_btn(
             StudioChromeIcon::Coach,
             if st.coach.active { "关闭私教模式" } else { "开启 AI 私教模式" },

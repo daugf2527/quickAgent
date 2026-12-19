@@ -8,6 +8,7 @@ pub(crate) mod photo_tools;
 mod preview;
 mod proto_tools;
 mod region_tools;
+mod review;
 mod scene3d_tools;
 mod schema;
 
@@ -24,6 +25,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use rust_design::raster::PressureProfile;
 use rust_design::{
     BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, GradientMapPreset,
     ImportedBrush, LayerFilters, LayerMask, NodeKind, Paint, PosterFontStyle, PosterTextStyle,
@@ -86,6 +88,18 @@ pub fn package() -> Result<Package> {
         let permission = match name.as_str() {
             "design__inspect"
             | "design__focus_view"
+            | "design__analyze_proportions"
+            | "design__compare_proportions"
+            | "design__transform_proportions"
+            | "design__measure_landmarks"
+            | "design__measure_contour"
+            | "design__fit_curve"
+            | "design__compare_contour"
+            | "design__sample_profile"
+            | "design__find_edges"
+            | "design__analyze_region"
+            | "design__list_checkpoints"
+            | "design__recall_strategies"
             | "design__analyze_reference" => ToolPermission::ReadOnly,
             _ => ToolPermission::WorkspaceWrite,
         };
@@ -124,6 +138,26 @@ fn dispatch_with_scope(
 ) -> Result<Value> {
     let mut out = match name {
         "design__inspect" => handle_inspect(workspace, args),
+        "design__analyze_proportions"
+        | "design__compare_proportions"
+        | "design__transform_proportions"
+        | "design__measure_landmarks"
+        | "design__measure_contour"
+        | "design__fit_curve"
+        | "design__compare_contour"
+        | "design__sample_profile"
+        | "design__find_edges"
+        | "design__overlay_reference"
+        | "design__compare_reference"
+        | "design__compare_versions"
+        | "design__analyze_region"
+        | "design__create_checkpoint"
+        | "design__list_checkpoints"
+        | "design__restore_checkpoint"
+        | "design__recall_strategies"
+        | "design__review_strategy" => {
+            review::run(workspace, name, args, visual_scope)
+        },
         "design__create_document" => handle_create_document(workspace, args),
         "design__compose_svg" => handle_compose_svg(workspace, args),
         "design__add_layer" => handle_add_layer(workspace, args),
@@ -1334,6 +1368,37 @@ fn handle_align_layers(workspace: &Workspace, args: &Value) -> Result<Value> {
     }))
 }
 
+fn parse_stroke_path(stroke: &Value) -> Result<(Vec<[f32; 2]>, Option<PressureProfile>)> {
+    let raw = stroke["points"]
+        .as_array()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| anyhow!("points must be a non-empty array"))?;
+    let mut points = Vec::with_capacity(raw.len());
+    let mut pressures = Vec::new();
+    for (i, value) in raw.iter().enumerate() {
+        let point = parse_vec2(Some(value))
+            .filter(|p| p.iter().all(|v| v.is_finite()))
+            .ok_or_else(|| anyhow!("points[{i}] must contain finite x and y"))?;
+        let fields = value.as_array().unwrap(); // parse_vec2 verified the array and both coordinates
+        ensure!(fields.len() <= 3, "points[{i}] must be [x,y] or [x,y,pressure]");
+        if let Some(p) = fields.get(2) {
+            pressures.push(p.as_f64().ok_or_else(|| anyhow!("points[{i}] pressure must be numeric"))?);
+        }
+        points.push(point);
+    }
+    let profile = if let Some(raw_profile) = stroke.get("pressure_profile") {
+        ensure!(pressures.is_empty(), "use either per-point pressure or pressure_profile, not both");
+        let keys: Vec<[f64; 2]> = serde_json::from_value(raw_profile.clone())
+            .context("pressure_profile must contain [position, pressure] pairs")?;
+        Some(PressureProfile::new(keys)?)
+    } else if !pressures.is_empty() {
+        Some(PressureProfile::from_points(&points, &pressures)?)
+    } else {
+        None
+    };
+    Ok((points, profile))
+}
+
 fn handle_paint_stroke(
     workspace: &Workspace,
     args: &Value,
@@ -1386,7 +1451,7 @@ fn handle_paint_stroke(
     let mut raw_animated_strokes: Vec<Value> = Vec::new();
     let installed_brushes = load_installed_brushes();
     if let NodeKind::Raster { bitmap } = &mut doc.layers[raster_idx].kind {
-        for stroke in strokes {
+        for (stroke_index, stroke) in strokes.iter().enumerate() {
             let color = stroke["color"]
                 .as_str()
                 .and_then(Rgba8::from_hex)
@@ -1446,31 +1511,29 @@ fn handle_paint_stroke(
                     .map(|b| b.is_eraser)
                     .unwrap_or(preset == BrushPresetId::SoftEraser),
             );
-            let pts: Vec<[f32; 2]> = stroke["points"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| parse_vec2(Some(v))).collect())
-                .unwrap_or_default();
-            if !pts.is_empty() {
-                if let Some(imp) = matched_imported {
-                    bitmap.stroke_path_with_imported_opts(&pts, imp, &settings, color, erase, alpha_lock);
-                } else {
-                    bitmap.stroke_path_with_brush_opts(&pts, &settings, color, erase, alpha_lock);
-                }
-                total_segments += pts.len().saturating_sub(1).max(1);
-                let is_smudge = matched_imported
-                    .map(|b| b.is_smudge)
-                    .unwrap_or(preset == BrushPresetId::SmudgeBlender);
-                let compact_pts = compact_anim_points(&pts, 16);
-                raw_animated_strokes.push(json!({
-                    "layer_id": layer_id,
-                    "points": compact_pts,
-                    "color": color.to_hex(),
-                    "radius": settings.radius,
-                    "opacity": settings.opacity,
-                    "smudge": is_smudge,
-                    "erase": erase,
-                }));
+            let (pts, pressure) = parse_stroke_path(stroke)
+                .with_context(|| format!("invalid strokes[{stroke_index}]"))?;
+            // Explicit pressure replaces a preset's automatic taper, unless requested together.
+            if pressure.is_some() && stroke.get("taper").is_none() {
+                settings.taper = false;
             }
+            bitmap.stroke_path_with_dynamics(
+                &pts, &settings, matched_imported, color, erase, alpha_lock, pressure.as_ref(),
+            );
+            total_segments += pts.len().saturating_sub(1).max(1);
+            let is_smudge = matched_imported
+                .map(|b| b.is_smudge)
+                .unwrap_or(preset == BrushPresetId::SmudgeBlender);
+            let compact_pts = compact_anim_points(&pts, 16);
+            raw_animated_strokes.push(json!({
+                "layer_id": layer_id,
+                "points": compact_pts,
+                "color": color.to_hex(),
+                "radius": settings.radius,
+                "opacity": settings.opacity,
+                "smudge": is_smudge,
+                "erase": erase,
+            }));
         }
         bitmap.prune_empty_tiles();
     }
@@ -1740,6 +1803,51 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn pressure_strokes_survive_dispatch_batch_and_reload() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
+        let path = "pressure.qdesign";
+        let args = json!({"path":path,"strokes":[{
+            "points":[[20,40,0],[70,40,1],[220,40,0]], "radius":12
+        }]});
+        let schema = schema::tool_definitions().into_iter().find(|v| v["name"] == "design__paint_stroke").unwrap();
+        assert!(jsonschema::validator_for(&schema["inputSchema"]).unwrap().is_valid(&args));
+        let out = dispatch(&ws, "design__paint_stroke", &args).unwrap();
+        let direct = read_doc(&dir.path().join(path)).unwrap();
+        let layer = |doc: &DesignDocument| {
+            doc.layers.iter().find(|l| l.id == out["layer_id"].as_str().unwrap()).unwrap().kind.clone()
+        };
+        let NodeKind::Raster { bitmap } = layer(&direct) else { panic!("expected raster") };
+        assert!(bitmap.alpha_at(70., 48.) > 150);
+        assert_eq!(bitmap.alpha_at(210., 48.), 0);
+        let batch = json!({"path":path, "auto_focus":false, "ops":[{
+            "tool":"paint_stroke", "layer_id":out["layer_id"], "strokes":[{
+                "points":[[20,80],[220,80]], "radius":12, "pressure_profile":[[0,0],[0.25,1],[1,0]]
+            }]
+        }]});
+        dispatch(&ws, "design__exec_batch", &batch).unwrap();
+        let saved = read_doc(&dir.path().join(path)).unwrap();
+        let NodeKind::Raster { bitmap } = layer(&saved) else { panic!("expected raster") };
+        for x in 0..240 {
+            assert_eq!(bitmap.alpha_at(x as f32, 48.), bitmap.alpha_at(x as f32, 88.));
+        }
+        assert!(bitmap.alpha_at(70., 88.) > 150);
+    }
+
+    #[test]
+    fn pressure_rejects_ambiguous_or_invalid_input() {
+        for stroke in [
+            json!({"points":[[0,0],[2,2,1]]}),
+            json!({"points":[[0,0,1.1]]}),
+            json!({"points":[[0,0,0.5]],"pressure_profile":[[0,1]]}),
+            json!({"points":[[0,0]],"pressure_profile":[[0.7,1],[0.2,0]]}),
+            json!({"points":[[0,0]],"pressure_profile":[]}),
+        ] {
+            assert!(parse_stroke_path(&stroke).is_err(), "{stroke}");
+        }
+        assert!(parse_stroke_path(&json!({"points":[[0,0],[1,1]]})).unwrap().1.is_none());
+    }
     #[test]
     fn design_plugin_manifest_and_handlers_validate() {
         let pkg = package().expect("design builtin plugin must load cleanly");

@@ -729,6 +729,12 @@ pub(super) fn tool_ruler_view(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let grid = args["grid"].as_bool().unwrap_or(true);
+    let value_mode_raw = args["value_mode"].as_str().unwrap_or("color");
+    let value_mode = rust_design::ValueCheckMode::parse_str(value_mode_raw).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unsupported value_mode `{value_mode_raw}` (expected color|grayscale|value_2band|value_4band)"
+        )
+    })?;
     let max_size = args["max_size"]
         .as_u64()
         .map(|v| (v as u32).clamp(256, 1024))
@@ -806,6 +812,7 @@ pub(super) fn tool_ruler_view(
         if img.dimensions() != (panel_w, panel_h) {
             img = image::imageops::resize(&img, panel_w, panel_h, FilterType::Triangle);
         }
+        rust_design::apply_value_check_rgba(img.as_mut(), value_mode);
         if grid {
             draw_ruler_aligned_grid(&mut img, crop_rect);
         }
@@ -814,23 +821,29 @@ pub(super) fn tool_ruler_view(
 
     let render_ref_panel = |r_raw: &str| -> Result<RgbaImage> {
         let mut img = load_reference_crop(workspace, r_raw, [aw, ah], crop_rect, panel_w, panel_h)?;
+        rust_design::apply_value_check_rgba(img.as_mut(), value_mode);
         if grid {
             draw_ruler_aligned_grid(&mut img, crop_rect);
         }
         Ok(wrap_with_pixel_ruler(&img, crop_rect))
     };
 
+    let val_suffix = if value_mode.short_tag().is_empty() {
+        String::new()
+    } else {
+        format!(" {}", value_mode.short_tag())
+    };
     let (composed, panels): (RgbaImage, Vec<&'static str>) = match effective_mode {
         "ref_only" => {
             let r_raw = ref_raw.context("reference_path is required for mode `ref_only`")?;
             let ref_panel = render_ref_panel(r_raw)?;
-            let title = format!("REF {rect_tag}");
+            let title = format!("REF{val_suffix} {rect_tag}");
             (compose_panels(&[(&title, &ref_panel)]), vec!["REF"])
         }
         "canvas_only" => {
             let doc = doc_opt.as_ref().context("path is required for mode `canvas_only`")?;
             let can_panel = render_canvas_panel(doc)?;
-            let title = format!("CANVAS {rect_tag}");
+            let title = format!("CANVAS{val_suffix} {rect_tag}");
             (compose_panels(&[(&title, &can_panel)]), vec!["CANVAS"])
         }
         _ => {
@@ -838,8 +851,8 @@ pub(super) fn tool_ruler_view(
             let doc = doc_opt.as_ref().context("path is required for mode `ref_compare`")?;
             let ref_panel = render_ref_panel(r_raw)?;
             let can_panel = render_canvas_panel(doc)?;
-            let left_title = format!("REF {rect_tag}");
-            let right_title = format!("CANVAS {rect_tag}");
+            let left_title = format!("REF{val_suffix} {rect_tag}");
+            let right_title = format!("CANVAS{val_suffix} {rect_tag}");
             (
                 compose_panels(&[(&left_title, &ref_panel), (&right_title, &can_panel)]),
                 vec!["REF", "CANVAS"],
@@ -876,6 +889,7 @@ pub(super) fn tool_ruler_view(
     let (major_y, minor_y) = choose_ruler_steps(crop_rect[3]);
     let mut out = json!({
         "mode": effective_mode,
+        "value_mode": value_mode.as_str(),
         "artboard_size": [aw, ah],
         "artboard_rect": [
             crop_rect[0].round(),

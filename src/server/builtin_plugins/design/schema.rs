@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 pub(super) fn tool_definitions() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         json!({
             "name": "design__inspect",
             "description": "查看工作区内 .svg 或 .qdesign 设计稿的画板尺寸、背景色、完整图层树（id/名称/类型/位置尺寸/可见性/混合模式/文本或路径点数）及可选 SVG 源码。",
@@ -234,7 +234,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "properties": {
                                 "points": {
                                     "type": "array",
-                                    "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                                    "description": "同一笔全部用 [x,y] 或全部用 [x,y,pressure]。压力 0..1 沿弧长线性插值，同时控制半径和流量，0 提笔；有压力时默认关闭预设 taper，可显式开启。",
+                                    "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+                                    "minItems": 1
+                                },
+                                "pressure_profile": {
+                                    "type": "array",
+                                    "description": "仅搭配二维 points：[弧长比例,压力] 数组，两者均为 0..1，位置严格递增，区间外保持端点值。如 [[0,0],[0.35,1],[0.6,0.2],[0.8,0.9],[1,0]]。",
+                                    "items": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 2, "maxItems": 2 },
                                     "minItems": 1
                                 },
                                 "preset": {
@@ -983,6 +990,11 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "description": "可选局部放大区域 [x, y, w, h]（原画板坐标）；标尺刻度依然显示原画板真实坐标数字，用于五官/细节亚像素精修"
                     },
                     "grid": { "type": "boolean", "description": "是否叠加与标尺主刻度严格对齐的极淡网格线（默认 true）" },
+                    "value_mode": {
+                        "type": "string",
+                        "enum": ["color", "grayscale", "value_2band", "value_4band"],
+                        "description": "可选明度观察模式（与桌面端顶栏「原彩/黑白/二分/四阶」一致，不修改画稿本身）：color（默认原彩）、grayscale（黑白灰素描关系检查）、value_2band（黑白二分 Notan 亮暗形状检查）、value_4band（四阶明暗分组检查）"
+                    },
                     "max_size": { "type": "integer", "description": "单面板最大边长 px（256..1024，默认 560）" },
                     "output_path": { "type": "string", "description": "可选保存 PNG 路径（默认 <stem>_ruler.png）" }
                 }
@@ -1151,5 +1163,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 "required": ["path"]
             }
         }),
-    ]
+    ];
+    tools.extend(super::review::definitions());
+    tools
 }

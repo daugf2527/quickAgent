@@ -342,6 +342,10 @@ pub enum DesignPosterMsg {
     ClearSelectionPixels,
     SelectionToLayerMask,
     ClearSelection,
+    // Non-destructive Canvas Value Proof View (`原彩 / 黑白 / 二分 / 四阶`) & Lasso Selection Mode
+    SetValueCheckMode(rust_design::ValueCheckMode),
+    CycleValueCheckMode,
+    SetLassoSelectionMode(bool),
     // Layer & Document Cinema Grading (`亮度/对比度/渐变映射`)
     SetLayerBrightness(f32),
     SetLayerContrast(f32),
@@ -840,6 +844,11 @@ pub struct DesignStudioState {
     pub active_selection_overlay: Option<image::Handle>,
     pub wand_tolerance: u8,
     pub wand_contiguous: bool,
+    /// When true, `DesignTool::LassoFill` creates a Photoshop-style SelectionMask instead of
+    /// filling immediately so the artist can paint/feather/invert strictly inside the lasso.
+    pub lasso_selection_mode: bool,
+    /// Non-destructive viewport value-study mode (`原彩 / 黑白 / 二分 / 四阶`).
+    pub value_check_mode: rust_design::ValueCheckMode,
     /// When true, Brush/Eraser strokes paint onto the selected layer's grayscale `LayerMask`.
     pub editing_layer_mask: bool,
     pub undo_stack: Vec<DesignDocument>,
@@ -946,6 +955,8 @@ impl Default for DesignStudioState {
             active_selection_overlay: None,
             wand_tolerance: 28,
             wand_contiguous: true,
+            lasso_selection_mode: false,
+            value_check_mode: rust_design::ValueCheckMode::Color,
             editing_layer_mask: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -1088,7 +1099,10 @@ impl DesignStudioState {
     }
 
     pub fn doc_needs_true_composite(&self) -> bool {
-        if !self.doc.post_grade.is_default() || self.doc.paper_grain > 0.001 {
+        if self.value_check_mode != rust_design::ValueCheckMode::Color
+            || !self.doc.post_grade.is_default()
+            || self.doc.paper_grain > 0.001
+        {
             return true;
         }
         if !self.doc.screens.is_empty() {
@@ -1167,6 +1181,7 @@ impl DesignStudioState {
                 dp[3] = a;
             }
         }
+        rust_design::apply_value_check_rgba(&mut straight, self.value_check_mode);
         if self.mirror_view {
             let flipped = flip_rgba_horizontal(&straight, w as usize, h as usize);
             self.composited_canvas_mirror = Some(image::Handle::from_rgba(w, h, flipped));

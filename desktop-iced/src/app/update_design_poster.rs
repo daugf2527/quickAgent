@@ -358,6 +358,38 @@ impl QuickAgentApp {
                 self.state.design_studio.mark_changed(false);
                 Task::none()
             }
+            SetValueCheckMode(mode) => {
+                self.state.design_studio.value_check_mode = mode;
+                self.state.design_studio.rebuild_composited_canvas();
+                self.state.design_studio.canvas_revision =
+                    self.state.design_studio.canvas_revision.wrapping_add(1);
+                self.state.design_studio.notice = Some(match mode {
+                    rust_design::ValueCheckMode::Color => "已切回原彩视图".into(),
+                    rust_design::ValueCheckMode::Grayscale => {
+                        "明度检查：黑白灰模式（仅视图预览，不改动原画）".into()
+                    }
+                    rust_design::ValueCheckMode::Value2Band => {
+                        "明度检查：黑白二分模式（Notan 亮暗形状观察）".into()
+                    }
+                    rust_design::ValueCheckMode::Value4Band => {
+                        "明度检查：四阶黑白灰模式（高光/亮灰/暗灰/重暗）".into()
+                    }
+                });
+                Task::none()
+            }
+            CycleValueCheckMode => {
+                let next = self.state.design_studio.value_check_mode.next();
+                self.handle_design_poster(SetValueCheckMode(next))
+            }
+            SetLassoSelectionMode(enabled) => {
+                self.state.design_studio.lasso_selection_mode = enabled;
+                self.state.design_studio.notice = Some(if enabled {
+                    "套索模式：圈定选区（松手锁定蚂蚁线，切画笔可在选区内自由上色不越界）".into()
+                } else {
+                    "套索模式：直接铺调（松手按当前笔刷/渐变直接铺满区域）".into()
+                });
+                Task::none()
+            }
             SetTextFontStyle(fs) => {
                 if let Some(node) = self.state.design_studio.selected_node_mut() {
                     node.text_style.font_style = fs;
