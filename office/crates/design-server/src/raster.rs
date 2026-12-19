@@ -1,6 +1,10 @@
 //! Krita-inspired sparse `64x64` tiled RGBA8 bitmap engine.
 //! Blank regions allocate zero memory; brush & eraser strokes only touch affected tiles.
 
+mod pressure;
+
+pub use pressure::PressureProfile;
+use pressure::StrokePath;
 use crate::brush::{BrushPresetId, BrushSettings};
 use crate::model::{BlendMode, Rgba8};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -254,141 +258,9 @@ impl TiledBitmap {
         force_erase: bool,
         alpha_lock: bool,
     ) {
-        if points.is_empty() {
-            return;
-        }
-        let erase = force_erase || imported.is_eraser;
-        if !erase && imported.is_smudge {
-            self.stroke_path_smudge(points, override_settings, alpha_lock);
-            return;
-        }
-        if !erase && imported.is_watercolor && imported.tips.is_empty() {
-            self.stroke_path_watercolor(
-                points,
-                override_settings,
-                color,
-                imported.paper_texture.as_ref(),
-            );
-            return;
-        }
-        if imported.tips.is_empty() {
-            self.stroke_path_with_brush_opts(points, override_settings, color, erase, alpha_lock);
-            return;
-        }
-
-        let base_r = override_settings.radius.clamp(1.0, 128.0);
-        let spacing = (base_r * override_settings.spacing.clamp(0.08, 2.5)).max(1.0);
-        let mut total_len = 0.0f32;
-        for w in points.windows(2) {
-            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-        }
-        let mut walked = 0.0f32;
-        let mut dab_idx: u32 = 0;
-        let wet_mix = if erase { 0.0 } else { override_settings.wet_mix.clamp(0.0, 1.0) };
-        let base_rgb = [
-            color.r as f32 / 255.0,
-            color.g as f32 / 255.0,
-            color.b as f32 / 255.0,
-        ];
-        let mut bristle_rgb = base_rgb;
-
-        if points.len() == 1 {
-            let cx = points[0][0] - self.offset[0];
-            let cy = points[0][1] - self.offset[1];
-            let dab_color = self.resolve_wet_jitter_color(
-                cx,
-                cy,
-                base_r,
-                0.0,
-                color,
-                base_rgb,
-                &mut bristle_rgb,
-                wet_mix,
-                override_settings,
-                0,
-                erase,
-            );
-            self.dab_tip_stamp(
-                cx,
-                cy,
-                base_r,
-                1.0,
-                override_settings,
-                &imported.tips[0],
-                imported.paper_texture.as_ref(),
-                dab_color,
-                erase,
-                alpha_lock,
-                0.0,
-            );
-        } else {
-            for (seg_idx, w) in points.windows(2).enumerate() {
-                let fx = w[0][0] - self.offset[0];
-                let fy = w[0][1] - self.offset[1];
-                let tx = w[1][0] - self.offset[0];
-                let ty = w[1][1] - self.offset[1];
-                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
-                let seg_angle = (ty - fy).atan2(tx - fx);
-                let steps = ((seg_len / spacing).ceil() as usize).max(1);
-                let start_i = if seg_idx == 0 { 0 } else { 1 };
-                for i in start_i..=steps {
-                    let frac = i as f32 / steps as f32;
-                    let cx = fx + (tx - fx) * frac;
-                    let cy = fy + (ty - fy) * frac;
-                    let prog = if total_len > 1e-3 {
-                        ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let (taper_r, taper_a) = stroke_taper_factors(prog, override_settings, true);
-                    let mut sx = cx;
-                    let mut sy = cy;
-                    if override_settings.scatter > 0.01 {
-                        let h1 = hash_u32(dab_idx.wrapping_mul(73856093) ^ 0x9E3779B9);
-                        let h2 = hash_u32(dab_idx.wrapping_mul(19349663) ^ 0x85EBCA6B);
-                        let jx = (h1 as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                        let jy = (h2 as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                        let spread = base_r * override_settings.scatter.clamp(0.0, 2.0);
-                        sx += jx * spread;
-                        sy += jy * spread;
-                    }
-                    let tip = &imported.tips[(dab_idx as usize) % imported.tips.len()];
-                    let jitter_rot = ((hash_u32(dab_idx.wrapping_mul(2654435761)) & 0xFF) as f32 / 255.0 - 0.5) * 0.35;
-                    let dab_r = (base_r * taper_r).max(1.0);
-                    let dab_color = self.resolve_wet_jitter_color(
-                        sx,
-                        sy,
-                        dab_r,
-                        prog,
-                        color,
-                        base_rgb,
-                        &mut bristle_rgb,
-                        wet_mix,
-                        override_settings,
-                        dab_idx,
-                        erase,
-                    );
-                    self.dab_tip_stamp(
-                        sx,
-                        sy,
-                        dab_r,
-                        taper_a,
-                        override_settings,
-                        tip,
-                        imported.paper_texture.as_ref(),
-                        dab_color,
-                        erase,
-                        alpha_lock,
-                        seg_angle + jitter_rot,
-                    );
-                    dab_idx = dab_idx.wrapping_add(1);
-                }
-                walked += seg_len;
-            }
-        }
-        if erase {
-            self.prune_empty_tiles();
-        }
+        self.stroke_path_with_dynamics(
+            points, override_settings, Some(imported), color, force_erase, alpha_lock, None,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -554,127 +426,95 @@ impl TiledBitmap {
         erase: bool,
         alpha_lock: bool,
     ) {
+        self.stroke_path_with_dynamics(points, brush, None, color, erase, alpha_lock, None);
+    }
+
+    /// Apply pressure to both tip size and pigment flow, without restarting the brush
+    /// (wet pickup, tip sequence, scatter seeds and wash coverage span the whole path).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_path_with_dynamics(
+        &mut self,
+        points: &[[f32; 2]],
+        brush: &BrushSettings,
+        imported: Option<&crate::brush_pack::ImportedBrush>,
+        color: Rgba8,
+        erase: bool,
+        alpha_lock: bool,
+        pressure: Option<&PressureProfile>,
+    ) {
         if points.is_empty() {
             return;
         }
-        if !erase && brush.preset == BrushPresetId::SmudgeBlender {
-            self.stroke_path_smudge(points, brush, alpha_lock);
+        let path = StrokePath { points, pressure };
+        let erase = erase || imported.is_some_and(|b| b.is_eraser);
+        let tip = imported.filter(|b| !b.tips.is_empty());
+        if !erase && imported.is_some_and(|b| b.is_smudge) {
+            self.stroke_path_smudge(path, brush, alpha_lock);
             return;
         }
-        if !erase && brush.preset == BrushPresetId::Watercolor {
-            self.stroke_path_watercolor(points, brush, color, None);
-            return;
-        }
-        if !erase && brush.preset.is_hatch() {
-            self.stroke_path_pencil_hatch(
-                points,
-                brush,
-                color,
-                alpha_lock,
-                brush.preset == BrushPresetId::CrossHatch,
-            );
-            return;
-        }
-        let base_r = brush.radius.clamp(1.0, 128.0);
-        let spacing = (base_r * brush.spacing.clamp(0.08, 2.5)).max(0.9);
-        let mut total_len = 0.0f32;
-        for w in points.windows(2) {
-            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-        }
-        let mut walked = 0.0f32;
-        let mut dab_idx: u32 = 0;
-        let wet_mix = if erase { 0.0 } else { brush.wet_mix.clamp(0.0, 1.0) };
-        let base_rgb = [
-            color.r as f32 / 255.0,
-            color.g as f32 / 255.0,
-            color.b as f32 / 255.0,
-        ];
-        let mut bristle_rgb = base_rgb;
-
-        if points.len() == 1 {
-            let cx = points[0][0] - self.offset[0];
-            let cy = points[0][1] - self.offset[1];
-            let dab_color = self.resolve_wet_jitter_color(
-                cx,
-                cy,
-                base_r,
-                0.0,
-                color,
-                base_rgb,
-                &mut bristle_rgb,
-                wet_mix,
-                brush,
-                0,
-                erase,
-            );
-            self.dab_advanced(cx, cy, base_r, 1.0, brush, dab_color, erase, alpha_lock, 0, None);
-        } else {
-            for (seg_idx, w) in points.windows(2).enumerate() {
-                let fx = w[0][0] - self.offset[0];
-                let fy = w[0][1] - self.offset[1];
-                let tx = w[1][0] - self.offset[0];
-                let ty = w[1][1] - self.offset[1];
-                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
-                let seg_angle = if seg_len > 0.5 { Some((ty - fy).atan2(tx - fx)) } else { None };
-                let steps = ((seg_len / spacing).ceil() as usize).max(1);
-                let start_i = if seg_idx == 0 { 0 } else { 1 };
-                for i in start_i..=steps {
-                    let frac = i as f32 / steps as f32;
-                    let cx = fx + (tx - fx) * frac;
-                    let cy = fy + (ty - fy) * frac;
-                    let prog = if total_len > 1e-3 {
-                        ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let (taper_r, taper_a) = stroke_taper_factors(prog, brush, false);
-                    let mut sx = cx;
-                    let mut sy = cy;
-                    if brush.scatter > 0.01 {
-                        let h1 = hash_u32(dab_idx.wrapping_mul(73856093) ^ 0x9E3779B9);
-                        let h2 = hash_u32(dab_idx.wrapping_mul(19349663) ^ 0x85EBCA6B);
-                        let jx = (h1 as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                        let jy = (h2 as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                        let spread = base_r * brush.scatter.clamp(0.0, 2.5);
-                        sx += jx * spread;
-                        sy += jy * spread;
-                    }
-                    let dab_r = if brush.scatter > 0.8 {
-                        let hs = hash_u32(dab_idx.wrapping_mul(83492791) ^ 0xC2B2AE35);
-                        base_r * (0.45 + 0.75 * (hs as f32 / u32::MAX as f32))
-                    } else {
-                        base_r * taper_r
-                    };
-                    let dab_color = self.resolve_wet_jitter_color(
-                        sx,
-                        sy,
-                        dab_r.max(0.8),
-                        prog,
-                        color,
-                        base_rgb,
-                        &mut bristle_rgb,
-                        wet_mix,
-                        brush,
-                        dab_idx,
-                        erase,
-                    );
-                    self.dab_advanced(
-                        sx,
-                        sy,
-                        dab_r.max(0.8),
-                        taper_a,
-                        brush,
-                        dab_color,
-                        erase,
-                        alpha_lock,
-                        dab_idx,
-                        seg_angle,
-                    );
-                    dab_idx = dab_idx.wrapping_add(1);
-                }
-                walked += seg_len;
+        if !erase && tip.is_none() {
+            if let Some(wash) = imported.filter(|b| b.is_watercolor) {
+                self.stroke_path_watercolor(path, brush, color, wash.paper_texture.as_ref());
+                return;
+            }
+            if brush.preset == BrushPresetId::SmudgeBlender {
+                self.stroke_path_smudge(path, brush, alpha_lock);
+                return;
+            }
+            if brush.preset == BrushPresetId::Watercolor {
+                self.stroke_path_watercolor(path, brush, color, None);
+                return;
+            }
+            if brush.preset.is_hatch() {
+                self.stroke_path_pencil_hatch(path, brush, color, alpha_lock, brush.preset == BrushPresetId::CrossHatch);
+                return;
             }
         }
+        let base_r = brush.radius.clamp(1.0, 128.0);
+        let min_step = if tip.is_some() { 1.0 } else { 0.9 };
+        let spacing = (base_r * brush.spacing.clamp(0.08, 2.5)).max(min_step);
+        let mut dab_idx: u32 = 0;
+        let wet_mix = if erase { 0.0 } else { brush.wet_mix.clamp(0.0, 1.0) };
+        let base_rgb = [color.r as f32 / 255.0, color.g as f32 / 255.0, color.b as f32 / 255.0];
+        let mut bristle_rgb = base_rgb;
+        let single = points.len() == 1;
+        path.sample(self.offset, spacing, false, |dab| {
+            if dab.pressure == 0.0 {
+                return;
+            }
+            let (tr, ta) = if single { (1.0, 1.0) } else {
+                stroke_taper_factors(dab.progress, brush, tip.is_some())
+            };
+            let [mut sx, mut sy] = dab.center;
+            if !single && brush.scatter > 0.01 {
+                let h1 = hash_u32(dab_idx.wrapping_mul(73856093) ^ 0x9E3779B9);
+                let h2 = hash_u32(dab_idx.wrapping_mul(19349663) ^ 0x85EBCA6B);
+                let max_scatter = if tip.is_some() { 2.0 } else { 2.5 };
+                let spread = base_r * brush.scatter.clamp(0.0, max_scatter);
+                sx += ((h1 as f32 / u32::MAX as f32) * 2.0 - 1.0) * spread;
+                sy += ((h2 as f32 / u32::MAX as f32) * 2.0 - 1.0) * spread;
+            }
+            let size = if !single && tip.is_none() && brush.scatter > 0.8 {
+                let hs = hash_u32(dab_idx.wrapping_mul(83492791) ^ 0xC2B2AE35);
+                0.45 + 0.75 * (hs as f32 / u32::MAX as f32)
+            } else { tr };
+            let radius = (base_r * size * dab.pressure).max(if tip.is_some() { 1.0 } else { 0.8 });
+            let flow = ta * dab.pressure;
+            let pigment = self.resolve_wet_jitter_color(
+                sx, sy, radius, dab.progress, color, base_rgb, &mut bristle_rgb, wet_mix, brush, dab_idx, erase,
+            );
+            if let Some(pack) = tip {
+                let mask = &pack.tips[dab_idx as usize % pack.tips.len()];
+                let jitter = ((hash_u32(dab_idx.wrapping_mul(2654435761)) & 0xFF) as f32 / 255.0 - 0.5) * 0.35;
+                let angle = if single { 0.0 } else { dab.angle + jitter };
+                self.dab_tip_stamp(sx, sy, radius, flow, brush, mask, pack.paper_texture.as_ref(),
+                    pigment, erase, alpha_lock, angle);
+            } else {
+                let angle = (dab.segment_length > 0.5).then_some(dab.angle);
+                self.dab_advanced(sx, sy, radius, flow, brush, pigment, erase, alpha_lock, dab_idx, angle);
+            }
+            dab_idx = dab_idx.wrapping_add(1);
+        });
         if erase {
             self.prune_empty_tiles();
         }
@@ -686,35 +526,29 @@ impl TiledBitmap {
     /// 3) Cold-press watercolor paper tooth (real Torchon texture or two-scale procedural grain)
     fn stroke_path_watercolor(
         &mut self,
-        points: &[[f32; 2]],
+        path: StrokePath<'_>,
         brush: &BrushSettings,
         color: Rgba8,
         paper: Option<&crate::brush_pack::BrushTipMask>,
     ) {
-        if points.is_empty() {
-            return;
-        }
         let base_r = brush.radius.clamp(2.0, 128.0);
         let spacing = (base_r * brush.spacing.clamp(0.14, 1.5)).max(1.2);
         let grain = brush.grain.clamp(0.15, 0.95);
         let src_a = (color.a as f32 / 255.0) * (brush.opacity.clamp(0.08, 0.75) * 0.65);
 
-        let mut stroke_pts: Vec<[f32; 2]> = Vec::new();
-        if points.len() == 1 {
-            stroke_pts.push([points[0][0] - self.offset[0], points[0][1] - self.offset[1]]);
-        } else {
-            for w in points.windows(2) {
-                let fx = w[0][0] - self.offset[0];
-                let fy = w[0][1] - self.offset[1];
-                let tx = w[1][0] - self.offset[0];
-                let ty = w[1][1] - self.offset[1];
-                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
-                let steps = ((seg_len / spacing).ceil() as usize).max(1);
-                for i in 0..=steps {
-                    let frac = i as f32 / steps as f32;
-                    stroke_pts.push([fx + (tx - fx) * frac, fy + (ty - fy) * frac]);
-                }
+        let mut stroke_pts = Vec::new();
+        path.sample(self.offset, spacing, true, |dab| {
+            if dab.pressure > 0.0 {
+                let (tr, ta) = if path.pressure.is_some() && path.points.len() > 1 {
+                    stroke_taper_factors(dab.progress, brush, false)
+                } else {
+                    (1.0, 1.0)
+                };
+                stroke_pts.push((dab.center, (base_r * tr * dab.pressure).max(1.0), ta * dab.pressure));
             }
+        });
+        if stroke_pts.is_empty() {
+            return;
         }
 
         // Accumulate a per-stroke wash coverage field over touched bounding box so wet-edge
@@ -723,7 +557,7 @@ impl TiledBitmap {
         let mut max_x = i32::MIN;
         let mut min_y = i32::MAX;
         let mut max_y = i32::MIN;
-        for &[cx, cy] in &stroke_pts {
+        for &([cx, cy], base_r, _) in &stroke_pts {
             min_x = min_x.min((cx - base_r - 2.0).floor() as i32);
             max_x = max_x.max((cx + base_r + 2.0).ceil() as i32);
             min_y = min_y.min((cy - base_r - 2.0).floor() as i32);
@@ -733,13 +567,13 @@ impl TiledBitmap {
         let bh = (max_y - min_y + 1).max(0) as usize;
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
             // Safety fallback for gigantic canvas-wide strokes
-            for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, 1.0, brush, color, false, false, idx as u32, None);
+            for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
+                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, false, idx as u32, None);
             }
             return;
         }
-        let mut field = vec![0.0f32; bw * bh];
-        for (idx, &[cx, cy]) in stroke_pts.iter().enumerate() {
+        let mut field = vec![(0.0f32, 0.0f32); bw * bh];
+        for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
             let mut sx = cx;
             let mut sy = cy;
             if brush.scatter > 0.05 {
@@ -763,8 +597,8 @@ impl TiledBitmap {
                     if d < 1.0 {
                         let cov = (1.0 - d * d).clamp(0.0, 1.0);
                         let cell = &mut field[row + (gx - min_x) as usize];
-                        if cov > *cell {
-                            *cell = cov;
+                        if cov * flow > cell.0 * cell.1 {
+                            *cell = (cov, flow);
                         }
                     }
                 }
@@ -780,7 +614,7 @@ impl TiledBitmap {
             let ty = gy.div_euclid(TILE_SIZE);
             let ly = gy.rem_euclid(TILE_SIZE) as usize;
             for gx in min_x..=max_x {
-                let cov = field[row + (gx - min_x) as usize];
+                let (cov, flow) = field[row + (gx - min_x) as usize];
                 if cov <= 0.015 {
                     continue;
                 }
@@ -799,7 +633,7 @@ impl TiledBitmap {
                 };
                 let grain_mul = (1.0 - grain * 0.58) + grain * 0.58 * tooth;
                 let edge_feather = (cov / 0.14).clamp(0.0, 1.0);
-                let alpha = (src_a * edge_feather * fringe * grain_mul).clamp(0.0, 0.92);
+                let alpha = (src_a * flow * edge_feather * fringe * grain_mul).clamp(0.0, 0.92);
                 if alpha <= 0.003 {
                     continue;
                 }
@@ -853,15 +687,12 @@ impl TiledBitmap {
     /// switching `angle_deg` (or using `CrossHatch`) layers crisp cross-hatched dark tones.
     fn stroke_path_pencil_hatch(
         &mut self,
-        points: &[[f32; 2]],
+        path: StrokePath<'_>,
         brush: &BrushSettings,
         color: Rgba8,
         alpha_lock: bool,
         cross_hatch: bool,
     ) {
-        if points.is_empty() {
-            return;
-        }
         let base_r = brush.radius.clamp(2.0, 128.0);
         let step_dist = (base_r * 0.22).clamp(1.2, 10.0);
         let hardness = brush.hardness.clamp(0.05, 0.95);
@@ -870,43 +701,18 @@ impl TiledBitmap {
         let pitch = (2.8 + brush.spacing.clamp(0.08, 1.8) * 11.0).clamp(3.2, 22.0);
         let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0);
 
-        let mut total_len = 0.0f32;
-        for w in points.windows(2) {
-            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-        }
-        let mut dabs: Vec<([f32; 2], f32, f32)> = Vec::new();
-        if points.len() == 1 {
-            dabs.push((
-                [points[0][0] - self.offset[0], points[0][1] - self.offset[1]],
-                base_r,
-                1.0,
-            ));
-        } else {
-            let mut walked = 0.0f32;
-            for (seg_idx, w) in points.windows(2).enumerate() {
-                let fx = w[0][0] - self.offset[0];
-                let fy = w[0][1] - self.offset[1];
-                let tx = w[1][0] - self.offset[0];
-                let ty = w[1][1] - self.offset[1];
-                let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
-                let steps = ((seg_len / step_dist).ceil() as usize).max(1);
-                let start_i = if seg_idx == 0 { 0 } else { 1 };
-                for i in start_i..=steps {
-                    let frac = i as f32 / steps as f32;
-                    let prog = if total_len > 1e-3 {
-                        ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    let (tr, ta) = stroke_taper_factors(prog, brush, false);
-                    dabs.push((
-                        [fx + (tx - fx) * frac, fy + (ty - fy) * frac],
-                        (base_r * (0.45 + 0.55 * tr)).max(1.5),
-                        ta,
-                    ));
-                }
-                walked += seg_len;
+        let mut dabs = Vec::new();
+        path.sample(self.offset, step_dist, false, |dab| {
+            if dab.pressure > 0.0 {
+                let (tr, ta) = if path.points.len() == 1 { (1.0, 1.0) } else {
+                    stroke_taper_factors(dab.progress, brush, false)
+                };
+                let r = (base_r * (0.45 + 0.55 * tr) * dab.pressure).max(1.5);
+                dabs.push((dab.center, r, ta * dab.pressure));
             }
+        });
+        if dabs.is_empty() {
+            return;
         }
 
         let mut min_x = i32::MAX;
@@ -1057,8 +863,8 @@ impl TiledBitmap {
 
     /// Paper-stump / charcoal smudge brush: samples underlying RGBA around the brush
     /// and drags/blends pigment along the stroke path for smooth terminator shading.
-    fn stroke_path_smudge(&mut self, points: &[[f32; 2]], brush: &BrushSettings, alpha_lock: bool) {
-        if points.len() < 2 || self.tiles.is_empty() {
+    fn stroke_path_smudge(&mut self, path: StrokePath<'_>, brush: &BrushSettings, alpha_lock: bool) {
+        if path.points.len() < 2 || self.tiles.is_empty() {
             return;
         }
         let base_r = brush.radius.clamp(2.0, 128.0);
@@ -1067,53 +873,32 @@ impl TiledBitmap {
         let hardness = brush.hardness.clamp(0.0, 0.95);
         let grain = brush.grain.clamp(0.0, 1.0);
 
-        let mut total_len = 0.0f32;
-        for w in points.windows(2) {
-            total_len += ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-        }
-        let mut walked = 0.0f32;
-        let p0 = [points[0][0] - self.offset[0], points[0][1] - self.offset[1]];
-        let mut pickup = self.sample_disc_premul(p0[0], p0[1], (base_r * 0.65).max(1.5));
+        let mut pickup = None;
         let mut dab_idx: u32 = 0;
-
-        for w in points.windows(2) {
-            let fx = w[0][0] - self.offset[0];
-            let fy = w[0][1] - self.offset[1];
-            let tx = w[1][0] - self.offset[0];
-            let ty = w[1][1] - self.offset[1];
-            let seg_len = ((tx - fx).powi(2) + (ty - fy).powi(2)).sqrt();
-            let steps = ((seg_len / spacing).ceil() as usize).max(1);
-            for i in 1..=steps {
-                let frac = i as f32 / steps as f32;
-                let cx = fx + (tx - fx) * frac;
-                let cy = fy + (ty - fy) * frac;
-                let prog = if total_len > 1e-3 {
-                    ((walked + seg_len * frac) / total_len).clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-                let (taper_r, taper_a) = stroke_taper_factors(prog, brush, false);
-                let dab_r = (base_r * taper_r).max(1.5);
-                let under = self.sample_disc_premul(cx, cy, (dab_r * 0.65).max(1.5));
-                // Smear existing pigment while gently picking up new color under the stump
-                self.dab_smudge(
-                    cx,
-                    cy,
-                    dab_r,
-                    hardness,
-                    grain,
-                    base_strength * taper_a,
-                    pickup,
-                    alpha_lock,
-                    dab_idx,
-                );
-                for c in 0..4 {
-                    pickup[c] = pickup[c] * 0.64 + under[c] * 0.36;
-                }
-                dab_idx = dab_idx.wrapping_add(1);
+        path.sample(self.offset, spacing, false, |dab| {
+            if dab.pressure == 0.0 {
+                pickup = None;
+                return;
             }
-            walked += seg_len;
-        }
+            let [cx, cy] = dab.center;
+            let (tr, ta) = stroke_taper_factors(dab.progress, brush, false);
+            let radius = (base_r * tr * dab.pressure).max(1.5);
+            let sample_r = if pickup.is_none() { base_r * dab.pressure } else { radius };
+            let under = self.sample_disc_premul(cx, cy, (sample_r * 0.65).max(1.5));
+            let Some(mut pigment) = pickup else {
+                pickup = Some(under);
+                return;
+            };
+            self.dab_smudge(
+                cx, cy, radius, hardness, grain, base_strength * ta * dab.pressure,
+                pigment, alpha_lock, dab_idx,
+            );
+            for c in 0..4 {
+                pigment[c] = pigment[c] * 0.64 + under[c] * 0.36;
+            }
+            pickup = Some(pigment);
+            dab_idx = dab_idx.wrapping_add(1);
+        });
     }
 
     fn sample_disc_premul(&self, cx: f32, cy: f32, radius: f32) -> [f32; 4] {

@@ -109,17 +109,16 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     for y in 0..h {
         let row = y * w;
         let first = row * 4;
-        let last = (row + w - 1) * 4;
         let mut acc = [
-            src[first] as f32 * (r + 1) as f32,
-            src[first + 1] as f32 * (r + 1) as f32,
-            src[first + 2] as f32 * (r + 1) as f32,
-            src[first + 3] as f32 * (r + 1) as f32,
+            src[first] as i32 * (r + 1) as i32,
+            src[first + 1] as i32 * (r + 1) as i32,
+            src[first + 2] as i32 * (r + 1) as i32,
+            src[first + 3] as i32 * (r + 1) as i32,
         ];
-        for j in 0..r {
+        for j in 1..=r {
             let idx = (row + j.min(w - 1)) * 4;
             for c in 0..4 {
-                acc[c] += src[idx + c] as f32;
+                acc[c] += src[idx + c] as i32;
             }
         }
         for x in 0..w {
@@ -128,14 +127,13 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
             let out_idx = (row + x) * 4;
             if x > 0 {
                 for c in 0..4 {
-                    acc[c] += src[add_idx + c] as f32 - src[sub_idx + c] as f32;
+                    acc[c] += src[add_idx + c] as i32 - src[sub_idx + c] as i32;
                 }
             }
             for c in 0..4 {
-                dst[out_idx + c] = (acc[c] * inv).clamp(0.0, 255.0).round() as u8;
+                dst[out_idx + c] = (acc[c] as f32 * inv).clamp(0.0, 255.0).round() as u8;
             }
         }
-        let _ = last;
     }
 }
 
@@ -145,15 +143,15 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     for x in 0..w {
         let first = x * 4;
         let mut acc = [
-            src[first] as f32 * (r + 1) as f32,
-            src[first + 1] as f32 * (r + 1) as f32,
-            src[first + 2] as f32 * (r + 1) as f32,
-            src[first + 3] as f32 * (r + 1) as f32,
+            src[first] as i32 * (r + 1) as i32,
+            src[first + 1] as i32 * (r + 1) as i32,
+            src[first + 2] as i32 * (r + 1) as i32,
+            src[first + 3] as i32 * (r + 1) as i32,
         ];
-        for j in 0..r {
+        for j in 1..=r {
             let idx = (j.min(h - 1) * w + x) * 4;
             for c in 0..4 {
-                acc[c] += src[idx + c] as f32;
+                acc[c] += src[idx + c] as i32;
             }
         }
         for y in 0..h {
@@ -166,11 +164,11 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
             let out_idx = (y * w + x) * 4;
             if y > 0 {
                 for c in 0..4 {
-                    acc[c] += src[add_idx + c] as f32 - src[sub_idx + c] as f32;
+                    acc[c] += src[add_idx + c] as i32 - src[sub_idx + c] as i32;
                 }
             }
             for c in 0..4 {
-                dst[out_idx + c] = (acc[c] * inv).clamp(0.0, 255.0).round() as u8;
+                dst[out_idx + c] = (acc[c] as f32 * inv).clamp(0.0, 255.0).round() as u8;
             }
         }
     }
@@ -502,5 +500,242 @@ pub fn apply_gradient_map(pixmap: &mut Pixmap, preset: GradientMapPreset, streng
         px[0] = (out_r * a * 255.0).clamp(0.0, 255.0).round() as u8;
         px[1] = (out_g * a * 255.0).clamp(0.0, 255.0).round() as u8;
         px[2] = (out_b * a * 255.0).clamp(0.0, 255.0).round() as u8;
+    }
+}
+
+/// Non-destructive artist value-study / proof viewing mode (`明度观察` / `黑白二分`).
+/// Used both in the Desktop Design Studio viewport and in AI `design__ruler_view` comparisons
+/// so humans and agents inspect exact light/shadow value shapes without mutating the artwork.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ValueCheckMode {
+    /// Original full color (`原彩`).
+    #[default]
+    Color,
+    /// Rec.709 perceptual grayscale (`黑白灰`, Photoshop Ctrl+Shift+U value check).
+    Grayscale,
+    /// Classic 2-value Notan light/shadow split (`黑白二分`).
+    Value2Band,
+    /// 4-value academy posterization (`四阶二分`: deep / shadow / mid-light / highlight).
+    Value4Band,
+}
+
+impl ValueCheckMode {
+    pub const ALL: [Self; 4] = [
+        Self::Color,
+        Self::Grayscale,
+        Self::Value2Band,
+        Self::Value4Band,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Color => "原彩",
+            Self::Grayscale => "黑白",
+            Self::Value2Band => "二分",
+            Self::Value4Band => "四阶",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Color => "",
+            Self::Grayscale => "GRAY",
+            Self::Value2Band => "2-VAL",
+            Self::Value4Band => "4-VAL",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::Grayscale => "grayscale",
+            Self::Value2Band => "value_2band",
+            Self::Value4Band => "value_4band",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Color => Self::Grayscale,
+            Self::Grayscale => Self::Value2Band,
+            Self::Value2Band => Self::Value4Band,
+            Self::Value4Band => Self::Color,
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "color" | "rgb" | "normal" => Some(Self::Color),
+            "grayscale" | "gray" | "grey" | "bw" | "value" => Some(Self::Grayscale),
+            "value_2band" | "notan" | "2band" | "binary" | "two_value" => Some(Self::Value2Band),
+            "value_4band" | "4band" | "posterize" | "four_value" => Some(Self::Value4Band),
+            _ => None,
+        }
+    }
+}
+
+/// Transform a straight (unpremultiplied) RGBA8 buffer into the requested `ValueCheckMode`,
+/// preserving pixel alpha cleanly.
+pub fn apply_value_check_rgba(rgba: &mut [u8], mode: ValueCheckMode) {
+    if mode == ValueCheckMode::Color {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let lum = (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32)
+            .clamp(0.0, 255.0);
+        let out = match mode {
+            ValueCheckMode::Color => unreachable!(),
+            ValueCheckMode::Grayscale => lum.round() as u8,
+            ValueCheckMode::Value2Band => {
+                if lum >= 128.0 {
+                    242
+                } else {
+                    26
+                }
+            }
+            ValueCheckMode::Value4Band => {
+                if lum < 64.0 {
+                    26
+                } else if lum < 128.0 {
+                    92
+                } else if lum < 192.0 {
+                    172
+                } else {
+                    242
+                }
+            }
+        };
+        px[0] = out;
+        px[1] = out;
+        px[2] = out;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaussian_blur_does_not_smear_border_pixels_across_canvas() {
+        let w = 64u32;
+        let h = 64u32;
+        let mut pm = Pixmap::new(w, h).expect("pixmap");
+        let data = pm.data_mut();
+        // Bright opaque top-left border (x < 6 or y < 6) against fully transparent interior.
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let idx = (y * w as usize + x) * 4;
+                if x < 6 && y < 6 {
+                    data[idx] = 240;
+                    data[idx + 1] = 180;
+                    data[idx + 2] = 60;
+                    data[idx + 3] = 255;
+                }
+            }
+        }
+
+        gaussian_blur_premul(&mut pm, 3.0);
+
+        // Far interior pixels (well beyond 3-pass blur support) must stay completely clean (0).
+        let out = pm.data();
+        for y in 30..h as usize {
+            for x in 30..w as usize {
+                let idx = (y * w as usize + x) * 4;
+                assert_eq!(
+                    &out[idx..idx + 4],
+                    &[0, 0, 0, 0],
+                    "border color smeared into interior at ({x}, {y})"
+                );
+            }
+        }
+        // Directly below top-left border (x = 2, y = 40) must also stay 0 (no vertical streak).
+        let below_idx = (40 * w as usize + 2) * 4;
+        assert_eq!(&out[below_idx..below_idx + 4], &[0, 0, 0, 0]);
+        // Directly right of top-left border (x = 40, y = 2) must also stay 0 (no horizontal streak).
+        let right_idx = (2 * w as usize + 40) * 4;
+        assert_eq!(&out[right_idx..right_idx + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn box_blur_matches_naive_reference_on_edge_cases() {
+        for &(w, h, r) in &[(12usize, 9usize, 2usize), (3, 3, 5), (20, 15, 4)] {
+            let mut src = vec![0u8; w * h * 4];
+            for (i, b) in src.iter_mut().enumerate() {
+                *b = ((i * 37 + 13) % 251) as u8;
+            }
+            let mut dst_h = vec![0u8; src.len()];
+            box_blur_h(&src, &mut dst_h, w, h, r);
+            let div = (2 * r + 1) as f32;
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = [0i32; 4];
+                    for d in -(r as isize)..=(r as isize) {
+                        let sx = (x as isize + d).clamp(0, w as isize - 1) as usize;
+                        let idx = (y * w + sx) * 4;
+                        for c in 0..4 {
+                            sum[c] += src[idx + c] as i32;
+                        }
+                    }
+                    let out_idx = (y * w + x) * 4;
+                    for c in 0..4 {
+                        let expected = (sum[c] as f32 / div).clamp(0.0, 255.0).round() as u8;
+                        assert_eq!(dst_h[out_idx + c], expected, "box_blur_h mismatch at ({x},{y}) c={c}");
+                    }
+                }
+            }
+
+            let mut dst_v = vec![0u8; src.len()];
+            box_blur_v(&src, &mut dst_v, w, h, r);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = [0i32; 4];
+                    for d in -(r as isize)..=(r as isize) {
+                        let sy = (y as isize + d).clamp(0, h as isize - 1) as usize;
+                        let idx = (sy * w + x) * 4;
+                        for c in 0..4 {
+                            sum[c] += src[idx + c] as i32;
+                        }
+                    }
+                    let out_idx = (y * w + x) * 4;
+                    for c in 0..4 {
+                        let expected = (sum[c] as f32 / div).clamp(0.0, 255.0).round() as u8;
+                        assert_eq!(dst_v[out_idx + c], expected, "box_blur_v mismatch at ({x},{y}) c={c}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn value_check_modes_transform_luminance_and_preserve_alpha() {
+        let mut buf = vec![
+            10, 10, 10, 255,    // deep dark
+            100, 90, 80, 200,   // dark midtone
+            160, 150, 140, 255, // light midtone
+            250, 240, 230, 128, // highlight
+            200, 10, 10, 0,     // transparent pixel stays untouched
+        ];
+        let mut gray = buf.clone();
+        apply_value_check_rgba(&mut gray, ValueCheckMode::Grayscale);
+        assert_eq!(gray[0], gray[1]);
+        assert_eq!(gray[1], gray[2]);
+        assert_eq!(gray[7], 200);
+        assert_eq!(&gray[16..20], &[200, 10, 10, 0]);
+
+        let mut notan = buf.clone();
+        apply_value_check_rgba(&mut notan, ValueCheckMode::Value2Band);
+        assert_eq!(&notan[0..4], &[26, 26, 26, 255]);
+        assert_eq!(&notan[4..8], &[26, 26, 26, 200]);
+        assert_eq!(&notan[8..12], &[242, 242, 242, 255]);
+        assert_eq!(&notan[12..16], &[242, 242, 242, 128]);
+
+        apply_value_check_rgba(&mut buf, ValueCheckMode::Value4Band);
+        assert_eq!(buf[0], 26);
+        assert_eq!(buf[4], 92);
+        assert_eq!(buf[8], 172);
+        assert_eq!(buf[12], 242);
     }
 }

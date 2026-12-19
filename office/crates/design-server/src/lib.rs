@@ -32,6 +32,7 @@ pub use brush_pack::{
     BrushTipMask, ImportedBrush, load_brush_file, load_brushes_from_dir, parse_gbr, parse_gih,
     parse_krita_bundle, parse_photoshop_abr,
 };
+pub use filters::{ValueCheckMode, apply_value_check_rgba};
 pub use handoff::{
     ColorToken, DesignTokensSummary, HandoffUnit, SemanticCodeTarget, TypographyToken,
     apply_theme_variant, extract_design_tokens, generate_css_tokens, generate_design_md,
