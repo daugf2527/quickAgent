@@ -1,6 +1,7 @@
 //! Krita-inspired sparse `64x64` tiled RGBA8 bitmap engine.
 //! Blank regions allocate zero memory; brush & eraser strokes only touch affected tiles.
 
+mod media;
 mod pressure;
 
 pub use pressure::{AngleProfile, PressureProfile};
@@ -519,7 +520,7 @@ impl TiledBitmap {
         }
         if !erase && tip.is_none() {
             if let Some(wash) = imported.filter(|b| b.is_watercolor) {
-                self.stroke_path_watercolor(path, brush, color, wash.paper_texture.as_ref());
+                self.stroke_path_watercolor(path, brush, color, wash.paper_texture.as_ref(), alpha_lock, 0.0);
                 return;
             }
             if brush.preset == BrushPresetId::SmudgeBlender {
@@ -527,7 +528,8 @@ impl TiledBitmap {
                 return;
             }
             if brush.preset == BrushPresetId::Watercolor {
-                self.stroke_path_watercolor(path, brush, color, None);
+                let wet = brush.wet_mix.clamp(0.0, 1.0);
+                self.stroke_path_watercolor(path, brush, color, None, alpha_lock, wet);
                 return;
             }
             if brush.preset.is_hatch() {
@@ -626,6 +628,8 @@ impl TiledBitmap {
         brush: &BrushSettings,
         color: Rgba8,
         paper: Option<&crate::brush_pack::BrushTipMask>,
+        alpha_lock: bool,
+        wet: f32,
     ) {
         let base_r = brush.radius.clamp(2.0, 128.0);
         let spacing = (base_r * brush.spacing.clamp(0.14, 1.5)).max(1.2);
@@ -664,7 +668,7 @@ impl TiledBitmap {
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
             // Safety fallback for gigantic canvas-wide strokes
             for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, false, idx as u32, None, None);
+                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, alpha_lock, idx as u32, None, None);
             }
             return;
         }
@@ -710,9 +714,13 @@ impl TiledBitmap {
             let ty = gy.div_euclid(TILE_SIZE);
             let ly = gy.rem_euclid(TILE_SIZE) as usize;
             for gx in min_x..=max_x {
-                let (cov, flow) = field[row + (gx - min_x) as usize];
-                if cov <= 0.015 {
-                    continue;
+                let cell = &mut field[row + (gx - min_x) as usize];
+                let (mut cov, flow) = *cell;
+                if cov <= 0.015 { continue; }
+                if wet > 0.0 {
+                    cov = media::wet_front(gx, gy, cov, wet);
+                    cell.0 = cov;
+                    if cov <= 0.015 { continue; }
                 }
                 // Wet-edge fringe: pigment pools along the 0.08..0.42 outer drying band!
                 let fringe = if cov < 0.45 {
@@ -731,6 +739,7 @@ impl TiledBitmap {
                 let edge_feather = (cov / 0.14).clamp(0.0, 1.0);
                 let alpha = (src_a * flow * edge_feather * fringe * grain_mul).clamp(0.0, 0.92);
                 if alpha <= 0.003 {
+                    cell.0 = 0.0;
                     continue;
                 }
                 // Slight pigment darkening at the wet rim
@@ -741,8 +750,14 @@ impl TiledBitmap {
 
                 let tx = gx.div_euclid(TILE_SIZE);
                 let lx = gx.rem_euclid(TILE_SIZE) as usize;
-                let tile = self.tile_or_insert_mut(tx, ty);
-                let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
+                let tile = if alpha_lock {
+                    let Some(tile) = self.tile_mut(tx, ty) else { continue };
+                    tile
+                } else {
+                    self.tile_or_insert_mut(tx, ty)
+                };
+                let idx = (ly * TILE_SIZE as usize + lx) * 4;
+                if alpha_lock && tile[idx + 3] == 0 { continue; }
                 let dr = tile[idx] as f32 / 255.0;
                 let dg = tile[idx + 1] as f32 / 255.0;
                 let db = tile[idx + 2] as f32 / 255.0;
@@ -753,6 +768,8 @@ impl TiledBitmap {
                 let glaze_g = if da > 0.02 { pg * (1.0 - da * 0.45) + (pg * dg) * (da * 0.45) } else { pg };
                 let glaze_b = if da > 0.02 { pb * (1.0 - da * 0.45) + (pb * db) * (da * 0.45) } else { pb };
 
+                // Locked paint replaces colour without changing destination coverage.
+                let da = if alpha_lock { 1.0 } else { da };
                 let out_a = (alpha + da * (1.0 - alpha)).clamp(0.0, 1.0);
                 if out_a > 1e-5 {
                     let inv = 1.0 / out_a;
@@ -768,9 +785,14 @@ impl TiledBitmap {
                         .clamp(0.0, 1.0)
                         * 255.0)
                         .round() as u8;
-                    tile[idx + 3] = (out_a * 255.0).round() as u8;
+                    if !alpha_lock {
+                        tile[idx + 3] = (out_a * 255.0).round() as u8;
+                    }
                 }
             }
+        }
+        if wet > 0.0 {
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, alpha_lock);
         }
     }
 
@@ -1299,6 +1321,9 @@ impl TiledBitmap {
                             let tooth = organic_canvas_tooth(gx_i, gy_i, 0x4341_4E56);
                             if grain > 0.01 {
                                 falloff *= (1.0 - grain * 0.62) + grain * 0.62 * tooth;
+                                if !erase && brush.preset == BrushPresetId::CharcoalPencil {
+                                    falloff *= media::graphite_contact(gx_i, gy_i, tooth, grain, src_a * falloff);
+                                }
                             }
                             if dry_edge > 0.01 {
                                 falloff = apply_dry_edge_breakup(falloff, tooth, dry_edge);

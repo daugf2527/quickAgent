@@ -530,7 +530,11 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             |v| Message::Design(DesignMessage::SetBrushSpacing(v)),
         ),
         slider_row(
-            "湿混色（Oklab）",
+            if st.brush.preset == BrushPresetId::Watercolor {
+                "湿纸渗色"
+            } else {
+                "湿混色（Oklab）"
+            },
             format!("{:.0}%", st.brush.wet_mix * 100.0),
             0.0..=1.0,
             st.brush.wet_mix,

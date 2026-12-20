@@ -371,7 +371,8 @@ pub struct BrushSettings {
     pub scatter: f32,
     /// Taper stroke width smoothly near start & end of path.
     pub taper: bool,
-    /// Oklab wet paint mixing with underlying canvas (`0.0` = dry stamp, `0.0..=1.0` = Mixer Brush / SAI wet pickup).
+    /// Wet pigment pickup for oil brushes; built-in watercolor uses 0 for dry glazing
+    /// and 0..=1 for local diffusion inside the current wash.
     #[serde(default)]
     pub wet_mix: f32,
     /// Color Dynamics: per-dab hue jitter in degrees (`0.0..=30.0`).

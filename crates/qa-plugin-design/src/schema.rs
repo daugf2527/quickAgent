@@ -44,7 +44,7 @@ fn paint_stroke_item() -> Value {
             "roundness": { "type": "number", "description": "笔尖扁圆度 0.15..1.0" },
             "grain": { "type": "number", "description": "画布肌理强度 0.0..1.0" },
             "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
-            "wet_mix": { "type": "number", "description": "Oklab 湿混色沾色比例 0.0..1.0（类似 PS 混合器画笔/SAI 水彩笔）" },
+            "wet_mix": { "type": "number", "description": "湿混 0..1：内置 watercolor 为笔内湿纸渗色（0 保持干叠）；油画笔为 Oklab 沾色比例" },
             "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
             "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },
             "dry_edge": { "type": "number", "description": "干笔飞白破碎边缘强度 0.0..1.0（推荐 0.3..0.65）" },
