@@ -1347,6 +1347,78 @@ impl DesignDocument {
         }
     }
 
+    /// Deduplicate unchanged raster & layer-mask `Arc<Vec<u8>>` tile buffers against `other`.
+    /// When the desktop UI reloads a `.qdesign` written by the AI backend, untouched layers
+    /// immediately drop duplicate tile allocations and share the existing `Arc` buffers with
+    /// the undo stack.
+    pub fn share_identical_tiles_from(&mut self, other: &Self) {
+        if self.layers.is_empty() || other.layers.is_empty() {
+            return;
+        }
+        let other_by_id: std::collections::HashMap<&str, &DesignNode> =
+            other.layers.iter().map(|n| (n.id.as_str(), n)).collect();
+        for node in &mut self.layers {
+            let Some(&prev) = other_by_id.get(node.id.as_str()) else {
+                continue;
+            };
+            if let (NodeKind::Raster { bitmap }, NodeKind::Raster { bitmap: prev_bm }) =
+                (&mut node.kind, &prev.kind)
+            {
+                bitmap.share_identical_tiles_from(prev_bm);
+            }
+            if let (Some(mask), Some(prev_mask)) = (&mut node.layer_mask, &prev.layer_mask) {
+                mask.bitmap.share_identical_tiles_from(&prev_mask.bitmap);
+            }
+        }
+    }
+
+    /// Estimate total uncompressed raster/image/step memory owned by this document (ignoring
+    /// `Arc` sharing across clones). For deduplicated multi-snapshot accounting, use
+    /// `visit_tile_buffers`.
+    pub fn estimated_pixel_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for node in &self.layers {
+            match &node.kind {
+                NodeKind::Raster { bitmap } => total += bitmap.estimated_bytes(),
+                NodeKind::Image {
+                    png_base64,
+                    mask_png_base64,
+                    ..
+                } => {
+                    total += png_base64.len();
+                    if let Some(m) = mask_png_base64 {
+                        total += m.len();
+                    }
+                }
+                _ => {}
+            }
+            if let Some(mask) = &node.layer_mask {
+                total += mask.bitmap.estimated_bytes();
+            }
+        }
+        for step in &self.steps {
+            total += step.png_base64.len();
+        }
+        total
+    }
+
+    /// Visit `(ptr, byte_len)` for every `Arc`-backed raster/mask tile buffer in this document,
+    /// enabling exact deduplicated RAM accounting across `undo_stack` / `redo_stack`.
+    pub fn visit_tile_buffers(&self, mut f: impl FnMut(usize, usize)) {
+        for node in &self.layers {
+            if let NodeKind::Raster { bitmap } = &node.kind {
+                for tile in bitmap.tiles.values() {
+                    f(std::sync::Arc::as_ptr(tile) as usize, tile.len());
+                }
+            }
+            if let Some(mask) = &node.layer_mask {
+                for tile in mask.bitmap.tiles.values() {
+                    f(std::sync::Arc::as_ptr(tile) as usize, tile.len());
+                }
+            }
+        }
+    }
+
     /// Returns explicit multi-screen pages if present, otherwise synthesizes a single screen
     /// from the primary `artboard` at `(0, 0)` so single-artboard docs work seamlessly.
     pub fn effective_screens(&self) -> Vec<crate::prototype::UiScreen> {

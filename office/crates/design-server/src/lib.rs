@@ -5,6 +5,7 @@ pub mod analyze;
 pub mod bezier;
 pub mod brush;
 pub mod brush_pack;
+pub mod flow;
 pub mod filters;
 pub mod handoff;
 pub mod model;
@@ -15,6 +16,7 @@ pub mod region;
 pub mod render;
 pub mod scene3d;
 pub mod selection;
+pub mod sketch;
 pub mod svg_io;
 pub mod text_render;
 
@@ -28,11 +30,17 @@ pub use bezier::{
     remove_point_from_path, rounded_rect_to_bezier, smooth_freehand_to_bezier,
 };
 pub use brush::{BrushPresetId, BrushSettings};
+pub use flow::{FlowProfile, FlowShape};
 pub use brush_pack::{
     BrushTipMask, ImportedBrush, load_brush_file, load_brushes_from_dir, parse_gbr, parse_gih,
     parse_krita_bundle, parse_photoshop_abr,
 };
 pub use filters::{ValueCheckMode, apply_value_check_rgba};
+pub use sketch::{
+    BlendToneParams, HatchBlockParams, HatchBlockReport, HatchGradient, LiftToneParams,
+    LiftToneReport, ShadowBandParams, ShadowSharpSide, SketchGuideParams, blend_tone, lift_tone,
+    paint_hatch_block, paint_shadow_band, paint_sketch_guide,
+};
 pub use handoff::{
     ColorToken, DesignTokensSummary, HandoffUnit, SemanticCodeTarget, TypographyToken,
     apply_theme_variant, extract_design_tokens, generate_css_tokens, generate_design_md,
@@ -1407,5 +1415,37 @@ mod tests {
             (revealed_corner.red(), revealed_corner.green(), revealed_corner.blue()),
             "Global TealOrange Gradient Map should shift poster color grading"
         );
+    }
+
+    #[test]
+    fn tiled_bitmap_copy_on_write_shares_untouched_tiles_and_deduplicates_on_reload() {
+        let mut bm = TiledBitmap::new();
+        bm.stroke_segment([20.0, 20.0], [24.0, 24.0], 6.0, 1.0, Rgba8::rgb(20, 40, 80), false);
+        bm.stroke_segment([200.0, 200.0], [204.0, 204.0], 6.0, 1.0, Rgba8::rgb(80, 40, 20), false);
+        assert_eq!(bm.tiles.len(), 2);
+
+        let snap = bm.clone();
+        assert!(std::sync::Arc::ptr_eq(&bm.tiles[&(0, 0)], &snap.tiles[&(0, 0)]));
+        assert!(std::sync::Arc::ptr_eq(&bm.tiles[&(3, 3)], &snap.tiles[&(3, 3)]));
+
+        // Mutating tile (0, 0) forks ONLY (0, 0); tile (3, 3) stays zero-copy shared.
+        bm.stroke_segment([22.0, 22.0], [26.0, 26.0], 6.0, 1.0, Rgba8::rgb(200, 10, 10), false);
+        assert!(!std::sync::Arc::ptr_eq(&bm.tiles[&(0, 0)], &snap.tiles[&(0, 0)]));
+        assert!(std::sync::Arc::ptr_eq(&bm.tiles[&(3, 3)], &snap.tiles[&(3, 3)]));
+
+        // Round-tripping through `.qdesign` JSON and deduplicating re-shares identical tiles.
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        doc.layers.push(DesignNode::with_id(
+            "layer-a",
+            "底稿",
+            NodeKind::Raster { bitmap: bm },
+        ));
+        let json = save_qdesign(&doc).expect("save qdesign");
+        let mut reloaded = load_qdesign(&json).expect("load qdesign");
+        reloaded.share_identical_tiles_from(&doc);
+        let NodeKind::Raster { bitmap: a } = &doc.layers[0].kind else { unreachable!() };
+        let NodeKind::Raster { bitmap: b } = &reloaded.layers[0].kind else { unreachable!() };
+        assert!(std::sync::Arc::ptr_eq(&a.tiles[&(0, 0)], &b.tiles[&(0, 0)]));
+        assert!(std::sync::Arc::ptr_eq(&a.tiles[&(3, 3)], &b.tiles[&(3, 3)]));
     }
 }

@@ -10,8 +10,6 @@ use crate::raster::{TILE_SIZE, TiledBitmap};
 use std::collections::VecDeque;
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform};
 
-const TILE_BYTES: usize = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionMask {
     pub width: u32,
@@ -252,10 +250,7 @@ impl SelectionMask {
                 }
                 let tx = (x as i32).div_euclid(TILE_SIZE);
                 let lx = (x as i32).rem_euclid(TILE_SIZE) as usize;
-                let tile = bitmap
-                    .tiles
-                    .entry((tx, ty))
-                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile = bitmap.tile_or_insert_mut(tx, ty);
                 let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
                 tile[idx] = 255;
                 tile[idx + 1] = 255;
@@ -297,10 +292,7 @@ impl SelectionMask {
                 let gx = x as i32 - off_x;
                 let tx = gx.div_euclid(TILE_SIZE);
                 let lx = gx.rem_euclid(TILE_SIZE) as usize;
-                let tile = bitmap
-                    .tiles
-                    .entry((tx, ty))
-                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile = bitmap.tile_or_insert_mut(tx, ty);
                 let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
                 let dr = tile[idx] as f32 / 255.0;
                 let dg = tile[idx + 1] as f32 / 255.0;
@@ -342,7 +334,7 @@ impl SelectionMask {
                 }
                 let gx = x as i32 - off_x;
                 let tx = gx.div_euclid(TILE_SIZE);
-                let Some(tile) = bitmap.tiles.get_mut(&(tx, ty)) else {
+                let Some(tile) = bitmap.tile_mut(tx, ty) else {
                     continue;
                 };
                 let lx = gx.rem_euclid(TILE_SIZE) as usize;

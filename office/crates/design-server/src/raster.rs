@@ -3,22 +3,26 @@
 
 mod pressure;
 
-pub use pressure::PressureProfile;
+pub use pressure::{AngleProfile, PressureProfile};
 use pressure::StrokePath;
 use crate::brush::{BrushPresetId, BrushSettings};
 use crate::model::{BlendMode, Rgba8};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub const TILE_SIZE: i32 = 64;
 const TILE_BYTES: usize = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4;
+type StrokeCoverage = BTreeMap<(i32, i32), Vec<u8>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TiledBitmap {
     pub offset: [f32; 2],
-    /// Sparse map of `(tile_x, tile_y)` -> straight RGBA8 `64*64*4` bytes.
-    pub tiles: BTreeMap<(i32, i32), Vec<u8>>,
+    /// Sparse map of `(tile_x, tile_y)` -> Copy-on-Write straight RGBA8 `64*64*4` bytes.
+    /// Sharing immutable tile buffers via `Arc` avoids duplicating megabytes of untouched
+    /// pixels across undo snapshots and AI reloads.
+    pub tiles: BTreeMap<(i32, i32), Arc<Vec<u8>>>,
 }
 
 impl Default for TiledBitmap {
@@ -38,7 +42,7 @@ impl Serialize for TiledBitmap {
         let tiles = self
             .tiles
             .iter()
-            .map(|(&(tx, ty), data)| (tx, ty, STANDARD.encode(data)))
+            .map(|(&(tx, ty), data)| (tx, ty, STANDARD.encode(data.as_slice())))
             .collect();
         SerializedTiledBitmap {
             offset: self.offset,
@@ -56,7 +60,7 @@ impl<'de> Deserialize<'de> for TiledBitmap {
             if let Ok(bytes) = STANDARD.decode(b64)
                 && bytes.len() == TILE_BYTES
             {
-                tiles.insert((tx, ty), bytes);
+                tiles.insert((tx, ty), Arc::new(bytes));
             }
         }
         Ok(Self {
@@ -76,6 +80,46 @@ impl TiledBitmap {
 
     pub fn is_empty(&self) -> bool {
         self.tiles.is_empty()
+    }
+
+    /// Approximate raw pixel buffer size in bytes (excluding sharing across clones).
+    pub fn estimated_bytes(&self) -> usize {
+        self.tiles.len() * TILE_BYTES
+    }
+
+    /// Borrow an existing tile mutably using Copy-on-Write (`Arc::make_mut`).
+    pub fn tile_mut(&mut self, tx: i32, ty: i32) -> Option<&mut Vec<u8>> {
+        self.tiles.get_mut(&(tx, ty)).map(Arc::make_mut)
+    }
+
+    /// Get or allocate a tile mutably using Copy-on-Write (`Arc::make_mut`).
+    pub fn tile_or_insert_mut(&mut self, tx: i32, ty: i32) -> &mut Vec<u8> {
+        Arc::make_mut(
+            self.tiles
+                .entry((tx, ty))
+                .or_insert_with(|| Arc::new(vec![0u8; TILE_BYTES])),
+        )
+    }
+
+    /// Insert a freshly constructed tile buffer.
+    pub fn insert_tile(&mut self, tx: i32, ty: i32, data: Vec<u8>) {
+        self.tiles.insert((tx, ty), Arc::new(data));
+    }
+
+    /// Deduplicate unchanged tile buffers against `other` (e.g. after deserializing a
+    /// freshly reloaded `.qdesign` from disk) so undo snapshots share unchanged `Arc`s.
+    pub fn share_identical_tiles_from(&mut self, other: &Self) {
+        if self.tiles.is_empty() || other.tiles.is_empty() {
+            return;
+        }
+        for (key, tile) in &mut self.tiles {
+            if let Some(prev) = other.tiles.get(key)
+                && !Arc::ptr_eq(tile, prev)
+                && tile.as_slice() == prev.as_slice()
+            {
+                *tile = Arc::clone(prev);
+            }
+        }
     }
 
     pub fn bounds(&self) -> Option<[f32; 4]> {
@@ -300,14 +344,12 @@ impl TiledBitmap {
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
                 let tile = if erase || alpha_lock {
-                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                    let Some(t) = self.tile_mut(tx, ty) else {
                         continue;
                     };
                     t
                 } else {
-                    self.tiles
-                        .entry((tx, ty))
-                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                    self.tile_or_insert_mut(tx, ty)
                 };
                 let tile_x0 = tx * TILE_SIZE;
                 let tile_y0 = ty * TILE_SIZE;
@@ -442,10 +484,33 @@ impl TiledBitmap {
         alpha_lock: bool,
         pressure: Option<&PressureProfile>,
     ) {
+        self.stroke_path_with_profiles(points, brush, imported, color, erase, alpha_lock, pressure, None);
+    }
+
+    /// An explicit angle curve overrides the automatic return swing. Rotation happens
+    /// inside one dab stream so pigment pickup, taper and random seeds stay continuous.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_path_with_profiles(
+        &mut self,
+        points: &[[f32; 2]],
+        brush: &BrushSettings,
+        imported: Option<&crate::brush_pack::ImportedBrush>,
+        color: Rgba8,
+        erase: bool,
+        alpha_lock: bool,
+        pressure: Option<&PressureProfile>,
+        angles: Option<&AngleProfile>,
+    ) {
         if points.is_empty() {
             return;
         }
+        let can_turn = imported.is_none() && brush.preset.supports_nib_turn();
+        let angles = angles.filter(|_| can_turn);
+        let turning = can_turn && (angles.is_some() || brush.turn_deg != 0.0);
         let path = StrokePath { points, pressure };
+        let flow_profile = (brush.preset == BrushPresetId::FlowLine && imported.is_none())
+            .then_some(brush.flow);
+        let mut coverage = flow_profile.map(|_| StrokeCoverage::new());
         let erase = erase || imported.is_some_and(|b| b.is_eraser);
         let tip = imported.filter(|b| !b.tips.is_empty());
         if !erase && imported.is_some_and(|b| b.is_smudge) {
@@ -478,12 +543,30 @@ impl TiledBitmap {
         let base_rgb = [color.r as f32 / 255.0, color.g as f32 / 255.0, color.b as f32 / 255.0];
         let mut bristle_rgb = base_rgb;
         let single = points.len() == 1;
-        path.sample(self.offset, spacing, false, |dab| {
+        // A turned chisel can present its narrow axis to the path. Avoid gaps, and
+        // sample by distance even without pressure so input point density is irrelevant.
+        let spacing = if turning || flow_profile.is_some() {
+            spacing.min((base_r * brush.roundness.clamp(0.15, 1.0) * 0.7).max(min_step))
+        } else {
+            spacing
+        };
+        let mut rotated = *brush;
+        path.sample_nib(self.offset, spacing, turning, angles, flow_profile, |dab| {
             if dab.pressure == 0.0 {
                 return;
             }
             let (tr, ta) = if single { (1.0, 1.0) } else {
                 stroke_taper_factors(dab.progress, brush, tip.is_some())
+            };
+            let (width, density) = match flow_profile {
+                Some(profile) if !single && dab.segment_length > 0.0 => {
+                    let width = profile.width_at(dab.progress);
+                    if width <= 0.0 {
+                        return;
+                    }
+                    (width, profile.ink_at_width(width))
+                }
+                _ => (1.0, 1.0),
             };
             let [mut sx, mut sy] = dab.center;
             if !single && brush.scatter > 0.01 {
@@ -498,8 +581,12 @@ impl TiledBitmap {
                 let hs = hash_u32(dab_idx.wrapping_mul(83492791) ^ 0xC2B2AE35);
                 0.45 + 0.75 * (hs as f32 / u32::MAX as f32)
             } else { tr };
-            let radius = (base_r * size * dab.pressure).max(if tip.is_some() { 1.0 } else { 0.8 });
-            let flow = ta * dab.pressure;
+            let radius = if flow_profile.is_some() {
+                base_r * size * dab.pressure * width
+            } else {
+                (base_r * size * dab.pressure).max(if tip.is_some() { 1.0 } else { 0.8 })
+            };
+            let flow = ta * dab.pressure * density;
             let pigment = self.resolve_wet_jitter_color(
                 sx, sy, radius, dab.progress, color, base_rgb, &mut bristle_rgb, wet_mix, brush, dab_idx, erase,
             );
@@ -510,8 +597,17 @@ impl TiledBitmap {
                 self.dab_tip_stamp(sx, sy, radius, flow, brush, mask, pack.paper_texture.as_ref(),
                     pigment, erase, alpha_lock, angle);
             } else {
+                let brush = if turning {
+                    rotated.angle_deg = angles.map_or_else(
+                        || brush.nib_angle_at(dab.progress),
+                        |curve| curve.at(dab.progress as f64),
+                    );
+                    &rotated
+                } else {
+                    brush
+                };
                 let angle = (dab.segment_length > 0.5).then_some(dab.angle);
-                self.dab_advanced(sx, sy, radius, flow, brush, pigment, erase, alpha_lock, dab_idx, angle);
+                self.dab_advanced(sx, sy, radius, flow, brush, pigment, erase, alpha_lock, dab_idx, angle, coverage.as_mut());
             }
             dab_idx = dab_idx.wrapping_add(1);
         });
@@ -568,7 +664,7 @@ impl TiledBitmap {
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
             // Safety fallback for gigantic canvas-wide strokes
             for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, false, idx as u32, None);
+                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, false, idx as u32, None, None);
             }
             return;
         }
@@ -645,10 +741,7 @@ impl TiledBitmap {
 
                 let tx = gx.div_euclid(TILE_SIZE);
                 let lx = gx.rem_euclid(TILE_SIZE) as usize;
-                let tile = self
-                    .tiles
-                    .entry((tx, ty))
-                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile = self.tile_or_insert_mut(tx, ty);
                 let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
                 let dr = tile[idx] as f32 / 255.0;
                 let dg = tile[idx + 1] as f32 / 255.0;
@@ -822,7 +915,7 @@ impl TiledBitmap {
                 let lx = gx.rem_euclid(TILE_SIZE) as usize;
                 let idx = (ly * (TILE_SIZE as usize) + lx) * 4;
                 if alpha_lock {
-                    let Some(tile) = self.tiles.get_mut(&(tx, ty)) else {
+                    let Some(tile) = self.tile_mut(tx, ty) else {
                         continue;
                     };
                     let da = tile[idx + 3] as f32 / 255.0;
@@ -838,10 +931,7 @@ impl TiledBitmap {
                     continue;
                 }
 
-                let tile = self
-                    .tiles
-                    .entry((tx, ty))
-                    .or_insert_with(|| vec![0u8; TILE_BYTES]);
+                let tile = self.tile_or_insert_mut(tx, ty);
                 let dr = tile[idx] as f32 / 255.0;
                 let dg = tile[idx + 1] as f32 / 255.0;
                 let db = tile[idx + 2] as f32 / 255.0;
@@ -974,14 +1064,12 @@ impl TiledBitmap {
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
                 let tile = if alpha_lock {
-                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                    let Some(t) = self.tile_mut(tx, ty) else {
                         continue;
                     };
                     t
                 } else {
-                    self.tiles
-                        .entry((tx, ty))
-                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                    self.tile_or_insert_mut(tx, ty)
                 };
                 let tile_x0 = tx * TILE_SIZE;
                 let tile_y0 = ty * TILE_SIZE;
@@ -1060,6 +1148,7 @@ impl TiledBitmap {
         alpha_lock: bool,
         seed: u32,
         tangent_rad: Option<f32>,
+        mut mask: Option<&mut StrokeCoverage>,
     ) {
         let src_a = (color.a as f32 / 255.0) * brush.opacity.clamp(0.05, 1.0) * opacity_mul.clamp(0.0, 1.0);
         if src_a <= 0.001 {
@@ -1106,15 +1195,18 @@ impl TiledBitmap {
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
                 let tile = if erase || alpha_lock {
-                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                    let Some(t) = self.tile_mut(tx, ty) else {
                         continue;
                     };
                     t
                 } else {
-                    self.tiles
-                        .entry((tx, ty))
-                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                    self.tile_or_insert_mut(tx, ty)
                 };
+                // Limit each stroke to its strongest coverage. Repeated stamps on a
+                // broad shoulder must not turn a uniform translucent line opaque.
+                let mut coverage = mask.as_deref_mut().map(|tiles| {
+                    tiles.entry((tx, ty)).or_insert_with(|| vec![0; TILE_BYTES / 4])
+                });
                 let tile_x0 = tx * TILE_SIZE;
                 let tile_y0 = ty * TILE_SIZE;
                 let lx0 = (min_x - tile_x0).max(0);
@@ -1218,6 +1310,19 @@ impl TiledBitmap {
                             continue;
                         }
                         let idx = ((ly as usize) * (TILE_SIZE as usize) + (lx as usize)) * 4;
+                        let alpha = if let Some(coverage) = coverage.as_deref_mut() {
+                            let prev = &mut coverage[idx / 4];
+                            let next = (alpha * 255.0).round() as u8;
+                            if next <= *prev {
+                                continue;
+                            }
+                            // Source-over increment: prev + (1 - prev) * delta = next.
+                            let delta = (next - *prev) as f32 / (255 - *prev) as f32;
+                            *prev = next;
+                            delta
+                        } else {
+                            alpha
+                        };
                         if erase {
                             let da = tile[idx + 3] as f32 / 255.0;
                             let out_a = (da * (1.0 - alpha)).clamp(0.0, 1.0);
@@ -1297,14 +1402,12 @@ impl TiledBitmap {
         for ty in min_ty..=max_ty {
             for tx in min_tx..=max_tx {
                 let tile = if erase {
-                    let Some(t) = self.tiles.get_mut(&(tx, ty)) else {
+                    let Some(t) = self.tile_mut(tx, ty) else {
                         continue;
                     };
                     t
                 } else {
-                    self.tiles
-                        .entry((tx, ty))
-                        .or_insert_with(|| vec![0u8; TILE_BYTES])
+                    self.tile_or_insert_mut(tx, ty)
                 };
                 let tile_x0 = tx * TILE_SIZE;
                 let tile_y0 = ty * TILE_SIZE;

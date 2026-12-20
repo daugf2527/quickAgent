@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum BrushPresetId {
     #[default]
     InkPen,
+    FlowLine,
     SoftAirbrush,
     CharcoalPencil,
     PencilHatch,
@@ -28,8 +29,9 @@ pub enum BrushPresetId {
 }
 
 impl BrushPresetId {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::InkPen,
+        Self::FlowLine,
         Self::SoftAirbrush,
         Self::CharcoalPencil,
         Self::PencilHatch,
@@ -47,6 +49,12 @@ impl BrushPresetId {
         Self::SoftEraser,
     ];
 
+    /// Presets whose elliptical tip follows the configured nib angle, not the path tangent.
+    pub fn supports_nib_turn(self) -> bool {
+        matches!(self, Self::CharcoalPencil | Self::InkPen | Self::FlowLine | Self::SoftAirbrush
+            | Self::MarkerChisel | Self::Calligraphy | Self::FlatPainter)
+    }
+
     pub fn is_hatch(self) -> bool {
         matches!(self, Self::PencilHatch | Self::CrossHatch)
     }
@@ -54,6 +62,7 @@ impl BrushPresetId {
     pub fn label(self) -> &'static str {
         match self {
             Self::InkPen => "勾线硬笔",
+            Self::FlowLine => "流线笔",
             Self::SoftAirbrush => "柔边喷枪",
             Self::CharcoalPencil => "素描炭笔",
             Self::PencilHatch => "素描排线",
@@ -75,6 +84,7 @@ impl BrushPresetId {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::InkPen => "锐利收尖 · 线稿",
+            Self::FlowLine => "柳叶渐宽 · 独立浓淡",
             Self::SoftAirbrush => "羽化过渡 · 体积光",
             Self::CharcoalPencil => "纸纹颗粒 · 素描",
             Self::PencilHatch => "世界坐标 · 平行排线",
@@ -96,6 +106,7 @@ impl BrushPresetId {
     pub fn from_name(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "ink_pen" | "ink" | "pen" => Some(Self::InkPen),
+            "flow_line" => Some(Self::FlowLine),
             "soft_airbrush" | "airbrush" => Some(Self::SoftAirbrush),
             "charcoal_pencil" | "charcoal" | "pencil" => Some(Self::CharcoalPencil),
             "pencil_hatch" | "hatch" | "hatching" | "sketch_hatch" => Some(Self::PencilHatch),
@@ -128,6 +139,8 @@ impl BrushPresetId {
             spacing: 0.18,
             roundness: 1.0,
             angle_deg: 0.0,
+            turn_deg: 0.0,
+            flow: Default::default(),
             grain: 0.0,
             scatter: 0.0,
             taper: false,
@@ -143,6 +156,13 @@ impl BrushPresetId {
                 opacity: 1.0,
                 spacing: 0.16,
                 taper: true,
+                ..base(self)
+            },
+            Self::FlowLine => BrushSettings {
+                radius: 10.0,
+                hardness: 0.8,
+                opacity: 1.0,
+                spacing: 0.12,
                 ..base(self)
             },
             Self::SoftAirbrush => BrushSettings {
@@ -340,6 +360,11 @@ pub struct BrushSettings {
     pub roundness: f32,
     /// Nib rotation angle in degrees (`-90..=90`).
     pub angle_deg: f32,
+    /// Mid-stroke nib turn in degrees. Zero keeps the original static tip.
+    #[serde(default)]
+    pub turn_deg: f32,
+    #[serde(default)]
+    pub flow: crate::flow::FlowProfile,
     /// Procedural paper grain strength (`0.0..=1.0`).
     pub grain: f32,
     /// Dab scatter jitter multiplier relative to radius (`0.0..=2.5`).
@@ -358,6 +383,19 @@ pub struct BrushSettings {
     /// Dual-brush / dry-edge canvas tooth breakup (`0.0..=1.0`, creates organic "干笔飞白" edges).
     #[serde(default)]
     pub dry_edge: f32,
+}
+
+impl BrushSettings {
+    /// Signed excursion at mid-stroke; start and finish at the original angle.
+    /// Use the same easing for the paint engine and the desktop preview.
+    pub fn nib_angle_at(&self, progress: f32) -> f32 {
+        if self.turn_deg == 0.0 || !self.preset.supports_nib_turn() {
+            return self.angle_deg;
+        }
+        let t = progress.clamp(0.0, 1.0);
+        let u = 2.0 * t.min(1.0 - t);
+        self.angle_deg + self.turn_deg * u * u * (3.0 - 2.0 * u)
+    }
 }
 
 impl Default for BrushSettings {

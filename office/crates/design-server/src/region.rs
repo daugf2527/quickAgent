@@ -965,7 +965,7 @@ pub fn paint_region(
 
                     let idx = ((ly * TILE_SIZE + lx) * 4) as usize;
                     let tile = if has_existing {
-                        bitmap.tiles.get_mut(&(tx, ty)).unwrap()
+                        bitmap.tile_mut(tx, ty).unwrap()
                     } else {
                         scratch_tile.get_or_insert_with(|| vec![0u8; TILE_BYTES])
                     };
@@ -1034,7 +1034,7 @@ pub fn paint_region(
                 && tile_modified
                 && let Some(new_tile) = scratch_tile
             {
-                bitmap.tiles.insert((tx, ty), new_tile);
+                bitmap.insert_tile(tx, ty, new_tile);
             }
         }
     }

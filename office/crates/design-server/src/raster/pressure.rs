@@ -5,6 +5,37 @@ use anyhow::{Result, ensure};
 #[derive(Debug, Clone)]
 pub struct PressureProfile(Vec<[f64; 2]>);
 
+/// Absolute, unwrapped nib angles in degrees, keyed by normalized arc length.
+/// Linear interpolation preserves the requested direction (e.g. 80 -> 100 crosses 90).
+#[derive(Debug, Clone)]
+pub struct AngleProfile(Vec<[f64; 2]>);
+
+impl AngleProfile {
+    pub fn new(keys: Vec<[f64; 2]>) -> Result<Self> {
+        ensure!(!keys.is_empty(), "angle_profile cannot be empty");
+        for (i, &[t, deg]) in keys.iter().enumerate() {
+            ensure!((0.0..=1.0).contains(&t) && (-360.0..=360.0).contains(&deg),
+                "angle_profile[{i}]: position must be in 0..=1 and angle in -360..=360 degrees");
+            ensure!(i == 0 || keys[i - 1][0] < t, "angle_profile positions must strictly increase");
+        }
+        Ok(Self(keys))
+    }
+
+    pub(super) fn at(&self, t: f64) -> f32 {
+        interpolate(&self.0, t)
+    }
+}
+
+fn interpolate(keys: &[[f64; 2]], t: f64) -> f32 {
+    let i = keys.partition_point(|k| k[0] < t);
+    if i == 0 {
+        return keys[0][1] as f32;
+    }
+    let [x, a] = keys[i - 1];
+    let Some(&[y, b]) = keys.get(i) else { return a as f32 };
+    (a + (b - a) * ((t - x) / (y - x))) as f32
+}
+
 fn distance(a: [f32; 2], b: [f32; 2]) -> f64 {
     (b[0] as f64 - a[0] as f64).hypot(b[1] as f64 - a[1] as f64)
 }
@@ -46,13 +77,7 @@ impl PressureProfile {
     }
 
     fn at(&self, t: f64) -> f32 {
-        let i = self.0.partition_point(|k| k[0] < t);
-        if i == 0 {
-            return self.0[0][1] as f32;
-        }
-        let [x, a] = self.0[i - 1];
-        let Some(&[y, b]) = self.0.get(i) else { return a as f32 };
-        (a + (b - a) * ((t - x) / (y - x))) as f32
+        interpolate(&self.0, t)
     }
 }
 
@@ -71,7 +96,17 @@ pub(super) struct Dab {
 }
 
 impl StrokePath<'_> {
-    pub fn sample(self, offset: [f32; 2], spacing: f32, wash: bool, mut emit: impl FnMut(Dab)) {
+    pub fn sample(self, offset: [f32; 2], spacing: f32, wash: bool, emit: impl FnMut(Dab)) {
+        self.sample_inner(offset, spacing, wash, false, None, None, emit);
+    }
+
+    pub fn sample_nib(self, offset: [f32; 2], spacing: f32, turning: bool,
+                      angles: Option<&AngleProfile>, flow: Option<crate::flow::FlowProfile>, emit: impl FnMut(Dab)) {
+        self.sample_inner(offset, spacing, false, turning, angles, flow, emit);
+    }
+
+    fn sample_inner(self, offset: [f32; 2], spacing: f32, wash: bool, turning: bool,
+                    angles: Option<&AngleProfile>, flow: Option<crate::flow::FlowProfile>, mut emit: impl FnMut(Dab)) {
         let local = |[x, y]: [f32; 2]| [x - offset[0], y - offset[1]];
         let Some(&first) = self.points.first() else { return };
         if self.points.len() == 1 {
@@ -79,12 +114,14 @@ impl StrokePath<'_> {
                 angle: 0.0, segment_length: 0.0 });
             return;
         }
-        if let Some(profile) = self.pressure {
+        if self.pressure.is_some() || turning || flow.is_some() {
+            let pressure_at = |t| self.pressure.map_or(1.0, |p| p.at(t));
+            let keys = self.pressure.map_or(&[][..], |p| p.0.as_slice());
             // Carry spacing across vertices. A dense cluster of input samples must not
             // darken the line. Narrow tips need closer stamps to stay continuous.
             let total: f64 = self.points.windows(2).map(|w| distance(w[0], w[1])).sum();
             if total == 0.0 {
-                emit(Dab { center: local(first), progress: 0.0, pressure: profile.at(0.0),
+                emit(Dab { center: local(first), progress: 0.0, pressure: pressure_at(0.0),
                     angle: 0.0, segment_length: 0.0 });
                 return;
             }
@@ -101,30 +138,45 @@ impl StrokePath<'_> {
                 let angle = dy.atan2(dx);
                 while next <= end {
                     let t = next / total;
-                    let pressure = profile.at(t);
+                    let pressure = pressure_at(t);
                     let f = ((next - walked) / len) as f32;
                     emit(Dab { center: [x + dx * f, y + dy * f], progress: t as f32,
                         pressure, angle, segment_length: len as f32 });
                     if next == total { return; }
-                    let step = (spacing * pressure).max(0.75) as f64;
+                    let width = flow.map_or(1.0, |f| f.width_at(t as f32));
+                    let step = (spacing * pressure * width).max(0.75) as f64;
                     let mut target = (next + step).min(total);
                     // Keep a brief peak or lift even when it lies between two stamps.
                     // Do not stamp every input vertex: that would darken dense samples.
-                    while let Some(&[pos, p]) = profile.0.get(knot) {
+                    while let Some(&[pos, p]) = keys.get(knot) {
                         let at = pos * total;
                         if at >= target {
                             break;
                         }
                         let i = knot;
                         knot += 1;
-                        if at <= next || i == 0 || i + 1 == profile.0.len() {
+                        if at <= next || i == 0 || i + 1 == keys.len() {
                             continue;
                         }
-                        let before = profile.0[i - 1][1];
-                        let after = profile.0[i + 1][1];
+                        let before = keys[i - 1][1];
+                        let after = keys[i + 1][1];
                         if (before < p && p >= after) || (before > p && p <= after) {
                             target = at;
                             break;
+                        }
+                    }
+                    // Don't jump over a brief nib turn between two regular samples.
+                    if let Some(angles) = angles {
+                        let i = angles.0.partition_point(|k| k[0] * total <= next);
+                        if let Some(&[pos, _]) = angles.0.get(i) {
+                            target = target.min(pos * total);
+                        }
+                    }
+                    // Never miss a narrow peak, even on a subpixel mouse flick.
+                    if let Some(profile) = flow {
+                        let peak = f64::from(profile.peak) * total;
+                        if peak > next {
+                            target = target.min(peak);
                         }
                     }
                     if target <= next {
@@ -161,6 +213,57 @@ impl StrokePath<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nib_turn_arc_length_width_and_compatibility() {
+        use crate::{BrushPresetId, Rgba8, TiledBitmap};
+        let mut brush = BrushPresetId::CharcoalPencil.default_settings();
+        brush.angle_deg = 0.0;
+        brush.roundness = 0.2;
+        brush.radius = 16.0;
+        brush.taper = false;
+        brush.scatter = 0.0;
+        brush.spacing = 0.1;
+        let mut saved = serde_json::to_value(brush).unwrap();
+        saved.as_object_mut().unwrap().remove("turn_deg");
+        let legacy: crate::BrushSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(legacy.turn_deg, 0.0);
+        let line = [[24., 40.], [424., 40.]];
+        let draw = |points: &[[f32; 2]], b: &crate::BrushSettings, profile: Option<&AngleProfile>| {
+            let mut out = TiledBitmap::default();
+            out.stroke_path_with_profiles(points, b, None, Rgba8::BLACK, false, false, None, profile);
+            out
+        };
+        let fixed = draw(&line, &legacy, None);
+        assert_eq!(fixed.alpha_at(224., 50.), 0);
+        brush.turn_deg = 90.0;
+        let turned = draw(&line, &brush, None);
+        assert_eq!(turned.alpha_at(40., 50.), 0);
+        assert!(turned.alpha_at(224., 50.) > 0);
+        assert_eq!(turned.alpha_at(408., 50.), 0);
+        assert!((24..424).all(|x| turned.alpha_at(x as f32, 40.) > 0));
+        let profile = AngleProfile::new(vec![[0., 0.], [0.25, 90.], [0.5, 0.]]).unwrap();
+        let dense = [[24., 40.], [26., 40.], [33., 40.], [33., 40.], [424., 40.]];
+        let keyed = draw(&dense, &brush, Some(&profile));
+        assert!(keyed.alpha_at(124., 51.) > 0);
+        assert_eq!(keyed.alpha_at(224., 51.), 0);
+        assert_eq!(keyed.alpha_at(394., 51.), 0);
+        let mut dot = TiledBitmap::default();
+        let upright = AngleProfile::new(vec![[0.5, 90.]]).unwrap();
+        dot.stroke_path_with_profiles(&line[..1], &brush, None, Rgba8::BLACK, false, false, None, Some(&upright));
+        assert!(dot.alpha_at(24., 50.) > 0);
+    }
+
+    #[test]
+    fn nib_turn_validation_and_interpolation() {
+        for keys in [vec![], vec![[0.5, 0.], [0.5, 20.]], vec![[1.1, 0.]],
+                     vec![[0., f64::NAN]], vec![[0., 361.]]] {
+            assert!(AngleProfile::new(keys).is_err());
+        }
+        let curve = AngleProfile::new(vec![[0.25, 80.], [0.75, 100.]]).unwrap();
+        assert_eq!([curve.at(0.), curve.at(0.5), curve.at(1.)], [80., 90., 100.]);
+    }
+
     use crate::{BrushPresetId, Rgba8, TiledBitmap};
 
     #[test]

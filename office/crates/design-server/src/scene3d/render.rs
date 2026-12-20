@@ -1162,7 +1162,7 @@ fn rgba_to_tiled_bitmap(w: u32, h: u32, rgba: &[u8]) -> TiledBitmap {
                 }
             }
             if any_opaque {
-                bm.tiles.insert((tx as i32, ty as i32), tile);
+                bm.insert_tile(tx as i32, ty as i32, tile);
             }
         }
     }
