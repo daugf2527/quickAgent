@@ -19,6 +19,36 @@ use std::time::Duration;
 
 pub(super) const RUN_JS_TOOL_NAME: &str = "run_js";
 
+#[cfg(test)]
+static TEST_TIMEOUT_OVERRIDE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn call_model_timeout_policy() -> crate::model::model_transport::TimeoutPolicy {
+    #[cfg(test)]
+    {
+        let ms = TEST_TIMEOUT_OVERRIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if ms > 0 {
+            let d = Duration::from_millis(ms);
+            return crate::model::model_transport::TimeoutPolicy {
+                headers: d,
+                first_output: d,
+                idle: d,
+            };
+        }
+    }
+    crate::model::model_transport::TimeoutPolicy::default()
+}
+
+fn non_retryable_client_http_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::media::visual_probe::HttpModelFailure>()
+            .is_some_and(|failure| {
+                (400..500).contains(&failure.status) && !matches!(failure.status, 408 | 429)
+            })
+    })
+}
+
 fn retryable_stream_transport_error(error: &anyhow::Error) -> bool {
     crate::model::model_transport::is_retryable_stream_transport_error(error)
 }
@@ -1106,7 +1136,7 @@ async fn send_model_request(
         } else {
             None
         };
-        let attempt_res = async {
+        let pending = async {
             let mut request = crate::model::anthropic_messages::send(s.state, s.task, &s.scope, &body)
                 .header("x-client-request-id", node)
                 .header(
@@ -1116,11 +1146,7 @@ async fn send_model_request(
             if let Some(ts) = outgoing_turn_state.as_deref() {
                 request = request.header("x-codex-turn-state", ts);
             }
-            let response = tokio::select! {
-                biased;
-                _ = s.cancel.cancelled() => anyhow::bail!("cancelled"),
-                result = request.send() => result?,
-            };
+            let response = request.send().await?;
             diagnostics.headers(&response);
             let received_turn_state = if is_responses {
                 response
@@ -1133,11 +1159,7 @@ async fn send_model_request(
             } else {
                 None
             };
-            let response = tokio::select! {
-                biased;
-                _ = s.cancel.cancelled() => anyhow::bail!("cancelled"),
-                result = crate::media::visual_probe::successful_response(response) => result?,
-            };
+            let response = crate::media::visual_probe::successful_response(response).await?;
             let (message, stats) = agent_service::consume_model_stream_observed(
                 response,
                 s.state.workspace.root(),
@@ -1159,8 +1181,10 @@ async fn send_model_request(
                 "model response was filtered; no code was executed"
             );
             Ok::<(Value, Value, Option<String>), anyhow::Error>((message, stats, received_turn_state))
-        }
-        .await;
+        };
+        let attempt_res = diagnostics
+            .watch(pending, s.cancel, call_model_timeout_policy())
+            .await;
 
         match attempt_res {
             Ok((message, stats, received_turn_state)) => {
@@ -1206,10 +1230,18 @@ async fn send_model_request(
                     diagnostics.output_started() && retryable_stream_transport_error(&error);
                 if attempt >= 3
                     || s.cancel.is_cancelled()
+                    || non_retryable_client_http_error(&error)
                     || (diagnostics.output_started() && !retry_after_output)
                 {
+                    let status = if s.cancel.is_cancelled() {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    };
+                    diagnostics.finish(status, Some(&error));
                     return Err(error);
                 }
+                diagnostics.finish("retrying", Some(&error));
                 if retry_after_output {
                     super::append_event(
                         s,
@@ -2080,6 +2112,101 @@ mod tests {
             !fallback_body.to_string().contains("data:image/png;base64,"),
             "fallback must omit inline images"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn client_http_error_retry_filter_distinguishes_permanent_4xx_from_408_429_5xx() {
+        use crate::media::visual_probe::HttpModelFailure;
+        for status in [400, 401, 403, 404, 422] {
+            let err = anyhow::Error::new(HttpModelFailure {
+                status,
+                body: "client error".into(),
+            });
+            assert!(non_retryable_client_http_error(&err), "status {status} should not retry");
+        }
+        for status in [408, 429, 500, 502, 503, 504] {
+            let err = anyhow::Error::new(HttpModelFailure {
+                status,
+                body: "transient error".into(),
+            });
+            assert!(!non_retryable_client_http_error(&err), "status {status} should retry");
+        }
+    }
+
+    #[tokio::test]
+    async fn hanging_upstream_headers_times_out_and_retries_to_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // Attempt 1: accept TCP connection, read request, then hang without sending headers.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s1.read(&mut buf).await;
+            let _hold_first = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                drop(s1);
+            });
+
+            // Attempt 2: respond promptly with a valid SSE completion.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let _ = s2.read(&mut buf).await;
+            let sse = concat!(
+                "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"recovered\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            s2.write_all(resp.as_bytes()).await.unwrap();
+            let _ = s2.shutdown().await;
+        });
+
+        let root = std::env::temp_dir().join(format!("hang-retry-{}", agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = crate::server::agent_service::open_db(&root).unwrap();
+        conn.execute(
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES ('t-hang','hello','test-model','running',0,0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let state = agent_service::tests::test_state(&root, addr);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let session = Session {
+            state: &state,
+            task: "t-hang",
+            model: "test-model",
+            turn: 1,
+            cancel: &cancel,
+            scope: "main".into(),
+            parent: None,
+            agent_id: None,
+            task_node_id: None,
+            plugin: None,
+            ban_execution: false,
+            input_budget: 100_000,
+        };
+        let libs = Libraries::new();
+        let mut window = Window {
+            pinned_system_prompt: Some(pinned_system_prompt(&session, &libs)),
+            ..Default::default()
+        };
+        window.context_doc.begin_turn(1, "hello");
+
+        TEST_TIMEOUT_OVERRIDE_MS.store(180, std::sync::atomic::Ordering::Relaxed);
+        let reply = call_model(&session, &mut window, &libs, 1).await;
+        TEST_TIMEOUT_OVERRIDE_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        server.abort();
+
+        let reply = reply.expect("call_model must recover on attempt 2 after header timeout");
+        assert_eq!(reply.content, "recovered");
         let _ = std::fs::remove_dir_all(root);
     }
 }
