@@ -44,6 +44,7 @@ pub enum DockIcon {
     Office,
     Plugins,
     Settings,
+    Pin,
     Sun,
     Moon,
 }
@@ -315,7 +316,7 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
         DockIcon::Ssh => Some(DOCK_SSH_PNG),
         DockIcon::Office => Some(DOCK_OFFICE_PNG),
         DockIcon::Plugins => Some(DOCK_PLUGINS_PNG),
-        DockIcon::Settings | DockIcon::Sun | DockIcon::Moon => None,
+        DockIcon::Settings | DockIcon::Pin | DockIcon::Sun | DockIcon::Moon => None,
     };
     if let Some(png_bytes) = png_opt {
         let handle = cached_dock_png_handle(png_bytes, size);
@@ -330,6 +331,10 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
     let body = match kind {
         DockIcon::Settings => {
             r##"<path d="M10.3 3.9a1.8 1.8 0 0 1 3.4 0l.3.9a1.8 1.8 0 0 0 2.4 1l.9-.4a1.8 1.8 0 0 1 2.4 2.4l-.4.9a1.8 1.8 0 0 0 1 2.4l.9.3a1.8 1.8 0 0 1 0 3.4l-.9.3a1.8 1.8 0 0 0-1 2.4l.4.9a1.8 1.8 0 0 1-2.4 2.4l-.9-.4a1.8 1.8 0 0 0-2.4 1l-.3.9a1.8 1.8 0 0 1-3.4 0l-.3-.9a1.8 1.8 0 0 0-2.4-1l-.9.4a1.8 1.8 0 0 1-2.4-2.4l.4-.9a1.8 1.8 0 0 0-1-2.4l-.9-.3a1.8 1.8 0 0 1 0-3.4l.9-.3a1.8 1.8 0 0 0 1-2.4l-.4-.9a1.8 1.8 0 0 1 2.4-2.4l.9.4a1.8 1.8 0 0 0 2.4-1z"/><circle cx="12" cy="12" r="3"/>"##
+                .to_string()
+        }
+        DockIcon::Pin => {
+            r##"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"##
                 .to_string()
         }
         DockIcon::Sun => {

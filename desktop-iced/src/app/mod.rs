@@ -237,6 +237,7 @@ impl QuickAgentApp {
                 | Message::EndResize
                 | Message::ResetPanelWidth(..)
                 | Message::ToggleTheme
+                | Message::ToggleWindowPin
                 | Message::SetTone(..)
                 | Message::FirstFrame
                 | Message::RendererDetected(..)

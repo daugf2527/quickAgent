@@ -13,7 +13,11 @@ use rust_design::{
 use std::cell::Cell;
 use std::collections::HashMap;
 
-pub const DESIGN_MAX_HISTORY: usize = 64;
+pub const DESIGN_MAX_HISTORY: usize = 32;
+/// Maximum deduplicated pixel memory retained across `undo_stack` (160 MB).
+/// Untouched 64x64 tiles are shared via `Arc` (Copy-on-Write) so normal painting keeps
+/// dozens of undo steps well within budget, while heavy full-canvas repaints never bloat RAM.
+pub const DESIGN_MAX_UNDO_BYTES: usize = 160 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DesignTool {
@@ -324,6 +328,12 @@ pub enum DesignFocusTarget {
     Rect([f32; 4]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignColorPickerTarget {
+    Foreground,
+    Secondary,
+}
+
 #[derive(Debug, Clone)]
 pub enum DesignPosterMsg {
     // Non-destructive Layer Mask (`图层黑白蒙版`)
@@ -366,6 +376,12 @@ pub enum DesignPosterMsg {
     SetTextOutlineWidth(f32),
     SetTextGlowColor(Option<Rgba8>),
     SetTextGlowRadius(f32),
+    // Bottom-left PS/Krita-style Foreground & Secondary/Stroke color popover
+    ToggleColorPopover(DesignColorPickerTarget),
+    CloseColorPopover,
+    ResetDefaultColors,
+    SetPopoverHsv { h: f32, s: f32, v: f32 },
+    SetPopoverColor(Rgba8),
 }
 
 #[derive(Debug, Clone)]
@@ -561,6 +577,8 @@ pub enum DesignMessage {
     SetBrushSpacing(f32),
     SetBrushRoundness(f32),
     SetBrushAngle(f32),
+    SetBrushTurn(f32),
+    SetBrushFlow(rust_design::FlowProfile),
     SetBrushGrain(f32),
     SetBrushScatter(f32),
     SetBrushWetMix(f32),
@@ -819,6 +837,8 @@ pub struct DesignStudioState {
     pub mirror_view: bool,
     pub ref_image: DesignRefImageState,
     pub hsv: [f32; 3],
+    pub secondary_hsv: [f32; 3],
+    pub color_popover: Option<DesignColorPickerTarget>,
     pub active_fill: Rgba8,
     pub active_stroke: Rgba8,
     pub active_stroke_width: f32,
@@ -929,22 +949,24 @@ impl Default for DesignStudioState {
             focus_doc_center: None,
             pen_draft: Vec::new(),
             brush: BrushPresetId::InkPen.default_settings(),
-            brush_color: Rgba8::rgb(0x1D, 0x9E, 0x75),
+            brush_color: Rgba8::rgb(0x1F, 0x1F, 0x1F),
             brush_radius: 4.5,
             brush_hardness: 0.92,
             brush_stabilizer: 0.35,
             last_brush_doc_pt: None,
             mirror_view: false,
             ref_image: DesignRefImageState::default(),
-            hsv: rgb_to_hsv(Rgba8::rgb(0x1D, 0x9E, 0x75)),
-            active_fill: Rgba8::rgb(0x1D, 0x9E, 0x75),
-            active_stroke: Rgba8::rgb(0x11, 0x18, 0x27),
+            hsv: rgb_to_hsv(Rgba8::rgb(0x1F, 0x1F, 0x1F)),
+            secondary_hsv: rgb_to_hsv(Rgba8::WHITE),
+            color_popover: None,
+            active_fill: Rgba8::rgb(0x1F, 0x1F, 0x1F),
+            active_stroke: Rgba8::WHITE,
             active_stroke_width: 2.5,
             show_rulers: true,
             show_grid: false,
             snap_enabled: true,
-            fill_hex_input: "#FFFFFF".into(),
-            stroke_hex_input: "#D1FAE5".into(),
+            fill_hex_input: "#1F1F1F".into(),
+            stroke_hex_input: "#FFFFFF".into(),
             artboard_bg_input: bg_hex,
             svg_source_draft: String::new(),
             raster_textures: HashMap::new(),
@@ -1002,9 +1024,50 @@ impl Default for DesignStudioState {
 }
 
 impl DesignStudioState {
+    fn clone_for_history(doc: &DesignDocument) -> DesignDocument {
+        let mut snap = doc.clone();
+        // Step bookmark PNGs and attached source scripts belong to the live document timeline,
+        // not per-stroke undo diffs; stripping them avoids duplicating megabytes of base64 PNGs.
+        snap.steps.clear();
+        snap.source_script = None;
+        snap
+    }
+
+    /// Estimate unique raster/image pixel bytes held exclusively by `undo_stack` (deduplicating
+    /// shared `Arc<Vec<u8>>` tile buffers against `self.doc` and across undo snapshots).
+    pub fn undo_unique_pixel_bytes(&self) -> usize {
+        let mut seen_tiles = std::collections::HashSet::<usize>::new();
+        self.doc.visit_tile_buffers(|ptr, _| {
+            seen_tiles.insert(ptr);
+        });
+        let mut extra = 0usize;
+        for snap in &self.undo_stack {
+            snap.visit_tile_buffers(|ptr, len| {
+                if seen_tiles.insert(ptr) {
+                    extra += len;
+                }
+            });
+            for node in &snap.layers {
+                if let NodeKind::Image {
+                    png_base64,
+                    mask_png_base64,
+                    ..
+                } = &node.kind
+                {
+                    extra += png_base64.len()
+                        + mask_png_base64.as_ref().map_or(0, String::len);
+                }
+            }
+        }
+        extra
+    }
+
     pub fn push_undo(&mut self) {
-        self.undo_stack.push(self.doc.clone());
-        if self.undo_stack.len() > DESIGN_MAX_HISTORY {
+        self.undo_stack.push(Self::clone_for_history(&self.doc));
+        while self.undo_stack.len() > DESIGN_MAX_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        while self.undo_stack.len() > 1 && self.undo_unique_pixel_bytes() > DESIGN_MAX_UNDO_BYTES {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
@@ -1012,10 +1075,13 @@ impl DesignStudioState {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo_stack.pop() else {
+        let Some(mut prev) = self.undo_stack.pop() else {
             return false;
         };
-        self.redo_stack.push(std::mem::replace(&mut self.doc, prev));
+        std::mem::swap(&mut prev.steps, &mut self.doc.steps);
+        std::mem::swap(&mut prev.source_script, &mut self.doc.source_script);
+        let current_snap = std::mem::replace(&mut self.doc, prev);
+        self.redo_stack.push(current_snap);
         self.dirty = true;
         self.pen_draft.clear();
         self.selected_anchor = None;
@@ -1025,10 +1091,13 @@ impl DesignStudioState {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
+        let Some(mut next) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack.push(std::mem::replace(&mut self.doc, next));
+        std::mem::swap(&mut next.steps, &mut self.doc.steps);
+        std::mem::swap(&mut next.source_script, &mut self.doc.source_script);
+        let current_snap = std::mem::replace(&mut self.doc, next);
+        self.undo_stack.push(current_snap);
         self.dirty = true;
         self.pen_draft.clear();
         self.selected_anchor = None;
@@ -1043,8 +1112,9 @@ impl DesignStudioState {
         self.sync_inspector_inputs();
         if rebuild_rasters {
             self.rebuild_raster_textures();
+        } else {
+            self.rebuild_composited_canvas();
         }
-        self.rebuild_composited_canvas();
         if self.inspector_tab == DesignInspectorTab::SvgSource {
             self.ensure_source_editor_synced();
         }
@@ -1115,9 +1185,19 @@ impl DesignStudioState {
                         || !n.text_style.is_default())
             });
         }
-        self.doc.layers.iter().enumerate().any(|(idx, n)| {
+        let mut raster_or_image_count = 0usize;
+        for (idx, n) in self.doc.layers.iter().enumerate() {
             if !n.visible || n.opacity <= 0.001 {
-                return false;
+                continue;
+            }
+            if n.is_raster() || n.is_image() {
+                raster_or_image_count += 1;
+                // Multi-layer paintings (4+ raster/image layers) render through one single
+                // composited texture (~14 MB) instead of uploading dozens of per-layer RGBA
+                // textures (hundreds of MB in CPU RAM + GPU VRAM).
+                if raster_or_image_count >= 4 {
+                    return true;
+                }
             }
             if n.blend_mode != BlendMode::Normal
                 || !n.filters.is_default()
@@ -1135,8 +1215,8 @@ impl DesignStudioState {
             {
                 return true;
             }
-            false
-        })
+        }
+        false
     }
 
     pub fn rebuild_selection_overlay(&mut self) {
@@ -1217,21 +1297,56 @@ impl DesignStudioState {
     }
 
     pub fn rebuild_step_textures(&mut self) {
-        self.step_textures = self
-            .doc
-            .steps
-            .iter()
-            .map(|step| {
-                rust_design::RgbaImageBuf::from_png_base64(&step.png_base64)
-                    .ok()
-                    .map(|img| image::Handle::from_rgba(img.width, img.height, img.data))
-            })
-            .collect();
-        if let Some(idx) = self.active_step_index
-            && idx >= self.doc.steps.len()
-        {
-            self.active_step_index = None;
+        // Keep lazy placeholders (`None`) matching `doc.steps.len()` instead of eagerly
+        // decoding all step PNGs into uncompressed RGBA textures.
+        self.step_textures = vec![None; self.doc.steps.len()];
+        if let Some(idx) = self.active_step_index {
+            if idx >= self.doc.steps.len() {
+                self.active_step_index = None;
+            } else {
+                self.ensure_step_texture(idx);
+            }
         }
+    }
+
+    /// Lazily decode only the requested Dynamic Art Textbook step into GPU/CPU texture RAM,
+    /// releasing any previously decoded step so at most 1 step snapshot is resident at once.
+    pub fn ensure_step_texture(&mut self, idx: usize) {
+        if idx >= self.doc.steps.len() {
+            return;
+        }
+        if self.step_textures.len() != self.doc.steps.len() {
+            self.step_textures.resize(self.doc.steps.len(), None);
+        }
+        for (i, slot) in self.step_textures.iter_mut().enumerate() {
+            if i != idx {
+                *slot = None;
+            }
+        }
+        if self.step_textures[idx].is_none() {
+            self.step_textures[idx] = rust_design::RgbaImageBuf::from_png_base64(
+                &self.doc.steps[idx].png_base64,
+            )
+            .ok()
+            .map(|img| image::Handle::from_rgba(img.width, img.height, img.data));
+        }
+    }
+
+    /// Release all decoded step snapshot RGBA buffers while keeping bookmark slots intact.
+    pub fn release_decoded_step_textures(&mut self) {
+        for slot in &mut self.step_textures {
+            *slot = None;
+        }
+    }
+
+    /// Release transient GPU/CPU textures when leaving Design Studio.
+    pub fn release_transient_caches(&mut self) {
+        self.raster_textures.clear();
+        self.mirrored_raster_textures.clear();
+        self.composited_canvas = None;
+        self.composited_canvas_mirror = None;
+        self.release_decoded_step_textures();
+        self.reveal_anim = None;
     }
 
     pub fn structure_layer_state(&self) -> Option<(String, bool)> {
@@ -1355,6 +1470,12 @@ impl DesignStudioState {
     pub fn rebuild_raster_textures(&mut self) {
         self.raster_textures.clear();
         self.mirrored_raster_textures.clear();
+        if self.doc_needs_true_composite() {
+            // Single composited artboard texture avoids flattening dozens of layers into
+            // separate uncompressed RGBA textures (saves 300-800 MB on heavy paintings).
+            self.rebuild_composited_canvas();
+            return;
+        }
         let ids: Vec<String> = self
             .doc
             .layers
@@ -1369,6 +1490,11 @@ impl DesignStudioState {
     }
 
     pub fn rebuild_single_raster_texture(&mut self, id: &str) {
+        if self.doc_needs_true_composite() {
+            self.raster_textures.clear();
+            self.mirrored_raster_textures.clear();
+            return;
+        }
         let Some(node) = self.doc.find_node(id) else {
             self.raster_textures.remove(id);
             self.mirrored_raster_textures.remove(id);
@@ -1518,7 +1644,7 @@ impl DesignStudioState {
                 closed: false,
                 fill: Paint::None,
                 stroke: Some(StrokeStyle::new(
-                    self.active_stroke,
+                    self.active_fill,
                     self.active_stroke_width.max(2.0),
                 )),
             },
@@ -1589,7 +1715,7 @@ impl DesignStudioState {
         self.brush_hardness = s.hardness;
         if preset == BrushPresetId::SoftEraser {
             self.tool = DesignTool::Eraser;
-        } else if self.tool == DesignTool::Eraser {
+        } else if self.tool == DesignTool::Eraser || preset == BrushPresetId::FlowLine {
             self.tool = DesignTool::Brush;
         }
     }
@@ -1751,4 +1877,75 @@ pub fn pretty_indent_svg_fast(raw: &str) -> String {
         out.pop();
     }
     out
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+
+    #[test]
+    fn heavy_raster_docs_use_single_composite_lazy_steps_and_cow_undo() {
+        let mut doc = DesignDocument::blank(ArtboardPreset::Icon512);
+        for i in 0..5 {
+            let mut bm = TiledBitmap::new();
+            let offset = (i as f32) * 80.0 + 20.0;
+            bm.stroke_segment(
+                [offset, offset],
+                [offset + 12.0, offset + 12.0],
+                8.0,
+                1.0,
+                Rgba8::rgb(40, 60, 80),
+                false,
+            );
+            doc.layers.push(DesignNode::with_id(
+                format!("raster-{i}"),
+                format!("图层 {i}"),
+                NodeKind::Raster { bitmap: bm },
+            ));
+        }
+        let png = rust_design::export_png(&doc, 0.25).unwrap();
+        let b64 = B64.encode(&png);
+        for s in 0..3 {
+            doc.steps.push(rust_design::DesignStepBookmark {
+                title: format!("Step {s}"),
+                principle: String::new(),
+                png_base64: b64.clone(),
+                width: 128,
+                height: 128,
+            });
+        }
+
+        let mut st = DesignStudioState::default();
+        st.apply_document(Some("portrait.qdesign".into()), doc);
+
+        // 1. 4+ raster layers must render through 1 composited canvas, keeping per-layer textures empty.
+        assert!(st.doc_needs_true_composite());
+        assert!(st.composited_canvas.is_some());
+        assert!(st.raster_textures.is_empty());
+
+        // 2. Step textures stay lazy (`None`) until explicitly selected, with at most 1 decoded at once.
+        assert_eq!(st.step_textures.len(), 3);
+        assert!(st.step_textures.iter().all(Option::is_none));
+        st.ensure_step_texture(1);
+        assert!(st.step_textures[0].is_none());
+        assert!(st.step_textures[1].is_some());
+        assert!(st.step_textures[2].is_none());
+        st.ensure_step_texture(2);
+        assert!(st.step_textures[1].is_none());
+        assert!(st.step_textures[2].is_some());
+        st.release_decoded_step_textures();
+        assert!(st.step_textures.iter().all(Option::is_none));
+
+        // 3. Undo clones strip `steps` and share untouched `Arc` tiles (0 extra bytes until modified).
+        st.push_undo();
+        assert!(st.undo_stack[0].steps.is_empty());
+        assert_eq!(st.undo_unique_pixel_bytes(), 0);
+        if let NodeKind::Raster { bitmap } = &mut st.doc.layers[0].kind {
+            bitmap.stroke_segment([24.0, 24.0], [30.0, 30.0], 6.0, 1.0, Rgba8::rgb(200, 10, 10), false);
+        }
+        assert!(st.undo_unique_pixel_bytes() > 0 && st.undo_unique_pixel_bytes() <= 64 * 64 * 4 * 2);
+        assert!(st.undo());
+        assert_eq!(st.doc.steps.len(), 3, "undo must preserve step bookmarks");
+    }
 }

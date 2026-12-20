@@ -73,15 +73,33 @@ impl canvas::Program<Message> for BrushStrokePreview {
         } else {
             (self.settings.radius * 0.55).clamp(2.5, 16.0)
         };
+        if self.settings.preset == BrushPresetId::FlowLine {
+            // Use actual stroke coverage, not translucent preview stamps: the latter
+            // darken wide portions and obscure the independent ink control.
+            let mut brush = self.settings;
+            brush.radius = base_r;
+            let points: Vec<_> = (0..=64).map(|i| {
+                let t = i as f32 / 64.0;
+                [pad_x + t * w, mid_y - (t * std::f32::consts::TAU).sin() * amp]
+            }).collect();
+            let mut bitmap = rust_design::TiledBitmap::new();
+            bitmap.stroke_path_with_brush(&points, &brush, self.color, false);
+            let size = rust_design::raster::TILE_SIZE as u32;
+            for ((x, y), tile) in bitmap.tiles {
+                let rect = Rectangle::new(Point::new(x as f32 * size as f32, y as f32 * size as f32),
+                    Size::new(size as f32, size as f32));
+                let handle = iced::widget::image::Handle::from_rgba(size, size, (*tile).clone());
+                frame.draw_image(rect, &handle);
+            }
+            return vec![frame.into_geometry()];
+        }
         let steps = if self.settings.scatter > 0.8 { 18 } else { 52 };
         let draw_col = if is_eraser {
             Color::from_rgba8(255, 255, 255, 0.92)
         } else {
             Color::from_rgb8(self.color.r, self.color.g, self.color.b)
         };
-        let ang = self.settings.angle_deg.to_radians();
-        let cos_a = ang.cos();
-        let sin_a = ang.sin();
+
         let round = self.settings.roundness.clamp(0.18, 1.0);
 
         if self.settings.preset.is_hatch() {
@@ -149,6 +167,7 @@ impl canvas::Program<Message> for BrushStrokePreview {
                 );
             }
             if round < 0.85 {
+                let (sin_a, cos_a) = self.settings.nib_angle_at(t).to_radians().sin_cos();
                 // Rotated elliptical / calligraphic chisel dab
                 let dab_path = canvas::Path::new(|p| {
                     let segs = 12;
@@ -285,7 +304,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     .padding(8)
     .style(move |_| flat_surface(p.bg_tint_panel, 10.0.into()));
 
-    // 2. Krita 8-Preset Brush Grid (2 columns x 4 rows)
+    // 2. Built-in brush grid
     let mut preset_grid = column![].spacing(6).width(Length::Fill);
     for pair in BrushPresetId::ALL.chunks(2) {
         let mut r = row![].spacing(6).width(Length::Fill);
@@ -327,7 +346,48 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             .on_press(Message::Design(DesignMessage::SelectBrushPreset(preset)));
             r = r.push(card);
         }
+        if pair.len() == 1 {
+            r = r.push(space().width(Length::FillPortion(1)));
+        }
         preset_grid = preset_grid.push(r);
+    }
+
+    let mut flow_controls = column![].spacing(7).width(Length::Fill);
+    if st.brush.preset == BrushPresetId::FlowLine {
+        let f = st.brush.flow;
+        let (rise, fall) = f.ramps();
+        let mut shapes = row![].spacing(3).width(Length::Fill);
+        for shape in rust_design::FlowShape::ALL {
+            let active = f.shape == shape;
+            let bg = if active { p.brand_soft } else { p.bg_tint_solid };
+            let label = text(shape.label()).size(10.5).font(semibold_font())
+                .shaping(text::Shaping::Advanced).center();
+            shapes = shapes.push(button(label).padding([5, 4])
+                .width(Length::FillPortion(if shape == rust_design::FlowShape::LongLeaf { 3 } else { 2 }))
+                .style(flat_button(bg, p.bg_tint_hover, if active { brand_deep } else { ink2 }, 6.0.into()))
+                .on_press(Message::Design(DesignMessage::SetBrushFlow(shape.profile()))));
+        }
+        let change = |v| Message::Design(DesignMessage::SetBrushFlow(v));
+        let pct = |v: f32| format!("{:.0}%", v * 100.0);
+        flow_controls = flow_controls.push(shapes)
+            .push(slider_row("起锋长度", pct(rise), 0.0..=1.0, rise, 0.01, p, move |v| {
+                change(f.with_ramps(v, fall))
+            }))
+            .push(slider_row("收锋长度", pct(fall), 0.0..=1.0, fall, 0.01, p, move |v| {
+                change(f.with_ramps(rise.min(1.0 - v), v))
+            }))
+            .push(slider_row("最宽位置", pct(f.peak), 0.0..=1.0, f.peak, 0.01, p, move |v| {
+                let plateau = f.plateau.min(2.0 * v.min(1.0 - v));
+                change(rust_design::FlowProfile { peak: v, plateau, ..f })
+            }))
+            .push(slider_row("中段等宽", pct(f.plateau), 0.0..=1.0, f.plateau, 0.01, p, move |v| {
+                let peak = f.peak.clamp(v * 0.5, 1.0 - v * 0.5);
+                change(rust_design::FlowProfile { peak, plateau: v, ..f })
+            }))
+            .push(slider_row("渐宽曲线 · 越大越慢", format!("{:.2}", f.curve), 0.5..=3.0,
+                f.curve, 0.05, p, move |curve| change(rust_design::FlowProfile { curve, ..f })))
+            .push(slider_row("宽处淡  /  匀色  /  宽处深", format!("{:+.0}%", f.ink * 100.0),
+                -1.0..=1.0, f.ink, 0.02, p, move |ink| change(rust_design::FlowProfile { ink, ..f })));
     }
 
     // 3. Smooth Krita Brush Dynamics Sliders
@@ -499,6 +559,20 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     ]
     .spacing(7);
 
+    let dynamics = if st.brush.preset.supports_nib_turn() && st.active_imported_brush().is_none() {
+        dynamics.push(slider_row(
+            "转锋幅度 · 笔中转动后回正",
+            format!("{:+.0}°", st.brush.turn_deg),
+            -180.0..=180.0,
+            st.brush.turn_deg,
+            1.0,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushTurn(v)),
+        ))
+    } else {
+        dynamics
+    };
+
     // 4. Krita HSV Color Selector + active swatch readout
     let cur_c = Color::from_rgb8(st.brush_color.r, st.brush_color.g, st.brush_color.b);
     let color_section = column![
@@ -618,6 +692,7 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     paper_scroll(
         column![
             live_preview,
+            flow_controls,
             imported_section,
             text(format!("内置笔刷预设（{} 款）", BrushPresetId::ALL.len()))
                 .size(11.0)

@@ -176,9 +176,11 @@ impl QuickAgentApp {
                     let open = self.update_design(OpenFile(path));
                     return Task::batch([scan, load_brushes, open]);
                 }
+                self.state.design_studio.mark_changed(true);
                 Task::batch([scan, load_brushes])
             }
             Exit => {
+                self.state.design_studio.release_transient_caches();
                 self.state.active_dock = ActiveDock::Office;
                 Task::none()
             }
@@ -853,7 +855,7 @@ impl QuickAgentApp {
                             },
                             y2: end[1],
                             stroke: StrokeStyle::new(
-                                self.state.design_studio.active_stroke,
+                                self.state.design_studio.active_fill,
                                 self.state.design_studio.active_stroke_width.max(2.0),
                             ),
                         },
@@ -1024,7 +1026,11 @@ impl QuickAgentApp {
                             closed,
                             fill,
                             stroke: Some(StrokeStyle::new(
-                                self.state.design_studio.active_stroke,
+                                if closed {
+                                    self.state.design_studio.active_stroke
+                                } else {
+                                    self.state.design_studio.active_fill
+                                },
                                 self.state.design_studio.active_stroke_width.max(2.0),
                             )),
                         },
@@ -1128,6 +1134,8 @@ impl QuickAgentApp {
             }
             SetStrokeColor(color) => {
                 self.state.design_studio.active_stroke = color;
+                self.state.design_studio.secondary_hsv = crate::state::rgb_to_hsv(color);
+                self.state.design_studio.stroke_hex_input = color.to_hex();
                 let width = self.state.design_studio.active_stroke_width.max(1.5);
                 if self.state.design_studio.selected_node().is_some() {
                     self.state.design_studio.push_undo();
@@ -1371,6 +1379,14 @@ impl QuickAgentApp {
                 self.state.design_studio.brush.angle_deg = ang.clamp(-90.0, 90.0);
                 Task::none()
             }
+            SetBrushTurn(deg) => {
+                self.state.design_studio.brush.turn_deg = deg.clamp(-180.0, 180.0);
+                Task::none()
+            }
+            SetBrushFlow(profile) => {
+                self.state.design_studio.brush.flow = profile;
+                Task::none()
+            }
             SetBrushGrain(gr) => {
                 self.state.design_studio.brush.grain = gr.clamp(0.0, 1.0);
                 Task::none()
@@ -1532,13 +1548,11 @@ impl QuickAgentApp {
                 if self.state.design_studio.editing_layer_mask {
                     return self.handle_design_poster(crate::state::DesignPosterMsg::SwapMaskBlackWhite);
                 }
-                std::mem::swap(
-                    &mut self.state.design_studio.active_fill,
-                    &mut self.state.design_studio.active_stroke,
-                );
-                let fill_c = self.state.design_studio.active_fill;
+                std::mem::swap(&mut self.state.design_studio.active_fill, &mut self.state.design_studio.active_stroke);
+                let (fill_c, stroke_c) = (self.state.design_studio.active_fill, self.state.design_studio.active_stroke);
                 self.state.design_studio.brush_color = fill_c;
                 self.state.design_studio.hsv = crate::state::rgb_to_hsv(fill_c);
+                self.state.design_studio.secondary_hsv = crate::state::rgb_to_hsv(stroke_c);
                 Task::none()
             }
             SetOpacity(op) => {

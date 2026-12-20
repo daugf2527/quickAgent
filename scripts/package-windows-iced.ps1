@@ -27,6 +27,7 @@ param(
   [string]$SmartSearchSeedDir = "D:\project\bert-simple\outputs\big_chinese_tree",
   [switch]$InstallDeps,
   [switch]$SkipInstaller,
+  [switch]$Fast,
   [switch]$InternalDailyReport,
   [switch]$IncludeSmartSearch
 )
@@ -107,6 +108,10 @@ Write-Step "Building quickagent-iced.exe and bundled Office plugin services (rel
 Push-Location $BuildRepo
 try {
   $icedCargoArgs = @("build", "--release", "--manifest-path", "desktop-iced\Cargo.toml", "--bin", "quickagent-iced")
+  if ($Fast) {
+    Write-Host "  -> Fast low-RAM mode: LTO off + jobs=4" -ForegroundColor Yellow
+    $icedCargoArgs += @("-j", "4", "--config", "profile.release.lto=false")
+  }
   if ($InternalDailyReport) {
     Write-Host "  -> Enabling Cargo feature: internal-daily-report" -ForegroundColor Yellow
     $icedCargoArgs += @("--features", "internal-daily-report")
@@ -115,13 +120,15 @@ try {
   if ($LASTEXITCODE -ne 0) {
     throw "cargo build (quickagent-iced) failed with exit code $LASTEXITCODE"
   }
-  & cargo build --release --manifest-path "office\Cargo.toml" `
-    --bin db-server `
-    --bin excel-server `
-    --bin word-server `
-    --bin pdf-server `
-    --bin ppt-server `
-    --bin ppt-font-server
+  $officeCargoArgs = @(
+    "build", "--release", "--manifest-path", "office\Cargo.toml",
+    "--bin", "db-server", "--bin", "excel-server", "--bin", "word-server",
+    "--bin", "pdf-server", "--bin", "ppt-server", "--bin", "ppt-font-server"
+  )
+  if ($Fast) {
+    $officeCargoArgs += @("-j", "4", "--config", "profile.release.lto=false")
+  }
+  & cargo @officeCargoArgs
   if ($LASTEXITCODE -ne 0) {
     throw "cargo build (office plugin services) failed with exit code $LASTEXITCODE"
   }

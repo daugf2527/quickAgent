@@ -117,6 +117,7 @@ impl QuickAgentApp {
                     self.state.design_studio.editing_layer_mask = true;
                     self.state.design_studio.tool = DesignTool::Brush;
                     self.state.design_studio.brush_color = Rgba8::rgb(0, 0, 0);
+                    self.state.design_studio.active_fill = Rgba8::rgb(0, 0, 0);
                     self.state.design_studio.hsv = rgb_to_hsv(Rgba8::rgb(0, 0, 0));
                     self.state.design_studio.dirty = true;
                     self.state.design_studio.notice =
@@ -137,6 +138,7 @@ impl QuickAgentApp {
                     if self.state.design_studio.editing_layer_mask {
                         self.state.design_studio.tool = DesignTool::Brush;
                         self.state.design_studio.brush_color = Rgba8::rgb(0, 0, 0);
+                        self.state.design_studio.active_fill = Rgba8::rgb(0, 0, 0);
                         self.state.design_studio.hsv = rgb_to_hsv(Rgba8::rgb(0, 0, 0));
                         self.state.design_studio.notice =
                             Some("蒙版编辑中：黑笔擦隐 · 白笔无损恢复".into());
@@ -186,6 +188,7 @@ impl QuickAgentApp {
                 let is_dark = (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) < 128.0;
                 let next = if is_dark { Rgba8::WHITE } else { Rgba8::rgb(0, 0, 0) };
                 self.state.design_studio.brush_color = next;
+                self.state.design_studio.active_fill = next;
                 self.state.design_studio.hsv = rgb_to_hsv(next);
                 self.state.design_studio.notice = Some(if is_dark {
                     "蒙版画笔已切换为【白笔 · 恢复显示】".into()
@@ -472,6 +475,84 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
+            ToggleColorPopover(target) => {
+                let ds = &mut self.state.design_studio;
+                if ds.color_popover == Some(target) {
+                    ds.color_popover = None;
+                } else {
+                    ds.hsv = rgb_to_hsv(ds.active_fill);
+                    ds.secondary_hsv = rgb_to_hsv(ds.active_stroke);
+                    ds.color_popover = Some(target);
+                }
+                Task::none()
+            }
+            CloseColorPopover => {
+                self.state.design_studio.color_popover = None;
+                Task::none()
+            }
+            ResetDefaultColors => {
+                let ds = &mut self.state.design_studio;
+                let fg = Rgba8::rgb(0x1F, 0x1F, 0x1F);
+                let bg = Rgba8::WHITE;
+                ds.active_fill = fg;
+                ds.brush_color = fg;
+                ds.active_stroke = bg;
+                ds.hsv = rgb_to_hsv(fg);
+                ds.secondary_hsv = rgb_to_hsv(bg);
+                ds.fill_hex_input = fg.to_hex();
+                ds.stroke_hex_input = bg.to_hex();
+                Task::none()
+            }
+            SetPopoverHsv { h, s, v } => {
+                let target = self
+                    .state
+                    .design_studio
+                    .color_popover
+                    .unwrap_or(crate::state::DesignColorPickerTarget::Foreground);
+                let h = h.rem_euclid(360.0);
+                let s = s.clamp(0.0, 1.0);
+                let v = v.clamp(0.0, 1.0);
+                let color = crate::state::hsv_to_rgb(h, s, v);
+                match target {
+                    crate::state::DesignColorPickerTarget::Foreground => {
+                        let ds = &mut self.state.design_studio;
+                        ds.hsv = [h, s, v];
+                        ds.brush_color = color;
+                        ds.active_fill = color;
+                        ds.fill_hex_input = color.to_hex();
+                    }
+                    crate::state::DesignColorPickerTarget::Secondary => {
+                        let ds = &mut self.state.design_studio;
+                        ds.secondary_hsv = [h, s, v];
+                        ds.active_stroke = color;
+                        ds.stroke_hex_input = color.to_hex();
+                    }
+                }
+                Task::none()
+            }
+            SetPopoverColor(color) => {
+                let target = self
+                    .state
+                    .design_studio
+                    .color_popover
+                    .unwrap_or(crate::state::DesignColorPickerTarget::Foreground);
+                match target {
+                    crate::state::DesignColorPickerTarget::Foreground => {
+                        let ds = &mut self.state.design_studio;
+                        ds.brush_color = color;
+                        ds.active_fill = color;
+                        ds.hsv = rgb_to_hsv(color);
+                        ds.fill_hex_input = color.to_hex();
+                    }
+                    crate::state::DesignColorPickerTarget::Secondary => {
+                        let ds = &mut self.state.design_studio;
+                        ds.active_stroke = color;
+                        ds.secondary_hsv = rgb_to_hsv(color);
+                        ds.stroke_hex_input = color.to_hex();
+                    }
+                }
+                Task::none()
+            }
         }
     }
 }
@@ -494,8 +575,8 @@ fn blend_bitmaps_with_selection(
     dst.tiles.clear();
     let empty_tile = vec![0u8; TILE_BYTES];
     for key in keys {
-        let bt = before.tiles.get(&key).unwrap_or(&empty_tile);
-        let at = after.tiles.get(&key).unwrap_or(&empty_tile);
+        let bt: &[u8] = before.tiles.get(&key).map(|t| t.as_slice()).unwrap_or(&empty_tile);
+        let at: &[u8] = after.tiles.get(&key).map(|t| t.as_slice()).unwrap_or(&empty_tile);
         let mut out = vec![0u8; TILE_BYTES];
         let tile_x0 = key.0 * TILE_SIZE;
         let tile_y0 = key.1 * TILE_SIZE;
@@ -536,7 +617,7 @@ fn blend_bitmaps_with_selection(
             }
         }
         if any {
-            dst.tiles.insert(key, out);
+            dst.insert_tile(key.0, key.1, out);
         }
     }
 }

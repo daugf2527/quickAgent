@@ -67,6 +67,10 @@ impl QuickAgentApp {
         let len = self.state.design_studio.doc.steps.len();
         let next = idx.filter(|&i| i < len);
         self.state.design_studio.active_step_index = next;
+        match next {
+            Some(i) => self.state.design_studio.ensure_step_texture(i),
+            None => self.state.design_studio.release_decoded_step_textures(),
+        }
         self.state.design_studio.reveal_anim = None;
         self.state.design_studio.canvas_revision =
             self.state.design_studio.canvas_revision.wrapping_add(1);
@@ -79,6 +83,7 @@ impl QuickAgentApp {
         {
             node.visible = !visible;
             self.state.design_studio.active_step_index = None;
+            self.state.design_studio.release_decoded_step_textures();
             self.state.design_studio.mark_changed(false);
             self.state.design_studio.notice = Some(if !visible {
                 "已显示结构辅助层（对照比例与透视骨架）".into()
@@ -297,7 +302,7 @@ impl QuickAgentApp {
     pub(super) fn handle_ai_synced_reload(
         &mut self,
         path: String,
-        doc: DesignDocument,
+        mut doc: DesignDocument,
         layer_id: Option<String>,
         tool: Option<DesignTool>,
         zoom: Option<f32>,
@@ -321,6 +326,11 @@ impl QuickAgentApp {
                     a == path
                 }
             });
+        if same_doc {
+            // Reuse existing `Arc<Vec<u8>>` tile allocations for every untouched tile so
+            // repeated AI reloads don't multiply memory across `undo_stack`.
+            doc.share_identical_tiles_from(&self.state.design_studio.doc);
+        }
         let prev_doc = same_doc.then(|| self.state.design_studio.doc.clone());
         let prev_anim = same_doc
             .then(|| self.state.design_studio.reveal_anim.take())
@@ -334,17 +344,19 @@ impl QuickAgentApp {
         self.state.design_studio.error = None;
         self.state.design_studio.pen_draft.clear();
         self.state.design_studio.active_step_index = None;
-        self.state.design_studio.rebuild_raster_textures();
         self.state.design_studio.rebuild_step_textures();
-        if let Some(dissolve_anim) = DesignRevealAnim::start_block_dissolve(
-            prev_doc.as_ref(),
-            &self.state.design_studio.doc,
-            prev_anim.as_ref(),
-            false,
-            message.clone(),
-        ) {
+        let heavy_composite = self.state.design_studio.doc_needs_true_composite();
+        if !heavy_composite
+            && let Some(dissolve_anim) = DesignRevealAnim::start_block_dissolve(
+                prev_doc.as_ref(),
+                &self.state.design_studio.doc,
+                prev_anim.as_ref(),
+                false,
+                message.clone(),
+            )
+        {
             self.state.design_studio.reveal_anim = Some(dissolve_anim);
-        } else if same_doc {
+        } else if !heavy_composite && same_doc {
             if let Some(mut anim) = prev_anim
                 && anim.dissolve.is_none()
             {
@@ -358,12 +370,14 @@ impl QuickAgentApp {
                 self.state.design_studio.reveal_anim =
                     DesignRevealAnim::start(prev_layers, new_layers, false);
             }
-        } else {
+        } else if !heavy_composite {
             self.state.design_studio.reveal_anim = if new_layers > 1 {
                 DesignRevealAnim::start(0, new_layers, false)
             } else {
                 None
             };
+        } else {
+            self.state.design_studio.reveal_anim = None;
         }
         apply_design_focus_options_ext(
             &mut self.state.design_studio,
@@ -633,7 +647,7 @@ impl QuickAgentApp {
     pub(super) fn handle_coach_synced(
         &mut self,
         path: String,
-        doc: DesignDocument,
+        mut doc: DesignDocument,
         action: String,
         step_title: String,
         instruction: String,
@@ -646,13 +660,13 @@ impl QuickAgentApp {
         recommended_radius: Option<f32>,
     ) -> Task<Message> {
         self.state.active_dock = ActiveDock::Design;
+        doc.share_identical_tiles_from(&self.state.design_studio.doc);
         self.state.design_studio.push_undo();
         self.state.design_studio.current_path = Some(path.clone());
         self.state.design_studio.doc = doc;
         self.state.design_studio.dirty = false;
         self.state.design_studio.error = None;
         self.state.design_studio.pen_draft.clear();
-        self.state.design_studio.rebuild_raster_textures();
 
         let coach = &mut self.state.design_studio.coach;
         coach.active = true;
@@ -671,7 +685,8 @@ impl QuickAgentApp {
         }
         if let Some(c) = recommended_color {
             self.state.design_studio.brush_color = c;
-            self.state.design_studio.active_stroke = c;
+            self.state.design_studio.active_fill = c;
+            self.state.design_studio.hsv = crate::state::rgb_to_hsv(c);
         }
         if let Some(r) = recommended_radius {
             self.state.design_studio.brush_radius = r;

@@ -522,6 +522,24 @@ impl QuickAgentApp {
                 self.persist_prefs();
                 Task::none()
             }
+            Message::ToggleWindowPin => {
+                self.state.window_pinned = !self.state.window_pinned;
+                let level = if self.state.window_pinned {
+                    window::Level::AlwaysOnTop
+                } else {
+                    window::Level::Normal
+                };
+                let pin_task = window::oldest().and_then(move |id| window::set_level(id, level));
+                let toast = self.notify_toast(
+                    if self.state.window_pinned {
+                        "窗口已置顶（保持在最前）"
+                    } else {
+                        "已取消窗口置顶"
+                    },
+                    false,
+                );
+                Task::batch([pin_task, toast])
+            }
             Message::SetTone(tone) => {
                 if !tone.is_dark() {
                     self.state.last_light_tone = tone;

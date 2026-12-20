@@ -221,6 +221,7 @@ pub struct AppRuntime {
     pub hovered_resizer: Option<ResizeSide>,
     pub tone: PaperTone,
     pub last_light_tone: PaperTone,
+    pub window_pinned: bool,
     pub art_intensity: ArtIntensity,
     pub stamp_layout: StampLayout,
     pub veined_logo: bool,

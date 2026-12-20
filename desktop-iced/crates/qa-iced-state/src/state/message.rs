@@ -64,6 +64,7 @@ pub enum Message {
     EndResize,
     ResetPanelWidth(ResizeSide),
     ToggleTheme,
+    ToggleWindowPin,
     SetTone(PaperTone),
     FirstFrame,
     RendererDetected(String, String),

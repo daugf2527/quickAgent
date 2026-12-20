@@ -242,6 +242,7 @@ impl QuickAgentApp {
                 tone
             },
             tone,
+            window_pinned: false,
             art_intensity: ArtIntensity::Balanced,
             stamp_layout: StampLayout::DiagonalCorners,
             veined_logo: true,
@@ -590,6 +591,9 @@ impl QuickAgentApp {
                 Key::Named(Named::Escape) => Some(Message::KeyShortcut(ShortcutKey::Escape)),
                 Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("f") => {
                     Some(Message::KeyShortcut(ShortcutKey::GlobalSearch))
+                }
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("p") => {
+                    Some(Message::ToggleWindowPin)
                 }
                 Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("p") => {
                     Some(Message::KeyShortcut(ShortcutKey::QuickOpen))

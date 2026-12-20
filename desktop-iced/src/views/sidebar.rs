@@ -150,13 +150,52 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         p,
     );
 
+    let pin_tip = if app.window_pinned {
+        "取消窗口置顶（当前已置顶 · Ctrl+Shift+P）"
+    } else {
+        "置顶窗口（保持在最前 · Ctrl+Shift+P）"
+    };
+    let pin_btn = paper_tooltip(
+        button(
+            container(dock_icon(
+                DockIcon::Pin,
+                19.0,
+                if app.window_pinned { brand } else { ink3 },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(34.0))
+        .height(Length::Fixed(34.0))
+        .padding(0)
+        .style(flat_button(
+            if app.window_pinned {
+                p.brand_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            if app.window_pinned {
+                p.brand_soft
+            } else {
+                p.bg_tint_solid
+            },
+            ink1,
+            leaf_stamp_radius(),
+        ))
+        .on_press(Message::ToggleWindowPin),
+        pin_tip,
+        p,
+    );
+
     let weather_btn = paper_tooltip(
         crate::views::weather::rail(app, p),
         "天气预报与背景 · 飘雪、细雨",
         p,
     );
 
-    let bottom_group = column![weather_btn, settings_btn, theme_btn]
+    let bottom_group = column![pin_btn, weather_btn, settings_btn, theme_btn]
         .spacing(8)
         .align_x(Alignment::Center)
         .width(Length::Fill);

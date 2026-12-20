@@ -1240,6 +1240,10 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         let reveal_anim = self.state.reveal_anim.as_ref();
         let mirror_w = self.mirror_w();
         let stage_clip = proto_draw::visible_screens_clip(self.state, ab, scale, bounds.size());
+        let flow = self.state.brush.preset == rust_design::BrushPresetId::FlowLine;
+        let turning = self.state.brush.turn_deg != 0.0
+            && self.state.brush.preset.supports_nib_turn()
+            && self.state.active_imported_brush().is_none();
         let mut content_frame = canvas::Frame::new(renderer, bounds.size());
         content_frame.with_clip(stage_clip, |clipped| {
             if let Some(step_idx) = self.state.active_step_index
@@ -1263,7 +1267,9 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             } else {
                 self.state.composited_canvas.as_ref()
             };
-            if use_true_composite && let Some(handle) = comp_handle {
+            if (use_true_composite || self.state.raster_textures.is_empty())
+                && let Some(handle) = comp_handle
+            {
                 clipped.draw_image(ab, handle);
             } else {
             for (idx, node) in self.state.doc.layers.iter().enumerate() {
@@ -1343,21 +1349,70 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
                 } else {
                     to_color(self.state.brush_color, self.state.brush.opacity.clamp(0.18, 1.0))
                 };
-                let stroke_path = canvas::Path::new(|p| {
-                    let p0 = self.doc_to_screen(points[0], ab, scale);
-                    p.move_to(p0);
-                    for pt in points.iter().skip(1) {
-                        p.line_to(self.doc_to_screen(*pt, ab, scale));
-                    }
-                });
-                clipped.stroke(
-                    &stroke_path,
-                    canvas::Stroke::default()
-                        .with_color(preview_color)
-                        .with_width((self.state.brush_radius * 2.0 * scale).max(2.0))
-                        .with_line_cap(canvas::LineCap::Round)
-                        .with_line_join(canvas::LineJoin::Round),
-                );
+                if turning || flow {
+                    // Preview all ellipses in one fill: overlapping samples must not make
+                    // the preview darker on dense mouse paths. Keep angles in document space.
+                    let brush = self.state.brush;
+                    let radius = self.state.brush_radius;
+                    let length = |w: &[[f32; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+                    let total: f32 = points.windows(2).map(length).sum();
+                    let step = (radius * brush.roundness * 0.55).max(1.0).max(total / 2048.0);
+                    let path = canvas::Path::new(|p| {
+                        let mut stamp = |pt: [f32; 2], t: f32| {
+                            let radius = if flow && total > 0.0 {
+                                radius * brush.flow.width_at(t)
+                            } else {
+                                radius
+                            };
+                            if radius <= 0.0 { return; }
+                            let (sin, cos) = brush.nib_angle_at(t).to_radians().sin_cos();
+                            for i in 0..16 {
+                                let (y, x) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                                let y = y * brush.roundness;
+                                let pos = self.doc_to_screen([
+                                    pt[0] + radius * (x * cos - y * sin),
+                                    pt[1] + radius * (x * sin + y * cos),
+                                ], ab, scale);
+                                if i == 0 { p.move_to(pos); } else { p.line_to(pos); }
+                            }
+                            p.close();
+                        };
+                        let mut walked = 0.0;
+                        let mut next = 0.0;
+                        for w in points.windows(2) {
+                            let len = length(w);
+                            while next < walked + len {
+                                let u = (next - walked) / len;
+                                stamp([w[0][0] + u * (w[1][0] - w[0][0]),
+                                       w[0][1] + u * (w[1][1] - w[0][1])], next / total);
+                                next += if flow {
+                                    (step * brush.flow.width_at(next / total)).max(0.6).max(total / 2048.0)
+                                } else {
+                                    step
+                                };
+                            }
+                            walked += len;
+                        }
+                        stamp(points[points.len() - 1], 1.0);
+                    });
+                    clipped.fill(&path, preview_color);
+                } else {
+                    let stroke_path = canvas::Path::new(|p| {
+                        let p0 = self.doc_to_screen(points[0], ab, scale);
+                        p.move_to(p0);
+                        for pt in points.iter().skip(1) {
+                            p.line_to(self.doc_to_screen(*pt, ab, scale));
+                        }
+                    });
+                    clipped.stroke(
+                        &stroke_path,
+                        canvas::Stroke::default()
+                            .with_color(preview_color)
+                            .with_width((self.state.brush_radius * 2.0 * scale).max(2.0))
+                            .with_line_cap(canvas::LineCap::Round)
+                            .with_line_join(canvas::LineJoin::Round),
+                    );
+                }
             }
         });
 
@@ -1594,8 +1649,8 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
             draw_crop_overlay(&mut frame, ab, cr, cw, ch, accent);
         }
 
-        // 6. Live Pen draft overlay (WYSIWYG active stroke color/width + real-time cubic Bezier bend)
-        let live_stroke_color = to_color(self.state.active_stroke, 1.0);
+        // 6. Live Pen / Pencil draft overlay (WYSIWYG active foreground color/width)
+        let live_stroke_color = to_color(self.state.active_fill, 1.0);
         let live_stroke_w = (self.state.active_stroke_width.max(2.0) * scale).max(1.5);
         if !self.state.pen_draft.is_empty() {
             let preview_path = build_canvas_bezier(&self.state.pen_draft, false, ab, scale, mirror_w);
@@ -1784,6 +1839,7 @@ impl<'a> canvas::Program<Message> for DesignCanvas<'a> {
         }
         if let Some(DragMode::RasterPaint { points, erase, .. }) = &interaction.drag
             && !points.is_empty()
+            && !turning && !flow
         {
             let r = (self.state.brush_radius * scale).max(1.8);
             let col = if *erase {

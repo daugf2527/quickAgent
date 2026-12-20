@@ -1168,81 +1168,8 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
         }
     }
 
-    // Illustrator-style Foreground (Fill/Brush) & Stroke color wells + Swap button
-    let fill_c = Color::from_rgb8(st.active_fill.r, st.active_fill.g, st.active_fill.b);
-    let stroke_c = Color::from_rgb8(st.active_stroke.r, st.active_stroke.g, st.active_stroke.b);
-    let well_border = rgba(p.ink_4).scale_alpha(0.55);
-    let color_wells = column![
-        tooltip(
-            button(space::horizontal())
-                .width(Length::Fixed(24.0))
-                .height(Length::Fixed(24.0))
-                .style(move |_, _| button::Style {
-                    background: Some(fill_c.into()),
-                    border: Border {
-                        color: well_border,
-                        width: 1.5,
-                        radius: 6.0.into(),
-                    },
-                    ..button::Style::default()
-                })
-                .on_press(Message::Design(DesignMessage::SetInspectorTab(
-                    if is_brush_mode {
-                        DesignInspectorTab::Brushes
-                    } else {
-                        DesignInspectorTab::Properties
-                    },
-                ))),
-            container(
-                text(format!("前景色 / 填充 {}", st.active_fill.to_hex()))
-                    .size(10.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-            )
-            .padding([4, 8])
-            .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
-            tooltip::Position::Right,
-        ),
-        tooltip(
-            button(
-                container(space::horizontal())
-                    .width(Length::Fixed(10.0))
-                    .height(Length::Fixed(10.0))
-                    .style(move |_| flat_surface(p.bg_paper, 2.0.into())),
-            )
-            .width(Length::Fixed(24.0))
-            .height(Length::Fixed(24.0))
-            .padding(5)
-            .style(move |_, _| button::Style {
-                background: Some(stroke_c.into()),
-                border: Border {
-                    color: well_border,
-                    width: 1.2,
-                    radius: 6.0.into(),
-                },
-                ..button::Style::default()
-            })
-            .on_press(Message::Design(DesignMessage::SwapFillStroke)),
-            container(
-                text(format!("描边色 {}（点击交换填充/描边）", st.active_stroke.to_hex()))
-                    .size(10.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink1),
-            )
-            .padding([4, 8])
-            .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
-            tooltip::Position::Right,
-        ),
-        icon_btn(
-            StudioChromeIcon::Swap,
-            "交换前景色与描边色",
-            false,
-            p,
-            Message::Design(DesignMessage::SwapFillStroke),
-        ),
-    ]
-    .spacing(4)
-    .align_x(Alignment::Center);
+    // PS / Krita-style overlapping Foreground & Secondary/Stroke swatch + Reset/Swap micro-bar
+    let color_wells = color_picker::view_fg_bg_swatch_widget(st, p);
 
     tool_rail = tool_rail.push(space::vertical()).push(color_wells);
     let tool_rail_box = container(tool_rail)
@@ -1408,7 +1335,15 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
     if let Some(coach_strip) = coach_bar::view_coach_bar(st, p) {
         root_col = root_col.push(coach_strip);
     }
-    root_col = root_col.push(body);
+    let body_el: Element<'a, Message> = if let Some(popover) = color_picker::view_color_popover(st, p) {
+        stack![body, popover]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        body.into()
+    };
+    root_col = root_col.push(body_el);
 
     container(root_col)
     .width(Length::Fill)
