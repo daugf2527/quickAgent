@@ -717,33 +717,49 @@ impl TiledBitmap {
                 let cell = &mut field[row + (gx - min_x) as usize];
                 let (mut cov, flow) = *cell;
                 if cov <= 0.015 { continue; }
-                if wet > 0.0 {
-                    cov = media::wet_front(gx, gy, cov, wet);
-                    cell.0 = cov;
-                    if cov <= 0.015 { continue; }
-                }
-                // Wet-edge fringe: pigment pools along the 0.08..0.42 outer drying band!
-                let fringe = if cov < 0.45 {
-                    let peak = 1.0 - ((cov - 0.22).abs() / 0.23).clamp(0.0, 1.0);
-                    1.0 + peak * 0.55
+                cov = media::wet_front(gx, gy, cov, wet);
+                cell.0 = cov;
+                if cov <= 0.015 { continue; }
+
+                // Smooth low-frequency water-pool modulation so interior wash breathes
+                // organically (luminous translucent pockets + subtly richer pools).
+                let pool = media::water_pool_field(gx, gy, 0x5741_5452);
+                let pool_mul = 0.76 + 0.42 * pool;
+
+                // Crisp surface-tension meniscus edge (narrow 2-4px antialiasing ramp)
+                let edge_feather = ((cov - 0.015) / 0.055).clamp(0.0, 1.0);
+                let edge_feather = edge_feather * edge_feather * (3.0 - 2.0 * edge_feather);
+
+                // Dry-glaze pigment rim (when wet == 0; wet washes settle their rim after diffusion)
+                let fringe = if wet <= 0.01 {
+                    if cov < 0.28 {
+                        let peak = 1.0 - ((cov - 0.12).abs() / 0.14).clamp(0.0, 1.0);
+                        0.86 + peak * peak * (0.34 + 0.32 * pool)
+                    } else {
+                        // Capillary flow leaves the interior slightly brighter and more luminous
+                        0.82 + (1.0 - cov) * 0.14
+                    }
                 } else {
-                    0.88 + cov * 0.12
+                    // For wet washes, keep center luminous & let `diffuse_wash` settle the crisp rim
+                    0.82 + (1.0 - cov) * 0.16
                 };
+
                 // Paper grain modulation (real Torchon paper if present, else procedural cold-press)
                 let tooth = if let Some(pat) = paper {
                     pat.sample_tiled(gx, gy)
                 } else {
-                    paper_grain_noise(gx, gy, 0x5741_5452)
+                    0.55 * organic_canvas_tooth(gx, gy, 0x5741_5452)
+                        + 0.45 * paper_grain_noise(gx, gy, 0x5741_5452)
                 };
-                let grain_mul = (1.0 - grain * 0.58) + grain * 0.58 * tooth;
-                let edge_feather = (cov / 0.14).clamp(0.0, 1.0);
-                let alpha = (src_a * flow * edge_feather * fringe * grain_mul).clamp(0.0, 0.92);
+                // Granulation: pigment settles subtly into paper valleys rather than turning fuzzy
+                let grain_mul = (1.0 - grain * 0.36) + grain * 0.36 * (1.0 - tooth * 0.85);
+                let alpha = (src_a * flow * edge_feather * fringe * pool_mul * grain_mul).clamp(0.0, 0.90);
                 if alpha <= 0.003 {
                     cell.0 = 0.0;
                     continue;
                 }
-                // Slight pigment darkening at the wet rim
-                let rim_dark = if fringe > 1.05 { 0.86 } else { 1.0 };
+                // Subtle darkening along dry-glaze rim
+                let rim_dark = if wet <= 0.01 && fringe > 1.05 { 0.89 } else { 1.0 };
                 let pr = (sr * rim_dark).clamp(0.0, 1.0);
                 let pg = (sg * rim_dark).clamp(0.0, 1.0);
                 let pb = (sb * rim_dark).clamp(0.0, 1.0);
@@ -764,9 +780,10 @@ impl TiledBitmap {
                 let da = tile[idx + 3] as f32 / 255.0;
 
                 // Translucent watercolor multiply-glazing where washes overlap
-                let glaze_r = if da > 0.02 { pr * (1.0 - da * 0.45) + (pr * dr) * (da * 0.45) } else { pr };
-                let glaze_g = if da > 0.02 { pg * (1.0 - da * 0.45) + (pg * dg) * (da * 0.45) } else { pg };
-                let glaze_b = if da > 0.02 { pb * (1.0 - da * 0.45) + (pb * db) * (da * 0.45) } else { pb };
+                let glaze_strength = if wet > 0.01 { 0.36 } else { 0.56 };
+                let glaze_r = if da > 0.02 { pr * (1.0 - da * glaze_strength) + (pr * dr) * (da * glaze_strength) } else { pr };
+                let glaze_g = if da > 0.02 { pg * (1.0 - da * glaze_strength) + (pg * dg) * (da * glaze_strength) } else { pg };
+                let glaze_b = if da > 0.02 { pb * (1.0 - da * glaze_strength) + (pb * db) * (da * glaze_strength) } else { pb };
 
                 // Locked paint replaces colour without changing destination coverage.
                 let da = if alpha_lock { 1.0 } else { da };
@@ -792,7 +809,7 @@ impl TiledBitmap {
             }
         }
         if wet > 0.0 {
-            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, alpha_lock);
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, grain, alpha_lock);
         }
     }
 
@@ -1320,9 +1337,14 @@ impl TiledBitmap {
                             let gx_i = tile_x0 + lx;
                             let tooth = organic_canvas_tooth(gx_i, gy_i, 0x4341_4E56);
                             if grain > 0.01 {
-                                falloff *= (1.0 - grain * 0.62) + grain * 0.62 * tooth;
                                 if !erase && brush.preset == BrushPresetId::CharcoalPencil {
-                                    falloff *= media::graphite_contact(gx_i, gy_i, tooth, grain, src_a * falloff);
+                                    // Soft velvety graphite edge + coherent cold-press paper contact
+                                    // (single-stage modulation avoids double-squaring grain into harsh static).
+                                    let load = (src_a * falloff).clamp(0.0, 1.0);
+                                    falloff = falloff.powf(0.88);
+                                    falloff *= media::graphite_contact(gx_i, gy_i, tooth, grain, load);
+                                } else {
+                                    falloff *= (1.0 - grain * 0.62) + grain * 0.62 * tooth;
                                 }
                             }
                             if dry_edge > 0.01 {

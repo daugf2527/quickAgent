@@ -2,22 +2,94 @@
 use super::{TILE_SIZE, TiledBitmap, organic_canvas_tooth, paper_grain_noise};
 
 /// High paper fibres catch graphite first; greater load reaches into the valleys.
-/// Modulate deposition, not the final image: a clean area stays completely clean.
+/// Combines coherent cold-press Canson paper hills with a soft velvety graphite-dust
+/// undertone so strokes look smoky and tactile rather than harsh 1px salt-and-pepper noise.
+/// Modulates deposition, not the final image: a clean area stays completely clean.
 #[inline]
 pub(super) fn graphite_contact(x: i32, y: i32, tooth: f32, grain: f32, load: f32) -> f32 {
-    let height = 0.39 * tooth + 0.61 * paper_grain_noise(x, y, 0x4752_4150);
-    let t = ((height - 0.40 + 0.29 * load) / 0.34).clamp(0.0, 1.0);
-    let contact = t * t * (3.0 - 2.0 * t);
-    // A small residue lets another pass darken a valley without losing the tooth.
-    let strength = grain * 0.94;
+    let fx = x as f32;
+    let fy = y as f32;
+    // Slight 22° cotton-paper weave anisotropy for authentic drawing-paper feel
+    let wx = fx * 0.927 + fy * 0.375;
+    let wy = -fx * 0.375 + fy * 0.927;
+    // Coherent multi-scale cold-press paper elevation (no raw 1px binary TV static):
+    // broad paper hills (~5.6px) + fine cotton tooth (~2.4px) + subtle micro-sparkle
+    let hills = smooth_value_noise(wx, wy * 1.18, 5.6, 0x4752_4150);
+    let fibers = smooth_value_noise(fx + 11.3, fy - 7.9, 2.35, 0x6361_6E73);
+    let micro = paper_grain_noise(x, y, 0x4752_4150);
+    let height = 0.44 * hills + 0.34 * fibers + 0.14 * tooth + 0.08 * micro;
+
+    let load_c = load.clamp(0.0, 1.0);
+    // Wide, velvety contact ramp so light strokes leave a soft powdery mist on paper peaks
+    // while heavier strokes press smoothly into valleys without harsh binary speckles.
+    let t = ((height - 0.34 + 0.38 * load_c) / 0.54).clamp(0.0, 1.0);
+    let ridge_catch = t * t * (3.0 - 2.0 * t);
+
+    // Velvety graphite powder undertone (softens stark white gaps in valleys, grows with pressure)
+    let dust_floor = 0.14 + 0.28 * load_c;
+    let contact = (dust_floor + (1.0 - dust_floor) * ridge_catch).clamp(0.0, 1.0);
+
+    let strength = grain.clamp(0.0, 1.0) * 0.92;
     1.0 - strength * (1.0 - contact)
 }
 
-/// Vary the drying front without moving the outline outside the brush footprint.
+/// Smooth C² value noise in world coordinates for low-frequency fluid pooling and
+/// surface-tension watercolor shorelines (no high-frequency serrated fuzz).
+#[inline]
+fn hash_lattice(ix: i32, iy: i32, seed: u32) -> f32 {
+    let mut h = (ix as u32)
+        .wrapping_mul(374_761_393)
+        .wrapping_add((iy as u32).wrapping_mul(668_265_263))
+        ^ seed.wrapping_mul(1_442_695_041);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
+
+#[inline]
+fn smooth_value_noise(x: f32, y: f32, cell: f32, seed: u32) -> f32 {
+    let fx = x / cell;
+    let fy = y / cell;
+    let ix = fx.floor() as i32;
+    let iy = fy.floor() as i32;
+    let tx = fx - ix as f32;
+    let ty = fy - iy as f32;
+    let u = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0);
+    let v = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0);
+    let n00 = hash_lattice(ix, iy, seed);
+    let n10 = hash_lattice(ix + 1, iy, seed);
+    let n01 = hash_lattice(ix, iy + 1, seed);
+    let n11 = hash_lattice(ix + 1, iy + 1, seed);
+    let nx0 = n00 + (n10 - n00) * u;
+    let nx1 = n01 + (n11 - n01) * u;
+    nx0 + (nx1 - nx0) * v
+}
+
+/// Low-frequency organic water pooling field (`0.0..=1.0`) anchored to paper space.
+#[inline]
+pub(super) fn water_pool_field(x: i32, y: i32, seed: u32) -> f32 {
+    let fx = x as f32;
+    let fy = y as f32;
+    let broad = smooth_value_noise(fx, fy, 46.0, seed);
+    let medium = smooth_value_noise(fx + 19.3, fy - 11.7, 21.0, seed ^ 0x51A7_2319);
+    (0.68 * broad + 0.32 * medium).clamp(0.0, 1.0)
+}
+
+/// Vary the drying front with smooth surface-tension undulation rather than serrated
+/// high-frequency fuzz, staying strictly inside the brush footprint.
 pub(super) fn wet_front(x: i32, y: i32, coverage: f32, wet: f32) -> f32 {
-    let relief = organic_canvas_tooth(x, y, 0x5741_5348) - 0.5;
-    let edge = (1.0 - coverage * 1.6).max(0.0);
-    (coverage + wet * edge * (0.42 * relief - 0.05)).clamp(0.0, 1.0)
+    let fx = x as f32;
+    let fy = y as f32;
+    // Broad surface-tension shoreline waves + gentle medium ripple + whisper of paper tooth
+    let broad = smooth_value_noise(fx, fy, 38.0, 0x5741_5348) - 0.5;
+    let mid = smooth_value_noise(fx - 7.1, fy + 13.4, 15.0, 0x2F91_C417) - 0.5;
+    let micro = organic_canvas_tooth(x, y, 0x5741_5348) - 0.5;
+    let relief = 0.62 * broad + 0.28 * mid + 0.10 * micro;
+    let edge = (1.0 - coverage * 1.45).max(0.0);
+    // Keep deformation inside the footprint: pull shoreline inward slightly so curves
+    // stay smooth and never clip against the brush bounding circle.
+    let shaped = coverage + (0.35 + 0.65 * wet) * edge * (0.48 * relief - 0.11);
+    shaped.clamp(0.0, 1.0)
 }
 
 type Pigment = [f32; 4];
@@ -62,10 +134,20 @@ fn diffuse_line(line: &mut [Pigment], scratch: &mut [Pigment], weights: &mut [f3
 }
 
 impl TiledBitmap {
-    /// Redistribute premultiplied pigment only inside this wash. No persistent wet state:
-    /// the next stroke explicitly chooses whether to reactivate the underlying colour.
-    pub(super) fn diffuse_wash(&mut self, origin: [i32; 2], width: usize, field: &[(f32, f32)],
-        radius: f32, wet: f32, alpha_lock: bool) {
+    /// Redistribute premultiplied pigment only inside this wash, then settle delicate
+    /// capillary backrun darkening along the pinned drying shoreline and cold-press
+    /// granulation inside paper valleys.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn diffuse_wash(
+        &mut self,
+        origin: [i32; 2],
+        width: usize,
+        field: &[(f32, f32)],
+        radius: f32,
+        wet: f32,
+        grain: f32,
+        alpha_lock: bool,
+    ) {
         let height = field.len() / width;
         let mut pigment = vec![[0.0; 4]; field.len()];
         let address = |i: usize| {
@@ -82,7 +164,7 @@ impl TiledBitmap {
             pigment[i] = [tile[k] as f32 * alpha, tile[k+1] as f32 * alpha,
                 tile[k+2] as f32 * alpha, alpha];
         }
-        let keep = 1.0 / (1.0 + radius * wet * 0.125);
+        let keep = 1.0 / (1.0 + radius * wet * 0.14);
         let mut weights = vec![0.0; width.max(height)];
         let mut scratch = vec![[0.0; 4]; width.max(height)];
         for row in pigment.chunks_exact_mut(width) {
@@ -101,14 +183,59 @@ impl TiledBitmap {
                 let Some(tile) = self.tile_mut(key.0, key.1) else { continue };
                 let a = tile[k+3] as f32 / 255.0;
                 let (cov, flow) = field[i];
-                let amount = wet * flow * (cov * 3.0).min(1.0) * 0.82;
-                let out = a + amount * (p[3] - a);
+                if cov <= 0.015 { continue; }
+                let gx = origin[0] + x as i32;
+                let gy = origin[1] + y as i32;
+
+                // Blend RGB smoothly inside the wet pool so overlapping wet colors bloom
+                // organically, while keeping alpha crisp along the outer meniscus!
+                let interior = ((cov - 0.03) / 0.22).clamp(0.0, 1.0);
+                let color_mix = wet * flow * (0.28 + 0.56 * interior);
+                let alpha_mix = wet * flow * interior * 0.42;
+
+                let mut out_a = (a + alpha_mix * (p[3] - a)).clamp(0.0, 1.0);
+                let mut rgb = [0.0f32; 3];
+                let denom = (a + color_mix * (p[3] - a)).max(1e-5);
                 for c in 0..3 {
                     let v = tile[k+c] as f32 * a;
-                    tile[k+c] = ((v + amount * (p[c] - v)) / out).round() as u8;
+                    rgb[c] = ((v + color_mix * (p[c] - v)) / denom).clamp(0.0, 255.0);
+                }
+
+                // Post-diffusion evaporative drying: narrow organic pigment rim along the
+                // meniscus (cov in 0.03..0.24) whose richness ebbs and flows naturally along
+                // the shoreline so it never reads as a uniform vector outline.
+                let pool = water_pool_field(gx, gy, 0x319A_77E1);
+                let rim_var = water_pool_field(gx + 37, gy - 29, 0x7A4B_221D);
+                let rim_band = if cov > 0.03 && cov < 0.25 {
+                    let t = 1.0 - ((cov - 0.105).abs() / 0.115).clamp(0.0, 1.0);
+                    t * t * (0.20 + 1.05 * rim_var * rim_var)
+                } else {
+                    0.0
+                };
+                if rim_band > 0.005 {
+                    let rim_boost = rim_band * flow * (0.24 + 0.20 * wet);
+                    // Concentrate pigment & subtly deepen chroma at pooling pockets
+                    let shade = (1.0 - rim_boost * 0.28).clamp(0.74, 1.0);
+                    for c in 0..3 {
+                        rgb[c] = (rgb[c] * shade).clamp(0.0, 255.0);
+                    }
+                    if !alpha_lock {
+                        out_a = (out_a * (1.0 + rim_boost * 0.56)).clamp(0.0, 0.94);
+                    }
+                }
+
+                // Cold-press valley settling (granulation) preserved after diffusion
+                if grain > 0.05 && !alpha_lock {
+                    let tooth = organic_canvas_tooth(gx, gy, 0x5741_5452);
+                    let valley = (0.5 - tooth) * grain * 0.26 * (0.45 + 0.55 * pool);
+                    out_a = (out_a * (1.0 + valley)).clamp(0.0, 0.94);
+                }
+
+                for c in 0..3 {
+                    tile[k+c] = rgb[c].round() as u8;
                 }
                 if !alpha_lock {
-                    tile[k+3] = (255.0 * out).round() as u8;
+                    tile[k+3] = (255.0 * out_a).round() as u8;
                 }
             }
         }
