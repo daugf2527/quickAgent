@@ -228,10 +228,10 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         // A new turn always starts from a fresh VM. Only completed Blueprint modules
         // are committed to it; no preload action is dispatched to the host.
         let mut repl = Runtime::new_repl(libs.clone())?;
-        let preload = model_call::task_blueprint_root(s, &libs)
-            .and_then(|root| {
-                crate::server::builtin_plugins::blueprint::workspace_blueprint_vm_bundle(&root)
-            })
+        use crate::server::builtin_plugins::blueprint::{portrait_pack, turn_vm_bundle};
+        let portrait = libs.contains_key("design") && portrait_pack::requested(s.plugin.as_deref(), &prompt);
+        let bp_root = model_call::task_blueprint_root(s, &libs);
+        let preload = turn_vm_bundle(bp_root.as_deref(), portrait)
             .map(|bundle| blueprint_vm::preload(&mut repl, &libs, &bundle));
         w.program = Some(repl);
         w.next_ref_id = 1;
@@ -258,6 +258,11 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         let turn_user_text = match model_call::chat_assets_hint(s) {
             Some(hint) => format!("{turn_user_text}\n\n{hint}"),
             None => turn_user_text,
+        };
+        let turn_user_text = if portrait {
+            format!("{turn_user_text}\n\n[Design] For portrait sketching or flow brushes, read host.read_skill({{name: 'portrait-flow-sketch'}}) and consult BP.domain as needed.")
+        } else {
+            turn_user_text
         };
         w.context_doc.begin_turn(turn, &turn_user_text);
         self.save_window(&w).await?;

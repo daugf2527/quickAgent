@@ -108,13 +108,22 @@ pub fn search_files(root: &Path, query: &str) -> Vec<FileHit> {
 }
 
 pub fn slash_commands(root: &Path) -> Vec<SlashCommand> {
-    discover_skills(root)
+    use crate::server::builtin_plugins::blueprint::portrait_pack;
+    let mut commands: Vec<_> = discover_skills(root)
         .into_iter()
         .map(|skill| SlashCommand {
             name: skill.name,
             description: skill.description,
         })
-        .collect()
+        .collect();
+    if !commands.iter().any(|cmd| cmd.name == portrait_pack::NAME) {
+        commands.push(SlashCommand {
+            name: portrait_pack::NAME.into(),
+            description: portrait_pack::description().into(),
+        });
+        commands.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    commands
 }
 
 /// Expand a leading skill and attach snapshots of explicitly mentioned workspace files.
@@ -399,6 +408,22 @@ const NOISE: &[&str] = &[
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn portrait_pack_slash_command_prefers_the_local_description() {
+        use crate::server::builtin_plugins::blueprint::portrait_pack::NAME;
+        let tmp = tempfile::tempdir().unwrap();
+        let descriptions = || slash_commands(tmp.path()).into_iter()
+            .filter(|cmd| cmd.name == NAME)
+            .map(|cmd| cmd.description)
+            .collect::<Vec<_>>();
+        assert_eq!(descriptions().len(), 1);
+        let skill = tmp.path().join(".agents/skills").join(NAME);
+        fs::create_dir_all(&skill).unwrap();
+        let text = format!("---\nname: {NAME}\ndescription: local\n---\n");
+        fs::write(skill.join("SKILL.md"), text).unwrap();
+        assert_eq!(descriptions(), ["local"]);
+    }
 
     #[test]
     fn file_mentions_attach_content_once_and_reject_parent_paths() {

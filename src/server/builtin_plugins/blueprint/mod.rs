@@ -8,6 +8,7 @@ pub(crate) mod observer;
 mod observer_blueprint;
 pub(crate) mod observer_daemon;
 mod package;
+pub(crate) mod portrait_pack;
 pub(crate) mod routes;
 mod runtime_graph;
 pub(crate) mod session_dossier;
@@ -33,7 +34,7 @@ use store::Store;
 static TAIL_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-static VM_BUNDLE_CACHE: LazyLock<Mutex<BTreeMap<PathBuf, (u128, Option<String>)>>> =
+static VM_BUNDLE_CACHE: LazyLock<Mutex<BTreeMap<(PathBuf, bool), (u128, Option<String>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 pub(crate) fn workspace_has_blueprint(root: &Path) -> bool {
@@ -101,17 +102,24 @@ fn modules_tree_stamp(base: &Path, dir: &Path, stamp: &mut u128, count: &mut usi
 /// from all workspace `.quickagent/blueprint/modules/**/*.js` files.
 /// Cached in memory by `(rel_file, mtime, len)` fingerprint so repeated REPL turns avoid
 /// re-parsing and re-bundling unchanged modules.
+#[cfg(test)]
 pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
+    turn_vm_bundle(Some(root), false)
+}
+
+pub(crate) fn turn_vm_bundle(root: Option<&Path>, portrait: bool) -> Option<String> {
+    let fallback = || if portrait { portrait_pack::standalone() } else { None };
+    let Some(root) = root else { return fallback() };
     let modules_dir = root.join(".quickagent/blueprint/modules");
     let mut stamp: u128 = 17;
     let mut js_count: usize = 0;
     modules_tree_stamp(&modules_dir, &modules_dir, &mut stamp, &mut js_count);
-    let cache_key = crate::tools::file_edit::strip_verbatim_prefix(root);
+    let cache_key = (crate::tools::file_edit::strip_verbatim_prefix(root), portrait);
     if js_count == 0 {
         if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
             cache.remove(&cache_key);
         }
-        return None;
+        return fallback();
     }
     if let Ok(cache) = VM_BUNDLE_CACHE.lock()
         && let Some((cached_stamp, cached_bundle)) = cache.get(&cache_key)
@@ -122,9 +130,12 @@ pub(crate) fn workspace_blueprint_vm_bundle(root: &Path) -> Option<String> {
 
     let computed = (|| -> Option<String> {
         let store = Store::open(root).ok()?;
-        let (modules, errors) = knowledge_graph::load_parsed_modules(&store);
+        let (mut modules, mut errors) = knowledge_graph::load_parsed_modules(&store);
+        if portrait {
+            portrait_pack::extend(&mut modules, &mut errors);
+        }
         js_modules::bundle_modules_for_vm_with_diagnostics(&modules, errors).ok().flatten()
-    })();
+    })().or_else(fallback);
 
     if let Ok(mut cache) = VM_BUNDLE_CACHE.lock() {
         if cache.len() > 64 {
