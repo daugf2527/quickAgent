@@ -294,6 +294,8 @@ impl KernelClient {
             "web_search_provider",
             "visual_tool",
             "delegate_agent",
+            "blueprint_archivist",
+            "blueprint_archivist_mode",
             "plugin_models",
         ] {
             if let Some(v) = current.get(opt_key)

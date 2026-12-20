@@ -1558,6 +1558,98 @@ fn insert_archivist_session_meta(
     Ok(())
 }
 
+const AUTO_ARCHIVIST_PREFERRED_MODEL: &str = "gpt-6.1-terra";
+
+fn find_model_in_provider_routes(
+    state: &AgentServiceState,
+    target_model: &str,
+) -> Option<(String, String)> {
+    let matches_route = |route: &crate::server::agent_service::AgentProviderRoute| -> Option<String> {
+        route
+            .models
+            .iter()
+            .find(|(alias, upstream)| {
+                alias.eq_ignore_ascii_case(target_model)
+                    || upstream.eq_ignore_ascii_case(target_model)
+            })
+            .map(|(alias, _)| alias.clone())
+    };
+    if !state.provider_name.is_empty()
+        && let Some(route) = state.provider_routes.get(&state.provider_name)
+        && let Some(model_key) = matches_route(route)
+    {
+        return Some((state.provider_name.clone(), model_key));
+    }
+    let mut provider_ids: Vec<&String> = state.provider_routes.keys().collect();
+    provider_ids.sort();
+    for provider_id in provider_ids {
+        if provider_id == &state.provider_name {
+            continue;
+        }
+        if let Some(route) = state.provider_routes.get(provider_id)
+            && let Some(model_key) = matches_route(route)
+        {
+            return Some((provider_id.clone(), model_key));
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_blueprint_archivist_state(
+    base: &AgentServiceState,
+) -> anyhow::Result<AgentServiceState> {
+    let archivist = &base.blueprint_archivist_settings;
+    let has_explicit_model = archivist.provider.is_some() || archivist.model.is_some();
+    let mut child_state = if has_explicit_model {
+        let mut resolved = archivist.resolve(base, &base.default_model)?;
+        // Never leak the main conversation's heavy reasoning effort (e.g. `high`) into a
+        // dedicated lightweight or local model unless the user explicitly selected one.
+        resolved.reasoning_effort = archivist.reasoning_effort.clone();
+        resolved
+    } else if let Some((provider, model_key)) =
+        find_model_in_provider_routes(base, AUTO_ARCHIVIST_PREFERRED_MODEL)
+    {
+        let auto_settings = crate::model::model_settings::ModelSettings {
+            provider: Some(provider),
+            model: Some(model_key),
+            reasoning_effort: archivist
+                .reasoning_effort
+                .clone()
+                .or_else(|| Some("medium".to_owned())),
+            context_window: archivist.context_window,
+        };
+        auto_settings.resolve(base, &base.default_model)?
+    } else if base.delegate_agent_settings.provider.is_some()
+        || base.delegate_agent_settings.model.is_some()
+    {
+        let mut resolved = base
+            .delegate_agent_settings
+            .resolve(base, &base.default_model)?;
+        if let Some(effort) = &archivist.reasoning_effort {
+            resolved.reasoning_effort = Some(effort.clone());
+        } else if base.delegate_agent_settings.reasoning_effort.is_none()
+            && matches!(
+                resolved.reasoning_effort.as_deref(),
+                Some("high" | "xhigh" | "max")
+            )
+        {
+            resolved.reasoning_effort = Some("low".to_owned());
+        }
+        resolved
+    } else {
+        let mut resolved = base.clone();
+        if let Some(effort) = &archivist.reasoning_effort {
+            resolved.reasoning_effort = Some(effort.clone());
+        } else if resolved.reasoning_effort.is_some() {
+            resolved.reasoning_effort = Some("low".to_owned());
+        }
+        resolved
+    };
+    // Background archivist jobs never require 2x priority fast mode.
+    child_state.fast_mode = false;
+    Ok(child_state)
+}
+
 pub(crate) async fn run_blueprint_archivist_child(
     state: AgentServiceState,
     parent_task: String,
@@ -1565,12 +1657,9 @@ pub(crate) async fn run_blueprint_archivist_child(
     project_workspace: std::path::PathBuf,
     prompt: String,
 ) -> anyhow::Result<(String, String)> {
-    let mut child_state = state.with_latest_config().await;
-    let settings = child_state.delegate_agent_settings.clone();
-    if settings.provider.is_some() || settings.model.is_some() || settings.reasoning_effort.is_some() || settings.context_window.is_some() {
-        if let Ok(resolved) = settings.resolve(&child_state, &child_state.default_model) { child_state = resolved; }
-    }
-    anyhow::ensure!(!child_state.provider_url.is_empty() && !child_state.default_model.is_empty(), "delegate model is not configured");
+    let latest = state.with_latest_config().await;
+    let mut child_state = resolve_blueprint_archivist_state(&latest)?;
+    anyhow::ensure!(!child_state.provider_url.is_empty() && !child_state.default_model.is_empty(), "blueprint archivist model is not configured");
     child_state.permission_mode = PermissionMode::WorkspaceWrite;
     let root = child_state.workspace.root().to_path_buf();
     let child_task = format!("task_archivist_{}", uuid_like());

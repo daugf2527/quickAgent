@@ -217,6 +217,10 @@ pub(super) struct SettingsEdit {
     #[serde(default)]
     delegate_agent: Option<crate::model::model_settings::ModelSettings>,
     #[serde(default)]
+    blueprint_archivist: Option<crate::model::model_settings::ModelSettings>,
+    #[serde(default)]
+    blueprint_archivist_mode: Option<String>,
+    #[serde(default)]
     plugin_models: Option<HashMap<String, Vec<crate::model::model_catalog::ModelRef>>>,
     #[serde(default)]
     plugin_generation: Option<HashMap<String, crate::model::model_settings::PluginGeneration>>,
@@ -596,6 +600,11 @@ pub(super) fn save_settings(
             &mut config.image_generation,
         ),
         ("delegate_agent", request.delegate_agent, &mut config.delegate_agent),
+        (
+            "blueprint_archivist",
+            request.blueprint_archivist,
+            &mut config.blueprint_archivist,
+        ),
     ] {
         if let Some(mut edit) = edit {
             edit.normalize()?;
@@ -890,6 +899,14 @@ pub(super) fn save_settings(
     let generation_path = generation_settings_path(config_path);
     let original_generation = read_yaml(&generation_path, json!({}))?;
     let mut generation_settings = original_generation.clone();
+    if let Some(mode) = request.blueprint_archivist_mode.as_deref() {
+        config.blueprint_archivist_mode =
+            super::config::normalize_blueprint_archivist_mode(Some(mode))?;
+    } else {
+        config.blueprint_archivist_mode =
+            super::config::effective_blueprint_archivist_mode(&config.blueprint_archivist_mode)
+                .to_owned();
+    }
     let current_generation = json!({
         "web_search_provider": config.web_search_provider,
         "bash_path": config.bash_path,
@@ -899,6 +916,7 @@ pub(super) fn save_settings(
         "fast_mode": config.fast_mode,
         "model_capabilities": config.model_capabilities,
                 "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,
+        "blueprint_archivist":config.blueprint_archivist,"blueprint_archivist_mode":config.blueprint_archivist_mode,
         "plugin_models":config.plugin_models,"plugin_generation":config.plugin_generation,
     });
     generation_settings

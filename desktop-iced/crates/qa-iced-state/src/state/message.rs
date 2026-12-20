@@ -594,6 +594,8 @@ pub enum Message {
     SettingsAddManualModel(usize),
     SettingsToggleModel(usize, String),
     SettingsSetSpecialModel(SpecialModelRole, String, String),
+    SettingsSetBlueprintArchivistMode(String),
+    SettingsSetBlueprintArchivistEffort(String),
     SettingsToggleSpecialPicker(SpecialPickerSlot),
     SettingsSpecialPickerFilter(String),
     SettingsSetWebSearch(String),
@@ -688,6 +690,7 @@ pub enum ProviderField {
 pub enum SpecialModelRole {
     Visual,
     Delegate,
+    BlueprintArchivist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

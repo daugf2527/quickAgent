@@ -666,6 +666,8 @@ impl QuickAgentApp {
                 | Message::SettingsAddManualModel(..)
                 | Message::SettingsToggleModel(..)
                 | Message::SettingsSetSpecialModel(..)
+                | Message::SettingsSetBlueprintArchivistMode(..)
+                | Message::SettingsSetBlueprintArchivistEffort(..)
                 | Message::SettingsToggleSpecialPicker(..)
                 | Message::SettingsSpecialPickerFilter(..)
                 | Message::SettingsSetWebSearch(..)

@@ -1049,6 +1049,10 @@ pub struct FullSettingsData {
     pub visual_model: String,
     pub delegate_provider: String,
     pub delegate_model: String,
+    pub blueprint_archivist_provider: String,
+    pub blueprint_archivist_model: String,
+    pub blueprint_archivist_effort: String,
+    pub blueprint_archivist_mode: String,
     pub raw: Value,
 }
 
@@ -1132,6 +1136,27 @@ pub fn parse_full_settings(raw: Value) -> FullSettingsData {
         visual_model: raw["visual_tool"]["model"].as_str().unwrap_or("").to_owned(),
         delegate_provider: raw["delegate_agent"]["provider"].as_str().unwrap_or("").to_owned(),
         delegate_model: raw["delegate_agent"]["model"].as_str().unwrap_or("").to_owned(),
+        blueprint_archivist_provider: raw["blueprint_archivist"]["provider"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned(),
+        blueprint_archivist_model: raw["blueprint_archivist"]["model"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned(),
+        blueprint_archivist_effort: raw["blueprint_archivist"]["reasoning_effort"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned(),
+        blueprint_archivist_mode: match raw["blueprint_archivist_mode"]
+            .as_str()
+            .unwrap_or("existing_only")
+            .trim()
+        {
+            "always" => "always".to_owned(),
+            "off" => "off".to_owned(),
+            _ => "existing_only".to_owned(),
+        },
         raw,
     }
 }

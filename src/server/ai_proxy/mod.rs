@@ -6,7 +6,8 @@ mod settings_api;
 
 #[allow(unused_imports)]
 pub(crate) use config::{
-    AiProxyConfig, apply_agent_config, catalog_view, config_dir, config_path, import_dsh_config,
+    AiProxyConfig, apply_agent_config, catalog_view, config_dir, config_path,
+    default_blueprint_archivist_mode, effective_blueprint_archivist_mode, import_dsh_config,
     ModelReferenceUpdate, list_provider_pricing, load_config, plugin_catalog_view,
     restricted_config, scoped_catalog_view, secret_files, update_provider_pricing,
     web_search_credentials,

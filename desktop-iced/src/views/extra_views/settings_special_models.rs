@@ -290,6 +290,40 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         .as_ref()
         .map(|s| (s.orchestrator_provider.as_str(), s.orchestrator_model.as_str()));
 
+    let has_terra_model = providers.iter().any(|pr| {
+        pr.models
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case("gpt-6.1-terra"))
+    });
+
+    // Recessed segmented button helper shared by role cards & blueprint archivist controls
+    let make_seg_btn = |label: &'static str, active: bool, on_press: Option<Message>| {
+        let mut inner = row![].spacing(6).align_y(Alignment::Center);
+        if active {
+            inner = inner.push(leaf_dot(5.5, brand));
+        }
+        inner = inner.push(
+            text(label)
+                .size(11.5)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { ink1 } else { ink2 }),
+        );
+        let mut btn = button(inner)
+            .padding([6, 12])
+            .style(flat_button(
+                if active { p.bg_paper } else { Color::TRANSPARENT },
+                if active { p.bg_paper } else { p.bg_tint_solid },
+                ink1,
+                8.0.into(),
+            ));
+        if let Some(msg) = on_press {
+            btn = btn.on_press(msg);
+        }
+        btn
+    };
+
     let render_role_card = |title: &'static str,
                             desc: &'static str,
                             tip: &'static str,
@@ -297,11 +331,19 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                             prov_slot: SpecialPickerSlot,
                             model_slot: SpecialPickerSlot,
                             cur_prov: &str,
-                            cur_model: &str|
+                            cur_model: &str,
+                            follow_label: &'static str,
+                            follow_badge: String,
+                            pill_override: Option<Element<'a, Message>>,
+                            show_model_selector: bool,
+                            top_extra: Option<Element<'a, Message>>,
+                            bottom_extra: Option<Element<'a, Message>>|
      -> Element<'a, Message> {
         let is_follow = cur_model.trim().is_empty();
-        let pill = if is_follow {
-            status_badge("跟随主模型".into(), ink4, ink3, p.bg_paper)
+        let pill = if let Some(custom_pill) = pill_override {
+            custom_pill
+        } else if is_follow {
+            status_badge(follow_badge, ink4, ink3, p.bg_paper)
         } else {
             let prov_label = provider_display_label(providers, cur_prov);
             status_badge(
@@ -312,36 +354,8 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             )
         };
 
-        // Recessed segmented control (calm Pure-Paper pill track, zero screaming solid green blocks)
-        let seg_btn = |label: &'static str, active: bool, on_press: Option<Message>| {
-            let mut inner = row![].spacing(6).align_y(Alignment::Center);
-            if active {
-                inner = inner.push(leaf_dot(5.5, brand));
-            }
-            inner = inner.push(
-                text(label)
-                    .size(11.5)
-                    .font(if active { semibold_font() } else { ui_font() })
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(if active { ink1 } else { ink2 }),
-            );
-            let mut btn = button(inner)
-                .padding([6, 12])
-                .style(flat_button(
-                    if active { p.bg_paper } else { Color::TRANSPARENT },
-                    if active { p.bg_paper } else { p.bg_tint_solid },
-                    ink1,
-                    8.0.into(),
-                ));
-            if let Some(msg) = on_press {
-                btn = btn.on_press(msg);
-            }
-            btn
-        };
-
-        let follow_btn = seg_btn(
-            "跟随主模型（默认）",
+        let follow_btn = make_seg_btn(
+            follow_label,
             is_follow,
             Some(Message::SettingsSetSpecialModel(
                 role,
@@ -349,7 +363,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                 String::new(),
             )),
         );
-        let custom_btn = seg_btn(
+        let custom_btn = make_seg_btn(
             "指定专用模型",
             !is_follow,
             if !is_follow {
@@ -381,11 +395,35 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            mode_seg,
         ]
         .spacing(11);
 
-        if !is_follow {
+        let has_top_extra = top_extra.is_some();
+        if let Some(extra) = top_extra {
+            card = card.push(extra);
+        }
+
+        if show_model_selector {
+            if has_top_extra {
+                card = card.push(
+                    row![
+                        text("模型路由")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                        mode_seg,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            } else {
+                card = card.push(mode_seg);
+            }
+        }
+
+        if show_model_selector && !is_follow {
             let prov_open = open_slot == Some(prov_slot);
             let model_open = open_slot == Some(model_slot);
 
@@ -724,13 +762,17 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                         }),
                 );
             }
-        } else if fallback_pair.is_none() {
+        } else if show_model_selector && fallback_pair.is_none() {
             card = card.push(
                 text("尚未配置可用提供商模型，请先在「模型与提供商」中添加。")
                     .size(11.5)
                     .shaping(text::Shaping::Advanced)
                     .color(coral),
             );
+        }
+
+        if let Some(extra) = bottom_extra {
+            card = card.push(extra);
         }
 
         card = card.push(
@@ -747,6 +789,146 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             .into()
     };
 
+    let archivist_mode = match app.settings_draft.blueprint_archivist_mode.trim() {
+        "always" => "always",
+        "off" => "off",
+        _ => "existing_only",
+    };
+    let archivist_enabled = archivist_mode != "off";
+    let archivist_effort = app.settings_draft.blueprint_archivist_effort.trim();
+    let archivist_trigger_row: Element<'a, Message> = row![
+        text("触发策略")
+            .size(11.5)
+            .font(semibold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(ink2),
+        container(
+            row![
+                make_seg_btn(
+                    "仅已有蓝图（默认）",
+                    archivist_mode == "existing_only",
+                    Some(Message::SettingsSetBlueprintArchivistMode(
+                        "existing_only".into()
+                    )),
+                ),
+                make_seg_btn(
+                    "始终开启",
+                    archivist_mode == "always",
+                    Some(Message::SettingsSetBlueprintArchivistMode("always".into())),
+                ),
+                make_seg_btn(
+                    "已关闭",
+                    archivist_mode == "off",
+                    Some(Message::SettingsSetBlueprintArchivistMode("off".into())),
+                ),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center),
+        )
+        .padding(3)
+        .style(move |_| flat_surface(p.bg_tint_hover, 10.5.into())),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into();
+
+    let archivist_effort_row: Option<Element<'a, Message>> = if archivist_enabled {
+        Some(
+            row![
+                text("思考强度")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink2),
+                container(
+                    row![
+                        make_seg_btn(
+                            "默认",
+                            archivist_effort.is_empty(),
+                            Some(Message::SettingsSetBlueprintArchivistEffort(String::new())),
+                        ),
+                        make_seg_btn(
+                            "关闭",
+                            archivist_effort == "none",
+                            Some(Message::SettingsSetBlueprintArchivistEffort("none".into())),
+                        ),
+                        make_seg_btn(
+                            "低 low",
+                            archivist_effort == "low",
+                            Some(Message::SettingsSetBlueprintArchivistEffort("low".into())),
+                        ),
+                        make_seg_btn(
+                            "中 medium",
+                            archivist_effort == "medium",
+                            Some(Message::SettingsSetBlueprintArchivistEffort(
+                                "medium".into()
+                            )),
+                        ),
+                        make_seg_btn(
+                            "高 high",
+                            archivist_effort == "high",
+                            Some(Message::SettingsSetBlueprintArchivistEffort("high".into())),
+                        ),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::Center),
+                )
+                .padding(3)
+                .style(move |_| flat_surface(p.bg_tint_hover, 10.5.into())),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        )
+    } else {
+        None
+    };
+
+    let archivist_follow_badge = if has_terra_model {
+        let eff = if archivist_effort.is_empty() {
+            "medium"
+        } else {
+            archivist_effort
+        };
+        format!("自动 · gpt-6.1-terra ({eff})")
+    } else {
+        let eff = if archivist_effort.is_empty() {
+            "low"
+        } else {
+            archivist_effort
+        };
+        format!("自动降级 · {eff} 档")
+    };
+    let archivist_pill_override = if !archivist_enabled {
+        Some(status_badge("已关闭".into(), ink4, ink3, p.bg_paper))
+    } else if !app.settings_draft.blueprint_archivist_model.trim().is_empty() {
+        let prov_label =
+            provider_display_label(providers, &app.settings_draft.blueprint_archivist_provider);
+        let eff_suffix = if archivist_effort.is_empty() {
+            String::new()
+        } else {
+            format!(" · {archivist_effort}")
+        };
+        Some(status_badge(
+            format!(
+                "{prov_label} / {}{eff_suffix}",
+                app.settings_draft.blueprint_archivist_model
+            ),
+            brand,
+            brand_deep,
+            p.brand_soft,
+        ))
+    } else {
+        Some(status_badge(
+            archivist_follow_badge.clone(),
+            brand,
+            brand_deep,
+            p.brand_soft,
+        ))
+    };
+
     scol = scol
         .push(render_role_card(
             "视觉理解模型",
@@ -757,6 +939,12 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             SpecialPickerSlot::VisualModel,
             &app.settings_draft.visual_provider,
             &app.settings_draft.visual_model,
+            "跟随主模型（默认）",
+            "跟随主模型".into(),
+            None,
+            true,
+            None,
+            None,
         ))
         .push(render_role_card(
             "子代理委派模型",
@@ -767,6 +955,28 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             SpecialPickerSlot::DelegateModel,
             &app.settings_draft.delegate_provider,
             &app.settings_draft.delegate_model,
+            "跟随主模型（默认）",
+            "跟随主模型".into(),
+            None,
+            true,
+            None,
+            None,
+        ))
+        .push(render_role_card(
+            "蓝图归档模型",
+            "每轮对话结束后后台增量更新项目蓝图（KnowledgeGraphArchivist）；无蓝图工作区默认不触发",
+            "提示：默认仅在存在 .quickagent/blueprint 的工作区运行，自动优先 gpt-6.1-terra（中档思考、关闭 Fast）或降级至 low 档以节省缓存与费用；也可指定本地轻量模型（如 qwen4 35b）。",
+            SpecialModelRole::BlueprintArchivist,
+            SpecialPickerSlot::BlueprintArchivistProvider,
+            SpecialPickerSlot::BlueprintArchivistModel,
+            &app.settings_draft.blueprint_archivist_provider,
+            &app.settings_draft.blueprint_archivist_model,
+            "自动轻量（优先 gpt-6.1-terra）",
+            archivist_follow_badge,
+            archivist_pill_override,
+            archivist_enabled,
+            Some(archivist_trigger_row),
+            archivist_effort_row,
         ));
 
     // Card 3 · Real Web Search Credential Selector (official DeepSeek providers only)

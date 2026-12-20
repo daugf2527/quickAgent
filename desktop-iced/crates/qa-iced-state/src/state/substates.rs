@@ -211,6 +211,8 @@ pub enum SpecialPickerSlot {
     VisualModel,
     DelegateProvider,
     DelegateModel,
+    BlueprintArchivistProvider,
+    BlueprintArchivistModel,
 }
 
 #[derive(Default)]
@@ -224,6 +226,10 @@ pub struct SettingsDraftState {
     pub visual_model: String,
     pub delegate_provider: String,
     pub delegate_model: String,
+    pub blueprint_archivist_provider: String,
+    pub blueprint_archivist_model: String,
+    pub blueprint_archivist_effort: String,
+    pub blueprint_archivist_mode: String,
     pub special_picker_open: Option<SpecialPickerSlot>,
     pub special_picker_filter: String,
     pub providers: Vec<EditableProvider>,
@@ -242,6 +248,14 @@ impl SettingsDraftState {
         self.visual_model = fs.visual_model.clone();
         self.delegate_provider = fs.delegate_provider.clone();
         self.delegate_model = fs.delegate_model.clone();
+        self.blueprint_archivist_provider = fs.blueprint_archivist_provider.clone();
+        self.blueprint_archivist_model = fs.blueprint_archivist_model.clone();
+        self.blueprint_archivist_effort = fs.blueprint_archivist_effort.clone();
+        self.blueprint_archivist_mode = if fs.blueprint_archivist_mode.trim().is_empty() {
+            "existing_only".to_owned()
+        } else {
+            fs.blueprint_archivist_mode.clone()
+        };
         self.special_picker_open = None;
         self.special_picker_filter.clear();
         self.providers = fs

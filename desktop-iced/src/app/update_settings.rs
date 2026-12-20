@@ -852,9 +852,39 @@ impl QuickAgentApp {
                         self.state.settings_draft.delegate_provider = prov;
                         self.state.settings_draft.delegate_model = model;
                     }
+                    SpecialModelRole::BlueprintArchivist => {
+                        let changed = self.state.settings_draft.blueprint_archivist_provider != prov
+                            || self.state.settings_draft.blueprint_archivist_model != model;
+                        self.state.settings_draft.blueprint_archivist_provider = prov;
+                        self.state.settings_draft.blueprint_archivist_model = model;
+                        if changed {
+                            self.state.settings_draft.blueprint_archivist_effort.clear();
+                        }
+                    }
                 }
                 self.state.settings_draft.special_picker_open = None;
                 self.state.settings_draft.special_picker_filter.clear();
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsSetBlueprintArchivistMode(mode) => {
+                self.state.settings_draft.blueprint_archivist_mode = mode;
+                if self.state.settings_draft.blueprint_archivist_mode == "off"
+                    && matches!(
+                        self.state.settings_draft.special_picker_open,
+                        Some(
+                            SpecialPickerSlot::BlueprintArchivistProvider
+                                | SpecialPickerSlot::BlueprintArchivistModel
+                        )
+                    )
+                {
+                    self.state.settings_draft.special_picker_open = None;
+                }
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsSetBlueprintArchivistEffort(effort) => {
+                self.state.settings_draft.blueprint_archivist_effort = effort;
                 self.state.settings_draft.dirty = true;
                 Task::none()
             }
@@ -980,6 +1010,27 @@ impl QuickAgentApp {
                             &draft.delegate_model,
                         ),
                     );
+                    let existing_archivist = fs.raw.get("blueprint_archivist");
+                    let mut archivist_json = merge_special_model_settings(
+                        existing_archivist,
+                        &draft.blueprint_archivist_provider,
+                        &draft.blueprint_archivist_model,
+                    );
+                    if let Some(obj) = archivist_json.as_object_mut() {
+                        let effort = draft.blueprint_archivist_effort.trim();
+                        if effort.is_empty() {
+                            obj.remove("reasoning_effort");
+                        } else {
+                            obj.insert("reasoning_effort".into(), json!(effort));
+                        }
+                    }
+                    root.insert("blueprint_archivist".into(), archivist_json);
+                    let archivist_mode = match draft.blueprint_archivist_mode.trim() {
+                        "always" => "always",
+                        "off" => "off",
+                        _ => "existing_only",
+                    };
+                    root.insert("blueprint_archivist_mode".into(), json!(archivist_mode));
                 }
                 self.state.settings_draft.saving = true;
                 Task::perform(

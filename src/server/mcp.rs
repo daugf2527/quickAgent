@@ -186,6 +186,8 @@ impl McpShellScope {
                 visual_tool_settings: Default::default(),
                 image_generation_settings: Default::default(),
                 delegate_agent_settings: Default::default(),
+                blueprint_archivist_settings: Default::default(),
+                blueprint_archivist_mode: crate::server::ai_proxy::default_blueprint_archivist_mode(),
                 config: None,
                 config_path: None,
                 tool_catalog: None,
