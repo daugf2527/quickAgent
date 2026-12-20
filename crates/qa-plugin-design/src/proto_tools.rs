@@ -5,7 +5,7 @@
 //! - `design__proto_export_html`: Export a self-contained offline interactive HTML prototype
 
 use super::{read_doc, relative_or_display, resolve_design_path, write_doc};
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
     DesignDocument, DesignTemplate, HandoffUnit, PrdAnnotation, PrototypeLink, Rgba8,

@@ -3,7 +3,7 @@
 pub(crate) mod approval_review;
 pub(crate) mod batch_edits;
 pub(crate) mod browser_control;
-pub(crate) mod file_edit;
+pub mod file_edit;
 pub(crate) mod git_tools;
 pub(crate) mod http_probe;
 pub(crate) mod page_tools;
@@ -20,4 +20,5 @@ pub(crate) mod workspace;
 pub(crate) mod verify_tools;
 pub(crate) mod workspace_changes;
 
+pub use workspace::Workspace;
 pub(crate) use workspace::*;

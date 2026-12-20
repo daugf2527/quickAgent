@@ -7,6 +7,8 @@ mod index;
 mod media;
 pub mod memory_trim;
 pub mod platform;
+#[doc(hidden)]
+pub mod plugin_host;
 mod model;
 mod context;
 mod tools;

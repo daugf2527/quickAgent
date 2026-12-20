@@ -2,6 +2,64 @@
 
 use serde_json::{Value, json};
 
+fn paint_stroke_item() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "points": {
+                "type": "array",
+                "description": "同一笔全部用 [x,y] 或全部用 [x,y,pressure]。压力 0..1 沿弧长线性插值，同时控制半径和流量，0 提笔；有压力时默认关闭预设 taper，可显式开启。",
+                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+                "minItems": 1
+            },
+            "flow": {
+                "type": "object", "additionalProperties": false,
+                "description": "流线笔专用。先选形态再覆盖参数；起锋长度=peak-plateau/2，收锋长度=1-peak-plateau/2，均须非负。可独立叠加提按、转锋。",
+                "properties": {
+                    "shape": { "type": "string", "enum": ["leaf", "long_leaf", "drop", "one_way", "wave"], "description": "柳叶（默认）、长柳叶、水滴、单向、波动" },
+                    "peak": { "type": "number", "minimum": 0, "maximum": 1, "description": "最宽段中心的弧长位置" },
+                    "plateau": { "type": "number", "minimum": 0, "maximum": 1, "description": "等宽段长度比例" },
+                    "curve": { "type": "number", "minimum": 0.5, "maximum": 3, "description": "渐宽指数，越大展开越晚" },
+                    "ink": { "type": "number", "minimum": -1, "maximum": 1, "description": "0 匀色，负值宽处淡，正值宽处深" }
+                }
+            },
+            "pressure_profile": {
+                "type": "array",
+                "description": "仅搭配二维 points：[弧长比例,压力] 数组，两者均为 0..1，位置严格递增，区间外保持端点值。如 [[0,0],[0.35,1],[0.6,0.2],[0.8,0.9],[1,0]]。",
+                "items": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 2, "maxItems": 2 },
+                "minItems": 1
+            },
+            "preset": {
+                "type": "string",
+                "description": "画笔预设名（可选，默认 ink_pen）。支持内置预设（ink_pen / flow_line / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / impasto_mix / palette_knife / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser）以及已安装的 Krita/PS 扩展笔刷名"
+            },
+            "turn_deg": { "type": "number", "minimum": -180, "maximum": 180, "description": "单笔往返转锋：从 angle_deg 平滑转到中段 angle_deg + turn_deg，再回正。与 angle_profile 二选一。" },
+            "angle_profile": {
+                "type": "array", "minItems": 1,
+                "description": "按弧长的绝对笔尖角度 [[位置0..1,角度-360..360],...]，位置递增，线性插值，区间外保持端值。例 [[0,0],[0.5,90],[1,0]]。转锋支持 flow_line、charcoal_pencil、ink_pen、soft_airbrush、marker_chisel、calligraphy、flat_painter。建议 roundness=0.22、taper=false，可独立叠加压感。",
+                "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+            },
+            "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90）" },
+            "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0）" },
+            "roundness": { "type": "number", "description": "笔尖扁圆度 0.15..1.0" },
+            "grain": { "type": "number", "description": "画布肌理强度 0.0..1.0" },
+            "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
+            "wet_mix": { "type": "number", "description": "Oklab 湿混色沾色比例 0.0..1.0（类似 PS 混合器画笔/SAI 水彩笔）" },
+            "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
+            "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },
+            "dry_edge": { "type": "number", "description": "干笔飞白破碎边缘强度 0.0..1.0（推荐 0.3..0.65）" },
+            "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
+            "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
+            "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },
+            "opacity": { "type": "number", "description": "笔刷流量/不透明度 0.05..1.0（可选）" },
+            "taper": { "type": "boolean", "description": "是否启用「两头轻起轻收」压感与不透明度渐隐（炭笔/擦笔默认 true，可彻底避免排线梳齿与方头切口）" },
+            "alpha_lock": { "type": "boolean", "description": "单笔覆盖图层级 alpha_lock 开关（可选）" },
+            "erase": { "type": "boolean", "description": "是否为橡皮擦（默认 false）" }
+        },
+        "required": ["points"]
+    })
+}
+
 pub(super) fn tool_definitions() -> Vec<Value> {
     let mut tools = vec![
         json!({
@@ -229,44 +287,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "strokes": {
                         "type": "array",
                         "description": "笔触数组",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "points": {
-                                    "type": "array",
-                                    "description": "同一笔全部用 [x,y] 或全部用 [x,y,pressure]。压力 0..1 沿弧长线性插值，同时控制半径和流量，0 提笔；有压力时默认关闭预设 taper，可显式开启。",
-                                    "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
-                                    "minItems": 1
-                                },
-                                "pressure_profile": {
-                                    "type": "array",
-                                    "description": "仅搭配二维 points：[弧长比例,压力] 数组，两者均为 0..1，位置严格递增，区间外保持端点值。如 [[0,0],[0.35,1],[0.6,0.2],[0.8,0.9],[1,0]]。",
-                                    "items": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 2, "maxItems": 2 },
-                                    "minItems": 1
-                                },
-                                "preset": {
-                                    "type": "string",
-                                    "description": "画笔预设名（可选，默认 ink_pen）。支持内置预设（ink_pen / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / impasto_mix / palette_knife / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser）以及已安装的 Krita/PS 扩展笔刷名"
-                                },
-                                "angle_deg": { "type": "number", "description": "笔尖/排线角度（-90..90）" },
-                                "spacing": { "type": "number", "description": "排线疏密 / 笔触间距（0.08..2.0）" },
-                                "roundness": { "type": "number", "description": "笔尖扁圆度 0.15..1.0" },
-                                "grain": { "type": "number", "description": "画布肌理强度 0.0..1.0" },
-                                "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
-                                "wet_mix": { "type": "number", "description": "Oklab 湿混色沾色比例 0.0..1.0（类似 PS 混合器画笔/SAI 水彩笔）" },
-                                "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
-                                "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },
-                                "dry_edge": { "type": "number", "description": "干笔飞白破碎边缘强度 0.0..1.0（推荐 0.3..0.65）" },
-                                "color": { "type": "string", "description": "画笔颜色 Hex（默认 #1D9E75）" },
-                                "radius": { "type": "number", "description": "画笔半径 px（可选，覆盖预设默认）" },
-                                "hardness": { "type": "number", "description": "笔刷硬度 0.0..1.0（可选）" },
-                                "opacity": { "type": "number", "description": "笔刷流量/不透明度 0.05..1.0（可选）" },
-                                "taper": { "type": "boolean", "description": "是否启用「两头轻起轻收」压感与不透明度渐隐（炭笔/擦笔默认 true，可彻底避免排线梳齿与方头切口）" },
-                                "alpha_lock": { "type": "boolean", "description": "单笔覆盖图层级 alpha_lock 开关（可选）" },
-                                "erase": { "type": "boolean", "description": "是否为橡皮擦（默认 false）" }
-                            },
-                            "required": ["points"]
-                        },
+                        "items": paint_stroke_item(),
                         "minItems": 1
                     },
                     "preview": {
@@ -1165,5 +1186,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         }),
     ];
     tools.extend(super::review::definitions());
+    tools.extend(super::sketch_tools::definitions());
+    tools.push(super::inspect_visual::definition());
     tools
 }

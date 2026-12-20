@@ -2,6 +2,7 @@
 //! over QuickAgent's native Rust Vector / SVG / UI / Krita-style Tiled Raster Studio.
 
 mod batch_tools;
+mod inspect_visual;
 mod model3d_tools;
 mod photo_pro_tools;
 pub(crate) mod photo_tools;
@@ -11,21 +12,18 @@ mod region_tools;
 mod review;
 mod scene3d_tools;
 mod schema;
+mod sketch_tools;
 
-use crate::{
-    media::visual_artifacts::VisualContext,
-    server::{
-        builtin_plugins::ToolHandler,
-        plugin_protocol::{NativeContributions, NativeTool, ToolPermission},
-        skill_packages::Package,
-    },
-    tools::{
-        Workspace,
-        file_edit::{display_path, strip_verbatim_prefix, workspace_path},
-    },
+use codex_workspace_mcp::plugin_host::{
+    DesignPluginHooks, DesignVisualScope, NativeContributions, NativeTool, Package, ToolHandler,
+    ToolPermission, Workspace, current_design_visual_scope,
+    file_edit::{display_path, strip_verbatim_prefix, workspace_path},
+    load_builtin_static, register_design_plugin, resources_root,
 };
+#[cfg(test)]
+use codex_workspace_mcp::plugin_host::VisualContext;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use rust_design::raster::PressureProfile;
+use rust_design::raster::{AngleProfile, PressureProfile};
 use rust_design::{
     BlendMode, BrushPresetId, DesignDocument, DesignNode, DesignTemplate, GradientMapPreset,
     ImportedBrush, LayerFilters, LayerMask, NodeKind, Paint, PosterFontStyle, PosterTextStyle,
@@ -36,43 +34,27 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    future::Future,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-#[derive(Clone)]
-pub(super) struct DesignVisualScope {
-    pub(super) state_root: PathBuf,
-    pub(super) visual: VisualContext,
-}
-
-tokio::task_local! {
-    static VISUAL_SCOPE: DesignVisualScope;
-}
-
-pub(crate) fn is_tool(name: &str) -> bool {
-    name.starts_with("design__")
-}
-
-pub(crate) async fn scoped<F: Future<Output = Result<Value>>>(
-    state_root: PathBuf,
-    visual: VisualContext,
-    call: F,
-) -> Result<Value> {
-    VISUAL_SCOPE
-        .scope(DesignVisualScope { state_root, visual }, call)
-        .await
-}
-
-fn current_visual_scope() -> Option<DesignVisualScope> {
-    VISUAL_SCOPE.try_with(Clone::clone).ok()
+/// Register the `design` builtin plugin and its generative-fill hook into `codex-workspace-mcp`.
+/// Called once during bridge/desktop startup so core backend builds never depend on `rust-design`.
+pub fn register() {
+    register_design_plugin(DesignPluginHooks {
+        package,
+        generative_fill: |state, workspace, args, cancel| {
+            Box::pin(photo_tools::handle_generative_fill_with_state(
+                state, workspace, args, cancel,
+            ))
+        },
+    });
 }
 
 pub fn package() -> Result<Package> {
     let handler: ToolHandler = Arc::new(|workspace, name, args| {
         Box::pin(async move {
-            let scope = current_visual_scope();
+            let scope = current_design_visual_scope();
             tokio::task::spawn_blocking(move || dispatch_with_scope(&workspace, &name, &args, scope.as_ref()))
                 .await
                 .context("design tool worker panicked")?
@@ -97,6 +79,7 @@ pub fn package() -> Result<Package> {
             | "design__compare_contour"
             | "design__sample_profile"
             | "design__find_edges"
+            | "design__inspect_visual"
             | "design__analyze_region"
             | "design__list_checkpoints"
             | "design__recall_strategies"
@@ -118,8 +101,8 @@ pub fn package() -> Result<Package> {
         frontend_entries: Vec::new(),
         on_unmount: None,
     });
-    let root = crate::resources::root();
-    crate::server::skill_packages::load_builtin(
+    let root = resources_root();
+    load_builtin_static(
         &root.join("src/server/builtin_plugins/design"),
         contributions,
     )
@@ -138,6 +121,7 @@ fn dispatch_with_scope(
 ) -> Result<Value> {
     let mut out = match name {
         "design__inspect" => handle_inspect(workspace, args),
+        "design__inspect_visual" => inspect_visual::handle_inspect_visual(workspace, args, visual_scope),
         "design__analyze_proportions"
         | "design__compare_proportions"
         | "design__transform_proportions"
@@ -167,6 +151,12 @@ fn dispatch_with_scope(
         "design__align_layers" => handle_align_layers(workspace, args),
         "design__paint_stroke" => handle_paint_stroke(workspace, args, visual_scope),
         "design__paint_region" => region_tools::handle_paint_region(workspace, args, visual_scope),
+        "design__lift_tone" => sketch_tools::handle_lift_tone(workspace, args, visual_scope),
+        "design__hatch_block" => sketch_tools::handle_hatch_block(workspace, args, visual_scope),
+        "design__hatch_groups" => sketch_tools::handle_hatch_groups(workspace, args, visual_scope),
+        "design__sketch_guide" => sketch_tools::handle_sketch_guide(workspace, args, visual_scope),
+        "design__shadow_band" => sketch_tools::handle_shadow_band(workspace, args, visual_scope),
+        "design__blend_tone" => sketch_tools::handle_blend_tone(workspace, args, visual_scope),
         "design__draw_structure" => region_tools::handle_draw_structure(workspace, args, visual_scope),
         "design__record_step" => region_tools::handle_record_step(workspace, args),
         "design__analyze_reference" => region_tools::handle_analyze_reference(workspace, args),
@@ -215,7 +205,7 @@ fn dispatch_with_scope(
     Ok(out)
 }
 
-pub(super) fn resolve_design_path(workspace: &Workspace, raw: &str, require_ext: bool) -> Result<PathBuf> {
+pub(crate) fn resolve_design_path(workspace: &Workspace, raw: &str, require_ext: bool) -> Result<PathBuf> {
     let trimmed = raw.trim();
     ensure!(!trimmed.is_empty(), "path must not be empty");
     let root = args_workspace_root(workspace);
@@ -258,7 +248,7 @@ fn is_qdesign(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("qdesign"))
 }
 
-pub(super) fn read_doc(path: &Path) -> Result<DesignDocument> {
+pub(crate) fn read_doc(path: &Path) -> Result<DesignDocument> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", display_path(path)))?;
     if is_qdesign(path) {
@@ -268,7 +258,7 @@ pub(super) fn read_doc(path: &Path) -> Result<DesignDocument> {
     }
 }
 
-pub(super) fn write_doc(path: &Path, doc: &DesignDocument) -> Result<()> {
+pub(crate) fn write_doc(path: &Path, doc: &DesignDocument) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -304,7 +294,7 @@ pub(super) fn write_doc(path: &Path, doc: &DesignDocument) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn relative_or_display(workspace: &Workspace, path: &Path) -> String {
+pub(crate) fn relative_or_display(workspace: &Workspace, path: &Path) -> String {
     let clean_path = strip_verbatim_prefix(path);
     let clean_root = strip_verbatim_prefix(workspace.root());
     if let Ok(rel) = clean_path.strip_prefix(&clean_root) {
@@ -452,7 +442,7 @@ fn stroke_summary(st: &StrokeStyle) -> Value {
     })
 }
 
-pub(super) fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
+pub(crate) fn parse_blend_mode(raw: &str) -> Result<BlendMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "normal" => Ok(BlendMode::Normal),
         "multiply" => Ok(BlendMode::Multiply),
@@ -667,7 +657,7 @@ fn parse_stroke_from_args(args: &Value, existing: Option<&StrokeStyle>) -> Resul
     Ok(Some(Some(StrokeStyle { color, width, dashed, paint: None })))
 }
 
-pub(super) fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
+pub(crate) fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
     let arr = val?.as_array()?;
     if arr.len() < 2 {
         return None;
@@ -675,7 +665,7 @@ pub(super) fn parse_vec2(val: Option<&Value>) -> Option<[f32; 2]> {
     Some([arr[0].as_f64()? as f32, arr[1].as_f64()? as f32])
 }
 
-pub(super) fn find_layer_index(doc: &DesignDocument, args: &Value) -> Result<usize> {
+pub(crate) fn find_layer_index(doc: &DesignDocument, args: &Value) -> Result<usize> {
     if let Some(id) = args.get("layer_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         if let Some(idx) = doc.layers.iter().position(|n| n.id == id) {
             return Ok(idx);
@@ -786,14 +776,14 @@ fn load_installed_brushes_from_cached(dir: &Path) -> Arc<Vec<ImportedBrush>> {
     loaded
 }
 
-pub(super) fn load_installed_brushes() -> Arc<Vec<ImportedBrush>> {
+pub(crate) fn load_installed_brushes() -> Arc<Vec<ImportedBrush>> {
     match installed_design_brushes_dir().filter(|d| d.is_dir()) {
         Some(dir) => load_installed_brushes_from_cached(&dir),
         None => Arc::new(Vec::new()),
     }
 }
 
-pub(super) fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
+pub(crate) fn find_installed_brush<'a>(brushes: &'a [ImportedBrush], raw: &str) -> Option<&'a ImportedBrush> {
     let q = raw.trim().to_ascii_lowercase();
     if q.is_empty() {
         return None;
@@ -1368,6 +1358,52 @@ fn handle_align_layers(workspace: &Workspace, args: &Value) -> Result<Value> {
     }))
 }
 
+fn parse_flow(stroke: &Value, settings: &mut rust_design::BrushSettings) -> Result<()> {
+    let Some(raw) = stroke.get("flow") else { return Ok(()) };
+    ensure!(settings.preset == BrushPresetId::FlowLine, "flow requires preset flow_line");
+    let fields = raw.as_object().context("flow must be an object")?;
+    let shape = match fields.get("shape") {
+        Some(v) => serde_json::from_value::<rust_design::FlowShape>(v.clone()).context("invalid flow.shape")?,
+        None => rust_design::FlowShape::Leaf,
+    };
+    let mut profile = shape.profile();
+    for (key, value) in fields {
+        if key == "shape" { continue; }
+        let v = value.as_f64().with_context(|| format!("flow.{key} must be a number"))?;
+        match key.as_str() {
+            "peak" if (0.0..=1.0).contains(&v) => profile.peak = v as f32,
+            "plateau" if (0.0..=1.0).contains(&v) => profile.plateau = v as f32,
+            "curve" if (0.5..=3.0).contains(&v) => profile.curve = v as f32,
+            "ink" if (-1.0..=1.0).contains(&v) => profile.ink = v as f32,
+            _ => bail!("unknown or out-of-range flow.{key}"),
+        }
+    }
+    let half = profile.plateau * 0.5;
+    ensure!((half..=1.0 - half).contains(&profile.peak), "flow plateau extends past stroke ends");
+    settings.flow = profile;
+    Ok(())
+}
+
+fn parse_nib_turn(stroke: &Value, brush: &mut rust_design::BrushSettings, imported: bool) -> Result<Option<AngleProfile>> {
+    let turn = stroke.get("turn_deg");
+    let profile = stroke.get("angle_profile");
+    if turn.is_none() && profile.is_none() {
+        return Ok(None);
+    }
+    ensure!(!imported && brush.preset.supports_nib_turn(), "this brush does not support nib rotation");
+    ensure!(turn.is_none() || profile.is_none(), "use turn_deg or angle_profile, not both");
+    if let Some(value) = turn {
+        let deg = value.as_f64().context("turn_deg must be a number")?;
+        ensure!((-180.0..=180.0).contains(&deg), "turn_deg must be in -180..=180");
+        brush.turn_deg = deg as f32;
+    }
+    profile.map(|value| {
+        let keys = serde_json::from_value::<Vec<[f64; 2]>>(value.clone())
+            .context("angle_profile must contain [position, degrees] pairs")?;
+        AngleProfile::new(keys)
+    }).transpose()
+}
+
 fn parse_stroke_path(stroke: &Value) -> Result<(Vec<[f32; 2]>, Option<PressureProfile>)> {
     let raw = stroke["points"]
         .as_array()
@@ -1517,8 +1553,12 @@ fn handle_paint_stroke(
             if pressure.is_some() && stroke.get("taper").is_none() {
                 settings.taper = false;
             }
-            bitmap.stroke_path_with_dynamics(
-                &pts, &settings, matched_imported, color, erase, alpha_lock, pressure.as_ref(),
+            parse_flow(stroke, &mut settings)
+                .with_context(|| format!("invalid strokes[{stroke_index}]"))?;
+            let angles = parse_nib_turn(stroke, &mut settings, matched_imported.is_some())
+                .with_context(|| format!("invalid strokes[{stroke_index}]"))?;
+            bitmap.stroke_path_with_profiles(
+                &pts, &settings, matched_imported, color, erase, alpha_lock, pressure.as_ref(), angles.as_ref(),
             );
             total_segments += pts.len().saturating_sub(1).max(1);
             let is_smudge = matched_imported
@@ -1804,6 +1844,58 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn flow_line_dispatch_and_validation() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
+        let args = json!({"path":"flow.qdesign", "strokes":[{
+            "points":[[20,40],[420,40]], "preset":"flow_line", "radius":16,
+            "flow":{"shape":"drop", "peak":0.75, "plateau":0.08, "ink":-0.5},
+            "angle_profile":[[0,0],[1,90]], "pressure_profile":[[0,1],[1,1]]
+        }]});
+        let schema = schema::tool_definitions().into_iter().find(|v| v["name"] == "design__paint_stroke").unwrap();
+        assert!(jsonschema::validator_for(&schema["inputSchema"]).unwrap().is_valid(&args));
+        let out = dispatch(&ws, "design__paint_stroke", &args).unwrap();
+        let doc = read_doc(&dir.path().join("flow.qdesign")).unwrap();
+        let layer = doc.find_node(out["layer_id"].as_str().unwrap()).unwrap();
+        let NodeKind::Raster { bitmap } = &layer.kind else { panic!("expected raster") };
+        assert_eq!(bitmap.alpha_at(120., 50.), 0);
+        assert!(bitmap.alpha_at(320., 50.) > 0);
+        assert!(bitmap.alpha_at(320., 40.) < bitmap.alpha_at(120., 40.));
+        let mut brush = BrushPresetId::FlowLine.default_settings();
+        for bad in [json!({"shape":"x"}), json!({"plateau":0.8,"peak":0.1}),
+                    json!({"ink":1.01}), json!({"curve":0}), json!({"typo":0})] {
+            assert!(parse_flow(&json!({"flow":bad}), &mut brush).is_err());
+        }
+        assert!(parse_flow(&json!({"flow":{}}), &mut Default::default()).is_err());
+    }
+
+    #[test]
+    fn nib_turn_dispatch_and_validation() {
+        let dir = tempdir().unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
+        let path = "turn.qdesign";
+        let args = json!({"path":path,"strokes":[{
+            "points":[[20,40],[220,40]], "radius":14, "roundness":0.2,
+            "taper":false, "angle_profile":[[0,0],[0.5,90],[1,0]]
+        }]});
+        let schema = schema::tool_definitions().into_iter().find(|v| v["name"] == "design__paint_stroke").unwrap();
+        assert!(jsonschema::validator_for(&schema["inputSchema"]).unwrap().is_valid(&args));
+        let out = dispatch(&ws, "design__paint_stroke", &args).unwrap();
+        let doc = read_doc(&dir.path().join(path)).unwrap();
+        let layer = doc.layers.iter().find(|l| l.id == out["layer_id"].as_str().unwrap()).unwrap();
+        let NodeKind::Raster { bitmap } = &layer.kind else { panic!("expected raster") };
+        assert!(bitmap.alpha_at(120., 49.) > 0);
+        assert_eq!(bitmap.alpha_at(30., 49.), 0);
+        let mut settings = BrushPresetId::CharcoalPencil.default_settings();
+        for bad in [json!({"turn_deg":181}), json!({"angle_profile":[]}),
+                    json!({"turn_deg":45,"angle_profile":[[0,0]]})] {
+            assert!(parse_nib_turn(&bad, &mut settings, false).is_err());
+        }
+        parse_nib_turn(&json!({"turn_deg":-90}), &mut settings, false).unwrap();
+        assert_eq!(settings.turn_deg, -90.0);
+    }
+
+    #[test]
     fn pressure_strokes_survive_dispatch_batch_and_reload() {
         let dir = tempdir().unwrap();
         let ws = Workspace::new(dir.path().to_path_buf()).unwrap();
@@ -1961,8 +2053,11 @@ mod tests {
 
     #[tokio::test]
     async fn design_plugin_mounts_in_agent_library_and_pushes_live_studio_actions() {
-        use crate::server::plugin_runtime::{Plugin, PluginContext, PluginRuntime, ROOT};
-        struct Services(Arc<crate::server::builtin_plugins::ToolCatalog>);
+        use codex_workspace_mcp::plugin_host::{
+            PackagePlugin, PermissionMode, Plugin, PluginContext, PluginRuntime, ROOT, ToolCatalog,
+            agent_libraries_catalog, poll_studio_actions,
+        };
+        struct Services(Arc<ToolCatalog>);
         impl Plugin for Services {
             fn id(&self) -> &str {
                 "test-design-services"
@@ -1973,40 +2068,30 @@ mod tests {
             }
         }
         let runtime = PluginRuntime::new();
-        let tools = Arc::new(crate::server::builtin_plugins::ToolCatalog::default());
+        let tools = Arc::new(ToolCatalog::default());
         let scope = runtime.mount(ROOT, Services(tools.clone())).unwrap();
         runtime
-            .mount(
-                scope,
-                crate::server::skill_packages::PackagePlugin(package().unwrap()),
-            )
+            .mount(scope, PackagePlugin(package().unwrap()))
             .unwrap();
 
-        let defs = tools.packages.tools(&tools.packages.enabled());
-        let libraries =
-            crate::runtime::agent_program::libraries::catalog(&defs, &tools.packages.catalog());
+        let defs = tools
+            .packages
+            .tools(&std::collections::BTreeSet::from(["design".to_owned()]));
+        let libraries = agent_libraries_catalog(&defs, &tools.packages.catalog());
         assert_eq!(libraries["design"]["compose_svg"], "design__compose_svg");
         assert_eq!(libraries["design"]["paint_stroke"], "design__paint_stroke");
         assert_eq!(libraries["design"]["focus_view"], "design__focus_view");
-        assert!(tools.packages.allows(
-            "design__inspect",
-            crate::server::agent_service::PermissionMode::ReadOnly,
-            false
-        ));
-        assert!(!tools.packages.allows(
-            "design__compose_svg",
-            crate::server::agent_service::PermissionMode::ReadOnly,
-            false
-        ));
+        assert!(tools.packages.allows("design__inspect", PermissionMode::ReadOnly, false));
+        assert!(!tools.packages.allows("design__compose_svg", PermissionMode::ReadOnly, false));
         assert!(tools.packages.allows(
             "design__compose_svg",
-            crate::server::agent_service::PermissionMode::WorkspaceWrite,
+            PermissionMode::WorkspaceWrite,
             false
         ));
 
         let dir = tempdir().unwrap();
         let ws = Arc::new(Workspace::new(dir.path().to_path_buf()).unwrap());
-        let (base_seq, _) = crate::server::ai_proxy::poll_studio_actions("design", 0);
+        let (base_seq, _) = poll_studio_actions("design", 0);
         tools
             .execute(
                 ws.clone(),
@@ -2024,7 +2109,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (latest, actions) = crate::server::ai_proxy::poll_studio_actions("design", base_seq);
+        let (latest, actions) = poll_studio_actions("design", base_seq);
         assert!(latest > base_seq);
         let doc_act = actions
             .iter()
@@ -2085,7 +2170,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(coach_practice["action"], "practice");
-        let (_, coach_actions) = crate::server::ai_proxy::poll_studio_actions("design", latest);
+        let (_, coach_actions) = poll_studio_actions("design", latest);
         assert!(
             coach_actions
                 .iter()
@@ -2319,7 +2404,7 @@ mod tests {
         assert_eq!(preview["inline_visual"], json!(true));
         let artifact_id = preview["artifact_id"].as_str().expect("artifact_id");
         let (_, png_bytes) =
-            crate::media::visual_artifacts::read(state_dir.path(), "design-preview-task", artifact_id)
+            codex_workspace_mcp::plugin_host::visual_artifacts::read(state_dir.path(), "design-preview-task", artifact_id)
                 .expect("stored preview PNG");
         let decoded = image::load_from_memory(&png_bytes).expect("valid PNG");
         assert!(decoded.width() > decoded.height(), "side-by-side strip should be wider than tall");

@@ -3,9 +3,8 @@
 //! without full-artboard `export_png` + `register_image` + `analyze_images` loops.
 
 use super::{DesignVisualScope, relative_or_display, resolve_design_path};
-use crate::{
-    media::visual_artifacts,
-    tools::{Workspace, file_edit::display_path},
+use codex_workspace_mcp::plugin_host::{
+    Workspace, file_edit::display_path, visual_artifacts,
 };
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};

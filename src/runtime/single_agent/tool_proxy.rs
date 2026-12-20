@@ -5,6 +5,7 @@
 
 use super::{Session, append_event, context_doc, host_tools, tool_executor::ToolExecutor};
 use crate::runtime::agent_program;
+use crate::server::builtin_plugins::blueprint::portrait_pack;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -198,7 +199,7 @@ pub(super) async fn proxy_rust_tool(
                     true,
                 )
             } else {
-                match crate::server::builtin_plugins::design::photo_tools::handle_generative_fill_with_state(
+                match crate::plugin_host::run_design_generative_fill(
                     s.state,
                     &s.state.workspace,
                     &args,
@@ -218,8 +219,8 @@ pub(super) async fn proxy_rust_tool(
                 }
             }
         }
-        "list_skills" => handle_list_skills(s),
-        "read_skill" => handle_read_skill(s, &args),
+        "list_skills" => handle_list_skills(s, libs.contains_key("design")),
+        "read_skill" => handle_read_skill(s, &args, libs.contains_key("design")),
         "read_tool_contracts" => handle_read_tool_contracts_with_defs(libs, &args, || {
             {
                 let mut definitions = crate::server::agent_service::local_tools(&s.state.workspace, s.state.tool_catalog.as_deref(), s.ban_execution);
@@ -382,7 +383,7 @@ fn ask_user_payload(args: &Value) -> Result<Value> {
     Ok(payload)
 }
 
-fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
+fn handle_list_skills(s: &Session<'_>, design: bool) -> (Value, bool) {
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
         .flatten()
@@ -405,10 +406,13 @@ fn handle_list_skills(s: &Session<'_>) -> (Value, bool) {
             items.push(json!({"name": name, "description": desc, "library": true}));
         }
     }
+    if design && !items.iter().any(|item| item["name"] == portrait_pack::NAME) {
+        items.push(json!({"name": portrait_pack::NAME, "description": portrait_pack::description()}));
+    }
     (Value::Array(items), false)
 }
 
-fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
+fn handle_read_skill(s: &Session<'_>, args: &Value, design: bool) -> (Value, bool) {
     let name = args["name"].as_str().unwrap_or("");
     let project = crate::context::project_notes::task_project(s.state.workspace.root(), s.task)
         .ok()
@@ -420,6 +424,8 @@ fn handle_read_skill(s: &Session<'_>, args: &Value) -> (Value, bool) {
         }
         let root = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())?;
         crate::runtime::flow_skills::read(&root, name)
+    }).or_else(|| {
+        if design { portrait_pack::read(name).map(Ok) } else { None }
     });
     match skill {
         Some(Ok(val)) => (val, false),
@@ -636,6 +642,32 @@ mod tests {
     }
 
     #[test]
+    fn portrait_pack_host_discovery_respects_scope_and_project_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::server::agent_service::tests::test_state(dir.path(), "127.0.0.1:1".parse().unwrap());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let session = super::Session {
+            state: &state, task: "portrait", model: "m", turn: 1, cancel: &cancel,
+            scope: "main".into(), parent: None, agent_id: None, task_node_id: None,
+            plugin: None, ban_execution: false, input_budget: 100_000,
+        };
+        let name = super::portrait_pack::NAME;
+        let args = serde_json::json!({"name": name});
+        let count = |enabled| super::handle_list_skills(&session, enabled).0.as_array().unwrap()
+            .iter().filter(|s| s["name"] == name).count();
+        assert_eq!(count(false), 0);
+        assert!(super::handle_read_skill(&session, &args, false).1);
+        assert_eq!(count(true), 1);
+        assert_eq!(super::handle_read_skill(&session, &args, true).0["scope"], "bundled");
+        let project_skill = dir.path().join(crate::runtime::flow_skills::DIR).join(name);
+        std::fs::create_dir_all(&project_skill).unwrap();
+        let local = format!("---\nname: {name}\ndescription: local\n---\nUse local instructions.");
+        std::fs::write(project_skill.join("SKILL.md"), &local).unwrap();
+        assert_eq!(count(true), 1);
+        assert_eq!(super::handle_read_skill(&session, &args, true).0["content"], local);
+    }
+
+    #[test]
     fn read_tool_contracts_returns_full_schema_for_plugin_libraries_like_ssh() {
         let mut libs = libraries::builtin();
         libs.insert(
@@ -698,10 +730,12 @@ mod tests {
             "read_graph",
             "read_playbook",
             "inspect_session",
+            "recall_turn",
             "list_inbox",
             "resolve_inbox",
             "impact",
             "verify_sync",
+            "prune_stale",
             "upsert_entities",
             "upsert_graph",
             "upsert_playbook",

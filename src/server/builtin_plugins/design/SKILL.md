@@ -7,11 +7,13 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 
 你可以直接操控 QuickAgent 内置的原生 Rust 绘图工作台。所有写操作都会原子落盘并**以柔和块面显影的方式实时同步到桌面端画布**。
 
-## 第一原则：做「动态美术书」，拒绝两个极端
+## 第一原则：做「动态美术书」，拒绝三个误区
 
-在素描、静物、人像、插画或场景绘画任务中，严守以下两条红线：
+在素描、静物、人像、插画或场景绘画任务中，严守以下三条红线：
 1. **严禁黑盒生图 / 原图滤镜贴图冒充手绘**：用户需要从你的分步创作里亲眼看懂**结构关系、黑白灰大关系、光影层次与色彩色键**；直接贴图或套滤镜毫无学习与设计掌控价值。
 2. **严禁强迫自己模仿人手一条条凑几千根零碎线段**：逐根拼接 `paint_stroke` 会严重稀释注意力、拖慢进度并导致大形/体块画崩。**你应该像美术教科书作者一样，以「结构辅助线 + 块面排线/调子/光影原语」为粒度，一块一块、一层一层地把画立起来**，只在最后焦点细节处用少量 `paint_stroke` 点睛！
+3. **严禁写 `python` / `PIL` / `numpy` 脚本做对比拼图、差分越界检查或扫灰度坐标！**
+   - 凡是要做 **三联/二联局部放大对比图**（`[reference | before | current]`）、**计算修改前后像素差分包围盒 `changed_bbox` 与保护区零越界检查 `guard_boxes`**、**扫多行/多列灰度剖面 `profiles`**、或 **输出带画布坐标刻度的 ASCII 明暗图 `ascii_map`**，**必须直接调用一次 `design.inspect_visual`**（支持直接传 `before: checkpoint_id`，内存渲染免 `export_png`，并自动注册 `artifact_ids` 供 `vision.analyze_images` 直接查看），**省去重复写 Python/PIL 样板代码的 token 与子进程耗时**！
 
 ---
 
@@ -34,6 +36,7 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 ### 1. 「动态美术书」纯 2D 绘画工作流（简单几何体 / 静物 / 局部精修）
 - **每次调用 `design.draw_structure` / `design.paint_region` / `design.paint_stroke` 时，都必须填写简明中文 `note`**（例如 `"铺正方体右暗面 30° 交叉排线，确立三大面对比"`、`"压实球体与桌面接触闭塞缝，消除悬浮感"`），让画布实时标出当前块面的作用与美术意图，避免给用户“无声生图”的观感。
 - **临摹必须自主验收，不能等用户喊停。** 除非用户指定逐步确认，按下方「临摹验收与返工」在每阶段 `record_step` **之前**自检；教学快照不是工程备份。先小范围试画含软硬边的代表性局部，合适再展开。保持参考中发束与花瓣的概括程度，不能用堆细节遮盖大形偏差。
+- **流线笔**：`paint_stroke` 的单笔设 `preset: "flow_line"`，按弧长从尖端渐宽再回尖，默认柳叶（46% 起锋、8% 等宽、46% 收锋）。可设 `flow: {shape:"drop", peak:0.72, plateau:0.06, curve:1.3, ink:0}`。形态 `leaf / long_leaf / drop / one_way / wave`；`peak` 是最宽段中心，`plateau` 是其长度，区间不得越界；`curve` 0.5..3 越大展开越晚。`ink` -1..1：负值宽处淡，0 匀色，正值宽处深。可叠加 `pressure_profile` 与 `angle_profile`，不必另开 `taper`。
 - **一笔多次提按**：`paint_stroke` 可用 `points: [[20,40,0],[60,30,1],[80,32,0.2],[120,55,0.8],[145,60,0]]`，或用二维 `points` 搭配 `pressure_profile: [[0,0],[0.3,1],[0.6,0.2],[0.8,0.8],[1,0]]`。二选一，压力按弧长插值，改变笔宽与流量；0 不落墨。显式压力默认替代自动收锋，指定 `taper: true` 才叠加。
 - 按 **5 个清晰的美术阶段** 推进，每完成一阶段立刻调用 `design.record_step({ path, title, principle })` 存入步骤书（并配合 `preview: true` 睁眼自检）：
 
@@ -109,3 +112,9 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 - **半厚涂高级色块管线**：大色块铺底用 `design__paint_region` 的 `style: "impasto_block"`（配 `fade` 可一次画出“一侧硬切面 + 一侧干笔飞白”），细节叠色用 `impasto_mix`（Oklab 湿混色沾底色）与 `palette_knife`（刮刀切面）并开启 `wet_mix` / `hue_jitter` / `dry_edge`；光影层善用 `clip_to_below: true`（支持位图层 Alpha 剪切蒙版）、`linear_dodge` / `color_burn` / `color_dodge` / `soft_light` / `color` 混合模式，以及 `filters`（`blur_px` / `bloom_strength` / `motion_blur_px` / `chromatic_aberration_px` / `brightness` / `contrast` / `gradient_map` / `gradient_map_strength`）打造景深与电影级统一色调。
 - **PS 套索灰画罩色法（防脏、防粗糙王牌）**：绘制复杂彩图/人像时，优先先用 `design__ruler_view({ mode: "ref_compare", value_mode: "value_2band" | "value_4band" | "grayscale" })` 剥离色相干扰、像硫酸纸一样对齐黑白灰明暗形状；用 `paint_region` 多边形套索选区 + 平滑渐变/`fade` 先立出干净利落的黑白灰或低饱和明暗大块，再叠加 `color` / `overlay` / `soft_light` / `multiply` 混合模式分区罩染干净色彩，最后仅在视觉焦点（瞳孔、唇、高光边缘）用少量利落笔触破边点睛。
 - **商业海报排版与图层蒙版**：文字图层通过 `text_style` 支持 `font_style`（`sans`/`serif`/`display`/`mono`）、`letter_spacing`、`line_height`、`vertical: true`（东亚竖排海报大标题）、外描边（`stroke_color`/`stroke_width`）与柔和外发光（`glow_color`/`glow_radius`）；任意图层可通过 `layer_mask: "reveal_all" | "hide_all" | "invert" | "remove"` 添加非破坏性黑白蒙版。
+- **写实素描专项工具链（替代硬黑勾线与盲拼排线）**：
+  - `design__sketch_guide`：专用中灰低透明度柔边起形笔（默认落独立辅助层，铺调后可用 `mode: "fade"` 按区域或整层柔化融入灰面）；
+  - `design__hatch_block` & `design__hatch_groups`：按区域直接生成自然错落的平行/多方向多尺度排色块（3～4 笔局部阴影块与 30～60 笔大灰面一套搞定，支持 `overlap`、`edge_softness`、`passes` 与 `gradient`）；
+  - `design__lift_tone`：素描可塑软橡皮降色，自带单次行程 `max_lift` 封顶（反复慢擦不穿白洞）、`preserve_grain` 保留纸纹，并支持 `layer_ids`/`layer_names` 跨多头发层同步提亮层次；
+  - `design__shadow_band`：一侧清晰交界（`sharp_side`）、另一侧由 3～5 笔渐淡排线柔和融入灰面的非对称阴影面，专门替代硬黑边线刻画发束、双眼皮、鼻翼与指缝；
+  - `design__blend_tone`：纸擦笔（Tortillon）顺方向局部带色匀色，保留纸纹与部分排线肌理，支持 `clip_polygon` 严禁越过形体边界。

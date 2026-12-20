@@ -283,7 +283,7 @@ pub(crate) async fn execute(
 }
 
 /// Output of a masked `/images/edits` generative fill request.
-pub(crate) struct MaskedEditOutput {
+pub struct MaskedEditOutput {
     pub png: Vec<u8>,
     pub provider: String,
     pub model: String,
@@ -292,7 +292,7 @@ pub(crate) struct MaskedEditOutput {
 
 /// Call the host's configured `image_generation` `/images/edits` endpoint with a source RGBA PNG
 /// and a standard OpenAI transparent-hole RGBA `mask` PNG (`alpha == 0` = fill region).
-pub(crate) async fn edit_with_mask(
+pub async fn edit_with_mask(
     state: &crate::server::agent_service::AgentServiceState,
     image_png: Vec<u8>,
     mask_png: Vec<u8>,
@@ -626,98 +626,6 @@ mod tests {
             image::guess_format(std::fs::read(path).unwrap().as_slice()).unwrap(),
             ImageFormat::Png
         );
-        server.abort();
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn design_generative_fill_sends_masked_edit_and_preserves_subject() {
-        let root = test_root("design-genfill");
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let mut fake_fill = rust_design::RgbaImageBuf::new(64, 64);
-        for y in 0..64u32 {
-            for x in 0..64u32 {
-                fake_fill.set_pixel(x, y, [50, 110, 215, 255]);
-            }
-        }
-        let (url, server) = mock_server(
-            json!({"data": [{"b64_json": STANDARD.encode(fake_fill.to_png_bytes().unwrap())}]}),
-            seen.clone(),
-        )
-        .await;
-        let mut state =
-            crate::server::agent_service::tests::test_state(&root, "127.0.0.1:1".parse().unwrap());
-        state.provider_url = url;
-
-        // Build a .qdesign with a beige wall + orange subject center + subject mask
-        let mut base = rust_design::RgbaImageBuf::new(96, 96);
-        let mut subj_mask = vec![0u8; 96 * 96];
-        for y in 0..96u32 {
-            for x in 0..96u32 {
-                if (36..68).contains(&x) && (36..68).contains(&y) {
-                    base.set_pixel(x, y, [215, 125, 40, 255]);
-                    subj_mask[(y * 96 + x) as usize] = 255;
-                } else {
-                    base.set_pixel(x, y, [225, 215, 195, 255]);
-                }
-            }
-        }
-        let mut doc = rust_design::DesignDocument::blank(rust_design::ArtboardPreset::Icon512);
-        doc.artboard.width = 96.0;
-        doc.artboard.height = 96.0;
-        let node = rust_design::DesignNode::new(
-            "猫图",
-            rust_design::NodeKind::Image {
-                x: 0.0,
-                y: 0.0,
-                width: 96.0,
-                height: 96.0,
-                png_base64: base.to_png_base64().unwrap(),
-                img_width: 96,
-                img_height: 96,
-                mask_png_base64: Some(
-                    rust_design::RgbaImageBuf::mask_to_png_base64(96, 96, &subj_mask).unwrap(),
-                ),
-                adjustments: rust_design::PhotoAdjustments::default(),
-            },
-        );
-        doc.layers.push(node);
-        let doc_path = root.join("cat.qdesign");
-        std::fs::write(&doc_path, rust_design::save_qdesign(&doc).unwrap()).unwrap();
-
-        let res = crate::server::builtin_plugins::design::photo_tools::handle_generative_fill_with_state(
-            &state,
-            &state.workspace,
-            &json!({
-                "path": "cat.qdesign",
-                "rect": [8.0, 16.0, 40.0, 48.0],
-                "prompt": "seamless beige wall continuation",
-                "protect_subject": true,
-                "poisson_blend": false,
-                "feather_px": 0
-            }),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-
-        assert!(res["pixels_filled"].as_u64().unwrap() > 100);
-        let calls = seen.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "edits");
-        let body_str = String::from_utf8_lossy(&calls[0].2);
-        assert!(body_str.contains("name=\"image\""));
-        assert!(body_str.contains("name=\"mask\""));
-
-        let updated = rust_design::load_qdesign(&std::fs::read_to_string(&doc_path).unwrap()).unwrap();
-        if let rust_design::NodeKind::Image { png_base64, .. } = &updated.layers[0].kind {
-            let out_img = rust_design::RgbaImageBuf::from_png_base64(png_base64).unwrap();
-            assert_eq!(out_img.pixel(18, 28), [50, 110, 215, 255], "selected wall filled by AI");
-            assert_eq!(out_img.pixel(42, 42), [215, 125, 40, 255], "subject pixel 100% locked");
-            assert_eq!(out_img.pixel(84, 84), [225, 215, 195, 255], "outside pixel 100% untouched");
-        } else {
-            panic!("expected image layer");
-        }
         server.abort();
         let _ = std::fs::remove_dir_all(root);
     }

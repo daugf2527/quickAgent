@@ -8,7 +8,7 @@ use super::{
     photo_tools::{find_image_layer_index, parse_polygons, parse_rect_opt, parse_strokes},
     read_doc, relative_or_display, resolve_design_path, write_doc,
 };
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Context, Result, anyhow, ensure};
 use rust_design::{
     FrequencySeparationParams, LiquifyOp, NodeKind, PerspectiveParams, ProColorGrade, RgbaImageBuf,

@@ -9,7 +9,7 @@
 use super::{
     DesignVisualScope, preview, read_doc, relative_or_display, resolve_design_path, write_doc,
 };
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Result, bail, ensure};
 use rust_design::{
     Callout3D, Camera3D, DesignDocument, DesignTemplate, Face3D, Light3D, Mat4, Material3D,

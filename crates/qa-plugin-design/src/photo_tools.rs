@@ -3,7 +3,7 @@
 //! `apply_lens_blur`, and `adjust_photo` — designed for Agent visual-inspection loops!
 
 use super::{find_layer_index, read_doc, relative_or_display, resolve_design_path, write_doc};
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
     Artboard, DesignDocument, DesignNode, LensBlurParams, NodeKind, PhotoAdjustments, RgbaImageBuf,
@@ -544,7 +544,7 @@ fn build_genfill_selection_mask(
 ///    configured `image_generation` provider (or composites a local `patch_image_path` if given),
 /// 4. Composites ONLY pixels inside the selection with edge feathering + Poisson seamless blending.
 pub(crate) async fn handle_generative_fill_with_state(
-    state: &crate::server::agent_service::AgentServiceState,
+    state: &codex_workspace_mcp::plugin_host::AgentServiceState,
     workspace: &Workspace,
     args: &Value,
     cancel: &tokio_util::sync::CancellationToken,
@@ -614,7 +614,7 @@ pub(crate) async fn handle_generative_fill_with_state(
             );
             let model_override = args["model"].as_str();
             let quality = args["quality"].as_str();
-            let out = crate::media::image_generation::edit_with_mask(
+            let out = codex_workspace_mcp::plugin_host::edit_with_mask(
                 state,
                 prepared.image_png.clone(),
                 prepared.mask_png.clone(),

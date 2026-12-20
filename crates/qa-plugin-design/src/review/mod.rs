@@ -5,17 +5,15 @@ mod metrics;
 mod probes;
 mod proportions;
 mod schema;
-mod storage;
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
 use super::{DesignVisualScope, is_qdesign, relative_or_display};
-use crate::{
-    media::visual_artifacts,
-    tools::{
-        Workspace,
-        file_edit::{self, display_path, workspace_path},
-    },
+use codex_workspace_mcp::plugin_host::{
+    Workspace,
+    file_edit::{self, display_path, workspace_path},
+    visual_artifacts,
 };
 use anyhow::{Context, Result, ensure};
 use image::{

@@ -11,7 +11,7 @@ use super::{
     DesignVisualScope, find_installed_brush, load_installed_brushes, parse_blend_mode, parse_vec2,
     preview, read_doc, relative_or_display, resolve_design_path, write_doc,
 };
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use rust_design::{
@@ -21,19 +21,19 @@ use rust_design::{
 };
 use serde_json::{Value, json};
 
-fn parse_points_array(val: Option<&Value>) -> Vec<[f32; 2]> {
+pub(crate) fn parse_points_array(val: Option<&Value>) -> Vec<[f32; 2]> {
     val.and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(|v| parse_vec2(Some(v))).collect())
         .unwrap_or_default()
 }
 
-fn parse_color_or(val: Option<&Value>, fallback: Rgba8) -> Rgba8 {
+pub(crate) fn parse_color_or(val: Option<&Value>, fallback: Rgba8) -> Rgba8 {
     val.and_then(Value::as_str)
         .and_then(Rgba8::from_hex)
         .unwrap_or(fallback)
 }
 
-fn parse_region_shape(obj: &Value) -> Result<RegionShape> {
+pub(crate) fn parse_region_shape(obj: &Value) -> Result<RegionShape> {
     let shape_val = obj.get("shape").unwrap_or(obj);
     let kind = shape_val
         .as_str()

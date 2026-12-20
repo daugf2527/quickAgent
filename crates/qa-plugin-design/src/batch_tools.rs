@@ -8,7 +8,7 @@ use super::{
     DesignVisualScope, dispatch_with_scope, handle_focus_view, proto_tools, relative_or_display,
     resolve_design_path,
 };
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Map, Value, json};
 
@@ -211,7 +211,7 @@ pub(super) fn handle_exec_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::builtin_plugins::design::dispatch;
+    use crate::dispatch;
     use tempfile::tempdir;
 
     #[test]

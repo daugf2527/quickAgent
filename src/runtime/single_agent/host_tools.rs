@@ -723,11 +723,11 @@ pub(super) async fn business_tool_inner(
                                 ),
                             )
                             .await
-                        } else if crate::server::builtin_plugins::design::is_tool(name) {
+                        } else if crate::plugin_host::is_design_tool(name) {
                             let mut visual = visual_context(s, node)?;
                             visual.source_tool_call_id = call_id.to_owned();
                             visual.source_event_id = format!("{}:tool:{call_id}", s.task);
-                            crate::server::builtin_plugins::design::scoped(
+                            crate::plugin_host::scoped_design_visual(
                                 s.state.workspace.root().to_path_buf(),
                                 visual,
                                 crate::server::builtin_plugins::scoped_plugin(

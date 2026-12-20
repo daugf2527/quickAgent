@@ -568,7 +568,6 @@ dependencies = [
  "rusqlite",
  "russh",
  "russh-sftp",
- "rust-design",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2872,6 +2871,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-plugin-design"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "codex-workspace-mcp",
+ "image",
+ "jsonschema",
+ "rust-design",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "qa-plugin-ssh"
 version = "0.2.1"
 dependencies = [
@@ -2909,6 +2927,7 @@ dependencies = [
  "anyhow",
  "codex-workspace-mcp",
  "futures",
+ "qa-plugin-design",
  "reqwest",
  "serde",
  "serde_json",

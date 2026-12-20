@@ -18,7 +18,7 @@ use super::{
     },
     write_doc,
 };
-use crate::tools::{Workspace, file_edit::display_path};
+use codex_workspace_mcp::plugin_host::{Workspace, file_edit::display_path};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rust_design::{
     Camera3D, DesignDocument, DesignStepBookmark, DesignTemplate, Light3D, Mat4, Render3DStyle,

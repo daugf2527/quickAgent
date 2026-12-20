@@ -6,7 +6,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
         "inputSchema":{"type":"object","additionalProperties":false,"properties":properties,"required":required}})
 }
 
-pub(in crate::server::builtin_plugins::design) fn definitions() -> Vec<Value> {
+pub(crate) fn definitions() -> Vec<Value> {
     let path = json!({"type":"string","description":"工作区内已保存的 .qdesign 工程"});
     let id = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
     let short = json!({"type":"string","minLength":1,"maxLength":96});

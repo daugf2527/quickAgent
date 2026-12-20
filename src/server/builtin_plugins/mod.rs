@@ -3,7 +3,6 @@ pub(crate) mod blueprint;
 pub mod code_index;
 #[cfg(feature = "internal-daily-report")]
 pub(crate) mod daily_report;
-pub(crate) mod design;
 pub(crate) mod desktop;
 pub mod git;
 pub(crate) mod headless_ui;
@@ -44,7 +43,10 @@ pub(crate) async fn scoped_plugin<F: Future>(task: String, approved: bool, actio
 
 #[allow(unused_mut)]
 pub fn packages() -> anyhow::Result<Vec<crate::server::skill_packages::Package>> {
-    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?, design::package()?];
+    let mut roster = vec![blueprint::package()?, git::package()?, code_index::package()?, web::package()?, desktop::package()?, headless_ui::package()?, ssh::package()?];
+    if let Some(hooks) = crate::plugin_host::design_plugin_hooks() {
+        roster.push((hooks.package)()?);
+    }
     #[cfg(feature = "experimental-smart-search")]
     roster.push(smart_search::package()?);
     #[cfg(feature = "internal-daily-report")]

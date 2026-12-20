@@ -10,6 +10,7 @@ members = [
     "quickagent-bridge",
     "crates/qa-agent-vm",
     "crates/qa-code-index",
+    "crates/qa-plugin-design",
     "crates/qa-plugin-ssh",
 ]
 exclude = ["desktop-iced"]
@@ -75,7 +76,6 @@ image = { version = "0.25.9", default-features = false, features = ["png", "jpeg
 jsonschema = { version = "0.60.2", default-features = false }
 htmd = "0.5.6"
 tempfile = "3"
-rust-design = { path = "office/crates/design-server" }
 qa-agent-vm = { path = "crates/qa-agent-vm" }
 qa-code-index = { path = "crates/qa-code-index" }
 qa-plugin-ssh = { path = "crates/qa-plugin-ssh" }

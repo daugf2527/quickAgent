@@ -46,6 +46,7 @@ impl Bridge {
     }
 
     pub async fn embedded(options: EmbeddedKernelOptions) -> Result<Self> {
+        qa_plugin_design::register();
         let kernel = EmbeddedKernel::start(options).await?;
         // Reserve a URL for legacy interfaces, without waiting for a route or
         // making any HTTP request. Building/serving the router is a background task.

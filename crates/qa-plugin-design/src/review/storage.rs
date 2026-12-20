@@ -61,6 +61,20 @@ fn entries(ws: &Workspace, key: &str, extension: &str) -> Result<Vec<(u64, Strin
     Ok(items)
 }
 
+pub(crate) fn load_checkpoint_document(
+    ws: &Workspace,
+    rel_path: &str,
+    checkpoint_id: &str,
+) -> Result<DesignDocument> {
+    let id = checkpoint_id.trim();
+    ensure!(valid_id(id), "invalid checkpoint_id `{id}`");
+    let key = format!("checkpoints/{}/{id}.qdesign", digest(rel_path.as_bytes()));
+    let raw = fs::read(location(ws, &key)?)
+        .with_context(|| format!("checkpoint `{id}` not found for `{rel_path}`"))?;
+    ensure!(digest(&raw) == id, "checkpoint integrity check failed");
+    load_qdesign(std::str::from_utf8(&raw)?)
+}
+
 impl Project<'_> {
     fn folder(&self) -> String {
         format!("checkpoints/{}", digest(self.name.as_bytes()))
