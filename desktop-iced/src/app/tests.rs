@@ -1465,6 +1465,8 @@ mod architecture_guard_tests {
                 models: vec!["gpt-6.2-sol".into(), "gpt-5.4-mini".into()],
                 has_api_key: true,
                 model_costs: costs,
+                preset_vendor: Some("openai".into()),
+                ..ProviderEntry::default()
             }],
             ..Default::default()
         });
@@ -1476,6 +1478,54 @@ mod architecture_guard_tests {
         assert!(app.state.draft.contains("reasoning_efforts"));
         assert!(app.state.draft.contains("gpt-6.2-sol"));
         assert!(app.state.draft.contains("gpt-5.4-mini"));
+    }
+
+    #[test]
+    fn settings_activate_official_vendor_supports_relay_url_and_reset() {
+        use crate::QuickAgentApp;
+        use crate::state::{Message, ProviderField};
+        use iced::Size;
+
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        let _ = app.update(Message::SettingsActivateVendor("openai".into()));
+        assert_eq!(app.state.settings_draft.providers.len(), 1);
+        assert_eq!(app.state.settings_draft.editing_provider_idx, Some(0));
+        {
+            let pr = &app.state.settings_draft.providers[0];
+            assert_eq!(pr.id, "openai");
+            assert_eq!(pr.preset_vendor, "openai");
+            assert_eq!(pr.url, "https://api.openai.com/v1");
+            assert_eq!(pr.api_type, "openai-responses");
+            assert!(pr.models.iter().any(|m| m == "gpt-6.3-astra"));
+        }
+
+        // Pointing OpenAI at a relay keeps `preset_vendor == "openai"`.
+        let _ = app.update(Message::SettingsProviderField(
+            0,
+            ProviderField::Url,
+            "https://sub2api.example.com/v1".into(),
+        ));
+        assert_eq!(app.state.settings_draft.providers[0].preset_vendor, "openai");
+        assert_eq!(
+            app.state.settings_draft.providers[0].url,
+            "https://sub2api.example.com/v1"
+        );
+
+        // Quick-picking an official model adds it directly without /models discovery.
+        let _ = app.update(Message::SettingsTogglePresetModel(0, "gpt-6.2-sol".into()));
+        assert!(
+            app.state.settings_draft.providers[0]
+                .models
+                .iter()
+                .any(|m| m == "gpt-6.2-sol")
+        );
+
+        // One-click reset restores the official endpoint.
+        let _ = app.update(Message::SettingsResetVendorUrl(0));
+        assert_eq!(
+            app.state.settings_draft.providers[0].url,
+            "https://api.openai.com/v1"
+        );
     }
 
     #[test]

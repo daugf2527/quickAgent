@@ -924,7 +924,210 @@ impl QuickAgentApp {
                         let _ = self.db_apply_diagnosis_action(&diag_params);
                     }
                     Some("plugins") => {
-                        tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));
+                        self.state.active_dock = ActiveDock::Plugins;
+                        self.state.plugins_inventory = Some(PluginsInventory {
+                            daily_report_available: true,
+                            packages: vec![
+                                SkillPackageSummary {
+                                    id: "daily-report".into(),
+                                    name: "daily-report".into(),
+                                    title: "工作日报".into(),
+                                    description: "日历回顾、昨日内容继承、三段式表单编辑与远端提交".into(),
+                                    enabled: true,
+                                    origin: "builtin".into(),
+                                    tools: vec!["daily_report_get".into(), "daily_report_submit".into()],
+                                    ..Default::default()
+                                },
+                                SkillPackageSummary {
+                                    id: "cad-sketch".into(),
+                                    name: "cad-sketch".into(),
+                                    title: "CAD 工程制图".into(),
+                                    description: "参数化 2D/3D 工程制图、DXF 导出与零件库预览页".into(),
+                                    enabled: true,
+                                    origin: "workspace".into(),
+                                    tools: vec!["cad_draw".into(), "cad_export_dxf".into()],
+                                    pages: vec![SkillPageInfo {
+                                        id: "studio".into(),
+                                        title: "制图台".into(),
+                                        renderer: "html".into(),
+                                        available: true,
+                                    }],
+                                    ..Default::default()
+                                },
+                                SkillPackageSummary {
+                                    id: "excel".into(),
+                                    name: "excel".into(),
+                                    title: "Excel 表格".into(),
+                                    description: "多工作表网格、公式实时求值、排序筛选与无损导出".into(),
+                                    enabled: true,
+                                    origin: "builtin".into(),
+                                    tools: vec!["excel_read".into(), "excel_edit".into()],
+                                    pages: vec![
+                                        SkillPageInfo { id: "studio".into(), title: "Excel 表格".into(), renderer: "html".into(), available: true },
+                                        SkillPageInfo { id: "studio-iced".into(), title: "Excel 表格 (原生)".into(), renderer: "iced".into(), available: true },
+                                    ],
+                                    ..Default::default()
+                                },
+                            ],
+                            mcp_servers: vec![
+                                McpSummary {
+                                    id: "quickagent".into(),
+                                    name: "quickagent-mcp".into(),
+                                    transport: "stdio".into(),
+                                    status: "ready".into(),
+                                    enabled: true,
+                                    tool_count: 14,
+                                    ..Default::default()
+                                },
+                                McpSummary {
+                                    id: "postgres".into(),
+                                    name: "postgres-readonly".into(),
+                                    transport: "http".into(),
+                                    status: "ready".into(),
+                                    enabled: true,
+                                    tool_count: 6,
+                                    ..Default::default()
+                                },
+                            ],
+                            plugins: vec![
+                                PluginSummary {
+                                    name: "blueprint".into(),
+                                    status: "running".into(),
+                                    dependencies: vec!["workspace".into()],
+                                    slots: vec!["workbench".into()],
+                                    ..Default::default()
+                                },
+                                PluginSummary {
+                                    name: "design-studio".into(),
+                                    status: "running".into(),
+                                    dependencies: vec!["office".into()],
+                                    slots: vec!["design".into()],
+                                    ..Default::default()
+                                },
+                            ],
+                        });
+                        self.state.skill_market = SkillMarketUiState {
+                            tab: SkillsHubTab::Installed,
+                            installed_skills: vec![
+                                InstalledSkillEntry {
+                                    name: "frontend-design".into(),
+                                    title: "Frontend Design".into(),
+                                    description: "创建高审美、非模板化的现代 Web 前端界面与排版组件".into(),
+                                    scope: "global".into(),
+                                    source_label: "全局 (~/.agents/skills)".into(),
+                                    path: "~/.agents/skills/frontend-design/SKILL.md".into(),
+                                    skill_dir: "~/.agents/skills/frontend-design".into(),
+                                    enabled: true,
+                                    removable: true,
+                                    repo_source: Some("Anthropic 官方 Skills".into()),
+                                    preview: "# Frontend Design\nPrioritize intentional typography, cohesive color systems, and purposeful motion.".into(),
+                                },
+                                InstalledSkillEntry {
+                                    name: "self-verify-iced".into(),
+                                    title: "self-verify-iced".into(),
+                                    description: "零窗口离屏渲染与视觉验收 desktop-iced 界面改动".into(),
+                                    scope: "project".into(),
+                                    source_label: "当前项目 (.agents/skills)".into(),
+                                    path: ".agents/skills/self-verify-iced/SKILL.md".into(),
+                                    skill_dir: ".agents/skills/self-verify-iced".into(),
+                                    enabled: true,
+                                    removable: true,
+                                    repo_source: None,
+                                    preview: "# Self Verify Iced\nRun --headless --backend wgpu and inspect rendered screenshots.".into(),
+                                },
+                                InstalledSkillEntry {
+                                    name: "pr-closeout".into(),
+                                    title: "PR Closeout".into(),
+                                    description: "OpenClaw 社区 PR 代码审查收尾与自动化验证流程".into(),
+                                    scope: "external".into(),
+                                    source_label: "OpenClaw (~/.openclaw/skills)".into(),
+                                    path: "~/.openclaw/skills/pr-closeout/SKILL.md".into(),
+                                    skill_dir: "~/.openclaw/skills/pr-closeout".into(),
+                                    enabled: true,
+                                    removable: false,
+                                    repo_source: None,
+                                    preview: "# PR Closeout\nCheck test coverage, review diff hunks, and summarize risks.".into(),
+                                },
+                            ],
+                            sources: vec![
+                                SkillMarketSource {
+                                    id: "anthropic-official".into(),
+                                    name: "Anthropic 官方 Skills".into(),
+                                    url: "https://github.com/anthropics/skills".into(),
+                                    branch: "main".into(),
+                                    builtin: true,
+                                    description: "Claude 官方标准 SKILL.md 仓库".into(),
+                                },
+                                SkillMarketSource {
+                                    id: "openclaw-community".into(),
+                                    name: "OpenClaw 社区 Skills".into(),
+                                    url: "https://github.com/openclaw/agent-skills".into(),
+                                    branch: "main".into(),
+                                    builtin: true,
+                                    description: "OpenClaw 开源社区通用 Agent 工作流与工程技能".into(),
+                                },
+                                SkillMarketSource {
+                                    id: "openai-skills".into(),
+                                    name: "OpenAI Codex Skills".into(),
+                                    url: "https://github.com/openai/skills".into(),
+                                    branch: "main".into(),
+                                    builtin: true,
+                                    description: "OpenAI 官方 Codex / Agent 标准技能合集".into(),
+                                },
+                            ],
+                            active_source_id: "anthropic-official".into(),
+                            market_items: vec![
+                                MarketSkillItem {
+                                    slug: "frontend-design".into(),
+                                    name: "Frontend Design".into(),
+                                    description: "创建高审美、非模板化的现代 Web 前端界面与排版组件".into(),
+                                    source_id: "anthropic-official".into(),
+                                    source_name: "Anthropic 官方 Skills".into(),
+                                    repo_dir: "skills/frontend-design".into(),
+                                    skill_md_path: "skills/frontend-design/SKILL.md".into(),
+                                    html_url: Some("https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md".into()),
+                                    installed: true,
+                                    installed_scope: Some("global".into()),
+                                },
+                                MarketSkillItem {
+                                    slug: "mcp-builder".into(),
+                                    name: "MCP Server Builder".into(),
+                                    description: "按最佳实践设计、实现与自测 Model Context Protocol 服务端".into(),
+                                    source_id: "anthropic-official".into(),
+                                    source_name: "Anthropic 官方 Skills".into(),
+                                    repo_dir: "skills/mcp-builder".into(),
+                                    skill_md_path: "skills/mcp-builder/SKILL.md".into(),
+                                    html_url: Some("https://github.com/anthropics/skills/blob/main/skills/mcp-builder/SKILL.md".into()),
+                                    installed: false,
+                                    installed_scope: None,
+                                },
+                                MarketSkillItem {
+                                    slug: "webapp-testing".into(),
+                                    name: "Webapp Testing".into(),
+                                    description: "使用 Playwright 自动化调试、抓取日志与端到端验证本地 Web 应用".into(),
+                                    source_id: "anthropic-official".into(),
+                                    source_name: "Anthropic 官方 Skills".into(),
+                                    repo_dir: "skills/webapp-testing".into(),
+                                    skill_md_path: "skills/webapp-testing/SKILL.md".into(),
+                                    html_url: Some("https://github.com/anthropics/skills/blob/main/skills/webapp-testing/SKILL.md".into()),
+                                    installed: false,
+                                    installed_scope: None,
+                                },
+                                MarketSkillItem {
+                                    slug: "skill-creator".into(),
+                                    name: "Skill Creator".into(),
+                                    description: "引导编写、评估与打包高质量可复用 SKILL.md 技能规范".into(),
+                                    source_id: "anthropic-official".into(),
+                                    source_name: "Anthropic 官方 Skills".into(),
+                                    repo_dir: "skills/skill-creator".into(),
+                                    skill_md_path: "skills/skill-creator/SKILL.md".into(),
+                                    html_url: Some("https://github.com/anthropics/skills/blob/main/skills/skill-creator/SKILL.md".into()),
+                                    installed: false,
+                                    installed_scope: None,
+                                },
+                            ],
+                            ..SkillMarketUiState::default()
+                        };
                     }
                     Some("daily_report") => {
                         tasks_out.push(self.update(Message::SelectDock(ActiveDock::Plugins)));

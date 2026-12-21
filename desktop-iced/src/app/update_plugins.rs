@@ -324,7 +324,7 @@ impl QuickAgentApp {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
-                Task::perform(
+                let load_pkgs = Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             client
@@ -335,7 +335,9 @@ impl QuickAgentApp {
                         .unwrap_or_else(|e| Err(format!("{e}")))
                     },
                     Message::PluginsInventoryLoaded,
-                )
+                );
+                let load_skills = self.update(Message::SkillHub(SkillHubMessage::LoadInstalled));
+                Task::batch([load_pkgs, load_skills])
             }
             Message::PluginsInventoryLoaded(Ok(inv)) => {
                 self.state.studio_catalog = build_studio_catalog(&inv.packages);
@@ -436,6 +438,350 @@ impl QuickAgentApp {
                 Err(e) => self.notify_toast(e, true),
             },
             _ => Task::none(),
+        }
+    }
+
+    pub(super) fn update_skill_hub(&mut self, msg: SkillHubMessage) -> Task<Message> {
+        match msg {
+            SkillHubMessage::SelectTab(tab) => {
+                self.state.skill_market.tab = tab;
+                if tab == SkillsHubTab::Market
+                    && self.state.skill_market.market_items.is_empty()
+                    && !self.state.skill_market.market_loading
+                {
+                    let source_id = self.state.skill_market.active_source_id.clone();
+                    return self.update_skill_hub(SkillHubMessage::LoadMarket {
+                        source_id,
+                        refresh: false,
+                    });
+                }
+                Task::none()
+            }
+            SkillHubMessage::SetScopeFilter(filter) => {
+                self.state.skill_market.scope_filter = filter;
+                Task::none()
+            }
+            SkillHubMessage::SetInstallTarget(target) => {
+                self.state.skill_market.install_target = target;
+                Task::none()
+            }
+            SkillHubMessage::LoadInstalled => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .get_skills_inventory(workspace.as_deref())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::InstalledLoaded(r)),
+                )
+            }
+            SkillHubMessage::InstalledLoaded(Ok(resp)) => {
+                self.state.skill_market.installed_skills = resp.installed;
+                self.state.skill_market.global_root = resp.global_root.unwrap_or_default();
+                if !resp.sources.is_empty() {
+                    if self.state.skill_market.active_source_id.is_empty()
+                        || !resp
+                            .sources
+                            .iter()
+                            .any(|s| s.id == self.state.skill_market.active_source_id)
+                    {
+                        self.state.skill_market.active_source_id = resp.sources[0].id.clone();
+                    }
+                    self.state.skill_market.sources = resp.sources;
+                }
+                // Sync installed badges on currently loaded market items.
+                for item in &mut self.state.skill_market.market_items {
+                    if let Some(found) = self
+                        .state
+                        .skill_market
+                        .installed_skills
+                        .iter()
+                        .find(|ins| ins.name == item.slug)
+                    {
+                        item.installed = true;
+                        item.installed_scope = Some(found.scope.clone());
+                    } else {
+                        item.installed = false;
+                        item.installed_scope = None;
+                    }
+                }
+                Task::none()
+            }
+            SkillHubMessage::InstalledLoaded(Err(_)) => Task::none(),
+            SkillHubMessage::TogglePreview(skill_dir) => {
+                if self.state.skill_market.expanded_preview.as_deref() == Some(skill_dir.as_str()) {
+                    self.state.skill_market.expanded_preview = None;
+                } else {
+                    self.state.skill_market.expanded_preview = Some(skill_dir);
+                }
+                Task::none()
+            }
+            SkillHubMessage::ToggleSkill { skill_dir, enabled } => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .toggle_installed_skill(&skill_dir, enabled, workspace.as_deref())
+                                .map(|()| {
+                                    if enabled {
+                                        "已启用技能".into()
+                                    } else {
+                                        "已停用技能".into()
+                                    }
+                                })
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::OpDone(r)),
+                )
+            }
+            SkillHubMessage::DeleteSkill(skill_dir) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .delete_installed_skill(&skill_dir, workspace.as_deref())
+                                .map(|()| "已删除技能".into())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::OpDone(r)),
+                )
+            }
+            SkillHubMessage::ImportLocalPath { path, scope } => {
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                let scope_str = scope.as_str().to_owned();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let imported = client
+                                .import_local_skill(&path, &scope_str, workspace.as_deref())
+                                .map_err(|e| format!("{e:#}"))?;
+                            Ok(format!("已导入 {} 个 SKILL.md 技能", imported.len()))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::OpDone(r)),
+                )
+            }
+            SkillHubMessage::PickLocalSkillFile => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_file_dialog_with_filter(
+                            "选择 SKILL.md 文件",
+                            "Markdown Skill",
+                            &["md"],
+                        )
+                        .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |picked| Message::SkillHub(SkillHubMessage::LocalSkillPicked(picked)),
+            ),
+            SkillHubMessage::PickLocalSkillFolder => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_folder_dialog_with_title("选择包含 SKILL.md 的技能文件夹")
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |picked| Message::SkillHub(SkillHubMessage::LocalSkillPicked(picked)),
+            ),
+            SkillHubMessage::LocalSkillPicked(Some(path)) => {
+                let scope = self.state.skill_market.install_target;
+                self.update_skill_hub(SkillHubMessage::ImportLocalPath { path, scope })
+            }
+            SkillHubMessage::LocalSkillPicked(None) => Task::none(),
+            SkillHubMessage::SelectMarketSource(source_id) => {
+                self.state.skill_market.active_source_id = source_id.clone();
+                self.update_skill_hub(SkillHubMessage::LoadMarket {
+                    source_id,
+                    refresh: false,
+                })
+            }
+            SkillHubMessage::LoadMarket { source_id, refresh } => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.skill_market.market_loading = true;
+                self.state.skill_market.market_error = None;
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .get_skill_market_catalog(&source_id, refresh, workspace.as_deref())
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::MarketLoaded(r)),
+                )
+            }
+            SkillHubMessage::MarketLoaded(Ok(resp)) => {
+                self.state.skill_market.market_loading = false;
+                self.state.skill_market.market_error = None;
+                self.state.skill_market.active_source_id = resp.source.id;
+                self.state.skill_market.market_items = resp.items;
+                Task::none()
+            }
+            SkillHubMessage::MarketLoaded(Err(err)) => {
+                self.state.skill_market.market_loading = false;
+                self.state.skill_market.market_error = Some(err);
+                Task::none()
+            }
+            SkillHubMessage::MarketQueryChanged(q) => {
+                self.state.skill_market.market_query = q;
+                Task::none()
+            }
+            SkillHubMessage::InstallMarketSkill(item) => {
+                if self.state.skill_market.installing_slug.is_some() {
+                    return Task::none();
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let scope = self.state.skill_market.install_target.as_str().to_owned();
+                let ws = self.state.active_workspace();
+                let workspace = (!ws.trim().is_empty()).then_some(ws);
+                self.state.skill_market.installing_slug = Some(item.slug.clone());
+                let slug = item.slug.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .install_market_skill(&item, &scope, workspace.as_deref())
+                                .map(|_| format!("已安装技能 {slug}，对话中可直接调用"))
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::OpDone(r)),
+                )
+            }
+            SkillHubMessage::ToggleAddSource => {
+                self.state.skill_market.add_source_open = !self.state.skill_market.add_source_open;
+                Task::none()
+            }
+            SkillHubMessage::NewSourceNameChanged(v) => {
+                self.state.skill_market.new_source_name = v;
+                Task::none()
+            }
+            SkillHubMessage::NewSourceUrlChanged(v) => {
+                self.state.skill_market.new_source_url = v;
+                Task::none()
+            }
+            SkillHubMessage::NewSourceBranchChanged(v) => {
+                self.state.skill_market.new_source_branch = v;
+                Task::none()
+            }
+            SkillHubMessage::SubmitAddSource => {
+                let url = self.state.skill_market.new_source_url.trim().to_owned();
+                if url.is_empty() {
+                    return self.notify_toast("请填写 GitHub 或私有 Git 仓库地址", true);
+                }
+                let Some(client) = self.state.client.clone() else {
+                    return self.notify_toast("本地内核尚未连接", true);
+                };
+                let name = self.state.skill_market.new_source_name.trim().to_owned();
+                let branch = self.state.skill_market.new_source_branch.trim().to_owned();
+                self.state.skill_market.new_source_name.clear();
+                self.state.skill_market.new_source_url.clear();
+                self.state.skill_market.new_source_branch.clear();
+                self.state.skill_market.add_source_open = false;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .add_skill_market_source(&name, &url, &branch)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::SourcesUpdated(r)),
+                )
+            }
+            SkillHubMessage::RemoveSource(id) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client
+                                .remove_skill_market_source(&id)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    |r| Message::SkillHub(SkillHubMessage::SourcesUpdated(r)),
+                )
+            }
+            SkillHubMessage::SourcesUpdated(Ok(sources)) => {
+                let newest = sources.last().map(|s| s.id.clone()).unwrap_or_default();
+                self.state.skill_market.sources = sources;
+                if !newest.is_empty() {
+                    self.state.skill_market.active_source_id = newest.clone();
+                    return Task::batch([
+                        self.notify_toast("技能市场源已更新", false),
+                        self.update_skill_hub(SkillHubMessage::LoadMarket {
+                            source_id: newest,
+                            refresh: true,
+                        }),
+                    ]);
+                }
+                self.notify_toast("技能市场源已更新", false)
+            }
+            SkillHubMessage::SourcesUpdated(Err(err)) => {
+                self.notify_toast(format!("操作市场源失败：{err}"), true)
+            }
+            SkillHubMessage::OpDone(res) => {
+                self.state.skill_market.installing_slug = None;
+                match res {
+                    Ok(msg) => Task::batch([
+                        self.notify_toast(msg, false),
+                        self.update_skill_hub(SkillHubMessage::LoadInstalled),
+                    ]),
+                    Err(err) => self.notify_toast(err, true),
+                }
+            }
         }
     }
 }

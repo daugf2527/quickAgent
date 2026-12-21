@@ -337,7 +337,13 @@ pub fn view_office_hub<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messa
             .padding(36)
             .width(Length::Fill)
             .align_x(Alignment::Center)
-            .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+            .style(move |_| {
+                flat_surface(p.bg_paper, 14.0.into()).border(Border {
+                    color: rgba(p.ink_4).scale_alpha(0.24),
+                    width: 1.0,
+                    radius: 14.0.into(),
+                })
+            }),
         );
     } else {
         for doc in filtered_docs.iter().take(30) {

@@ -153,8 +153,10 @@ impl ArtIntensity {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StampLayout {
+    #[default]
+    None,
     DiagonalCorners,
     SingleCorner,
     StationeryScatter,
@@ -163,14 +165,16 @@ pub enum StampLayout {
 impl StampLayout {
     pub fn next(self) -> Self {
         match self {
+            StampLayout::None => StampLayout::DiagonalCorners,
             StampLayout::DiagonalCorners => StampLayout::SingleCorner,
             StampLayout::SingleCorner => StampLayout::StationeryScatter,
-            StampLayout::StationeryScatter => StampLayout::DiagonalCorners,
+            StampLayout::StationeryScatter => StampLayout::None,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            StampLayout::None => "印花: 关闭",
             StampLayout::DiagonalCorners => "印花: 对角Logo",
             StampLayout::SingleCorner => "印花: 单枚Logo",
             StampLayout::StationeryScatter => "印花: 稀疏暗纹",

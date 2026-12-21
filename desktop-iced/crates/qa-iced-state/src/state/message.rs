@@ -583,6 +583,9 @@ pub enum Message {
     // Settings full editing & ShellSetupDialog (G05)
     SettingsEditProvider(Option<usize>),
     SettingsAddProvider,
+    SettingsActivateVendor(String),
+    SettingsResetVendorUrl(usize),
+    SettingsTogglePresetModel(usize, String),
     SettingsResearchPricing(Option<String>),
     SettingsDeleteProvider(usize),
     SettingsProviderField(usize, ProviderField, String),
@@ -638,6 +641,19 @@ pub enum Message {
     OpenDataDir,
     RelaunchApp,
     OpenDirInOs(std::path::PathBuf),
+    // Cross-platform self-updater (GitHub Releases / custom intranet manifest)
+    CheckForUpdates { silent: bool },
+    UpdatesChecked {
+        silent: bool,
+        result: Result<crate::kernel::UpdateCheckResult, String>,
+    },
+    StartAppUpdate,
+    AppUpdateApplied(Result<bool, String>),
+    SkipAvailableUpdate,
+    OpenReleasePage(String),
+    SettingsUpdateSourceChanged(String),
+    SettingsToggleAutoCheckUpdates,
+    SettingsResetUpdateSource,
     ImageMenuAnchor(iced::Point),
     ImageMenu(Option<crate::kernel::DownloadAssetSource>),
     ImageMenuAction(ImageMenuAction),
@@ -647,6 +663,8 @@ pub enum Message {
 
     // External AI app import & review center
     Import(ImportMessage),
+    // Unified SKILL.md manager & community/private Git skill market
+    SkillHub(SkillHubMessage),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -654,6 +672,44 @@ pub enum ImageMenuAction {
     Copy,
     Download,
     Address,
+}
+
+#[derive(Debug, Clone)]
+pub enum SkillHubMessage {
+    SelectTab(SkillsHubTab),
+    SetScopeFilter(SkillScopeFilter),
+    SetInstallTarget(SkillInstallTarget),
+    LoadInstalled,
+    InstalledLoaded(Result<crate::kernel::SkillsInventoryResponse, String>),
+    TogglePreview(String),
+    ToggleSkill {
+        skill_dir: String,
+        enabled: bool,
+    },
+    DeleteSkill(String),
+    ImportLocalPath {
+        path: String,
+        scope: SkillInstallTarget,
+    },
+    PickLocalSkillFile,
+    PickLocalSkillFolder,
+    LocalSkillPicked(Option<String>),
+    SelectMarketSource(String),
+    LoadMarket {
+        source_id: String,
+        refresh: bool,
+    },
+    MarketLoaded(Result<crate::kernel::MarketCatalogResponse, String>),
+    MarketQueryChanged(String),
+    InstallMarketSkill(crate::kernel::MarketSkillItem),
+    ToggleAddSource,
+    NewSourceNameChanged(String),
+    NewSourceUrlChanged(String),
+    NewSourceBranchChanged(String),
+    SubmitAddSource,
+    RemoveSource(String),
+    SourcesUpdated(Result<Vec<crate::kernel::SkillMarketSource>, String>),
+    OpDone(Result<String, String>),
 }
 
 #[derive(Debug, Clone)]
@@ -683,7 +739,8 @@ pub enum ProviderField {
     Url,
     ApiType,
     ApiKey,
-
+    PresetVendor,
+    CostMultiplier,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

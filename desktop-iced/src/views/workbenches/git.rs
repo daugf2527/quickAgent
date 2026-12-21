@@ -197,7 +197,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .color(c),
                 )
                 .padding([1, 4])
-                .style(move |_| flat_surface(p.bg_paper, 4.0.into())),
+                .style(move |_| flat_surface(p.bg_tint_solid, 4.0.into())),
             );
         }
 
@@ -206,7 +206,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .padding([5, 8])
                 .style(flat_button(
-                    if active { p.bg_paper } else { Color::TRANSPARENT },
+                    if active { p.brand_soft } else { Color::TRANSPARENT },
                     p.bg_tint_hover,
                     ink1,
                     8.0.into(),
@@ -230,7 +230,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             .color(ink3),
                     )
                     .padding([1, 7])
-                    .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                    .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -250,7 +250,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         bottom: 14.0,
         left: 14.0,
     })
-    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
     // 2. Top 52px Git Header (matching React `git/page.tsx`)
     let pull_lbl = if behind > 0 {
@@ -441,7 +441,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                 p.bg_tint_solid
                             };
                             let row_bg = if is_active_diff {
-                                p.bg_paper
+                                p.brand_soft
                             } else {
                                 Color::TRANSPARENT
                             };
@@ -491,7 +491,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                                         )
                                         .padding([3, 9])
                                         .style(flat_button(
-                                            if st.staged { p.brand_soft } else { p.bg_paper },
+                                            if st.staged { p.brand_soft } else { p.bg_tint_solid },
                                             p.bg_tint_hover,
                                             ink1,
                                             6.0.into(),
@@ -527,14 +527,14 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .align_y(Alignment::Center),
                     )
                     .padding([6, 12])
-                    .style(move |_| flat_surface(p.bg_paper, composer_radius()));
+                    .style(move |_| flat_surface(p.bg_tint_solid, composer_radius()));
 
                     container(column![status_col, commit_bar].spacing(8))
                         .id(iced::widget::Id::new("git-working-changes"))
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .padding(12)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                        .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
                         .into()
                 };
 
@@ -572,7 +572,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .width(Length::Fill)
                         .max_width(175.0)
                         .padding([3, 9])
-                        .style(move |_| flat_surface(p.bg_paper, capsule_cut_radius())),
+                        .style(move |_| flat_surface(p.bg_tint_solid, capsule_cut_radius())),
                     ].spacing(8).align_y(Alignment::Center);
                     let mut gcol = column![].width(Length::Fill);
 
@@ -589,7 +589,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             column: grow.column,
                             top: grow.top.clone(),
                             bottom: grow.bottom.clone(),
-                            center_bg: if is_sel { p.brand_soft } else { p.bg_tint_panel },
+                            center_bg: if is_sel { p.brand_soft } else { p.bg_paper },
                         })
                         .width(Length::Fixed(lane_w))
                         .height(Length::Fixed(32.0))
@@ -709,7 +709,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .padding(12)
                         .width(Length::Fill)
                         .height(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                        .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
                         .into()
                 };
                 pane_grid(&app.git_changes_stack, |_, top, _| {
@@ -772,7 +772,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                             .spacing(6),
                         )
                         .padding([2, 8])
-                        .style(move |_| flat_surface(p.bg_paper, 999.0.into())),
+                        .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
                     );
                 }
                 diff_header = diff_header.push(
@@ -851,7 +851,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .width(Length::FillPortion(right_p))
                         .height(Length::Fill)
                         .padding(12)
-                        .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                        .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
                 ]
                 .spacing(2)
                 .height(Length::Fill)
@@ -1001,7 +1001,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(14)
-            .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
             .into()
         }
         GitTab::BranchesAndStash => {
@@ -1056,7 +1056,7 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                         .padding([8, 11])
                         .style(move |_| {
                             flat_surface(
-                                if is_cur { p.brand_mist } else { p.bg_paper },
+                                if is_cur { p.brand_soft } else { Color::TRANSPARENT },
                                 10.0.into(),
                             )
                         }),
@@ -1112,13 +1112,13 @@ pub fn view_git<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .width(Length::FillPortion(branch_p))
                     .height(Length::Fill)
                     .padding(14)
-                    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                    .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
                 panel_resizer(app, ResizeSide::GitBranchesSplit, p),
                 container(paper_scroll(scol, p))
                     .width(Length::FillPortion(stash_p))
                     .height(Length::Fill)
                     .padding(14)
-                    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into())),
+                    .style(move |_| flat_surface(p.bg_paper, 0.0.into())),
             ]
             .spacing(2)
             .height(Length::Fill)

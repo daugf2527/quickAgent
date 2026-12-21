@@ -37,7 +37,7 @@ pub(super) fn bp_input<'a>(
                 .style(borderless_input(p)),
         )
         .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
+        .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into())),
     ]
     .spacing(4)
     .into()
@@ -93,46 +93,56 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
         (BlueprintInspectorMode::ModuleCode, "模块"),
     ];
 
-    let mut mode_rows = column![].spacing(4);
-    let mut mode_row = row![].spacing(4).align_y(Alignment::Center);
-    for (index, (m, label)) in modes.into_iter().enumerate() {
-        if index == 5 {
-            mode_rows = mode_rows.push(mode_row);
-            mode_row = row![].spacing(4).align_y(Alignment::Center);
+    // Clean 3x3 equal-width segmented mode grid (zero jagged rows)
+    let mut mode_rows = column![].spacing(4).width(Length::Fill);
+    for chunk in modes.chunks(3) {
+        let mut r = row![].spacing(4).width(Length::Fill);
+        for &(m, label) in chunk {
+            let active = mode == m;
+            r = r.push(
+                button(
+                    container(
+                        text(label)
+                            .size(10.6)
+                            .font(if active { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if active { brand_deep } else { ink2 }),
+                    )
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::FillPortion(1))
+                .padding([5, 4])
+                .style(flat_button(
+                    if active { p.brand_soft } else { p.bg_tint_solid },
+                    p.bg_tint_hover,
+                    ink1,
+                    7.0.into(),
+                ))
+                .on_press(Message::BlueprintSetInspectorMode(m)),
+            );
         }
-        let active = mode == m;
-        mode_row = mode_row.push(
-            button(
-                text(label)
-                    .size(10.8)
-                    .font(if active { semibold_font() } else { ui_font() })
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(if active { brand_deep } else { ink2 }),
-            )
-            .padding([4, 8])
-            .style(flat_button(
-                if active { p.brand_soft } else { p.bg_paper },
-                p.bg_tint_hover,
-                ink1,
-                8.0.into(),
-            ))
-            .on_press(Message::BlueprintSetInspectorMode(m)),
-        );
+        mode_rows = mode_rows.push(r);
     }
-    mode_rows = mode_rows.push(mode_row);
 
     let body: Element<'a, Message> = match mode {
         BlueprintInspectorMode::Entities => {
             let mut node_list = column![].spacing(3);
             for n in &kg.kg.nodes {
                 let sel = app.blueprint.selected_node_id.as_deref() == Some(n.id.as_str());
+                let display_name = if n.name.chars().count() > 22 {
+                    let head: String = n.name.chars().take(21).collect();
+                    format!("{head}…")
+                } else {
+                    n.name.clone()
+                };
                 node_list = node_list.push(
                     button(
                         row![
                             leaf_dot(6.0, if sel { brand } else { rgba(p.ink_4) }),
-                            text(n.name.clone())
-                                .size(11.8)
+                            text(display_name)
+                                .size(11.6)
                                 .font(if sel { semibold_font() } else { ui_font() })
                                 .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced)
@@ -140,10 +150,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                             space::horizontal(),
                             text(crate::kernel::kg_kind_label(n.entity_kind.as_deref().unwrap_or(&n.kind)))
                                 .size(9.5)
-                                .color(brand_deep),
-                            text(n.namespace.clone())
-                                .size(10.0)
-                                .font(mono_font())
+                                .wrapping(text::Wrapping::None)
                                 .color(ink3),
                         ]
                         .spacing(6)
@@ -164,10 +171,18 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
 
             let mut detail_col = column![
                 container(paper_scroll(node_list, p))
-                    .padding(6)
+                    .padding(4)
                     .width(Length::Fill)
-                    .height(Length::Fixed(164.0))
-                    .style(move |_| flat_surface(p.bg_paper, 12.0.into())),
+                    .height(Length::Fixed(212.0))
+                    .style(move |_| iced::widget::container::Style {
+                        background: Some(p.bg_paper.into()),
+                        border: iced::Border {
+                            color: rgba(p.ink_4).scale_alpha(0.30),
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    }),
             ]
             .spacing(8)
             .height(Length::Fill);
@@ -226,7 +241,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
                         )
                         .padding([4, 9])
                         .style(flat_button(
-                            p.bg_paper,
+                            p.bg_tint_solid,
                             p.bg_tint_hover,
                             ink1,
                             capsule_cut_radius(),
@@ -791,7 +806,7 @@ pub(super) fn view_blueprint_inspector_drawer<'a>(
     .width(Length::Fixed(app.splits.blueprint_right_width))
     .height(Length::Fill)
     .padding(12)
-    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
     .into()
 }
 
@@ -866,7 +881,7 @@ pub(super) fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> 
                 .color(ink2),
         )
         .padding([4, 9])
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
         .on_press(Message::BlueprintAgentSend(Some(
             "核对当前知识图谱的源码锚点与引用是否有效，并修复失效关系。".into()
         ))),
@@ -975,7 +990,7 @@ pub(super) fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> 
     )
     .padding([6, 8])
     .width(Length::Fill)
-    .style(move |_| flat_surface(p.bg_paper, 12.0.into()));
+    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()));
 
     container(
         column![
@@ -990,7 +1005,7 @@ pub(super) fn view_blueprint_agent_dock<'a>(app: &'a AppRuntime, p: Palette) -> 
     .width(Length::Fixed(app.splits.blueprint_right_width))
     .height(Length::Fill)
     .padding(12)
-    .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
     .into()
 }
 

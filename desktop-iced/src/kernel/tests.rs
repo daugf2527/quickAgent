@@ -1103,6 +1103,7 @@
             notifications_enabled: false,
             download_dir: Some("D:\\Exports\\QuickAgent".into()),
             snow_enabled: true,
+            ..UiPrefs::default()
         };
         let encoded = serde_json::to_string(&prefs).expect("serialize UiPrefs");
         let decoded: UiPrefs = serde_json::from_str(&encoded).expect("deserialize UiPrefs");

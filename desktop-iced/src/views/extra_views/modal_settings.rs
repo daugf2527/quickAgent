@@ -11,7 +11,7 @@ use crate::kernel::{
 };
 use crate::state::*;
 use crate::theme::*;
-use crate::views::typography::{self as typo, TextTone, TitleLevel};
+use crate::views::typography::{self as typo, TitleLevel};
 use crate::views::{
     bold_font, leaf_primary_btn, mono_font, semibold_font,
     status_color, ui_font,
@@ -22,6 +22,53 @@ use iced::border::Radius;
 use iced::{Alignment, Color, Element, Length, Padding};
 
 const SETTINGS_MODAL_RADIUS: f32 = 22.0;
+
+/// Frameless pure-paper section container (zero border, zero tinted slab).
+pub(super) fn settings_card(_p: Palette, _radius: f32) -> iced::widget::container::Style {
+    iced::widget::container::Style::default()
+}
+
+/// Soft elevation shadow for selectable choice cards (replaces hard 1px borders).
+pub(super) fn choice_card_button_style(
+    p: Palette,
+    active: bool,
+    radius: f32,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    let dark = p.bg_paper.r < 0.5;
+    let ink1 = rgba(p.ink_1);
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            p.brand_soft
+        } else if hovered {
+            p.bg_tint_hover
+        } else if dark {
+            p.bg_tint_solid
+        } else {
+            p.bg_paper
+        };
+        let shadow_color = if dark {
+            Color::from_rgba(0.0, 0.0, 0.0, if hovered || active { 0.44 } else { 0.34 })
+        } else {
+            Color::from_rgba(0.05, 0.11, 0.09, if hovered { 0.11 } else if active { 0.09 } else { 0.07 })
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: ink1,
+            border: iced::Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: radius.into(),
+            },
+            shadow: iced::Shadow {
+                color: shadow_color,
+                offset: iced::Vector::new(0.0, if hovered { 3.0 } else { 2.0 }),
+                blur_radius: if hovered { 14.0 } else { 10.0 },
+            },
+            ..button::Style::default()
+        }
+    }
+}
 
 fn graphics_section(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
     use crate::gpu_guard::Mode;
@@ -63,7 +110,7 @@ fn graphics_section(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
         actions = actions.push(space::horizontal()).push(
             button(text(label).size(12).font(semibold_font()).shaping(text::Shaping::Advanced).color(active))
                 .padding([6, 10])
-                .style(flat_button(p.bg_paper, p.bg_tint_hover, active, capsule_cut_radius()))
+                .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, active, capsule_cut_radius()))
                 .on_press(action),
         );
     }
@@ -87,8 +134,8 @@ fn graphics_section(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
         section = section.push(text(reason.as_str()).size(12).shaping(text::Shaping::Advanced).color(rgba(p.coral)));
     }
     container(section.push(typo::caption(help, p).color(rgba(p.ink_2))))
-        .padding([12, 14]).width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())).into()
+        .padding([4, 0]).width(Length::Fill)
+        .style(move |_| settings_card(p, 14.0)).into()
 }
 
 
@@ -120,7 +167,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                 .width(Length::Fill)
                 .padding(Padding::from([9, 12]))
                 .style(flat_button(
-                    if active { p.bg_paper } else { Color::TRANSPARENT },
+                    if active { p.brand_soft } else { Color::TRANSPARENT },
                     p.bg_tint_hover,
                     ink1,
                     11.0.into(),
@@ -136,7 +183,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             SettingsTab::General,
                             "通用",
                             settings_icon(SettingsIcon::General, 18.0),
-                            false,
+                            app.app_update.has_pending_badge(),
                         ),
                         nav_item(
                             SettingsTab::Models,
@@ -177,7 +224,11 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                     ]
                     .spacing(4),
                     space::vertical(),
-                    text(format!("DPI {:.2}×", app.scale_factor))
+                    text(format!(
+                        "v{}  ·  DPI {:.2}×",
+                        crate::kernel::CURRENT_APP_VERSION,
+                        app.scale_factor
+                    ))
                         .size(10.5)
                         .font(mono_font())
                         .color(ink3),
@@ -190,7 +241,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
             .padding(Padding::from([20, 14]))
             .style(move |_| {
                 flat_surface(
-                    p.bg_tint_panel,
+                    p.bg_paper,
                     Radius {
                         top_left: SETTINGS_MODAL_RADIUS,
                         bottom_left: SETTINGS_MODAL_RADIUS,
@@ -327,7 +378,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         )
                         .padding([6, 12])
                         .style(flat_button(
-                            p.bg_paper,
+                            p.bg_tint_solid,
                             p.bg_tint_hover,
                             ink1,
                             capsule_cut_radius(),
@@ -346,7 +397,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             )
                             .padding([6, 12])
                             .style(flat_button(
-                                p.bg_paper,
+                                p.bg_tint_solid,
                                 p.bg_tint_hover,
                                 ink1,
                                 capsule_cut_radius(),
@@ -403,7 +454,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         )
                         .padding([6, 12])
                         .style(flat_button(
-                            p.bg_paper,
+                            p.bg_tint_solid,
                             p.bg_tint_hover,
                             ink1,
                             capsule_cut_radius(),
@@ -422,7 +473,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             )
                             .padding([6, 12])
                             .style(flat_button(
-                                p.bg_paper,
+                                p.bg_tint_solid,
                                 p.bg_tint_hover,
                                 ink1,
                                 capsule_cut_radius(),
@@ -446,7 +497,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                     .style(borderless_input(p)),
                             )
                             .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
@@ -540,7 +591,8 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                     p,
                                 ),
                             ]
-                            .spacing(10),
+                            .spacing(12)
+                            .padding(Padding::from([4, 4])),
                         ]
                         .spacing(8),
                         graphics_section(app, p),
@@ -562,7 +614,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                             .color(ink1),
                                     )
                                     .padding([6, 12])
-                                    .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
                                     .on_press(Message::CycleStampLayout),
                                     button(
                                         text(app.art_intensity.label())
@@ -571,7 +623,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                             .color(ink1),
                                     )
                                     .padding([6, 12])
-                                    .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, capsule_cut_radius()))
+                                    .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
                                     .on_press(Message::CycleArtIntensity),
                                     button(
                                         text(if app.veined_logo {
@@ -592,9 +644,9 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                             ]
                             .spacing(10),
                         )
-                        .padding(Padding::from([12, 14]))
+                        .padding(Padding::from([4, 0]))
                         .width(Length::Fill)
-                        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                        .style(move |_| settings_card(p, 14.0)),
                         // Shell Environment Block (exact React SettingsModal -> General placement + editable paths)
                         column![
                             row![
@@ -632,7 +684,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                                     .style(borderless_input(p)),
                                             )
                                             .width(Length::Fill)
-                                            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
                                         ]
                                         .spacing(4)
                                         .width(Length::Fill),
@@ -647,7 +699,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                                     .style(borderless_input(p)),
                                             )
                                             .width(Length::Fill)
-                                            .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                            .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
                                         ]
                                         .spacing(4)
                                         .width(Length::Fill),
@@ -656,18 +708,20 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 ]
                                 .spacing(10),
                             )
-                            .padding(Padding::from([12, 14]))
+                            .padding(Padding::from([4, 0]))
                             .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                            .style(move |_| settings_card(p, 14.0)),
                         ]
                         .spacing(8),
+                        // App Self-Update Block
+                        super::settings_update::view_update_section(app, p),
                         // Data, SQLite DB & Settings Storage Root Block
                         column![
                             typo::field_label("数据与配置存储目录", p),
                             container(data_dir_card_col)
-                                .padding(Padding::from([12, 14]))
+                                .padding(Padding::from([4, 0]))
                                 .width(Length::Fill)
-                                .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                                .style(move |_| settings_card(p, 14.0)),
                         ]
                         .spacing(8),
                         // Default Asset Download Directory Block
@@ -690,7 +744,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                                 .style(borderless_input(p)),
                                         )
                                         .width(Length::Fill)
-                                        .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+                                        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
                                         dl_actions,
                                     ]
                                     .spacing(8)
@@ -708,9 +762,9 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 ]
                                 .spacing(8),
                             )
-                            .padding(Padding::from([12, 14]))
+                            .padding(Padding::from([4, 0]))
                             .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                            .style(move |_| settings_card(p, 14.0)),
                         ]
                         .spacing(8),
                         // Workspace Block
@@ -727,445 +781,19 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                 .spacing(8)
                                 .align_y(Alignment::Center),
                             )
-                            .padding(Padding::from([11, 14]))
+                            .padding(Padding::from([4, 0]))
                             .width(Length::Fill)
-                            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+                            .style(move |_| settings_card(p, 14.0)),
                         ]
                         .spacing(8),
                     ]
-                    .spacing(16);
+                    .spacing(22);
 
                     paper_scroll(general_col, p).height(Length::Fill).into()
                 }
-                // G05 (T19) · Editable Models & Providers
+                // G05 (T19) · Editable Models & Providers (fixed official vendors + relay decoupling)
                 SettingsTab::Models => {
-                    let mut mcol = column![
-                        row![
-                            column![
-                                typo::title("模型与提供商", TitleLevel::H2, p),
-                                typo::secondary(
-                                    "管理提供商连接与已注册的模型。",
-                                    p,
-                                ),
-                            ]
-                            .spacing(4)
-                            .width(Length::Fill),
-                            button(
-                                text("AI 调研计费/能力")
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .wrapping(text::Wrapping::None)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(ink1),
-                            )
-                            .padding([6, 12])
-                            .style(flat_button(
-                                p.bg_paper,
-                                p.bg_tint_hover,
-                                ink1,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::SettingsResearchPricing(None)),
-                            button(
-                                text("+ 新增提供商")
-                                    .size(11.5)
-                                    .font(semibold_font())
-                                    .wrapping(text::Wrapping::None)
-                                    .shaping(text::Shaping::Advanced)
-                                    .color(brand_deep),
-                            )
-                            .padding([6, 12])
-                            .style(flat_button(
-                                p.brand_soft,
-                                p.bg_tint_hover,
-                                brand_deep,
-                                capsule_cut_radius(),
-                            ))
-                            .on_press(Message::SettingsAddProvider),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(12);
-
-                    if let Some(fs) = &app.full_settings {
-                        mcol = mcol.push(
-                            container(
-                                row![
-                                    leaf_dot(7.5, brand),
-                                    column![
-                                        typo::eyebrow("当前默认编排模型", p),
-                                        typo::title(
-                                            format!("{} · {}", fs.orchestrator_provider, fs.orchestrator_model),
-                                            TitleLevel::H4,
-                                            p,
-                                        ),
-                                    ]
-                                    .spacing(2),
-                                    space::horizontal(),
-                                    typo::status_pill(
-                                        format!("思考 {}", fs.reasoning_effort),
-                                        TextTone::Success,
-                                        p,
-                                    ),
-                                ]
-                                .spacing(10)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding(Padding::from([11, 14]))
-                            .width(Length::Fill)
-                            .style(move |_| flat_surface(p.brand_mist, 14.0.into())),
-                        );
-
-                        for (idx, pr) in app.settings_draft.providers.iter().enumerate() {
-                            let is_editing = app.settings_draft.editing_provider_idx == Some(idx);
-                            let proto = match pr.api_type.as_str() {
-                                "anthropic-messages" => "Anthropic",
-                                "openai-responses" => "Responses",
-                                _ => "Chat",
-                            };
-
-                            let mut model_chips = row![].spacing(6).align_y(Alignment::Center);
-                            for mid in pr.models.iter().filter(|id| {
-                                fs.providers.iter().any(|saved| saved.id == pr.id && saved.models.contains(id))
-                            }).take(8) {
-                                let is_cur = pr.id == fs.orchestrator_provider
-                                    && *mid == fs.orchestrator_model;
-                                model_chips = model_chips.push(
-                                    button(
-                                        text(mid.clone())
-                                            .size(11.0)
-                                            .font(if is_cur { semibold_font() } else { mono_font() })
-                                            .color(if is_cur { p.brand_ink } else { ink2 }),
-                                    )
-                                    .padding([4, 9])
-                                    .style(flat_button(
-                                        if is_cur { brand } else { p.bg_paper },
-                                        p.bg_tint_hover,
-                                        ink1,
-                                        capsule_cut_radius(),
-                                    ))
-                                    .on_press(Message::SelectModel(pr.id.clone(), mid.clone())),
-                                );
-                            }
-
-                            let saved_provider =
-                                fs.providers.iter().find(|saved| saved.id == pr.id);
-                            let saved_models: Vec<&String> = pr
-                                .models
-                                .iter()
-                                .filter(|id| {
-                                    saved_provider.is_some_and(|s| s.models.contains(id))
-                                })
-                                .collect();
-                            let priced_count = saved_provider
-                                .map(|s| {
-                                    saved_models
-                                        .iter()
-                                        .filter(|id| s.model_costs.contains_key(id.as_str()))
-                                        .count()
-                                })
-                                .unwrap_or(0);
-                            let total_saved = saved_models.len();
-                            let pricing_badge = if total_saved == 0 {
-                                "待保存模型".to_string()
-                            } else if priced_count == total_saved {
-                                format!("计费 {priced_count}/{total_saved}")
-                            } else if priced_count > 0 {
-                                format!("计费 {priced_count}/{total_saved}")
-                            } else {
-                                "未配计费".to_string()
-                            };
-                            let pricing_tone = if total_saved > 0 && priced_count == total_saved {
-                                TextTone::Success
-                            } else {
-                                TextTone::Secondary
-                            };
-
-                            let has_key = pr.has_api_key || !pr.api_key_input.is_empty();
-                            let mut card_col = column![
-                                row![
-                                    typo::title(
-                                        if pr.display_name.is_empty() {
-                                            pr.id.clone()
-                                        } else {
-                                            pr.display_name.clone()
-                                        },
-                                        TitleLevel::H4,
-                                        p,
-                                    ),
-                                    typo::inline_code(proto, p),
-                                    space::horizontal(),
-                                    typo::status_pill(
-                                        pricing_badge,
-                                        pricing_tone,
-                                        p,
-                                    ),
-                                    typo::status_pill(
-                                        if has_key { "Key 已配置" } else { "未配置 Key" },
-                                        if has_key { TextTone::Success } else { TextTone::Secondary },
-                                        p,
-                                    ),
-                                    button(
-                                        text("调研计费/能力")
-                                            .size(11.0)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(brand_deep),
-                                    )
-                                    .padding([3, 9])
-                                    .style(flat_button(
-                                        p.brand_soft,
-                                        p.bg_tint_hover,
-                                        brand_deep,
-                                        999.0.into(),
-                                    ))
-                                    .on_press(Message::SettingsResearchPricing(Some(
-                                        pr.id.clone(),
-                                    ))),
-                                    button(
-                                        text(if is_editing { "收起" } else { "编辑" })
-                                            .size(11.0)
-                                            .font(semibold_font())
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(if is_editing { brand_deep } else { ink2 }),
-                                    )
-                                    .padding([3, 9])
-                                    .style(flat_button(
-                                        if is_editing { p.brand_soft } else { p.bg_paper },
-                                        p.bg_tint_hover,
-                                        ink1,
-                                        999.0.into(),
-                                    ))
-                                    .on_press(Message::SettingsEditProvider(if is_editing {
-                                        None
-                                    } else {
-                                        Some(idx)
-                                    })),
-                                ]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                                text(pr.url.clone())
-                                    .size(11.0)
-                                    .font(mono_font())
-                                    .color(ink3),
-                            ]
-                            .spacing(7);
-
-                            if !is_editing && !pr.models.is_empty() {
-                                card_col = card_col.push(paper_scroll_x(model_chips, p));
-                                // Read-only billing reference summary (populated via AI `pricing.update`)
-                                if let Some(sp) = saved_provider {
-                                    let mut priced_rows = column![].spacing(3);
-                                    let mut shown = 0usize;
-                                    for mid in &saved_models {
-                                        if let Some(cost) = sp.model_costs.get(mid.as_str()) {
-                                            if shown < 6 {
-                                                priced_rows = priced_rows.push(
-                                                    row![
-                                                        text((*mid).clone())
-                                                            .size(10.5)
-                                                            .font(mono_font())
-                                                            .color(ink2),
-                                                        space::horizontal(),
-                                                        text(cost.compact_rate_summary())
-                                                            .size(10.5)
-                                                            .font(mono_font())
-                                                            .shaping(text::Shaping::Advanced)
-                                                            .color(ink3),
-                                                    ]
-                                                    .spacing(8)
-                                                    .align_y(Alignment::Center),
-                                                );
-                                            }
-                                            shown += 1;
-                                        }
-                                    }
-                                    if shown > 0 {
-                                        if shown > 6 {
-                                            priced_rows = priced_rows.push(
-                                                text(format!("另有 {} 个模型已配置计费参考", shown - 6))
-                                                    .size(10.0)
-                                                    .shaping(text::Shaping::Advanced)
-                                                    .color(ink3),
-                                            );
-                                        }
-                                        card_col = card_col.push(
-                                            container(
-                                                column![
-                                                    text("计费参考（AI 调研自动应用）")
-                                                        .size(10.5)
-                                                        .font(semibold_font())
-                                                        .shaping(text::Shaping::Advanced)
-                                                        .color(ink2),
-                                                    priced_rows,
-                                                ]
-                                                .spacing(4),
-                                            )
-                                            .padding(Padding::from([7, 10]))
-                                            .width(Length::Fill)
-                                            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
-                                        );
-                                    } else if total_saved > 0 {
-                                        card_col = card_col.push(
-                                            text("暂无计费参考 · 点击右上角「调研计费/能力」让 AI 自动统计价格与思考等级并写入应用")
-                                                .size(10.5)
-                                                .shaping(text::Shaping::Advanced)
-                                                .color(ink3),
-                                        );
-                                    }
-                                }
-                            }
-
-                            if is_editing {
-                                let proto_pill = |label: &'static str, code: &'static str| {
-                                    let active = pr.api_type == code;
-                                    button(
-                                        text(label)
-                                            .size(11.0)
-                                            .font(if active { bold_font() } else { semibold_font() })
-                                            .shaping(text::Shaping::Advanced)
-                                            .color(if active { brand_deep } else { ink3 }),
-                                    )
-                                    .padding([4, 9])
-                                    .style(flat_button(
-                                        if active { p.brand_soft } else { p.bg_paper },
-                                        p.bg_tint_hover,
-                                        ink1,
-                                        999.0.into(),
-                                    ))
-                                    .on_press(Message::SettingsProviderField(
-                                        idx,
-                                        ProviderField::ApiType,
-                                        code.into(),
-                                    ))
-                                };
-
-                                card_col = card_col.push(
-                                    container(
-                                        column![
-                                            row![
-                                                column![
-                                                    typo::field_label("显示名称", p),
-                                                    container(
-                                                        text_input("例如：OpenAI / DeepSeek", &pr.display_name)
-                                                            .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::DisplayName, v))
-                                                            .size(12.0)
-                                                            .padding([6, 9])
-                                                            .style(borderless_input(p)),
-                                                    )
-                                                    .width(Length::Fill)
-                                                    .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
-                                                ]
-                                                .spacing(4)
-                                                .width(Length::Fill),
-                                                column![
-                                                    typo::field_label("提供商 ID", p),
-                                                    container(
-                                                        text_input("provider_id", &pr.id)
-                                                            .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::Id, v))
-                                                            .size(12.0)
-                                                            .font(mono_font())
-                                                            .padding([6, 9])
-                                                            .style(borderless_input(p)),
-                                                    )
-                                                    .width(Length::Fill)
-                                                    .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
-                                                ]
-                                                .spacing(4)
-                                                .width(Length::Fill),
-                                            ]
-                                            .spacing(8),
-                                            row![
-                                                typo::field_label("接口协议", p),
-                                                proto_pill("OpenAI Chat", "openai-completions"),
-                                                proto_pill("OpenAI Responses", "openai-responses"),
-                                                proto_pill("Anthropic Messages", "anthropic-messages"),
-                                            ]
-                                            .spacing(6)
-                                            .align_y(Alignment::Center),
-                                            column![
-                                                typo::field_label("Base URL", p),
-                                                container(
-                                                    text_input("https://api.openai.com/v1", &pr.url)
-                                                        .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::Url, v))
-                                                        .size(12.0)
-                                                        .font(mono_font())
-                                                        .padding([6, 9])
-                                                        .style(borderless_input(p)),
-                                                )
-                                                .width(Length::Fill)
-                                                .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
-                                            ]
-                                            .spacing(4),
-                                            column![
-                                                typo::field_label(
-                                                    if pr.has_api_key {
-                                                        "API Key（已配置，留空保持原 Key 不变）"
-                                                    } else {
-                                                        "API Key"
-                                                    },
-                                                    p,
-                                                ),
-                                                container(
-                                                    text_input("sk-...", &pr.api_key_input)
-                                                        .on_input(move |v| Message::SettingsProviderField(idx, ProviderField::ApiKey, v))
-                                                        .secure(true)
-                                                        .size(12.0)
-                                                        .font(mono_font())
-                                                        .padding([6, 9])
-                                                        .style(borderless_input(p)),
-                                                )
-                                                .width(Length::Fill)
-                                                .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
-                                            ]
-                                            .spacing(4),
-                                            super::settings_model_directory::model_directory(
-                                                pr,
-                                                idx,
-                                                (pr.id == fs.orchestrator_provider)
-                                                    .then_some(fs.orchestrator_model.as_str()),
-                                                app.settings_draft.saving,
-                                                p,
-                                            ),
-                                            row![
-                                                space::horizontal(),
-                                                button(
-                                                    text("删除此提供商")
-                                                        .size(11.5)
-                                                        .font(semibold_font())
-                                                        .shaping(text::Shaping::Advanced)
-                                                        .color(coral),
-                                                )
-                                                .padding([5, 11])
-                                                .style(flat_button(p.coral_soft, p.bg_tint_hover, coral, 999.0.into()))
-                                                .on_press(Message::SettingsDeleteProvider(idx)),
-                                            ],
-                                        ]
-                                        .spacing(8),
-                                    )
-                                    .width(Length::Fill)
-                                    .padding(Padding::from([10, 12]))
-                                    .style(move |_| flat_surface(p.bg_tint_panel, 12.0.into())),
-                                );
-                            }
-
-                            mcol = mcol.push(
-                                container(card_col)
-                                    .padding(Padding::from([12, 14]))
-                                    .width(Length::Fill)
-                                    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
-                            );
-                        }
-                    } else {
-                        mcol = mcol.push(
-                            text("正在读取模型与提供商配置…")
-                                .size(12.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink3),
-                        );
-                    }
-                    paper_scroll(mcol, p).height(Length::Fill).into()
+                    super::settings_vendors::view_models_tab(app, p)
                 }
                 // G05 (T20) · Editable Special Models (`专用模型`)
                 SettingsTab::SpecialModels => {
@@ -1230,7 +858,7 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                                     )
                                     .padding(Padding::from([9, 12]))
                                     .width(Length::Fill)
-                                    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+                                    .style(move |_| settings_card(p, 12.0)),
                                 );
                             }
                         }
@@ -1331,8 +959,8 @@ pub(super) fn view_settings_modal_card<'a>(app: &'a AppRuntime, p: Palette) -> E
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding(Padding::from([8, 14]))
-                    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+                    .padding(Padding::from([6, 4]))
+                    .style(move |_| flat_surface(Color::TRANSPARENT, 0.0.into())),
                 );
             }
 
@@ -1421,12 +1049,7 @@ fn paper_swatch_card<'a>(
     )
     .width(Length::Fill)
     .padding(10)
-    .style(flat_button(
-        if active { p.brand_soft } else { p.bg_tint_solid },
-        p.bg_tint_hover,
-        ink1,
-        14.0.into(),
-    ))
+    .style(choice_card_button_style(p, active, 14.0))
     .on_press(Message::SetTone(target))
     .into()
 }
@@ -1441,7 +1064,7 @@ pub(super) fn stat_pill<'a>(label: &'static str, count: usize, p: Palette) -> El
     )
     .width(Length::Fill)
     .padding(Padding::from([10, 14]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+    .style(move |_| settings_card(p, 14.0))
     .into()
 }
 

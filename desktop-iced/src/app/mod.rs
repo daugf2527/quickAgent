@@ -62,6 +62,10 @@ impl QuickAgentApp {
         let dl = self.state.download_dir.trim();
         prefs.download_dir = (!dl.is_empty()).then(|| strip_verbatim_prefix(dl));
         prefs.snow_enabled = self.state.weather.scene == crate::weather::Scene::Snow;
+        prefs.auto_check_updates = self.state.app_update.auto_check;
+        let us = self.state.app_update.source_url.trim();
+        prefs.update_source_url = (!us.is_empty()).then(|| us.to_owned());
+        prefs.skipped_update_version = self.state.app_update.skipped_version.clone();
         save_ui_prefs(&prefs);
     }
 
@@ -210,6 +214,7 @@ impl QuickAgentApp {
         match msg {
             Message::Weather(action) => self.update_weather(action),
             Message::Import(message) => self.update_import(message),
+            Message::SkillHub(message) => self.update_skill_hub(message),
             Message::Db(message) => self.update_db(message),
             Message::Markdown(message) => self.update_markdown(message),
             Message::Word(message) => self.update_word(message),
@@ -305,6 +310,15 @@ impl QuickAgentApp {
                 | Message::OpenDataDir
                 | Message::RelaunchApp
                 | Message::OpenDirInOs(..)
+                | Message::CheckForUpdates { .. }
+                | Message::UpdatesChecked { .. }
+                | Message::StartAppUpdate
+                | Message::AppUpdateApplied(..)
+                | Message::SkipAvailableUpdate
+                | Message::OpenReleasePage(..)
+                | Message::SettingsUpdateSourceChanged(..)
+                | Message::SettingsToggleAutoCheckUpdates
+                | Message::SettingsResetUpdateSource
                 | Message::ImageMenuAnchor(..)
                 | Message::ImageMenu(..)
                 | Message::ImageMenuAction(..)
@@ -655,6 +669,9 @@ impl QuickAgentApp {
                 | Message::SkillWbDistillToBlueprint(..)
                 | Message::SettingsEditProvider(..)
                 | Message::SettingsAddProvider
+                | Message::SettingsActivateVendor(..)
+                | Message::SettingsResetVendorUrl(..)
+                | Message::SettingsTogglePresetModel(..)
                 | Message::SettingsResearchPricing(..)
                 | Message::SettingsDeleteProvider(..)
                 | Message::SettingsProviderField(..)

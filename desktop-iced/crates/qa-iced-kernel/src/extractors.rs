@@ -1023,6 +1023,39 @@ impl ModelCostEntry {
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
+pub struct ModelCapSummary {
+    pub context_window: Option<usize>,
+    pub max_output_tokens: Option<usize>,
+    pub reasoning_efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub fast_mode: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct ModelPresetInfo {
+    pub id: String,
+    pub vendor_id: String,
+    pub context_window: usize,
+    pub max_output_tokens: usize,
+    pub reasoning_efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub fast_mode: bool,
+    pub cost: Option<ModelCostEntry>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct VendorPresetInfo {
+    pub id: String,
+    pub name: String,
+    pub default_base_url: String,
+    pub default_api_type: String,
+    pub model_ids: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
 pub struct ProviderEntry {
     pub id: String,
     pub display_name: String,
@@ -1031,6 +1064,13 @@ pub struct ProviderEntry {
     pub models: Vec<String>,
     pub has_api_key: bool,
     pub model_costs: HashMap<String, ModelCostEntry>,
+    pub preset_vendor: Option<String>,
+    pub explicit_preset_vendor: Option<String>,
+    pub official_base_url: Option<String>,
+    pub is_relay: bool,
+    pub cost_multiplier: f64,
+    pub model_spec_sources: HashMap<String, String>,
+    pub model_capabilities: HashMap<String, ModelCapSummary>,
 }
 
 #[allow(dead_code)]
@@ -1038,6 +1078,8 @@ pub struct ProviderEntry {
 pub struct FullSettingsData {
     pub revision: String,
     pub providers: Vec<ProviderEntry>,
+    pub vendor_presets: Vec<VendorPresetInfo>,
+    pub model_presets: HashMap<String, ModelPresetInfo>,
     pub orchestrator_provider: String,
     pub orchestrator_model: String,
     pub reasoning_effort: String,
@@ -1054,6 +1096,27 @@ pub struct FullSettingsData {
     pub blueprint_archivist_effort: String,
     pub blueprint_archivist_mode: String,
     pub raw: Value,
+}
+
+fn parse_cost_entry(c: &Value) -> Option<ModelCostEntry> {
+    let input = c["input"].as_f64()?;
+    let output = c["output"].as_f64()?;
+    Some(ModelCostEntry {
+        input,
+        output,
+        cache_read: c["cacheRead"]
+            .as_f64()
+            .or_else(|| c["cache_read"].as_f64()),
+        cache_write: c["cacheWrite"]
+            .as_f64()
+            .or_else(|| c["cache_write"].as_f64()),
+        currency: c["currency"].as_str().unwrap_or("USD").to_owned(),
+        source: c["source"].as_str().map(str::to_owned),
+        updated_at: c["updatedAt"]
+            .as_str()
+            .or_else(|| c["updated_at"].as_str())
+            .map(str::to_owned),
+    })
 }
 
 pub fn parse_full_settings(raw: Value) -> FullSettingsData {
@@ -1089,31 +1152,67 @@ pub fn parse_full_settings(raw: Value) -> FullSettingsData {
                         .as_object()
                         .map(|map| {
                             map.iter()
-                                .filter_map(|(mid, c)| {
-                                    let input = c["input"].as_f64()?;
-                                    let output = c["output"].as_f64()?;
-                                    Some((
+                                .filter_map(|(mid, c)| Some((mid.clone(), parse_cost_entry(c)?)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    preset_vendor: p["preset_vendor"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    explicit_preset_vendor: p["explicit_preset_vendor"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    official_base_url: p["official_base_url"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                    is_relay: p["is_relay"].as_bool().unwrap_or(false),
+                    cost_multiplier: p["cost_multiplier"]
+                        .as_f64()
+                        .filter(|m| m.is_finite() && *m > 0.0)
+                        .unwrap_or(1.0),
+                    model_spec_sources: p["model_spec_sources"]
+                        .as_object()
+                        .map(|map| {
+                            map.iter()
+                                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    model_capabilities: p["model_capabilities"]
+                        .as_object()
+                        .map(|map| {
+                            map.iter()
+                                .map(|(mid, cap)| {
+                                    let efforts = cap["reasoning_efforts"]
+                                        .as_array()
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    (
                                         mid.clone(),
-                                        ModelCostEntry {
-                                            input,
-                                            output,
-                                            cache_read: c["cacheRead"]
-                                                .as_f64()
-                                                .or_else(|| c["cache_read"].as_f64()),
-                                            cache_write: c["cacheWrite"]
-                                                .as_f64()
-                                                .or_else(|| c["cache_write"].as_f64()),
-                                            currency: c["currency"]
+                                        ModelCapSummary {
+                                            context_window: cap["context_window"]
+                                                .as_u64()
+                                                .and_then(|n| usize::try_from(n).ok()),
+                                            max_output_tokens: cap["max_output_tokens"]
+                                                .as_u64()
+                                                .and_then(|n| usize::try_from(n).ok()),
+                                            reasoning_efforts: efforts,
+                                            default_effort: cap["default_effort"]
                                                 .as_str()
-                                                .unwrap_or("USD")
-                                                .to_owned(),
-                                            source: c["source"].as_str().map(str::to_owned),
-                                            updated_at: c["updatedAt"]
-                                                .as_str()
-                                                .or_else(|| c["updated_at"].as_str())
                                                 .map(str::to_owned),
+                                            fast_mode: cap["fast_mode"].as_bool().unwrap_or(false),
                                         },
-                                    ))
+                                    )
                                 })
                                 .collect()
                         })
@@ -1122,9 +1221,68 @@ pub fn parse_full_settings(raw: Value) -> FullSettingsData {
                 .collect()
         })
         .unwrap_or_default();
+
+    let mut vendor_presets = Vec::new();
+    let mut model_presets = HashMap::new();
+    if let Some(vendors) = raw["model_presets"]["vendors"].as_array() {
+        for v in vendors {
+            let vid = v["id"].as_str().unwrap_or("").to_owned();
+            if vid.is_empty() {
+                continue;
+            }
+            let mut model_ids = Vec::new();
+            if let Some(models) = v["models"].as_object() {
+                for (mid, mp) in models {
+                    model_ids.push(mid.clone());
+                    let efforts = mp["reasoning_efforts"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|val| val.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    model_presets.insert(
+                        mid.to_ascii_lowercase(),
+                        ModelPresetInfo {
+                            id: mid.clone(),
+                            vendor_id: vid.clone(),
+                            context_window: mp["context_window"]
+                                .as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .unwrap_or(0),
+                            max_output_tokens: mp["max_output_tokens"]
+                                .as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .unwrap_or(0),
+                            reasoning_efforts: efforts,
+                            default_effort: mp["default_effort"].as_str().map(str::to_owned),
+                            fast_mode: mp["fast_mode"].as_bool().unwrap_or(false),
+                            cost: mp.get("cost").and_then(parse_cost_entry),
+                        },
+                    );
+                }
+            }
+            // Sort newest version models first for easier selection in UI.
+            model_ids.sort_by(|a, b| b.cmp(a));
+            vendor_presets.push(VendorPresetInfo {
+                id: vid,
+                name: v["name"].as_str().unwrap_or("").to_owned(),
+                default_base_url: v["default_base_url"].as_str().unwrap_or("").to_owned(),
+                default_api_type: v["default_api_type"]
+                    .as_str()
+                    .unwrap_or("openai-completions")
+                    .to_owned(),
+                model_ids,
+            });
+        }
+    }
+
     FullSettingsData {
         revision: raw["revision"].as_str().unwrap_or("").to_owned(),
         providers,
+        vendor_presets,
+        model_presets,
         orchestrator_provider: raw["orchestrator_provider"].as_str().unwrap_or("").to_owned(),
         orchestrator_model: raw["orchestrator_model"].as_str().unwrap_or("").to_owned(),
         reasoning_effort: raw["reasoning_effort"].as_str().unwrap_or("").to_owned(),

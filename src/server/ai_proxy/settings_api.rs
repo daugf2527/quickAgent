@@ -181,6 +181,10 @@ pub(super) struct ProviderEdit {
     url: String,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    preset_vendor: Option<String>,
+    #[serde(default)]
+    cost_multiplier: Option<f64>,
     #[serde(default = "default_api_type")]
     api_type: String,
     #[serde(default)]
@@ -436,6 +440,28 @@ pub(super) fn save_settings(
                 == draft.models.len(),
             "provider {id} has duplicate model IDs"
         );
+        let normalized_preset_vendor = match nonempty(draft.preset_vendor) {
+            None => None,
+            Some(v) if v.eq_ignore_ascii_case("custom") || v.eq_ignore_ascii_case("none") => {
+                Some("custom".to_owned())
+            }
+            Some(v) => {
+                let canonical = crate::model::model_presets::canonical_vendor_id(&v)
+                    .with_context(|| format!("provider {id} has unknown official vendor preset: {v}"))?;
+                Some(canonical.to_owned())
+            }
+        };
+        if let Some(mult) = draft.cost_multiplier {
+            anyhow::ensure!(
+                mult.is_finite() && mult > 0.0 && mult <= 100.0,
+                "provider {id} cost_multiplier must be between 0 and 100"
+            );
+        }
+        let effective_vendor_hint: Option<&'static str> = match normalized_preset_vendor.as_deref() {
+            Some("custom") => None,
+            Some(v) => crate::model::model_presets::canonical_vendor_id(v),
+            None => crate::model::model_presets::infer_vendor_id(&id, url.as_str(), &draft.models),
+        };
         let configured = draft.model_capabilities.unwrap_or_else(|| {
             config
                 .model_capabilities
@@ -445,10 +471,26 @@ pub(super) fn save_settings(
         });
         let mut capabilities = HashMap::new();
         for model in &draft.models {
+            let builtin = built_in_capabilities_for_vendor(effective_vendor_hint, model);
             let mut capability = configured
                 .get(model)
                 .cloned()
-                .unwrap_or_else(|| built_in_capabilities(model));
+                .unwrap_or_else(|| builtin.clone());
+            if capability.reasoning_efforts.is_empty() && !builtin.reasoning_efforts.is_empty() {
+                capability.reasoning_efforts = builtin.reasoning_efforts.clone();
+                if capability.default_effort.is_none() {
+                    capability.default_effort = builtin.default_effort.clone();
+                }
+                if !capability.fast_mode {
+                    capability.fast_mode = builtin.fast_mode;
+                }
+            }
+            if capability.context_window.is_none() {
+                capability.context_window = builtin.context_window;
+            }
+            if capability.max_output_tokens.is_none() {
+                capability.max_output_tokens = builtin.max_output_tokens;
+            }
             // A settings payload cannot manufacture successful probe evidence.
             capability.image_probe = config
                 .model_capabilities
@@ -577,6 +619,23 @@ pub(super) fn save_settings(
             None => {
                 provider.extra.remove("displayName");
             }
+        }
+        match normalized_preset_vendor {
+            Some(v) => {
+                provider.extra.insert("presetVendor".into(), json!(v));
+            }
+            None => {
+                provider.extra.remove("presetVendor");
+            }
+        }
+        match draft.cost_multiplier {
+            Some(m) if (m - 1.0).abs() >= 1e-9 => {
+                provider.extra.insert("costMultiplier".into(), json!(m));
+            }
+            Some(_) => {
+                provider.extra.remove("costMultiplier");
+            }
+            None => {}
         }
         providers.insert(id, provider);
     }
@@ -815,6 +874,16 @@ pub(super) fn save_settings(
             item.insert("displayName".into(), name.clone());
         } else {
             item.remove("displayName");
+        }
+        if let Some(vendor) = provider.extra.get("presetVendor") {
+            item.insert("presetVendor".into(), vendor.clone());
+        } else {
+            item.remove("presetVendor");
+        }
+        if let Some(mult) = provider.extra.get("costMultiplier") {
+            item.insert("costMultiplier".into(), mult.clone());
+        } else {
+            item.remove("costMultiplier");
         }
         let mut models = Vec::new();
         for model in provider.model_map.values() {

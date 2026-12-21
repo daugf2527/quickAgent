@@ -137,7 +137,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 .width(Length::Fill)
                 .padding([6, 9])
                 .style(flat_button(
-                    if active { p.bg_paper } else { Color::TRANSPARENT },
+                    if active { p.brand_soft } else { Color::TRANSPARENT },
                     p.bg_tint_hover,
                     ink1,
                     9.0.into(),
@@ -189,7 +189,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
             .width(Length::Fill)
             .padding([6, 9])
             .style(flat_button(
-                if kg_all_active { p.bg_paper } else { Color::TRANSPARENT },
+                if kg_all_active { p.brand_soft } else { Color::TRANSPARENT },
                 p.bg_tint_hover,
                 ink1,
                 9.0.into(),
@@ -372,7 +372,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                     .width(Length::Fill)
                     .padding([6, 9])
                     .style(flat_button(
-                        if active { p.bg_paper } else { Color::TRANSPARENT },
+                        if active { p.brand_soft } else { Color::TRANSPARENT },
                         p.bg_tint_hover,
                         ink1,
                         9.0.into(),
@@ -403,7 +403,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         )
         .padding([4, 9])
         .width(Length::Fill)
-        .style(move |_| flat_surface(p.bg_paper, 9.0.into())),
+        .style(move |_| flat_surface(p.bg_tint_solid, 9.0.into())),
     );
     rail_col = rail_col.push(gcol);
 
@@ -450,7 +450,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         .width(Length::Fill)
         .padding([7, 10])
         .style(flat_button(
-            if active { p.bg_paper } else { Color::TRANSPARENT },
+            if active { p.brand_soft } else { Color::TRANSPARENT },
             p.bg_tint_hover,
             ink1,
             9.0.into(),
@@ -485,7 +485,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .height(Length::Fixed(52.0))
+            .height(Length::Fixed(48.0))
             .align_y(Alignment::Center),
             paper_scroll(rail_col, p).height(Length::Fill),
         ]
@@ -500,7 +500,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
         bottom: 14.0,
         left: 14.0,
     })
-    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
     // 2. Right Top 52px Header (matching CodexHeader & GitHeader)
     let seg_btn = |target: BlueprintTab, label: &'static str| {
@@ -602,9 +602,16 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                     };
                 let zoom_summary = text(format!("{} 个实体 · {} 条关系", kg.kg.nodes.len(), kg.kg.edges.len()))
                     .size(11.2).wrapping(text::Wrapping::None).shaping(text::Shaping::Advanced).color(ink3);
-                let scope_filter = text_input("筛选类型 / 领域 / 标签", &app.blueprint.scope_query)
-                    .on_input(|value| Message::BlueprintFieldChanged(BlueprintField::ScopeQuery, value))
-                    .size(10.5).padding([3, 7]).width(Length::Fixed(178.0));
+                let scope_filter = container(
+                    text_input("筛选类型 / 领域 / 标签", &app.blueprint.scope_query)
+                        .on_input(|value| Message::BlueprintFieldChanged(BlueprintField::ScopeQuery, value))
+                        .size(11.0)
+                        .padding([3, 2])
+                        .style(borderless_input(p)),
+                )
+                .padding([2, 9])
+                .width(Length::Fixed(192.0))
+                .style(move |_| flat_surface(p.bg_tint_solid, 8.0.into()));
                 let reset_view = button(text("重置视角").size(11.0).wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced).color(ink2))
                     .padding([3, 9]).style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, capsule_cut_radius()))
@@ -663,9 +670,11 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         "知识图谱检测到相似类 {} 与 {}（原因：{}），请检查是否需要合并或抽取基类，并更新对应 JS 蓝图模块。",
                         pair.a, pair.b, pair.reason
                     );
+                    let ochre = rgba(p.ochre);
                     canvas_col = canvas_col.push(
                         container(
                             row![
+                                leaf_dot(6.0, ochre),
                                 text(format!(
                                     "相似类提示 ({})：{} ↔ {} · {}",
                                     kg.kg.similar_pairs.len(),
@@ -673,9 +682,9 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                                     pair.b,
                                     pair.reason
                                 ))
-                                .size(11.2)
+                                .size(11.0)
                                 .shaping(text::Shaping::Advanced)
-                                .color(rgba(p.ochre))
+                                .color(ink2)
                                 .width(Length::Fill),
                                 button(
                                     text("交由助手复核 ↗")
@@ -683,13 +692,13 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                                         .font(semibold_font())
                                         .wrapping(text::Wrapping::None)
                                         .shaping(text::Shaping::Advanced)
-                                        .color(rgba(p.ochre)),
+                                        .color(brand_deep),
                                 )
                                 .padding([3, 9])
                                 .style(flat_button(
                                     p.bg_paper,
                                     p.bg_tint_hover,
-                                    ink1,
+                                    brand_deep,
                                     capsule_cut_radius(),
                                 ))
                                 .on_press(Message::BlueprintAgentSend(Some(merge_prompt))),
@@ -699,7 +708,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                         )
                         .padding([6, 12])
                         .width(Length::Fill)
-                        .style(move |_| flat_surface(p.ochre_soft, 10.0.into())),
+                        .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
                     );
                 }
 
@@ -724,7 +733,7 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                 )
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(move |_| flat_surface(p.bg_tint_panel, 16.0.into()))
+                .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
                 .into();
                 let graph_and_inspector: Element<'a, Message> = if app.window_width < 1100.0 {
                     paper_scroll(
@@ -737,10 +746,14 @@ pub fn view_blueprint<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Messag
                     .height(Length::Fill)
                     .into()
                 } else {
-                    row![graph_canvas, panel_resizer(app, ResizeSide::BlueprintRight, p), right_drawer]
-                        .spacing(2)
-                        .height(Length::Fill)
-                        .into()
+                    row![
+                        graph_canvas,
+                        panel_resizer(app, ResizeSide::BlueprintRight, p),
+                        right_drawer,
+                    ]
+                    .spacing(0)
+                    .height(Length::Fill)
+                    .into()
                 };
                 canvas_col = canvas_col.push(graph_and_inspector);
                 canvas_col.into()

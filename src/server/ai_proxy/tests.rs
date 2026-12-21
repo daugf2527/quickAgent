@@ -986,3 +986,82 @@ use super::*;
         services.shutdown();
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn official_vendor_relay_resolves_specs_family_inheritance_and_cost_multiplier() {
+        let root = std::env::temp_dir().join(format!(
+            "vendor-relay-specs-{}",
+            crate::media::visual_artifacts::new_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("providers.yml");
+        let rev = disk_revision(&path).unwrap();
+        let edit = json!({
+            "revision": rev,
+            "providers": [
+                {
+                    "id": "openai",
+                    "display_name": "OpenAI (中转)",
+                    "preset_vendor": "openai",
+                    "url": "https://my-relay.example.com/v1",
+                    "api_type": "openai-responses",
+                    "cost_multiplier": 0.5,
+                    "models": ["gpt-6.3-astra", "gpt-6.4-astra"]
+                },
+                {
+                    "id": "my-local",
+                    "display_name": "私有部署",
+                    "preset_vendor": "custom",
+                    "url": "http://127.0.0.1:11434/v1",
+                    "api_type": "openai-completions",
+                    "models": ["custom-local-model"]
+                }
+            ],
+            "orchestrator_provider": "openai",
+            "orchestrator_model": "gpt-6.3-astra"
+        });
+        let (saved, saved_rev) = save_settings(&path, serde_json::from_value(edit).unwrap())
+            .unwrap()
+            .unwrap();
+        let view = settings_view(&saved, saved_rev);
+        let providers = view["providers"].as_array().unwrap();
+        let openai = providers.iter().find(|p| p["id"] == "openai").unwrap();
+        assert_eq!(openai["preset_vendor"], "openai");
+        assert_eq!(openai["is_relay"], true);
+        assert_eq!(openai["official_base_url"], "https://api.openai.com/v1");
+        assert_eq!(openai["cost_multiplier"], 0.5);
+        // Exact match (gpt-6.3-astra) and unseen future sibling (gpt-6.4-astra) both get official specs + scaled cost.
+        assert_eq!(openai["model_spec_sources"]["gpt-6.3-astra"], "official");
+        assert_eq!(openai["model_spec_sources"]["gpt-6.4-astra"], "official-family");
+        assert_eq!(openai["model_costs"]["gpt-6.3-astra"]["input"], 4.0);
+        assert_eq!(openai["model_costs"]["gpt-6.3-astra"]["output"], 20.0);
+        assert_eq!(openai["model_costs"]["gpt-6.3-astra"]["cacheRead"], 0.2);
+        assert_eq!(openai["model_costs"]["gpt-6.4-astra"]["input"], 4.0);
+        assert_eq!(
+            openai["model_capabilities"]["gpt-6.4-astra"]["context_window"],
+            1_050_000
+        );
+        assert_eq!(
+            openai["model_capabilities"]["gpt-6.4-astra"]["reasoning_efforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+
+        let local = providers.iter().find(|p| p["id"] == "my-local").unwrap();
+        assert!(local["preset_vendor"].is_null());
+        assert_eq!(local["is_relay"], false);
+        assert!(local["model_costs"].as_object().unwrap().is_empty());
+
+        // Reload from disk and verify persistence + runtime route costs.
+        let reloaded = load_config(&path).unwrap();
+        let mut agent_state = crate::server::agent_service::tests::test_state(
+            &root,
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        apply_agent_config(&mut agent_state, &reloaded);
+        let route = &agent_state.provider_routes["openai"];
+        assert_eq!(route.model_costs["gpt-6.3-astra"].input, 4.0);
+        assert_eq!(route.model_costs["gpt-6.4-astra"].output, 20.0);
+        assert_eq!(route.context_windows["gpt-6.4-astra"], 1_050_000);
+
+        let _ = std::fs::remove_dir_all(root);
+    }

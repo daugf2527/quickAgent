@@ -56,8 +56,91 @@ pub(super) struct ModelCapabilities {
     pub(super) image_probe: Option<Value>,
 }
 
-pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
-    if let Some(preset) = crate::model::model_presets::lookup_preset(model) {
+impl ProviderConfig {
+    pub(super) fn explicit_preset_vendor(&self) -> Option<&str> {
+        self.extra
+            .get("presetVendor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub(super) fn preset_vendor(&self, provider_id: &str) -> Option<&'static str> {
+        match self.explicit_preset_vendor() {
+            Some(v) if v.eq_ignore_ascii_case("custom") || v.eq_ignore_ascii_case("none") => None,
+            Some(v) => crate::model::model_presets::canonical_vendor_id(v),
+            None => {
+                let models: Vec<String> = self.model_map.keys().cloned().collect();
+                crate::model::model_presets::infer_vendor_id(provider_id, &self.url, &models)
+            }
+        }
+    }
+
+    pub(super) fn cost_multiplier(&self) -> f64 {
+        self.extra
+            .get("costMultiplier")
+            .and_then(Value::as_f64)
+            .filter(|m| m.is_finite() && *m > 0.0 && *m <= 100.0)
+            .unwrap_or(1.0)
+    }
+
+    pub(super) fn resolve_official_preset(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<crate::model::model_presets::ResolvedPreset> {
+        let vendor_hint = self.preset_vendor(provider_id);
+        let upstream = self
+            .model_map
+            .get(model_id)
+            .map(String::as_str)
+            .unwrap_or(model_id);
+        crate::model::model_presets::lookup_preset_resolved(vendor_hint, upstream)
+            .or_else(|| crate::model::model_presets::lookup_preset_resolved(vendor_hint, model_id))
+    }
+
+    /// Resolve effective model cost: explicit per-model override in `providers.yml`
+    /// takes precedence; otherwise falls back to official vendor preset pricing
+    /// scaled by `cost_multiplier`.
+    pub(super) fn effective_model_cost(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<(crate::model::model_settings::ModelCost, &'static str)> {
+        if let Some(cost) = self
+            .model_metadata
+            .get(model_id)
+            .and_then(|m| m.get("cost"))
+            .and_then(|c| serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone()).ok())
+        {
+            return Some((cost, "custom"));
+        }
+        let resolved = self.resolve_official_preset(provider_id, model_id)?;
+        let mut cost = resolved.preset.cost.clone()?.scaled(self.cost_multiplier());
+        if cost.source.is_none() {
+            let vendor_name = crate::model::model_presets::vendor_preset(resolved.vendor_id)
+                .map(|v| v.name.as_str())
+                .unwrap_or(resolved.vendor_id);
+            let label = match resolved.match_kind {
+                crate::model::model_presets::PresetMatchKind::Exact => {
+                    format!("{vendor_name} 官方规格")
+                }
+                crate::model::model_presets::PresetMatchKind::FamilyInherited => {
+                    format!("{vendor_name} 官方同系列 ({})", resolved.matched_model_id)
+                }
+            };
+            cost.source = Some(label);
+        }
+        Some((cost, resolved.match_kind.as_source_tag()))
+    }
+}
+
+pub(super) fn built_in_capabilities_for_vendor(
+    vendor_hint: Option<&str>,
+    model: &str,
+) -> ModelCapabilities {
+    if let Some(resolved) = crate::model::model_presets::lookup_preset_resolved(vendor_hint, model) {
+        let preset = resolved.preset;
         ModelCapabilities {
             tool_calling: None,
             reasoning_efforts: preset.reasoning_efforts.clone(),
@@ -75,6 +158,7 @@ pub(super) fn built_in_capabilities(model: &str) -> ModelCapabilities {
 
 pub(super) fn effective_context_window(
     provider: &ProviderConfig,
+    provider_id: &str,
     capability: Option<&ModelCapabilities>,
     id: &str,
 ) -> Option<usize> {
@@ -89,19 +173,15 @@ pub(super) fn effective_context_window(
         .and_then(|cap| cap.context_window)
         .filter(|n| *n > 0);
     declared.or(from_cap).or_else(|| {
-        let upstream = provider
-            .model_map
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or(id);
-        crate::model::model_presets::lookup_preset(upstream)
-            .or_else(|| crate::model::model_presets::lookup_preset(id))
-            .map(|preset| preset.context_window)
+        provider
+            .resolve_official_preset(provider_id, id)
+            .map(|resolved| resolved.preset.context_window)
     })
 }
 
 pub(super) fn effective_max_output_tokens(
     provider: &ProviderConfig,
+    provider_id: &str,
     capability: Option<&ModelCapabilities>,
     id: &str,
 ) -> Option<usize> {
@@ -114,14 +194,9 @@ pub(super) fn effective_max_output_tokens(
         .and_then(|cap| cap.max_output_tokens)
         .filter(|n| *n > 0);
     declared.or(from_cap).or_else(|| {
-        let upstream = provider
-            .model_map
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or(id);
-        crate::model::model_presets::lookup_preset(upstream)
-            .or_else(|| crate::model::model_presets::lookup_preset(id))
-            .map(|preset| preset.max_output_tokens)
+        provider
+            .resolve_official_preset(provider_id, id)
+            .map(|resolved| resolved.preset.max_output_tokens)
     })
 }
 
@@ -272,7 +347,7 @@ pub(crate) fn apply_agent_config(
                                 .model_capabilities
                                 .get(name)
                                 .and_then(|models| models.get(id));
-                            if let Some(tokens) = effective_max_output_tokens(provider, cap, id) {
+                            if let Some(tokens) = effective_max_output_tokens(provider, name, cap, id) {
                                 limits.entry(upstream.clone()).or_insert(tokens);
                             }
                         }
@@ -303,7 +378,7 @@ pub(crate) fn apply_agent_config(
                                 .model_capabilities
                                 .get(name)
                                 .and_then(|models| models.get(id));
-                            if let Some(tokens) = effective_context_window(provider, cap, id) {
+                            if let Some(tokens) = effective_context_window(provider, name, cap, id) {
                                 windows.entry(upstream.clone()).or_insert(tokens);
                             }
                         }
@@ -323,11 +398,7 @@ pub(crate) fn apply_agent_config(
                                 .collect();
                         for (id, upstream) in &provider.model_map {
                             if !costs.contains_key(id) && !costs.contains_key(upstream) {
-                                if let Some(cost) =
-                                    crate::model::model_presets::lookup_preset(upstream)
-                                        .or_else(|| crate::model::model_presets::lookup_preset(id))
-                                        .and_then(|preset| preset.cost.clone())
-                                {
+                                if let Some((cost, _)) = provider.effective_model_cost(name, id) {
                                     costs.insert(id.clone(), cost);
                                 }
                             }
@@ -356,9 +427,9 @@ pub(crate) fn apply_agent_config(
                             })
                             .collect();
                         for (id, upstream) in &provider.model_map {
-                            if let Some(threshold) = crate::model::model_presets::lookup_preset(upstream)
-                                .or_else(|| crate::model::model_presets::lookup_preset(id))
-                                .and_then(|preset| preset.long_context_threshold)
+                            if let Some(threshold) = provider
+                                .resolve_official_preset(name, id)
+                                .and_then(|resolved| resolved.preset.long_context_threshold)
                             {
                                 thresholds.entry(upstream.clone()).or_insert(threshold);
                             }
@@ -702,6 +773,8 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
                         "displayName",
                         "prefixSystemMessages",
                         "contextRequestOptions",
+                        "presetVendor",
+                        "costMultiplier",
                     ]
                     .into_iter()
                     .filter_map(|key| Some((key.to_owned(), entry.get(key)?.clone())))
@@ -789,13 +862,14 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
         .transpose()?
         .unwrap_or_default();
     for (provider_id, provider) in &config.providers {
+        let vendor_hint = provider.preset_vendor(provider_id);
         let models = config
             .model_capabilities
             .entry(provider_id.clone())
             .or_default();
         for model_id in provider.model_map.keys() {
             if !models.contains_key(model_id) {
-                let builtin = built_in_capabilities(model_id);
+                let builtin = built_in_capabilities_for_vendor(vendor_hint, model_id);
                 models.insert(
                     model_id.clone(),
                     ModelCapabilities {
@@ -807,13 +881,13 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
         }
         for (model, capability) in models {
             // Precedence: explicit generation settings > explicit model entry
-            // `reasoningEfforts` > built-in vendor presets.
+            // `reasoningEfforts` > built-in official vendor presets.
             if capability.reasoning_efforts.is_empty() {
                 if let Some(metadata) = provider.model_metadata.get(model) {
                     capability.reasoning_efforts = declared_reasoning_efforts(metadata);
                 }
                 if capability.reasoning_efforts.is_empty() {
-                    let builtin = built_in_capabilities(model);
+                    let builtin = built_in_capabilities_for_vendor(vendor_hint, model);
                     if !builtin.reasoning_efforts.is_empty() {
                         capability.reasoning_efforts = builtin.reasoning_efforts;
                         if capability.default_effort.is_none() {
@@ -835,9 +909,10 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
                         .map(str::to_owned);
                 }
             }
-            capability.context_window = effective_context_window(provider, Some(capability), model);
+            capability.context_window =
+                effective_context_window(provider, provider_id, Some(capability), model);
             capability.max_output_tokens =
-                effective_max_output_tokens(provider, Some(capability), model);
+                effective_max_output_tokens(provider, provider_id, Some(capability), model);
             // A level written by hand in the generation settings is folded onto
             // one the host can save, so the settings screen never offers a level
             // its own save would reject.
@@ -917,23 +992,42 @@ pub(super) fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
         .providers
         .iter()
         .map(|(id, provider)| {
-            let model_costs: serde_json::Map<String, Value> = provider
-                .model_metadata
-                .iter()
-                .filter_map(|(model_id, metadata)| {
-                    let cost: crate::model::model_settings::ModelCost =
-                        serde_json::from_value(metadata.get("cost")?.clone()).ok()?;
-                    Some((model_id.clone(), serde_json::to_value(cost).ok()?))
-                })
-                .collect();
+            let preset_vendor = provider.preset_vendor(id);
+            let official_base_url = preset_vendor
+                .and_then(crate::model::model_presets::vendor_preset)
+                .map(|v| v.default_base_url.as_str());
+            let is_relay = preset_vendor
+                .is_some_and(|vid| crate::model::model_presets::is_relay_url(vid, &provider.url));
+            let cost_multiplier = provider.cost_multiplier();
+            let mut model_costs = serde_json::Map::new();
+            let mut model_spec_sources = serde_json::Map::new();
+            for model_id in provider.model_map.keys() {
+                if let Some((cost, source_tag)) = provider.effective_model_cost(id, model_id) {
+                    if let Ok(val) = serde_json::to_value(cost) {
+                        model_costs.insert(model_id.clone(), val);
+                    }
+                    model_spec_sources.insert(model_id.clone(), json!(source_tag));
+                } else if let Some(resolved) = provider.resolve_official_preset(id, model_id) {
+                    model_spec_sources.insert(
+                        model_id.clone(),
+                        json!(resolved.match_kind.as_source_tag()),
+                    );
+                }
+            }
             json!({
                 "id": id, "url": provider.url, "api_type": provider.api_type,
                 "prefix_system_messages":provider.extra.get("prefixSystemMessages").and_then(Value::as_bool).unwrap_or(false),
                 "display_name": provider.extra.get("displayName").and_then(Value::as_str),
+                "preset_vendor": preset_vendor,
+                "explicit_preset_vendor": provider.explicit_preset_vendor(),
+                "official_base_url": official_base_url,
+                "is_relay": is_relay,
+                "cost_multiplier": cost_multiplier,
                 "api_key_env": provider.api_key_ref,
                 "models": provider.model_map.keys().collect::<Vec<_>>(), "has_api_key": !provider.api_key.is_empty(),
                 "model_capabilities": config.model_capabilities.get(id).cloned().unwrap_or_default(),
                 "model_costs": Value::Object(model_costs),
+                "model_spec_sources": Value::Object(model_spec_sources),
             })
         })
         .collect();
@@ -997,21 +1091,26 @@ pub(crate) fn list_provider_pricing(
         {
             continue;
         }
+        let vendor_hint = provider.preset_vendor(id);
+        let is_relay = vendor_hint
+            .is_some_and(|vid| crate::model::model_presets::is_relay_url(vid, &provider.url));
         let mut model_ids: Vec<&String> = provider.model_map.keys().collect();
         model_ids.sort();
         let mut configured_count = 0usize;
         let models: Vec<Value> = model_ids
             .into_iter()
             .map(|mid| {
-                let cost = provider
-                    .model_metadata
-                    .get(mid)
-                    .and_then(|m| m.get("cost"))
-                    .and_then(|c| {
-                        serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone())
-                            .ok()
-                    })
-                    .and_then(|c| serde_json::to_value(c).ok());
+                let effective_cost = provider.effective_model_cost(id, mid);
+                let spec_source = effective_cost
+                    .as_ref()
+                    .map(|(_, tag)| *tag)
+                    .or_else(|| {
+                        provider
+                            .resolve_official_preset(id, mid)
+                            .map(|r| r.match_kind.as_source_tag())
+                    });
+                let cost = effective_cost
+                    .and_then(|(c, _)| serde_json::to_value(c).ok());
                 if cost.is_some() {
                     configured_count += 1;
                 }
@@ -1020,12 +1119,13 @@ pub(crate) fn list_provider_pricing(
                     .get(id)
                     .and_then(|m| m.get(mid))
                     .cloned()
-                    .unwrap_or_else(|| built_in_capabilities(mid));
-                let context_window = effective_context_window(provider, Some(&cap), mid);
-                let max_output_tokens = effective_max_output_tokens(provider, Some(&cap), mid);
+                    .unwrap_or_else(|| built_in_capabilities_for_vendor(vendor_hint, mid));
+                let context_window = effective_context_window(provider, id, Some(&cap), mid);
+                let max_output_tokens = effective_max_output_tokens(provider, id, Some(&cap), mid);
                 json!({
                     "id": mid,
                     "configured": cost.is_some(),
+                    "spec_source": spec_source,
                     "cost": cost,
                     "reasoning_efforts": cap.reasoning_efforts,
                     "default_effort": cap.default_effort,
@@ -1037,6 +1137,9 @@ pub(crate) fn list_provider_pricing(
         providers.push(json!({
             "id": id,
             "display_name": provider.extra.get("displayName").and_then(Value::as_str).unwrap_or(id),
+            "preset_vendor": vendor_hint,
+            "is_relay": is_relay,
+            "cost_multiplier": provider.cost_multiplier(),
             "url": provider.url,
             "api_type": provider.api_type,
             "configured_count": configured_count,
@@ -1390,7 +1493,9 @@ pub(crate) fn scoped_catalog_view(config: &AiProxyConfig) -> Value {
                 .get(provider)
                 .and_then(|m| m.get(id))
                 .cloned()
-                .unwrap_or_else(|| built_in_capabilities(id));
+                .unwrap_or_else(|| {
+                    built_in_capabilities_for_vendor(route.preset_vendor(provider), id)
+                });
             let metadata = route.model_metadata.get(id);
             let probe = cap.image_probe.as_ref().filter(|p| {
                 route.api_type == "openai-completions"
@@ -1403,8 +1508,8 @@ pub(crate) fn scoped_catalog_view(config: &AiProxyConfig) -> Value {
                 "provider_name":route.extra.get("displayName").and_then(Value::as_str).unwrap_or(provider),
                 "enabled":true, "available_for_agent":agent_api(&route.api_type),
                 "api_type":route.api_type,
-                "context_window":effective_context_window(route, Some(&cap), id),
-                "max_output_tokens":effective_max_output_tokens(route, Some(&cap), id),
+                "context_window":effective_context_window(route, provider, Some(&cap), id),
+                "max_output_tokens":effective_max_output_tokens(route, provider, Some(&cap), id),
                 "capabilities":{
                     "image_input":cap.image_input, "tool_calling":cap.tool_calling,
                     "reasoning_efforts":cap.reasoning_efforts, "default_effort":cap.default_effort,

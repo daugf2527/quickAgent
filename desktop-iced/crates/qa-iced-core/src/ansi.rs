@@ -76,10 +76,10 @@ impl TerminalPalette {
             }
         } else {
             Self {
-                background: hex(0xf8faf9),
+                background: hex(0xffffff),
                 card_bg: hex(0xffffff),
-                card_header_bg: hex(0xf2f5f3),
-                card_border: hex(0xe2e8e4),
+                card_header_bg: hex(0xf3f7f5),
+                card_border: hex(0xe6ece9),
                 foreground: hex(0x1c2421),
                 muted: hex(0x5d6a64),
                 cursor: hex(0x146c53),

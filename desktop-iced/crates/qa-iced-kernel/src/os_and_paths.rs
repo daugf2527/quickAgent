@@ -36,6 +36,12 @@ pub struct UiPrefs {
     pub download_dir: Option<String>,
     #[serde(default)]
     pub snow_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub update_source_url: Option<String>,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -64,6 +70,9 @@ impl Default for UiPrefs {
             notifications_enabled: true,
             download_dir: None,
             snow_enabled: false,
+            auto_check_updates: true,
+            update_source_url: None,
+            skipped_update_version: None,
         }
     }
 }

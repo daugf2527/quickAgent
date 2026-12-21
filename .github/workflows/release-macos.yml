@@ -55,13 +55,15 @@ jobs:
             args+=(--internal-daily-report)
           fi
           bash scripts/package-macos-iced.sh "${args[@]}"
-          ls -lh dist/QuickAgent-*.dmg
+          ls -lh dist/QuickAgent-*.dmg dist/QuickAgent-*-portable.tar.gz
 
-      - name: Upload macOS DMG artifact (arm64)
+      - name: Upload macOS artifacts (arm64)
         uses: actions/upload-artifact@v4
         with:
           name: QuickAgent-macOS-arm64
-          path: dist/QuickAgent-*.dmg
+          path: |
+            dist/QuickAgent-*.dmg
+            dist/QuickAgent-*-portable.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -96,12 +98,14 @@ jobs:
             args+=(--internal-daily-report)
           fi
           bash scripts/package-macos-iced.sh "${args[@]}"
-          ls -lh dist/QuickAgent-*.dmg
+          ls -lh dist/QuickAgent-*.dmg dist/QuickAgent-*-portable.tar.gz
 
-      - name: Upload macOS DMG artifact (x86_64)
+      - name: Upload macOS artifacts (x86_64)
         uses: actions/upload-artifact@v4
         with:
           name: QuickAgent-macOS-x86_64
-          path: dist/QuickAgent-*.dmg
+          path: |
+            dist/QuickAgent-*.dmg
+            dist/QuickAgent-*-portable.tar.gz
           if-no-files-found: error
           retention-days: 30

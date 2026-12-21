@@ -44,6 +44,7 @@ pub mod memory;
 pub mod os_and_paths;
 pub mod storage_root;
 pub mod types_and_parsers;
+pub mod updater;
 pub mod usage;
 pub mod workspace_fs;
 
@@ -56,6 +57,7 @@ pub use memory::*;
 pub use os_and_paths::*;
 pub use storage_root::*;
 pub use types_and_parsers::*;
+pub use updater::*;
 pub use usage::*;
 pub use workspace_fs::*;
 

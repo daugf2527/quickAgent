@@ -143,7 +143,7 @@ pub(super) fn view_usage_stats_tab<'a>(
             )
             .width(Length::Fill)
             .padding(Padding::from([16, 18]))
-            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+            .style(move |_| super::modal_settings::settings_card(p, 14.0)),
         );
     } else {
         body = body.push(
@@ -155,7 +155,7 @@ pub(super) fn view_usage_stats_tab<'a>(
             )
             .width(Length::Fill)
             .padding(Padding::from([16, 18]))
-            .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into())),
+            .style(move |_| super::modal_settings::settings_card(p, 14.0)),
         );
     }
 
@@ -307,7 +307,7 @@ fn kpi_card<'a>(
         .width(Length::FillPortion(1))
         .height(Length::Fixed(102.0))
         .padding(Padding::from([12, 14]))
-        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+        .style(move |_| super::modal_settings::settings_card(p, 14.0))
         .into()
 }
 
@@ -334,7 +334,7 @@ fn progress_bar<'a>(ratio: f32, fill: Color, p: Palette, height: f32) -> Element
         .width(Length::Fill)
         .height(Length::Fixed(height))
         .clip(true)
-        .style(move |_| flat_surface(p.bg_paper, 999.0.into()))
+        .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into()))
         .into()
 }
 
@@ -371,7 +371,7 @@ fn models_breakdown_card<'a>(report: &'a UsageStatsReport, p: Palette) -> Elemen
     container(col)
         .width(Length::Fill)
         .padding(Padding::from([12, 14]))
-        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+        .style(move |_| super::modal_settings::settings_card(p, 14.0))
         .into()
 }
 
@@ -575,7 +575,7 @@ fn period_breakdown_card<'a>(report: &'a UsageStatsReport, p: Palette) -> Elemen
     container(col)
         .width(Length::Fill)
         .padding(Padding::from([12, 14]))
-        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+        .style(move |_| super::modal_settings::settings_card(p, 14.0))
         .into()
 }
 

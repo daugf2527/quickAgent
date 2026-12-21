@@ -732,11 +732,111 @@ impl QuickAgentApp {
                     api_type: "openai-completions".into(),
                     api_key_input: String::new(),
                     has_api_key: false,
+                    preset_vendor: "custom".into(),
                     ..EditableProvider::default()
                 });
                 self.state.settings_draft.editing_provider_idx =
                     Some(self.state.settings_draft.providers.len() - 1);
                 self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsActivateVendor(vendor_id) => {
+                let target_vid = vendor_id.trim().to_ascii_lowercase();
+                if let Some(existing_idx) = self
+                    .state
+                    .settings_draft
+                    .providers
+                    .iter()
+                    .position(|p| {
+                        p.preset_vendor.eq_ignore_ascii_case(&target_vid)
+                            || p.id.eq_ignore_ascii_case(&target_vid)
+                    })
+                {
+                    if self.state.settings_draft.editing_provider_idx == Some(existing_idx) {
+                        self.state.settings_draft.editing_provider_idx = None;
+                    } else {
+                        self.state.settings_draft.editing_provider_idx = Some(existing_idx);
+                    }
+                    return Task::none();
+                }
+
+                let (display_name, default_url, default_api_type, starter_model) =
+                    official_vendor_defaults(self.state.full_settings.as_ref(), &target_vid);
+                let mut candidate_id = target_vid.clone();
+                let mut suffix = 2usize;
+                while self
+                    .state
+                    .settings_draft
+                    .providers
+                    .iter()
+                    .any(|p| p.id.eq_ignore_ascii_case(&candidate_id))
+                {
+                    candidate_id = format!("{target_vid}-{suffix}");
+                    suffix += 1;
+                }
+                let models = starter_model.into_iter().collect();
+                self.state.settings_draft.providers.push(EditableProvider {
+                    id: candidate_id,
+                    display_name,
+                    url: default_url,
+                    api_type: default_api_type,
+                    api_key_input: String::new(),
+                    has_api_key: false,
+                    preset_vendor: target_vid,
+                    cost_multiplier_input: String::new(),
+                    models,
+                    ..EditableProvider::default()
+                });
+                self.state.settings_draft.editing_provider_idx =
+                    Some(self.state.settings_draft.providers.len() - 1);
+                self.state.settings_draft.dirty = true;
+                Task::none()
+            }
+            Message::SettingsResetVendorUrl(idx) => {
+                let vendor_id = self
+                    .state
+                    .settings_draft
+                    .providers
+                    .get(idx)
+                    .map(|p| p.preset_vendor.clone())
+                    .unwrap_or_default();
+                if !vendor_id.is_empty() && vendor_id != "custom" {
+                    let (_, default_url, _, _) =
+                        official_vendor_defaults(self.state.full_settings.as_ref(), &vendor_id);
+                    if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                        if pr.url != default_url {
+                            pr.url = default_url;
+                            pr.invalidate_model_discovery();
+                            self.state.settings_draft.dirty = true;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::SettingsTogglePresetModel(idx, model) => {
+                let current = self.state.full_settings.as_ref().is_some_and(|settings| {
+                    settings.orchestrator_model == model
+                        && self
+                            .state
+                            .settings_draft
+                            .providers
+                            .get(idx)
+                            .is_some_and(|pr| pr.id == settings.orchestrator_provider)
+                });
+                if current {
+                    return Task::none();
+                }
+                let draft = &mut self.state.settings_draft;
+                if !draft.saving
+                    && let Some(pr) = draft.providers.get_mut(idx)
+                {
+                    if let Some(pos) = pr.models.iter().position(|id| id == &model) {
+                        pr.models.remove(pos);
+                    } else {
+                        pr.models.push(model);
+                    }
+                    draft.dirty = true;
+                }
                 Task::none()
             }
             Message::SettingsDeleteProvider(idx) => {
@@ -754,7 +854,9 @@ impl QuickAgentApp {
                         ProviderField::Url => pr.url != val,
                         ProviderField::ApiType => pr.api_type != val,
                         ProviderField::ApiKey => pr.api_key_input != val,
-                        ProviderField::DisplayName => false,
+                        ProviderField::DisplayName
+                        | ProviderField::PresetVendor
+                        | ProviderField::CostMultiplier => false,
                     };
                     match field {
                         ProviderField::Id => pr.id = val,
@@ -762,6 +864,8 @@ impl QuickAgentApp {
                         ProviderField::Url => pr.url = val,
                         ProviderField::ApiType => pr.api_type = val,
                         ProviderField::ApiKey => pr.api_key_input = val,
+                        ProviderField::PresetVendor => pr.preset_vendor = val,
+                        ProviderField::CostMultiplier => pr.cost_multiplier_input = val,
                     }
                     if request_changed {
                         pr.invalidate_model_discovery();
@@ -937,6 +1041,23 @@ impl QuickAgentApp {
                     let message = format!("请为「{}」至少选择一个模型", provider.display_name);
                     return self.notify_toast(message, true);
                 }
+                for ep in &self.state.settings_draft.providers {
+                    let raw_mult = ep.cost_multiplier_input.trim();
+                    if !raw_mult.is_empty() {
+                        match raw_mult.parse::<f64>() {
+                            Ok(v) if v.is_finite() && v > 0.0 && v <= 100.0 => {}
+                            _ => {
+                                return self.notify_toast(
+                                    format!(
+                                        "「{}」的计费倍率格式无效，请填大于 0 的数字（例如 1.0 或 0.5）",
+                                        if ep.display_name.is_empty() { &ep.id } else { &ep.display_name }
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
                 let mut payload = fs.raw.clone();
                 if !payload.is_object() {
                     payload = json!({});
@@ -971,6 +1092,20 @@ impl QuickAgentApp {
                             map.insert("url".into(), json!(ep.url.trim()));
                             map.insert("api_type".into(), json!(ep.api_type.trim()));
                             map.insert("models".into(), json!(ep.models));
+                            let pv = ep.preset_vendor.trim();
+                            if pv.is_empty() {
+                                map.remove("preset_vendor");
+                            } else {
+                                map.insert("preset_vendor".into(), json!(pv));
+                            }
+                            let mult = ep
+                                .cost_multiplier_input
+                                .trim()
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0)
+                                .unwrap_or(1.0);
+                            map.insert("cost_multiplier".into(), json!(mult));
                             if !ep.api_key_input.trim().is_empty() {
                                 map.insert("api_key".into(), json!(ep.api_key_input.trim()));
                             }
@@ -1317,7 +1452,15 @@ pub(super) fn build_pricing_research_prompt(
                 } else {
                     p.models.join(", ")
                 };
-                format!("- 供应商 `{}`（{}，接口 {}）：{}", p.id, name, p.url, models)
+                let vendor_note = match (p.preset_vendor.as_deref(), p.is_relay) {
+                    (Some(v), true) => format!("，官方规格对齐 {v}（中转站地址，请按 {v} 官方规格核查）"),
+                    (Some(v), false) => format!("，官方厂商 {v}"),
+                    _ => String::new(),
+                };
+                format!(
+                    "- 供应商 `{}`（{}，接口 {}{}）：{}",
+                    p.id, name, p.url, vendor_note, models
+                )
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -1326,10 +1469,97 @@ pub(super) fn build_pricing_research_prompt(
         "请帮我调研并更新模型 API 计费参考与模型能力参数（含思考等级）：\n\n{scope_desc}\n\n\
          执行步骤：\n\
          1. 先调用 `pricing.list()` 确认当前已注册的供应商、模型 ID、现有单价，以及各模型缺失的 `reasoning_efforts`（思考等级）、`context_window`、`max_output_tokens`。\n\
-         2. 联网查询各模型最新的官方 API 参数与定价：\n\
+         2. 联网查询各模型最新的官方 API 参数与定价（若提供商绑定了官方厂商但使用中转站地址，请直接按该官方厂商的公开 API 规格与单价核查，不要按中转站域名查询）：\n\
             - 计费：每 1M tokens 的输入 `input`、输出 `output`、缓存读取 `cache_read`、缓存写入 `cache_write`，币种 `USD` 或 `CNY`，以及长上下文倍率或峰谷折扣规则；\n\
             - 思考等级与规格：支持的思考等级 `reasoning_efforts`（从 `none` / `low` / `medium` / `high` / `xhigh` / `max` 中按模型实际支持填写，不支持思考的留空 `[]`）、推荐默认思考等级 `default_effort`、上下文窗口 `context_window`、最大输出 `max_output_tokens`。\n\
          3. 核实后，直接调用 `pricing.update({{ provider, models: [...] }})` 一并写入价格与思考等级/窗口规格并立即热生效（请附上 `source` 参考链接）。\n\
          4. 最后用简洁的 Markdown 表格列出每个模型写入后的单价、思考等级、上下文规格与数据来源；如果我使用的是中转站或自定义折扣，请提醒我直接回复汇率/折扣即可再次更新。"
     )
+}
+
+pub(super) fn official_vendor_defaults(
+    settings: Option<&FullSettingsData>,
+    vendor_id: &str,
+) -> (String, String, String, Option<String>) {
+    if let Some(vp) = settings
+        .and_then(|fs| {
+            fs.vendor_presets
+                .iter()
+                .find(|v| v.id.eq_ignore_ascii_case(vendor_id))
+        })
+    {
+        let starter = preferred_starter_model(&vp.id, &vp.model_ids);
+        return (
+            if vp.name.is_empty() {
+                vp.id.clone()
+            } else {
+                vp.name.clone()
+            },
+            vp.default_base_url.clone(),
+            vp.default_api_type.clone(),
+            starter,
+        );
+    }
+    match vendor_id {
+        "openai" => (
+            "OpenAI".into(),
+            "https://api.openai.com/v1".into(),
+            "openai-responses".into(),
+            Some("gpt-6.3-astra".into()),
+        ),
+        "deepseek" => (
+            "DeepSeek".into(),
+            "https://api.deepseek.com/v1".into(),
+            "openai-completions".into(),
+            Some("deepseek-flash".into()),
+        ),
+        "google" => (
+            "Google Gemini".into(),
+            "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            "openai-completions".into(),
+            Some("gemini-3.1-pro".into()),
+        ),
+        "anthropic" => (
+            "Anthropic".into(),
+            "https://api.anthropic.com/v1".into(),
+            "anthropic-messages".into(),
+            Some("claude-sonnet-4-6".into()),
+        ),
+        "moonshot" => (
+            "Moonshot Kimi".into(),
+            "https://api.moonshot.cn/v1".into(),
+            "openai-completions".into(),
+            Some("kimi-k3".into()),
+        ),
+        "qwen" => (
+            "Qwen".into(),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            "openai-completions".into(),
+            Some("qwen3.8-27b".into()),
+        ),
+        _ => (
+            vendor_id.to_owned(),
+            "https://api.openai.com/v1".into(),
+            "openai-completions".into(),
+            None,
+        ),
+    }
+}
+
+fn preferred_starter_model(vendor_id: &str, models: &[String]) -> Option<String> {
+    let preferred: &[&str] = match vendor_id {
+        "openai" => &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.4"],
+        "deepseek" => &["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"],
+        "google" => &["gemini-3.1-pro", "gemini-3-flash", "gemini-2.5-pro"],
+        "anthropic" => &["claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5"],
+        "moonshot" => &["kimi-k3", "kimi-k2.6", "kimi-k2.5"],
+        "qwen" => &["qwen3.8-27b"],
+        _ => &[],
+    };
+    for p in preferred {
+        if let Some(found) = models.iter().find(|m| m.eq_ignore_ascii_case(p)) {
+            return Some(found.clone());
+        }
+    }
+    models.first().cloned()
 }

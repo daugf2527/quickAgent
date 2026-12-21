@@ -392,12 +392,19 @@ fn handle_list_skills(s: &Session<'_>, design: bool) -> (Value, bool) {
         .into_iter()
         .map(|sk| json!({"name": sk.name, "description": sk.description}))
         .collect();
-    if s.plugin.is_none()
-        && let Some(root) = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())
-    {
-        for skill in crate::runtime::flow_skills::list(&root) {
-            if !items.iter().any(|item| item["name"] == skill.name) {
-                items.push(json!({"name": skill.name, "description": skill.description}));
+    if s.plugin.is_none() {
+        if let Some(global) = crate::runtime::flow_skills::user_global_root() {
+            for skill in crate::runtime::flow_skills::list(&global) {
+                if !items.iter().any(|item| item["name"] == skill.name) {
+                    items.push(json!({"name": skill.name, "description": skill.description}));
+                }
+            }
+        }
+        if let Some(root) = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref()) {
+            for skill in crate::runtime::flow_skills::list(&root) {
+                if !items.iter().any(|item| item["name"] == skill.name) {
+                    items.push(json!({"name": skill.name, "description": skill.description}));
+                }
             }
         }
     }
@@ -418,15 +425,24 @@ fn handle_read_skill(s: &Session<'_>, args: &Value, design: bool) -> (Value, boo
         .ok()
         .flatten()
         .unwrap_or_else(|| s.state.workspace.root().to_path_buf());
-    let skill = crate::runtime::flow_skills::read(&project, name).or_else(|| {
-        if s.plugin.is_some() {
-            return None;
-        }
-        let root = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())?;
-        crate::runtime::flow_skills::read(&root, name)
-    }).or_else(|| {
-        if design { portrait_pack::read(name).map(Ok) } else { None }
-    });
+    let skill = crate::runtime::flow_skills::read(&project, name)
+        .or_else(|| {
+            if s.plugin.is_some() {
+                return None;
+            }
+            let global = crate::runtime::flow_skills::user_global_root()?;
+            crate::runtime::flow_skills::read(&global, name)
+        })
+        .or_else(|| {
+            if s.plugin.is_some() {
+                return None;
+            }
+            let root = crate::runtime::flow_skills::imported_root(s.state.config_path.as_deref())?;
+            crate::runtime::flow_skills::read(&root, name)
+        })
+        .or_else(|| {
+            if design { portrait_pack::read(name).map(Ok) } else { None }
+        });
     match skill {
         Some(Ok(val)) => (val, false),
         Some(Err(err)) => (json!({"error": format!("{err:#}")}), true),

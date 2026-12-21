@@ -60,8 +60,12 @@ pub fn list(project: &FsPath) -> Vec<ProjectSkill> {
     let mut skills = entries
         .flatten()
         .filter_map(|entry| {
+            let dir_path = entry.path();
+            if dir_path.join(".disabled").exists() {
+                return None;
+            }
             let dir = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path().join("SKILL.md");
+            let path = dir_path.join("SKILL.md");
             let text = std::fs::read_to_string(&path).ok()?;
             let (name, description) = front_matter(&text);
             let name = name.filter(|name| *name == dir && valid_name(name))?;
@@ -119,6 +123,16 @@ pub(crate) fn render(name: &str, description: &str, body: &str) -> String {
 
 pub(crate) fn imported_root(config_path: Option<&FsPath>) -> Option<PathBuf> {
     Some(config_path?.parent()?.join("imported-assets"))
+}
+
+pub(crate) fn user_global_root() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    }
+    .filter(|v| !v.is_empty())
+    .map(PathBuf::from)
 }
 
 #[derive(Clone, Deserialize)]

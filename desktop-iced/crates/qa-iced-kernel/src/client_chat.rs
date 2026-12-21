@@ -1346,6 +1346,121 @@ impl KernelClient {
         })
     }
 
+    pub fn get_skills_inventory(&self, workspace: Option<&str>) -> Result<SkillsInventoryResponse> {
+        let mut url = "/agent/skills".to_owned();
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("?workspace=");
+            url.push_str(&urlencoding::encode(ws));
+        }
+        let val: Value = self.get_json(&url, false)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn toggle_installed_skill(
+        &self,
+        skill_dir: &str,
+        enabled: bool,
+        workspace: Option<&str>,
+    ) -> Result<()> {
+        let body = json!({
+            "skill_dir": skill_dir,
+            "enabled": enabled,
+            "workspace": workspace,
+        });
+        let _: Value = self.send_json(reqwest::Method::POST, "/agent/skills/toggle", &body, false)?;
+        Ok(())
+    }
+
+    pub fn delete_installed_skill(&self, skill_dir: &str, workspace: Option<&str>) -> Result<()> {
+        let body = json!({
+            "skill_dir": skill_dir,
+            "workspace": workspace,
+        });
+        let _: Value = self.send_json(reqwest::Method::POST, "/agent/skills/delete", &body, false)?;
+        Ok(())
+    }
+
+    pub fn import_local_skill(
+        &self,
+        source_path: &str,
+        scope: &str,
+        workspace: Option<&str>,
+    ) -> Result<Vec<InstalledSkillEntry>> {
+        let body = json!({
+            "source_path": source_path,
+            "scope": scope,
+            "workspace": workspace,
+        });
+        let val: Value =
+            self.send_json(reqwest::Method::POST, "/agent/skills/import-local", &body, false)?;
+        Ok(serde_json::from_value(val["imported"].clone()).unwrap_or_default())
+    }
+
+    pub fn get_skill_market_catalog(
+        &self,
+        source_id: &str,
+        refresh: bool,
+        workspace: Option<&str>,
+    ) -> Result<MarketCatalogResponse> {
+        let mut url = format!(
+            "/agent/skills/market?source_id={}&refresh={}",
+            urlencoding::encode(source_id),
+            if refresh { "true" } else { "false" }
+        );
+        if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+            url.push_str("&workspace=");
+            url.push_str(&urlencoding::encode(ws));
+        }
+        let val: Value = self.get_json(&url, false)?;
+        Ok(serde_json::from_value(val)?)
+    }
+
+    pub fn add_skill_market_source(
+        &self,
+        name: &str,
+        url: &str,
+        branch: &str,
+    ) -> Result<Vec<SkillMarketSource>> {
+        let body = json!({
+            "name": name,
+            "url": url,
+            "branch": branch,
+        });
+        let val: Value =
+            self.send_json(reqwest::Method::POST, "/agent/skills/market/sources", &body, false)?;
+        Ok(serde_json::from_value(val["sources"].clone()).unwrap_or_default())
+    }
+
+    pub fn remove_skill_market_source(&self, id: &str) -> Result<Vec<SkillMarketSource>> {
+        let enc = urlencoding::encode(id);
+        let val: Value = self.send_json(
+            reqwest::Method::DELETE,
+            &format!("/agent/skills/market/sources/{enc}"),
+            &json!({}),
+            false,
+        )?;
+        Ok(serde_json::from_value(val["sources"].clone()).unwrap_or_default())
+    }
+
+    pub fn install_market_skill(
+        &self,
+        item: &MarketSkillItem,
+        scope: &str,
+        workspace: Option<&str>,
+    ) -> Result<InstalledSkillEntry> {
+        let body = json!({
+            "source_id": item.source_id,
+            "repo_dir": item.repo_dir,
+            "skill_md_path": item.skill_md_path,
+            "slug": item.slug,
+            "scope": scope,
+            "workspace": workspace,
+        });
+        let val: Value =
+            self.send_json(reqwest::Method::POST, "/agent/skills/market/install", &body, false)?;
+        Ok(serde_json::from_value(val["installed"].clone())?)
+    }
+
     pub fn plugin_session(&self, id: &str, payload: &Value) -> Result<Value> {
         let enc = urlencoding::encode(id);
         self.send_json(

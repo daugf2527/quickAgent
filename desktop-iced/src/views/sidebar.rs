@@ -104,14 +104,37 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         top_group = top_group.push(paper_tooltip(btn, label, p));
     }
 
-    let settings_btn = paper_tooltip(
-        button(
+    let has_update_badge = app.app_update.has_pending_badge();
+    let settings_tip = if has_update_badge {
+        "设置与首选项 · 发现新版本"
+    } else {
+        "设置与首选项"
+    };
+    let settings_icon_view: Element<'_, Message> = if has_update_badge {
+        iced::widget::stack![
             container(dock_icon(DockIcon::Settings, 19.0, ink3))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
-        )
+            container(leaf_dot(6.5, rgba(p.brand)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding { top: 4.0, right: 4.0, bottom: 0.0, left: 0.0 })
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start),
+        ]
+        .into()
+    } else {
+        container(dock_icon(DockIcon::Settings, 19.0, ink3))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    let settings_btn = paper_tooltip(
+        button(settings_icon_view)
         .width(Length::Fixed(34.0))
         .height(Length::Fixed(34.0))
         .padding(0)
@@ -122,7 +145,7 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             leaf_stamp_radius(),
         ))
         .on_press(Message::OpenModal(ModalKind::Settings)),
-        "设置与首选项",
+        settings_tip,
         p,
     );
 
@@ -1051,8 +1074,8 @@ pub fn view_sidebar<'a>(
                     .width(Length::Fill)
                     .padding([2, 2])
                     .style(move |_| flat_surface(
-                        if is_active_ws || phovered {
-                            p.bg_tint_solid
+                        if phovered {
+                            p.bg_tint_hover
                         } else {
                             Color::TRANSPARENT
                         },

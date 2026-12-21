@@ -244,7 +244,7 @@ impl QuickAgentApp {
             tone,
             window_pinned: false,
             art_intensity: ArtIntensity::Balanced,
-            stamp_layout: StampLayout::DiagonalCorners,
+            stamp_layout: StampLayout::None,
             veined_logo: true,
             graphics: gpu_guard::Graphics::current(),
             snow: views::snow_effect::SnowState::new(weather.effect() == weather::Scene::Snow),
@@ -386,6 +386,14 @@ impl QuickAgentApp {
             memory_diag,
             usage_stats: UsageStatsState::default(),
             import_ui: ImportUiState::default(),
+            app_update: AppUpdateState {
+                auto_check: prefs.auto_check_updates,
+                source_url: prefs.update_source_url.unwrap_or_default(),
+                skipped_version: prefs.skipped_update_version,
+                status: UpdateStatus::Idle,
+                install_target: current_install_target().ok(),
+            },
+            skill_market: SkillMarketUiState::default(),
         };
 
         let text_cache = MacTextCache::new(tone, scale_factor);
@@ -775,7 +783,7 @@ impl QuickAgentApp {
             .into();
 
         let mut layers: Vec<Element<'_, Message>> = vec![paper_base];
-        if !home {
+        if !home && self.state.stamp_layout != StampLayout::None {
             layers.push(self.view_watermark_layer());
         }
         layers.push(foreground);
@@ -830,6 +838,7 @@ impl QuickAgentApp {
         let alpha = self.state.art_intensity.opacity(dark);
         let softer = alpha * 0.65;
         match self.state.stamp_layout {
+            StampLayout::None => space().into(),
             StampLayout::DiagonalCorners => {
                 let tr = container(brand_watermark(
                     BrandWatermarkCrop::TopRightCornerBleed,

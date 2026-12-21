@@ -453,6 +453,38 @@ impl AgentServices {
                 "/agent/skill-packages",
                 get(skill_packages).post(install_skill_package),
             )
+            .route(
+                "/agent/skills",
+                get(crate::server::skill_market::get_skills_inventory),
+            )
+            .route(
+                "/agent/skills/toggle",
+                post(crate::server::skill_market::post_toggle_skill),
+            )
+            .route(
+                "/agent/skills/delete",
+                post(crate::server::skill_market::post_delete_skill),
+            )
+            .route(
+                "/agent/skills/import-local",
+                post(crate::server::skill_market::post_import_local_skill),
+            )
+            .route(
+                "/agent/skills/market",
+                get(crate::server::skill_market::get_market_catalog),
+            )
+            .route(
+                "/agent/skills/market/sources",
+                post(crate::server::skill_market::post_add_market_source),
+            )
+            .route(
+                "/agent/skills/market/sources/{id}",
+                axum::routing::delete(crate::server::skill_market::delete_market_source_route),
+            )
+            .route(
+                "/agent/skills/market/install",
+                post(crate::server::skill_market::post_install_market_skill),
+            )
             .merge(remote_package_routes())
             .route(
                 "/agent/plugins/{id}/upload",

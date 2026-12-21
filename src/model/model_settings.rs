@@ -110,6 +110,21 @@ pub enum CostCurrency {
 }
 
 impl ModelCost {
+    /// Scale token rates by a relay billing multiplier (e.g. `0.5` for a 50% relay discount),
+    /// keeping long-context/off-peak multipliers and currency unchanged.
+    pub fn scaled(&self, multiplier: f64) -> Self {
+        let mut copy = self.clone();
+        if !multiplier.is_finite() || multiplier <= 0.0 || (multiplier - 1.0).abs() < 1e-9 {
+            return copy;
+        }
+        let scale = |v: f64| ((v * multiplier) * 1_000_000.0).round() / 1_000_000.0;
+        copy.input = scale(copy.input);
+        copy.output = scale(copy.output);
+        copy.cache_read = copy.cache_read.map(scale);
+        copy.cache_write = copy.cache_write.map(scale);
+        copy
+    }
+
     /// Sanity-check rates (per 1M tokens) before persisting to provider config.
     pub fn validate(&self) -> Result<()> {
         const MAX_RATE_PER_MILLION: f64 = 10_000.0;

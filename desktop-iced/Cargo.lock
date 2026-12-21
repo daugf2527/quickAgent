@@ -5458,10 +5458,11 @@ dependencies = [
 
 [[package]]
 name = "qa-iced-kernel"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "flate2",
  "ignore",
  "image",
  "libc",
@@ -5473,6 +5474,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tiny-skia",
  "tokio",
@@ -5481,6 +5483,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.59.0",
  "x11rb",
+ "zip 4.6.1",
 ]
 
 [[package]]
@@ -5660,7 +5663,7 @@ dependencies = [
 
 [[package]]
 name = "quickagent-iced"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arboard",

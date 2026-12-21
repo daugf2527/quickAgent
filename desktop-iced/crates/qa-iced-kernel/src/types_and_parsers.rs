@@ -1380,3 +1380,67 @@ pub struct PluginsInventory {
     pub packages: Vec<SkillPackageSummary>,
     pub daily_report_available: bool,
 }
+
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+pub struct InstalledSkillEntry {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub scope: String,
+    pub source_label: String,
+    pub path: String,
+    pub skill_dir: String,
+    pub enabled: bool,
+    pub removable: bool,
+    #[serde(default)]
+    pub repo_source: Option<String>,
+    #[serde(default)]
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+pub struct SkillMarketSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+pub struct MarketSkillItem {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub repo_dir: String,
+    pub skill_md_path: String,
+    #[serde(default)]
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub installed_scope: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+pub struct SkillsInventoryResponse {
+    #[serde(default)]
+    pub installed: Vec<InstalledSkillEntry>,
+    #[serde(default)]
+    pub sources: Vec<SkillMarketSource>,
+    #[serde(default)]
+    pub global_root: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+pub struct MarketCatalogResponse {
+    pub source: SkillMarketSource,
+    #[serde(default)]
+    pub items: Vec<MarketSkillItem>,
+}

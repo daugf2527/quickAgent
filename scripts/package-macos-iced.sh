@@ -98,6 +98,10 @@ else
   # Ad-hoc signing is required on Apple Silicon so bundled Mach-O binaries launch cleanly.
   codesign --force --deep --sign - "$app"
 fi
+tar_gz="$OUT_DIR/QuickAgent-$VERSION-macOS-$arch-portable.tar.gz"
+rm -f "$tar_gz"
+tar -C "$stage/image" -czf "$tar_gz" "QuickAgent.app"
+echo "Portable tar.gz 已生成：$tar_gz"
 dmg="$OUT_DIR/QuickAgent-$VERSION-macOS-$arch.dmg"
 for attempt in 1 2 3; do
   if hdiutil create -volname QuickAgent -srcfolder "$stage/image" -format UDZO -ov "$dmg"; then

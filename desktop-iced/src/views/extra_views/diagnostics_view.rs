@@ -111,7 +111,7 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
     )
     .width(Length::Fill)
     .padding(Padding::from([14, 16]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()));
+    .style(move |_| super::modal_settings::settings_card(p, 14.0));
 
     let frontend_card = if let Some(fe) = &diag.frontend {
         process_card(
@@ -219,7 +219,7 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
                     )
                     .width(Length::Fill)
                     .padding(Padding::from([8, 12]))
-                    .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                    .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
                 );
             }
         }
@@ -236,7 +236,7 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
     let plugins_card = container(plugin_col)
         .width(Length::Fill)
         .padding(Padding::from([12, 14]))
-        .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()));
+        .style(move |_| super::modal_settings::settings_card(p, 14.0));
 
     let col = column![header, summary_card, frontend_card, backend_card, plugins_card].spacing(14);
     paper_scroll(col, p).height(Length::Fill).into()
@@ -319,7 +319,7 @@ fn process_card<'a>(
     )
     .width(Length::Fill)
     .padding(Padding::from([12, 14]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+    .style(move |_| super::modal_settings::settings_card(p, 14.0))
     .into()
 }
 
@@ -342,6 +342,6 @@ fn placeholder_card<'a>(title: &'static str, msg: &str, p: Palette) -> Element<'
     )
     .width(Length::Fill)
     .padding(Padding::from([12, 14]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 14.0.into()))
+    .style(move |_| super::modal_settings::settings_card(p, 14.0))
     .into()
 }

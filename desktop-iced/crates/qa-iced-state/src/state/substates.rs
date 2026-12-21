@@ -181,6 +181,8 @@ pub struct EditableProvider {
     pub api_type: String,
     pub api_key_input: String,
     pub has_api_key: bool,
+    pub preset_vendor: String,
+    pub cost_multiplier_input: String,
     pub models: Vec<String>,
     pub model_discovery: ModelDiscovery,
     pub model_filter: String,
@@ -261,15 +263,29 @@ impl SettingsDraftState {
         self.providers = fs
             .providers
             .iter()
-            .map(|p| EditableProvider {
-                id: p.id.clone(),
-                display_name: p.display_name.clone(),
-                url: p.url.clone(),
-                api_type: p.api_type.clone(),
-                api_key_input: String::new(),
-                has_api_key: p.has_api_key,
-                models: p.models.clone(),
-                ..EditableProvider::default()
+            .map(|p| {
+                let mult = if (p.cost_multiplier - 1.0).abs() < 1e-6 || p.cost_multiplier <= 0.0 {
+                    String::new()
+                } else {
+                    format!("{}", p.cost_multiplier)
+                };
+                let vendor = p
+                    .explicit_preset_vendor
+                    .clone()
+                    .or_else(|| p.preset_vendor.clone())
+                    .unwrap_or_default();
+                EditableProvider {
+                    id: p.id.clone(),
+                    display_name: p.display_name.clone(),
+                    url: p.url.clone(),
+                    api_type: p.api_type.clone(),
+                    api_key_input: String::new(),
+                    has_api_key: p.has_api_key,
+                    preset_vendor: vendor,
+                    cost_multiplier_input: mult,
+                    models: p.models.clone(),
+                    ..EditableProvider::default()
+                }
             })
             .collect();
         self.editing_provider_idx = None;
@@ -289,6 +305,114 @@ pub struct LightboxState {
     pub items: Vec<LightboxItem>,
     pub index: usize,
     pub zoom: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate {
+        latest_version: String,
+    },
+    Available(crate::kernel::UpdateReleaseInfo),
+    Installing(crate::kernel::UpdateReleaseInfo),
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct AppUpdateState {
+    pub auto_check: bool,
+    pub source_url: String,
+    pub skipped_version: Option<String>,
+    pub status: UpdateStatus,
+    pub install_target: Option<crate::kernel::InstallTargetInfo>,
+}
+
+impl Default for AppUpdateState {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            source_url: String::new(),
+            skipped_version: None,
+            status: UpdateStatus::Idle,
+            install_target: None,
+        }
+    }
+}
+
+impl AppUpdateState {
+    pub fn has_pending_badge(&self) -> bool {
+        matches!(
+            &self.status,
+            UpdateStatus::Available(info)
+                if self.skipped_version.as_deref() != Some(info.version.as_str())
+        )
+    }
+
+    pub fn pending_version(&self) -> Option<&str> {
+        match &self.status {
+            UpdateStatus::Available(info)
+                if self.skipped_version.as_deref() != Some(info.version.as_str()) =>
+            {
+                Some(info.version.as_str())
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkillsHubTab {
+    #[default]
+    Installed,
+    Market,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkillScopeFilter {
+    #[default]
+    All,
+    Global,
+    Project,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SkillInstallTarget {
+    #[default]
+    Global,
+    Project,
+}
+
+impl SkillInstallTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SkillMarketUiState {
+    pub tab: SkillsHubTab,
+    pub scope_filter: SkillScopeFilter,
+    pub install_target: SkillInstallTarget,
+    pub installed_skills: Vec<crate::kernel::InstalledSkillEntry>,
+    pub global_root: String,
+    pub expanded_preview: Option<String>,
+    pub sources: Vec<crate::kernel::SkillMarketSource>,
+    pub active_source_id: String,
+    pub market_items: Vec<crate::kernel::MarketSkillItem>,
+    pub market_loading: bool,
+    pub market_error: Option<String>,
+    pub market_query: String,
+    pub installing_slug: Option<String>,
+    pub add_source_open: bool,
+    pub new_source_name: String,
+    pub new_source_url: String,
+    pub new_source_branch: String,
 }
 
 #[derive(Default)]

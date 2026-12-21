@@ -360,6 +360,8 @@ pub struct AppRuntime {
     pub data_dir_draft: String,
     pub pending_data_dir_restart: Option<String>,
     pub migrating_data_dir: bool,
+    pub app_update: AppUpdateState,
+    pub skill_market: SkillMarketUiState,
 }
 
 impl AppRuntime {

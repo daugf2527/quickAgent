@@ -269,7 +269,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .width(Length::Fill)
                 .padding([8, 10])
                 .style(flat_button(
-                    if is_sel { p.brand_mist } else { Color::TRANSPARENT },
+                    if is_sel { p.brand_soft } else { Color::TRANSPARENT },
                     p.bg_tint_hover,
                     ink1,
                     10.0.into(),
@@ -299,7 +299,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             )
             .width(Length::Fill)
             .padding([8, 10])
-            .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 10.0.into()))
+            .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 10.0.into()))
             .on_press(Message::OpenPluginPage(Some("daily-report".into()))),
         );
     }
@@ -329,7 +329,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
             )
             .width(Length::Fill)
             .padding(Padding::from([1, 8]))
-            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+            .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
             paper_scroll(rail_list, p)
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -340,7 +340,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
     .width(Length::Fixed(app.splits.skill_left_width))
     .height(Length::Fill)
     .padding(14)
-    .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+    .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
     // 2. Main Right Panel
     let sel_task = wb
@@ -762,7 +762,15 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(14)
-                .style(move |_| flat_surface(p.bg_tint_solid, 18.0.into()));
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(p.bg_paper.into()),
+                    border: iced::Border {
+                        color: rgba(p.ink_4).scale_alpha(0.24),
+                        width: 1.0,
+                        radius: 14.0.into(),
+                    },
+                    ..Default::default()
+                });
 
             column![turn_row, code_card]
                 .spacing(10)
@@ -802,7 +810,7 @@ fn view_skill_workbench<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Mess
         )
         .width(Length::Fixed(460.0))
         .padding(28)
-        .style(move |_| flat_surface(p.bg_tint_solid, arch_radius()));
+        .style(move |_| flat_surface(p.bg_paper, arch_radius()));
 
         container(card)
             .width(Length::Fill)

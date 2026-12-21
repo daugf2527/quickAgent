@@ -77,12 +77,8 @@ pub fn panel_resizer<'a>(
         Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.85)
     } else if hovered {
         Color::from_rgba8(p.brand[0], p.brand[1], p.brand[2], 0.48)
-    } else if matches!(side, ResizeSide::Left | ResizeSide::Right)
-        && app.active_dock == crate::state::ActiveDock::Home
-    {
-        Color::TRANSPARENT
     } else {
-        Color::from_rgba8(p.ink_4[0], p.ink_4[1], p.ink_4[2], 0.30)
+        Color::TRANSPARENT
     };
     let handle_pill = container(space())
         .width(Length::Fixed(if active {

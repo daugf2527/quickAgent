@@ -7,6 +7,40 @@
       "default_base_url": "https://api.openai.com/v1",
       "default_api_type": "openai-responses",
       "models": {
+        "gpt-6.3-astra": {
+          "context_window": 1050000,
+          "max_output_tokens": 128000,
+          "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+          "default_effort": "medium",
+          "fast_mode": true,
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 8.0,
+            "output": 40.0,
+            "cacheRead": 0.4,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
+        },
+        "gpt-6.3-sol": {
+          "context_window": 1050000,
+          "max_output_tokens": 128000,
+          "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+          "default_effort": "medium",
+          "fast_mode": true,
+          "long_context_threshold": 272000,
+          "cost": {
+            "input": 2.0,
+            "output": 10.0,
+            "cacheRead": 0.1,
+            "currency": "USD",
+            "longContextThreshold": 272000,
+            "longContextInputMultiplier": 2.0,
+            "longContextOutputMultiplier": 1.5
+          }
+        },
         "gpt-6.2-astra": {
           "context_window": 1050000,
           "max_output_tokens": 128000,

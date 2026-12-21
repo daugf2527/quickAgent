@@ -179,7 +179,7 @@ pub(super) fn view_import_tab<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
             )
             .width(Length::Fill)
             .padding(Padding::from([12, 14]))
-            .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+            .style(move |_| super::modal_settings::settings_card(p, 12.0)),
         );
     } else {
         for src in &ui.sources {
@@ -222,7 +222,7 @@ pub(super) fn view_import_tab<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a
             )
             .width(Length::Fill)
             .padding(Padding::from([10, 12]))
-            .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into())),
+            .style(move |_| super::modal_settings::settings_card(p, 12.0)),
         );
     } else {
         for item in pending {
@@ -329,7 +329,7 @@ fn view_source_row<'a>(
     container(row_items)
         .width(Length::Fill)
         .padding(Padding::from([11, 14]))
-        .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()))
+        .style(move |_| super::modal_settings::settings_card(p, 12.0))
         .into()
 }
 
@@ -366,7 +366,7 @@ fn view_pending_review_row<'a>(item: &'a PendingReviewItem, p: Palette) -> Eleme
             .color(ink3),
         )
         .padding(Padding::from([6, 12]))
-        .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 10.0.into()))
+        .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 10.0.into()))
         .on_press(Message::Import(ImportMessage::ReviewItem {
             review_id: item.id.clone(),
             approve: false,
@@ -403,7 +403,7 @@ fn view_pending_review_row<'a>(item: &'a PendingReviewItem, p: Palette) -> Eleme
     )
     .width(Length::Fill)
     .padding(Padding::from([10, 12]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()))
+    .style(move |_| super::modal_settings::settings_card(p, 12.0))
     .into()
 }
 
@@ -667,7 +667,7 @@ fn view_import_preview<'a>(
     )
     .width(Length::Fill)
     .padding(Padding::from([10, 14]))
-    .style(move |_| flat_surface(p.bg_tint_solid, 12.0.into()));
+    .style(move |_| super::modal_settings::settings_card(p, 12.0));
 
     column![paper_scroll(list, p).height(Length::Fill), footer,]
         .spacing(10)

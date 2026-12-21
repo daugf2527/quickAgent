@@ -86,7 +86,7 @@ impl QuickAgentApp {
                             api_type: "openai-responses".into(),
                             models: vec!["gpt-4o".into()],
                             has_api_key: true,
-                            model_costs: Default::default(),
+                            ..ProviderEntry::default()
                         };
                         let settings = FullSettingsData {
                             raw: json!({
@@ -112,6 +112,256 @@ impl QuickAgentApp {
                         self.state.active_modal = Some(ModalKind::Settings);
                         self.state.settings_tab = SettingsTab::Models;
                     }
+                    Some("settings_vendors_relay") => {
+                        let openai_relay = ProviderEntry {
+                            id: "openai".into(),
+                            display_name: "OpenAI (中转站)".into(),
+                            url: "https://relay.example.test/v1".into(),
+                            api_type: "openai-responses".into(),
+                            models: vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()],
+                            has_api_key: true,
+                            preset_vendor: Some("openai".into()),
+                            explicit_preset_vendor: Some("openai".into()),
+                            official_base_url: Some("https://api.openai.com/v1".into()),
+                            is_relay: true,
+                            cost_multiplier: 1.0,
+                            model_spec_sources: std::collections::HashMap::from([
+                                ("gpt-6.3-astra".into(), "official".into()),
+                                ("gpt-6.2-sol".into(), "official".into()),
+                            ]),
+                            model_costs: std::collections::HashMap::from([
+                                (
+                                    "gpt-6.3-astra".into(),
+                                    crate::kernel::ModelCostEntry {
+                                        input: 8.0,
+                                        output: 40.0,
+                                        cache_read: Some(0.4),
+                                        cache_write: None,
+                                        currency: "USD".into(),
+                                        source: Some("OpenAI 官方规格".into()),
+                                        updated_at: None,
+                                    },
+                                ),
+                                (
+                                    "gpt-6.2-sol".into(),
+                                    crate::kernel::ModelCostEntry {
+                                        input: 2.0,
+                                        output: 10.0,
+                                        cache_read: Some(0.1),
+                                        cache_write: None,
+                                        currency: "USD".into(),
+                                        source: Some("OpenAI 官方规格".into()),
+                                        updated_at: None,
+                                    },
+                                ),
+                            ]),
+                            model_capabilities: std::collections::HashMap::from([
+                                (
+                                    "gpt-6.3-astra".into(),
+                                    crate::kernel::ModelCapSummary {
+                                        context_window: Some(1_050_000),
+                                        max_output_tokens: Some(128_000),
+                                        reasoning_efforts: vec![
+                                            "low".into(),
+                                            "medium".into(),
+                                            "high".into(),
+                                            "xhigh".into(),
+                                            "max".into(),
+                                        ],
+                                        default_effort: Some("medium".into()),
+                                        fast_mode: true,
+                                    },
+                                ),
+                                (
+                                    "gpt-6.2-sol".into(),
+                                    crate::kernel::ModelCapSummary {
+                                        context_window: Some(1_050_000),
+                                        max_output_tokens: Some(128_000),
+                                        reasoning_efforts: vec![
+                                            "low".into(),
+                                            "medium".into(),
+                                            "high".into(),
+                                            "xhigh".into(),
+                                            "max".into(),
+                                        ],
+                                        default_effort: Some("medium".into()),
+                                        fast_mode: true,
+                                    },
+                                ),
+                            ]),
+                        };
+                        let deepseek = ProviderEntry {
+                            id: "deepseek".into(),
+                            display_name: "DeepSeek".into(),
+                            url: "https://api.deepseek.com/v1".into(),
+                            api_type: "openai-completions".into(),
+                            models: vec!["deepseek-flash".into(), "deepseek-v4-pro".into()],
+                            has_api_key: true,
+                            preset_vendor: Some("deepseek".into()),
+                            explicit_preset_vendor: Some("deepseek".into()),
+                            official_base_url: Some("https://api.deepseek.com/v1".into()),
+                            is_relay: false,
+                            cost_multiplier: 1.0,
+                            model_spec_sources: std::collections::HashMap::from([
+                                ("deepseek-flash".into(), "official".into()),
+                                ("deepseek-v4-pro".into(), "official".into()),
+                            ]),
+                            model_costs: std::collections::HashMap::from([
+                                (
+                                    "deepseek-flash".into(),
+                                    crate::kernel::ModelCostEntry {
+                                        input: 2.0,
+                                        output: 6.0,
+                                        cache_read: Some(0.2),
+                                        cache_write: None,
+                                        currency: "CNY".into(),
+                                        source: Some("DeepSeek 官方规格".into()),
+                                        updated_at: None,
+                                    },
+                                ),
+                                (
+                                    "deepseek-v4-pro".into(),
+                                    crate::kernel::ModelCostEntry {
+                                        input: 9.0,
+                                        output: 27.0,
+                                        cache_read: Some(0.9),
+                                        cache_write: None,
+                                        currency: "CNY".into(),
+                                        source: Some("DeepSeek 官方规格".into()),
+                                        updated_at: None,
+                                    },
+                                ),
+                            ]),
+                            model_capabilities: std::collections::HashMap::from([
+                                (
+                                    "deepseek-flash".into(),
+                                    crate::kernel::ModelCapSummary {
+                                        context_window: Some(1_048_576),
+                                        max_output_tokens: Some(393_216),
+                                        reasoning_efforts: vec![
+                                            "none".into(),
+                                            "low".into(),
+                                            "high".into(),
+                                            "max".into(),
+                                        ],
+                                        default_effort: Some("high".into()),
+                                        fast_mode: false,
+                                    },
+                                ),
+                            ]),
+                        };
+                        let settings = FullSettingsData {
+                            raw: json!({
+                                "revision": "demo",
+                                "orchestrator_provider": "openai",
+                                "orchestrator_model": "gpt-6.3-astra",
+                            }),
+                            vendor_presets: vec![crate::kernel::VendorPresetInfo {
+                                id: "openai".into(),
+                                name: "OpenAI".into(),
+                                default_base_url: "https://api.openai.com/v1".into(),
+                                default_api_type: "openai-responses".into(),
+                                model_ids: vec![
+                                    "gpt-6.3-astra".into(),
+                                    "gpt-6.3-sol".into(),
+                                    "gpt-6.2-astra".into(),
+                                    "gpt-6.2-sol".into(),
+                                    "gpt-6.1-terra".into(),
+                                    "gpt-5.4".into(),
+                                ],
+                            }],
+                            model_presets: std::collections::HashMap::from([
+                                (
+                                    "gpt-6.3-astra".into(),
+                                    crate::kernel::ModelPresetInfo {
+                                        id: "gpt-6.3-astra".into(),
+                                        vendor_id: "openai".into(),
+                                        context_window: 1_050_000,
+                                        max_output_tokens: 128_000,
+                                        reasoning_efforts: vec![
+                                            "low".into(),
+                                            "medium".into(),
+                                            "high".into(),
+                                            "xhigh".into(),
+                                            "max".into(),
+                                        ],
+                                        default_effort: Some("medium".into()),
+                                        fast_mode: true,
+                                        cost: Some(crate::kernel::ModelCostEntry {
+                                            input: 8.0,
+                                            output: 40.0,
+                                            cache_read: Some(0.4),
+                                            cache_write: None,
+                                            currency: "USD".into(),
+                                            source: None,
+                                            updated_at: None,
+                                        }),
+                                    },
+                                ),
+                                (
+                                    "gpt-6.2-sol".into(),
+                                    crate::kernel::ModelPresetInfo {
+                                        id: "gpt-6.2-sol".into(),
+                                        vendor_id: "openai".into(),
+                                        context_window: 1_050_000,
+                                        max_output_tokens: 128_000,
+                                        reasoning_efforts: vec![
+                                            "low".into(),
+                                            "medium".into(),
+                                            "high".into(),
+                                            "xhigh".into(),
+                                            "max".into(),
+                                        ],
+                                        default_effort: Some("medium".into()),
+                                        fast_mode: true,
+                                        cost: Some(crate::kernel::ModelCostEntry {
+                                            input: 2.0,
+                                            output: 10.0,
+                                            cache_read: Some(0.1),
+                                            cache_write: None,
+                                            currency: "USD".into(),
+                                            source: None,
+                                            updated_at: None,
+                                        }),
+                                    },
+                                ),
+                            ]),
+                            orchestrator_provider: "openai".into(),
+                            orchestrator_model: "gpt-6.3-astra".into(),
+                            reasoning_effort: "medium".into(),
+                            providers: vec![openai_relay, deepseek],
+                            ..FullSettingsData::default()
+                        };
+                        self.state.settings_draft.load_from(&settings);
+                        self.state.full_settings = Some(settings);
+                        self.state.active_modal = Some(ModalKind::Settings);
+                        self.state.settings_tab = SettingsTab::Models;
+                    }
+                    Some("settings_update_available") => {
+                        self.state.app_update.install_target = Some(crate::kernel::InstallTargetInfo {
+                            install_root: std::path::PathBuf::from("/opt/QuickAgent-portable"),
+                            executable_path: std::path::PathBuf::from("/opt/QuickAgent-portable/quickagent-iced"),
+                            can_self_replace: true,
+                            reason: None,
+                        });
+                        self.state.app_update.status = UpdateStatus::Available(
+                            crate::kernel::UpdateReleaseInfo {
+                                version: "0.2.2".into(),
+                                current_version: crate::kernel::CURRENT_APP_VERSION.into(),
+                                notes: "- 新增固定 6 大官方厂商卡片（支持中转站 URL 与官方规格解耦）\n- 新增跨平台应用内自动更新（GitHub Release + 内网源 + SHA-256 校验）\n- 优化 Linux/Windows 内存占用与冷启动速度".into(),
+                                published_at: "2026-12-22T02:00:00Z".into(),
+                                release_page_url: "https://github.com/hahaliangchen/quickAgent/releases/tag/v0.2.2".into(),
+                                asset_name: "QuickAgent-0.2.2-Linux-x86_64-portable.tar.gz".into(),
+                                download_url: "https://github.com/hahaliangchen/quickAgent/releases/download/v0.2.2/QuickAgent-0.2.2-Linux-x86_64-portable.tar.gz".into(),
+                                expected_sha256: Some("a".repeat(64)),
+                                asset_size: Some(48 * 1024 * 1024),
+                                archive_kind: crate::kernel::UpdateArchiveKind::TarGz,
+                                source_url: crate::kernel::DEFAULT_GITHUB_RELEASE_API.into(),
+                            },
+                        );
+                        self.state.active_modal = Some(ModalKind::Settings);
+                        self.state.settings_tab = SettingsTab::General;
+                    }
                     Some("settings_special") => {
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
@@ -126,7 +376,7 @@ impl QuickAgentApp {
                                     api_type: "openai-chat".into(),
                                     models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
                                     has_api_key: true,
-                                    model_costs: Default::default(),
+                                    ..ProviderEntry::default()
                                 },
                                 ProviderEntry {
                                     id: "deepseek-self".into(),
@@ -135,7 +385,7 @@ impl QuickAgentApp {
                                     api_type: "openai-chat".into(),
                                     models: vec!["deepseek-v4-pro".into(), "deepseek-flash".into()],
                                     has_api_key: true,
-                                    model_costs: Default::default(),
+                                    ..ProviderEntry::default()
                                 },
                                 ProviderEntry {
                                     id: "subapi".into(),
@@ -144,7 +394,7 @@ impl QuickAgentApp {
                                     api_type: "openai-responses".into(),
                                     models: vec!["gpt-6.1-sol".into(), "gpt-6.2-sol".into()],
                                     has_api_key: true,
-                                    model_costs: Default::default(),
+                                    ..ProviderEntry::default()
                                 },
                             ];
                             let settings = FullSettingsData {

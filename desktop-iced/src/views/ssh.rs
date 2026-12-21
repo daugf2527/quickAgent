@@ -385,7 +385,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             )
             .padding(12)
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+            .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
         );
     }
     for srv in &app.ssh.servers {
@@ -581,7 +581,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     )
                     .padding([4, 6])
                     .width(Length::Fill)
-                    .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
+                    .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
                 );
             }
             left_body = left_body.push(hcol);
@@ -593,7 +593,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .width(Length::Fixed(left_w))
         .height(Length::Fill)
         .padding(10)
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
     // 3. Column 2: Center Terminal Column — Multi-Tab Bar + Oh My Zsh ANSI Pane
     let active_tab_key = app.ssh.active_term_tab.as_deref();
@@ -862,7 +862,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         )
         .width(Length::Fill)
         .padding([6, 12])
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
         let mut list = column![].spacing(10).width(Length::Fill);
         if cards.is_empty() && live_raw.is_none() {
@@ -1002,7 +1002,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         )
         .width(Length::Fill)
         .padding([6, 12])
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
         let mut out_col = column![].spacing(8).width(Length::Fill);
         if !human_entries.is_empty() {
@@ -1085,34 +1085,39 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             None,
         );
         let cmd_bar = container(
-            column![
-                prompt_widget,
-                row![
-                    text_input("输入远程命令并回车执行…", &app.ssh.term_input)
-                        .on_input(Message::SshTermInputChanged)
-                        .on_submit(Message::SshTermRun)
-                        .font(mono_font())
-                        .size(12.2)
-                        .padding([5, 6])
-                        .style(borderless_input(p)),
-                    leaf_primary_btn(
-                        if app.ssh.term_running {
-                            "执行中…"
-                        } else {
-                            "执行"
-                        },
-                        p,
-                        Message::SshTermRun,
-                    ),
+            container(
+                column![
+                    prompt_widget,
+                    row![
+                        text_input("输入远程命令并回车执行…", &app.ssh.term_input)
+                            .on_input(Message::SshTermInputChanged)
+                            .on_submit(Message::SshTermRun)
+                            .font(mono_font())
+                            .size(12.2)
+                            .padding([5, 6])
+                            .style(borderless_input(p)),
+                        leaf_primary_btn(
+                            if app.ssh.term_running {
+                                "执行中…"
+                            } else {
+                                "执行"
+                            },
+                            p,
+                            Message::SshTermRun,
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(3),
+                .spacing(3),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_solid, composer_radius())),
         )
-        .padding([7, 12])
+        .padding([6, 12])
         .width(Length::Fill)
-        .style(move |_| flat_surface(tp.card_header_bg, 0.0.into()));
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
         (
             tools.into(),
@@ -1249,7 +1254,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                     .style(borderless_input(p)),
             )
             .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_paper, 6.0.into())),
+            .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
             button(
                 text("+ 目录")
                     .size(10.5)
@@ -1416,7 +1421,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
                 )
                 .padding(8)
                 .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_paper, 10.0.into())),
+                .style(move |_| flat_surface(p.bg_tint_solid, 10.0.into())),
             );
         }
 
@@ -1425,7 +1430,7 @@ pub fn view_ssh<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
             .width(Length::Fixed(sftp_w))
             .height(Length::Fill)
             .padding(10)
-            .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()));
+            .style(move |_| flat_surface(p.bg_paper, 0.0.into()));
 
         main_cols = main_cols.push(sftp_panel);
     }

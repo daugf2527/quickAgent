@@ -76,124 +76,124 @@ impl GraphTheme {
     fn for_tone(tone: PaperTone) -> Self {
         match tone {
             PaperTone::PureWhite => Self {
-                board_bg: Color::from_rgb8(0xF5, 0xF8, 0xFA),
-                board_border: Color::from_rgb8(0xE2, 0xEA, 0xF0),
-                minor_grid: Color::from_rgba8(0x1D, 0x9E, 0x75, 0.065),
-                major_grid: Color::from_rgba8(0x1D, 0x9E, 0x75, 0.13),
+                board_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
+                board_border: Color::TRANSPARENT,
+                minor_grid: Color::from_rgba8(0x94, 0xA3, 0xB8, 0.24),
+                major_grid: Color::from_rgba8(0x94, 0xA3, 0xB8, 0.34),
                 card_body_bg: Color::from_rgb8(0xFF, 0xFF, 0xFF),
-                card_dim_bg: Color::from_rgb8(0xF8, 0xFA, 0xFC),
-                card_border: Color::from_rgb8(0xD5, 0xE0, 0xEA),
-                card_shadow: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.06),
-                header_text: Color::from_rgb8(0xFF, 0xFF, 0xFF),
-                kind_badge_bg: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.22),
-                chip_bg: Color::from_rgb8(0xEE, 0xF4, 0xF9),
-                chip_text: Color::from_rgb8(0x1D, 0x4E, 0xD8),
-                rule_bg: Color::from_rgb8(0xFE, 0xF3, 0xC7),
+                card_dim_bg: Color::from_rgb8(0xF8, 0xFA, 0xFB),
+                card_border: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.09),
+                card_shadow: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.055),
+                header_text: Color::from_rgb8(0x11, 0x18, 0x27),
+                kind_badge_bg: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.05),
+                chip_bg: Color::TRANSPARENT,
+                chip_text: Color::from_rgb8(0x64, 0x74, 0x8B),
+                rule_bg: Color::TRANSPARENT,
                 rule_text: Color::from_rgb8(0xB4, 0x53, 0x09),
-                text_body: Color::from_rgb8(0x1E, 0x29, 0x3B),
+                text_body: Color::from_rgb8(0x33, 0x41, 0x55),
                 text_muted: Color::from_rgb8(0x64, 0x74, 0x8B),
-                divider_col: Color::from_rgb8(0xE2, 0xE8, 0xF0),
-                sel_border: Color::from_rgb8(0x02, 0x84, 0xC7),
-                sel_halo: Color::from_rgba8(0x02, 0x84, 0xC7, 0.20),
+                divider_col: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.06),
+                sel_border: Color::from_rgb8(0x1D, 0x9E, 0x75),
+                sel_halo: Color::from_rgba8(0x1D, 0x9E, 0x75, 0.16),
                 turn_border: Color::from_rgb8(0xD9, 0x77, 0x06),
-                turn_halo: Color::from_rgba8(0xD9, 0x77, 0x06, 0.22),
-                edge_extends: (0x02, 0x84, 0xC7),
+                turn_halo: Color::from_rgba8(0xD9, 0x77, 0x06, 0.20),
+                edge_extends: (0x1D, 0x9E, 0x75),
                 edge_calls: (0xD9, 0x77, 0x06),
                 edge_guards: (0xE1, 0x1D, 0x48),
-                edge_semantic: (0x7C, 0x3A, 0xED),
+                edge_semantic: (0x64, 0x74, 0x8B),
                 edge_turn: (0xD9, 0x77, 0x06),
-                edge_active_alpha: 0.92,
-                edge_dim_alpha: 0.28,
-                edge_glow_alpha: 0.16,
-                pin_in_active: Color::from_rgb8(0xD9, 0x77, 0x06),
-                pin_in_idle: Color::from_rgb8(0x94, 0xA3, 0xB8),
-                pin_out_active: Color::from_rgb8(0x02, 0x84, 0xC7),
-                pin_out_leaf: Color::from_rgb8(0x7C, 0x3A, 0xED),
-                hud_bg: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.94),
-                hud_border: Color::from_rgb8(0xD5, 0xE0, 0xEA),
-                hud_text: Color::from_rgb8(0x33, 0x41, 0x55),
-                minimap_vp_stroke: Color::from_rgb8(0x02, 0x84, 0xC7),
-                minimap_vp_fill: Color::from_rgba8(0x02, 0x84, 0xC7, 0.10),
+                edge_active_alpha: 0.90,
+                edge_dim_alpha: 0.44,
+                edge_glow_alpha: 0.14,
+                pin_in_active: Color::from_rgb8(0x1D, 0x9E, 0x75),
+                pin_in_idle: Color::from_rgb8(0xCB, 0xD5, 0xE1),
+                pin_out_active: Color::from_rgb8(0x1D, 0x9E, 0x75),
+                pin_out_leaf: Color::from_rgb8(0xCB, 0xD5, 0xE1),
+                hud_bg: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.96),
+                hud_border: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.08),
+                hud_text: Color::from_rgb8(0x47, 0x55, 0x69),
+                minimap_vp_stroke: Color::from_rgb8(0x1D, 0x9E, 0x75),
+                minimap_vp_fill: Color::from_rgba8(0x1D, 0x9E, 0x75, 0.08),
             },
             PaperTone::WarmCotton => Self {
-                board_bg: Color::from_rgb8(0xF5, 0xF1, 0xE8),
-                board_border: Color::from_rgb8(0xE2, 0xDA, 0xCB),
-                minor_grid: Color::from_rgba8(0x8B, 0x73, 0x55, 0.075),
-                major_grid: Color::from_rgba8(0x8B, 0x73, 0x55, 0.145),
+                board_bg: Color::from_rgb8(0xFA, 0xF8, 0xF3),
+                board_border: Color::TRANSPARENT,
+                minor_grid: Color::from_rgba8(0x8B, 0x73, 0x55, 0.22),
+                major_grid: Color::from_rgba8(0x8B, 0x73, 0x55, 0.30),
                 card_body_bg: Color::from_rgb8(0xFF, 0xFD, 0xF8),
                 card_dim_bg: Color::from_rgb8(0xF7, 0xF3, 0xEA),
-                card_border: Color::from_rgb8(0xDD, 0xD4, 0xC3),
-                card_shadow: Color::from_rgba8(0x3C, 0x30, 0x1E, 0.065),
-                header_text: Color::from_rgb8(0xFF, 0xFD, 0xF8),
-                kind_badge_bg: Color::from_rgba8(0x29, 0x25, 0x24, 0.24),
-                chip_bg: Color::from_rgb8(0xEF, 0xE9, 0xDC),
-                chip_text: Color::from_rgb8(0x3F, 0x3A, 0x34),
-                rule_bg: Color::from_rgb8(0xF8, 0xE8, 0xC8),
+                card_border: Color::from_rgba8(0x3C, 0x30, 0x1E, 0.10),
+                card_shadow: Color::from_rgba8(0x3C, 0x30, 0x1E, 0.06),
+                header_text: Color::from_rgb8(0x29, 0x25, 0x24),
+                kind_badge_bg: Color::from_rgba8(0x29, 0x25, 0x24, 0.06),
+                chip_bg: Color::TRANSPARENT,
+                chip_text: Color::from_rgb8(0x78, 0x71, 0x6C),
+                rule_bg: Color::TRANSPARENT,
                 rule_text: Color::from_rgb8(0x9A, 0x5B, 0x06),
-                text_body: Color::from_rgb8(0x29, 0x25, 0x24),
+                text_body: Color::from_rgb8(0x44, 0x40, 0x3C),
                 text_muted: Color::from_rgb8(0x78, 0x71, 0x6C),
-                divider_col: Color::from_rgb8(0xE7, 0xE0, 0xD2),
+                divider_col: Color::from_rgba8(0x3C, 0x30, 0x1E, 0.07),
                 sel_border: Color::from_rgb8(0x1B, 0x93, 0x6D),
-                sel_halo: Color::from_rgba8(0x1B, 0x93, 0x6D, 0.22),
+                sel_halo: Color::from_rgba8(0x1B, 0x93, 0x6D, 0.18),
                 turn_border: Color::from_rgb8(0xC2, 0x6D, 0x0A),
-                turn_halo: Color::from_rgba8(0xC2, 0x6D, 0x0A, 0.22),
-                edge_extends: (0x0E, 0x74, 0x90),
+                turn_halo: Color::from_rgba8(0xC2, 0x6D, 0x0A, 0.20),
+                edge_extends: (0x1B, 0x93, 0x6D),
                 edge_calls: (0xC2, 0x6D, 0x0A),
                 edge_guards: (0xC2, 0x3B, 0x2B),
-                edge_semantic: (0x6D, 0x28, 0xD9),
+                edge_semantic: (0x78, 0x71, 0x6C),
                 edge_turn: (0xC2, 0x6D, 0x0A),
-                edge_active_alpha: 0.92,
-                edge_dim_alpha: 0.28,
-                edge_glow_alpha: 0.15,
-                pin_in_active: Color::from_rgb8(0xC2, 0x6D, 0x0A),
-                pin_in_idle: Color::from_rgb8(0xA8, 0xA2, 0x9E),
+                edge_active_alpha: 0.90,
+                edge_dim_alpha: 0.44,
+                edge_glow_alpha: 0.14,
+                pin_in_active: Color::from_rgb8(0x1B, 0x93, 0x6D),
+                pin_in_idle: Color::from_rgb8(0xC4, 0xBC, 0xAE),
                 pin_out_active: Color::from_rgb8(0x1B, 0x93, 0x6D),
-                pin_out_leaf: Color::from_rgb8(0x6D, 0x28, 0xD9),
+                pin_out_leaf: Color::from_rgb8(0xC4, 0xBC, 0xAE),
                 hud_bg: Color::from_rgba8(0xFD, 0xFA, 0xF4, 0.95),
-                hud_border: Color::from_rgb8(0xD6, 0xCC, 0xBA),
+                hud_border: Color::from_rgba8(0x3C, 0x30, 0x1E, 0.10),
                 hud_text: Color::from_rgb8(0x44, 0x40, 0x3C),
                 minimap_vp_stroke: Color::from_rgb8(0x1B, 0x93, 0x6D),
-                minimap_vp_fill: Color::from_rgba8(0x1B, 0x93, 0x6D, 0.11),
+                minimap_vp_fill: Color::from_rgba8(0x1B, 0x93, 0x6D, 0.09),
             },
             PaperTone::FlatInk => Self {
-                board_bg: Color::from_rgb8(0x0D, 0x14, 0x19),
-                board_border: Color::from_rgb8(0x1F, 0x2E, 0x3A),
-                minor_grid: Color::from_rgba8(0x60, 0xA5, 0xFA, 0.055),
-                major_grid: Color::from_rgba8(0x60, 0xA5, 0xFA, 0.11),
-                card_body_bg: Color::from_rgb8(0x12, 0x1B, 0x28),
-                card_dim_bg: Color::from_rgb8(0x0E, 0x15, 0x20),
-                card_border: Color::from_rgb8(0x26, 0x36, 0x50),
-                card_shadow: Color::from_rgba8(0x00, 0x00, 0x00, 0.32),
-                header_text: Color::from_rgb8(0xF8, 0xFA, 0xFC),
-                kind_badge_bg: Color::from_rgba8(0x0B, 0x12, 0x20, 0.36),
-                chip_bg: Color::from_rgb8(0x1B, 0x2A, 0x42),
-                chip_text: Color::from_rgb8(0x93, 0xC5, 0xFD),
-                rule_bg: Color::from_rgba8(0xD9, 0x77, 0x06, 0.24),
+                board_bg: Color::from_rgb8(0x0E, 0x13, 0x12),
+                board_border: Color::TRANSPARENT,
+                minor_grid: Color::from_rgba8(0x94, 0xA3, 0xB8, 0.16),
+                major_grid: Color::from_rgba8(0x94, 0xA3, 0xB8, 0.24),
+                card_body_bg: Color::from_rgb8(0x15, 0x1C, 0x1B),
+                card_dim_bg: Color::from_rgb8(0x11, 0x17, 0x16),
+                card_border: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.08),
+                card_shadow: Color::from_rgba8(0x00, 0x00, 0x00, 0.30),
+                header_text: Color::from_rgb8(0xF1, 0xF5, 0xF9),
+                kind_badge_bg: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.06),
+                chip_bg: Color::TRANSPARENT,
+                chip_text: Color::from_rgb8(0x94, 0xA3, 0xB8),
+                rule_bg: Color::TRANSPARENT,
                 rule_text: Color::from_rgb8(0xFB, 0xBF, 0x24),
                 text_body: Color::from_rgb8(0xCB, 0xD5, 0xE1),
                 text_muted: Color::from_rgb8(0x94, 0xA3, 0xB8),
-                divider_col: Color::from_rgba8(0x94, 0xA3, 0xB8, 0.16),
-                sel_border: Color::from_rgb8(0x38, 0xBD, 0xF8),
-                sel_halo: Color::from_rgba8(0x38, 0xBD, 0xF8, 0.26),
+                divider_col: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.06),
+                sel_border: Color::from_rgb8(0x34, 0xD3, 0x99),
+                sel_halo: Color::from_rgba8(0x34, 0xD3, 0x99, 0.22),
                 turn_border: Color::from_rgb8(0xFB, 0xBF, 0x24),
-                turn_halo: Color::from_rgba8(0xFB, 0xBF, 0x24, 0.24),
-                edge_extends: (0x38, 0xBD, 0xF8),
+                turn_halo: Color::from_rgba8(0xFB, 0xBF, 0x24, 0.22),
+                edge_extends: (0x34, 0xD3, 0x99),
                 edge_calls: (0xF5, 0x9E, 0x0B),
                 edge_guards: (0xFB, 0x71, 0x85),
-                edge_semantic: (0xA7, 0x8B, 0xFA),
+                edge_semantic: (0x94, 0xA3, 0xB8),
                 edge_turn: (0xFB, 0xBF, 0x24),
-                edge_active_alpha: 0.94,
-                edge_dim_alpha: 0.18,
-                edge_glow_alpha: 0.22,
-                pin_in_active: Color::from_rgb8(0xF5, 0x9E, 0x0B),
+                edge_active_alpha: 0.92,
+                edge_dim_alpha: 0.38,
+                edge_glow_alpha: 0.20,
+                pin_in_active: Color::from_rgb8(0x34, 0xD3, 0x99),
                 pin_in_idle: Color::from_rgb8(0x47, 0x55, 0x69),
-                pin_out_active: Color::from_rgb8(0x38, 0xBD, 0xF8),
-                pin_out_leaf: Color::from_rgb8(0xA7, 0x8B, 0xFA),
-                hud_bg: Color::from_rgba8(0x0F, 0x17, 0x2A, 0.90),
-                hud_border: Color::from_rgba8(0x33, 0x41, 0x55, 0.85),
+                pin_out_active: Color::from_rgb8(0x34, 0xD3, 0x99),
+                pin_out_leaf: Color::from_rgb8(0x47, 0x55, 0x69),
+                hud_bg: Color::from_rgba8(0x15, 0x1C, 0x1B, 0.94),
+                hud_border: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.08),
                 hud_text: Color::from_rgb8(0xCB, 0xD5, 0xE1),
-                minimap_vp_stroke: Color::from_rgb8(0x38, 0xBD, 0xF8),
-                minimap_vp_fill: Color::from_rgba8(0x38, 0xBD, 0xF8, 0.12),
+                minimap_vp_stroke: Color::from_rgb8(0x34, 0xD3, 0x99),
+                minimap_vp_fill: Color::from_rgba8(0x34, 0xD3, 0x99, 0.12),
             },
         }
     }
@@ -447,60 +447,24 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
         let nw = BLUEPRINT_CARD_W * z;
         let nh = BLUEPRINT_CARD_H * z;
 
-        // 1. Theme-adaptive Blueprint drafting board backdrop + minor/major engineering grid
-        let board_path = Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 12.0.into());
+        // 1. Clean Pure-Paper canvas backdrop with whisper-faint dot grid (no heavy green block or grid lines)
+        let board_path = Path::rectangle(Point::ORIGIN, bounds.size());
         frame.fill(&board_path, gt.board_bg);
 
-        let minor_step = (28.0 * z).max(14.0);
-        let major_step = minor_step * 5.0;
-        let ox = self.pan_x.rem_euclid(minor_step);
-        let oy = self.pan_y.rem_euclid(minor_step);
-        let mox = self.pan_x.rem_euclid(major_step);
-        let moy = self.pan_y.rem_euclid(major_step);
-
-        let minor_stroke = Stroke::default()
-            .with_width(1.0)
-            .with_color(gt.minor_grid);
-        let major_stroke = Stroke::default()
-            .with_width(1.0)
-            .with_color(gt.major_grid);
-
-        let mut gx = ox;
-        while gx < bounds.width {
-            frame.stroke(
-                &Path::line(Point::new(gx, 0.0), Point::new(gx, bounds.height)),
-                minor_stroke,
-            );
-            gx += minor_step;
-        }
+        let dot_step = (26.0 * z).max(16.0);
+        let ox = self.pan_x.rem_euclid(dot_step);
+        let oy = self.pan_y.rem_euclid(dot_step);
+        let dot_r = (1.05 * z).clamp(0.85, 1.35);
         let mut gy = oy;
         while gy < bounds.height {
-            frame.stroke(
-                &Path::line(Point::new(0.0, gy), Point::new(bounds.width, gy)),
-                minor_stroke,
-            );
-            gy += minor_step;
+            let mut gx = ox;
+            while gx < bounds.width {
+                frame.fill(&Path::circle(Point::new(gx, gy), dot_r), gt.minor_grid);
+                gx += dot_step;
+            }
+            gy += dot_step;
         }
-        let mut mx_line = mox;
-        while mx_line < bounds.width {
-            frame.stroke(
-                &Path::line(Point::new(mx_line, 0.0), Point::new(mx_line, bounds.height)),
-                major_stroke,
-            );
-            mx_line += major_step;
-        }
-        let mut my_line = moy;
-        while my_line < bounds.height {
-            frame.stroke(
-                &Path::line(Point::new(0.0, my_line), Point::new(bounds.width, my_line)),
-                major_stroke,
-            );
-            my_line += major_step;
-        }
-        frame.stroke(
-            &board_path,
-            Stroke::default().with_width(1.0).with_color(gt.board_border),
-        );
+        let _ = (gt.board_border, gt.major_grid);
 
         // Compute world & screen coords
         let pos_map = self.resolved_positions();
@@ -659,35 +623,14 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                 );
             }
 
-            // Card body surface
+            // Card body surface (clean pure-paper white card — NO solid purple header block!)
             frame.fill(&card_path, if in_scope { gt.card_body_bg } else { gt.card_dim_bg });
 
-            // Colored top header bar
-            let header_h = 28.0 * z;
-            let hdr_path = Path::rounded_rectangle(
-                Point::new(x, y),
-                Size::new(nw, header_h),
-                iced::border::Radius {
-                    top_left: radius,
-                    top_right: radius,
-                    bottom_right: 0.0,
-                    bottom_left: 0.0,
-                },
-            );
-            frame.fill(
-                &hdr_path,
-                if in_scope {
-                    header_col
-                } else {
-                    header_col.scale_alpha(0.45)
-                },
-            );
-
-            // Outer crisp card border
+            // Outer hairline card border (crisp emerald when selected)
             frame.stroke(
                 &card_path,
                 Stroke::default()
-                    .with_width(if sel || turn_match { 2.0 } else { 1.1 })
+                    .with_width(if sel || turn_match { 1.8 } else { 1.0 })
                     .with_color(if turn_match {
                         gt.turn_border
                     } else if sel {
@@ -697,15 +640,21 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                     }),
             );
 
-            // Header dot + Title + Right-side Kind badge
+            // Header Row: tiny 6px semantic dot + bold dark title + quiet right-side kind label
+            let header_h = 28.0 * z;
+            let dot_col = if in_scope {
+                header_col
+            } else {
+                header_col.scale_alpha(0.45)
+            };
             frame.fill(
-                &Path::circle(Point::new(x + 12.0 * z, y + header_h * 0.5), (3.0 * z).max(1.8)),
-                Color::from_rgba8(0xFF, 0xFF, 0xFF, 0.92),
+                &Path::circle(Point::new(x + 13.0 * z, y + header_h * 0.54), (3.2 * z).max(2.0)),
+                dot_col,
             );
             frame.fill_text(canvas::Text {
-                content: clip_chars(&n.name, 17),
-                position: Point::new(x + 20.0 * z, y + 6.5 * z),
-                color: gt.header_text,
+                content: clip_chars(&n.name, 19),
+                position: Point::new(x + 22.0 * z, y + 8.0 * z),
+                color: if in_scope { gt.header_text } else { gt.text_muted },
                 size: (12.2 * z).max(7.5).into(),
                 font: semibold_font(),
                 ..canvas::Text::default()
@@ -717,40 +666,23 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
             } else {
                 crate::kernel::kg_kind_label(kind_raw)
             };
-            let badge_w = (badge_txt.chars().count() as f32 * 8.5 + 12.0) * z;
+            let badge_w = (badge_txt.chars().count() as f32 * 8.2 + 8.0) * z;
             let bx = x + nw - badge_w - 8.0 * z;
-            let by = y + 5.5 * z;
-            frame.fill(
-                &Path::rounded_rectangle(
-                    Point::new(bx, by),
-                    Size::new(badge_w, 17.0 * z),
-                    (5.0 * z).into(),
-                ),
-                gt.kind_badge_bg,
-            );
+            let by = y + 8.5 * z;
             frame.fill_text(canvas::Text {
                 content: badge_txt.to_owned(),
-                position: Point::new(bx + 6.0 * z, by + 2.5 * z),
-                color: gt.header_text,
+                position: Point::new(bx + 4.0 * z, by),
+                color: gt.text_muted,
                 size: (9.2 * z).max(6.5).into(),
                 font: ui_font(),
                 ..canvas::Text::default()
             });
 
-            // Body Row 1: Namespace code chip + Rules badge
-            let ns_chip_txt = format!("</> {}", clip_chars(&n.namespace, 20));
-            let ns_chip_w = (ns_chip_txt.chars().count() as f32 * 5.8 + 12.0) * z;
-            frame.fill(
-                &Path::rounded_rectangle(
-                    Point::new(x + 10.0 * z, y + 35.0 * z),
-                    Size::new(ns_chip_w.min(nw - 78.0 * z), 17.0 * z),
-                    (5.0 * z).into(),
-                ),
-                gt.chip_bg,
-            );
+            // Body Row 1: Clean monospace namespace text + subtle dot rule counter (zero colored pills!)
+            let ns_chip_txt = clip_chars(&n.namespace, 24);
             frame.fill_text(canvas::Text {
                 content: ns_chip_txt,
-                position: Point::new(x + 15.0 * z, y + 37.5 * z),
+                position: Point::new(x + 12.0 * z, y + 32.5 * z),
                 color: gt.chip_text,
                 size: (9.2 * z).max(6.5).into(),
                 font: mono_font(),
@@ -759,25 +691,22 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
 
             if !n.rules.is_empty() {
                 let rule_txt = format!("{} 红线", n.rules.len());
-                let rw = 46.0 * z;
+                let rw = 44.0 * z;
                 let rx = x + nw - rw - 10.0 * z;
                 frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(rx, y + 35.0 * z),
-                        Size::new(rw, 17.0 * z),
-                        (5.0 * z).into(),
-                    ),
-                    gt.rule_bg,
+                    &Path::circle(Point::new(rx + 3.0 * z, y + 38.0 * z), (2.4 * z).max(1.5)),
+                    gt.rule_text,
                 );
                 frame.fill_text(canvas::Text {
                     content: rule_txt,
-                    position: Point::new(rx + 6.0 * z, y + 37.5 * z),
-                    color: gt.rule_text,
+                    position: Point::new(rx + 9.0 * z, y + 32.5 * z),
+                    color: gt.text_muted,
                     size: (9.0 * z).max(6.5).into(),
-                    font: semibold_font(),
+                    font: ui_font(),
                     ..canvas::Text::default()
                 });
             }
+            let _ = (gt.kind_badge_bg, gt.chip_bg, gt.rule_bg);
 
             // Body Row 2 & 3: Clean 2-line readable summary (or first anchor)
             let summary_src = if !n.summary.trim().is_empty() {
@@ -938,7 +867,7 @@ impl<'a> canvas::Program<Message> for BlueprintCanvas<'a> {
                         let col = if is_sel {
                             gt.sel_border
                         } else {
-                            node_header_color(n, false)
+                            gt.text_muted.scale_alpha(0.32)
                         };
                         frame.fill(
                             &Path::rounded_rectangle(Point::new(nx, ny), Size::new(rw, rh), 1.5.into()),

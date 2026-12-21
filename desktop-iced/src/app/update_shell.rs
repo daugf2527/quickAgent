@@ -30,6 +30,12 @@ impl QuickAgentApp {
                 let git = self.update(Message::LoadGit);
                 let memory = self.update(Message::RefreshMemoryDiagnostics);
                 let mut batch = vec![sidebar, info, settings, commands, plugins, git, memory];
+                if self.persist_ui_prefs && self.state.app_update.auto_check {
+                    batch.push(Task::perform(
+                        tokio::time::sleep(Duration::from_secs(3)),
+                        |_| Message::CheckForUpdates { silent: true },
+                    ));
+                }
                 if self.state.loading_task
                     && let Some(tid) = self.state.active_task_id.clone()
                 {
@@ -1531,6 +1537,154 @@ impl QuickAgentApp {
                     return self.notify_toast(format!("重启失败：{err:#}，请手动重新打开应用"), true);
                 }
                 iced::exit()
+            }
+            Message::CheckForUpdates { silent } => {
+                if matches!(
+                    self.state.app_update.status,
+                    UpdateStatus::Checking | UpdateStatus::Installing(_)
+                ) {
+                    return Task::none();
+                }
+                if !silent || matches!(self.state.app_update.status, UpdateStatus::Idle | UpdateStatus::Error(_)) {
+                    self.state.app_update.status = UpdateStatus::Checking;
+                }
+                let source = self.state.app_update.source_url.clone();
+                Task::perform(
+                    async move {
+                        let result = tokio::task::spawn_blocking(move || {
+                            check_for_updates(&source).map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")));
+                        Message::UpdatesChecked { silent, result }
+                    },
+                    |m| m,
+                )
+            }
+            Message::UpdatesChecked { silent, result } => match result {
+                Ok(UpdateCheckResult::Available(info)) => {
+                    let ver = info.version.clone();
+                    let skipped = self.state.app_update.skipped_version.as_deref() == Some(ver.as_str());
+                    self.state.app_update.status = UpdateStatus::Available(info);
+                    if !silent {
+                        self.notify_toast(
+                            format!("发现新版本 v{ver}，可点击「下载并重启更新」一键升级"),
+                            false,
+                        )
+                    } else if !skipped {
+                        Task::none()
+                    } else {
+                        Task::none()
+                    }
+                }
+                Ok(UpdateCheckResult::UpToDate { latest_version, .. }) => {
+                    self.state.app_update.status = UpdateStatus::UpToDate { latest_version };
+                    if !silent {
+                        self.notify_toast(
+                            format!("当前已是最新版本（v{CURRENT_APP_VERSION}）"),
+                            false,
+                        )
+                    } else {
+                        Task::none()
+                    }
+                }
+                Err(err) => {
+                    if silent {
+                        if matches!(self.state.app_update.status, UpdateStatus::Checking) {
+                            self.state.app_update.status = UpdateStatus::Idle;
+                        }
+                        Task::none()
+                    } else {
+                        self.state.app_update.status = UpdateStatus::Error(err.clone());
+                        self.notify_toast(format!("检查更新失败：{err}"), true)
+                    }
+                }
+            },
+            Message::StartAppUpdate => {
+                let release = match &self.state.app_update.status {
+                    UpdateStatus::Available(info) => info.clone(),
+                    _ => return Task::none(),
+                };
+                let target = self
+                    .state
+                    .app_update
+                    .install_target
+                    .clone()
+                    .or_else(|| current_install_target().ok());
+                let Some(target) = target else {
+                    return self.notify_toast("无法定位当前应用安装目录", true);
+                };
+                if release.archive_kind.supports_in_place_replace() && !target.can_self_replace {
+                    let reason = target
+                        .reason
+                        .clone()
+                        .unwrap_or_else(|| "当前安装目录不支持自动覆盖更新".into());
+                    return self.notify_toast(reason, true);
+                }
+                self.state.app_update.status = UpdateStatus::Installing(release.clone());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let staged = download_and_stage_update(&release)
+                                .map_err(|e| format!("{e:#}"))?;
+                            apply_staged_update_and_relaunch(&staged, &target)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("{e}")))
+                    },
+                    Message::AppUpdateApplied,
+                )
+            }
+            Message::AppUpdateApplied(Ok(true)) => {
+                if !self.persist_ui_prefs {
+                    return Task::none();
+                }
+                iced::exit()
+            }
+            Message::AppUpdateApplied(Ok(false)) => {
+                if let UpdateStatus::Installing(info) = &self.state.app_update.status {
+                    self.state.app_update.status = UpdateStatus::Available(info.clone());
+                }
+                self.notify_toast("安装包已下载并打开，请按系统提示完成更新", false)
+            }
+            Message::AppUpdateApplied(Err(err)) => {
+                self.state.app_update.status = UpdateStatus::Error(err.clone());
+                self.notify_toast(format!("更新失败：{err}"), true)
+            }
+            Message::SkipAvailableUpdate => {
+                if let UpdateStatus::Available(info) = &self.state.app_update.status {
+                    let ver = info.version.clone();
+                    self.state.app_update.skipped_version = Some(ver.clone());
+                    self.persist_prefs();
+                    return self.notify_toast(format!("已忽略 v{ver} 更新提醒"), false);
+                }
+                Task::none()
+            }
+            Message::OpenReleasePage(url) => {
+                let trimmed = url.trim();
+                if trimmed.is_empty() {
+                    return Task::none();
+                }
+                if let Err(err) = open_path_in_os(Path::new(trimmed)) {
+                    return self.notify_toast(format!("无法打开链接：{err}"), true);
+                }
+                Task::none()
+            }
+            Message::SettingsUpdateSourceChanged(val) => {
+                self.state.app_update.source_url = val;
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::SettingsToggleAutoCheckUpdates => {
+                self.state.app_update.auto_check = !self.state.app_update.auto_check;
+                self.persist_prefs();
+                Task::none()
+            }
+            Message::SettingsResetUpdateSource => {
+                self.state.app_update.source_url.clear();
+                self.persist_prefs();
+                self.notify_toast("已恢复默认 GitHub Release 更新源", false)
             }
             Message::OpenDirInOs(dir) => {
                 if let Err(err) = std::fs::create_dir_all(&dir)
