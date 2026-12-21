@@ -46,6 +46,14 @@ use iced::widget::text_editor;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// Local file availability is current workspace state, not part of the undo history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalFileSnapshot {
+    pub workspace: String,
+    pub missing: HashSet<String>,
+    pub image: Option<(iced::widget::Id, Option<std::path::PathBuf>)>,
+}
+
 pub fn merge_context_usage(
     prev: Option<ContextUsageSummary>,
     delta: ContextUsageSummary,
@@ -266,6 +274,7 @@ pub struct AppRuntime {
     pub main_stream_cursor: Arc<std::sync::atomic::AtomicI64>,
     pub transcript_cursor: TranscriptCursor,
     pub transcript_blocks: std::sync::Arc<Vec<TranscriptBlock>>,
+    pub local_files: HashMap<PermissionTarget, Arc<LocalFileSnapshot>>,
     pub cached_changes: Vec<TurnChangeSummary>,
     pub cached_approvals: Vec<PendingApproval>,
     pub dismissed_approvals: HashSet<ApprovalKey>,

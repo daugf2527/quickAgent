@@ -19,6 +19,20 @@ impl QuickAgentApp {
             return self.notify_toast("正在切换项目，请稍后再操作文件", false);
         }
         match msg {
+            Message::LocalFilesChecked(target, snapshot) => {
+                if snapshot.workspace != self.state.transcript_workspace(target) {
+                    return Task::none();
+                }
+                if target == PermissionTarget::Main
+                    && let Some((id, path)) = &snapshot.image
+                    && let Some(tab) = self.state.active_preview_tab_mut()
+                    && tab.is_image && tab.id == *id
+                {
+                    tab.image_path.clone_from(path);
+                }
+                self.state.local_files.insert(target, snapshot);
+                Task::none()
+            }
             Message::LoadWorkspaceFiles => {
                 let workspace = self.state.active_session_workspace();
                 if self.state.workspace_files_root.as_deref() != Some(workspace.as_str()) {

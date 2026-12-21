@@ -295,6 +295,7 @@ impl QuickAgentApp {
             main_stream_cursor: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             transcript_cursor: TranscriptCursor::default(),
             transcript_blocks: Default::default(),
+            local_files: Default::default(),
             cached_changes: Vec::new(),
             cached_approvals: Vec::new(),
             dismissed_approvals: HashSet::new(),
@@ -645,6 +646,7 @@ impl QuickAgentApp {
         let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
         let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
+        subscriptions.extend(self.local_file_subscriptions());
         if self.state.active_dock == ActiveDock::Home
             && (self.state.editor_overview || self.state.right_open)
             && !self.state.open_preview_tabs.is_empty()

@@ -87,36 +87,83 @@ pub(super) fn water_pool_field(x: i32, y: i32, seed: u32) -> f32 {
     (0.68 * broad + 0.32 * medium).clamp(0.0, 1.0)
 }
 
-/// Multi-scale organic backrun / cauliflower bloom field (`0.0..=1.0`).
-/// High values mark water-rich pockets whose evaporating fronts push pigment outward into rings.
 #[inline]
-pub fn cauliflower_bloom_field(x: f32, y: f32, seed: u32) -> (f32, f32) {
-    let base = smooth_value_noise(x + 23.1, y - 17.4, 34.0, seed ^ 0x424C_4F4D);
-    let lobe = smooth_value_noise(x - 9.7, y + 31.2, 14.5, seed ^ 0x4341_554C);
-    let fiber = cold_press_paper_height(x, y, seed ^ 0x4649_4252);
-    let pocket = (0.58 * base + 0.28 * lobe + 0.14 * (1.0 - fiber)).clamp(0.0, 1.0);
-    // Center of water pocket lightens slightly; its feathered ring (~0.56..0.72) concentrates pigment.
-    let center_lift = ((pocket - 0.66) / 0.24).clamp(0.0, 1.0);
-    let ring_dist = ((pocket - 0.61).abs() / 0.095).clamp(0.0, 1.0);
-    let ring = (1.0 - ring_dist) * (1.0 - ring_dist);
-    (center_lift * center_lift, ring * (0.45 + 0.55 * (1.0 - fiber)))
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// Vary the drying front with paper-guided capillary undulation rather than a uniform
-/// contour, staying strictly inside the brush footprint so strokes never clip on bounds.
-pub(super) fn wet_front(x: i32, y: i32, coverage: f32, wet: f32) -> f32 {
-    if coverage <= 0.0 {
-        return 0.0;
+/// A few broad, lobed backruns rather than a contour around every paper fibre.
+/// Keep fine granulation out of the level set: it would split one rim into many cracks.
+#[inline]
+pub fn cauliflower_bloom_field(x: f32, y: f32, seed: u32) -> (f32, f32) {
+    let warp = smooth_value_noise(x, y, 25.0, seed ^ 0x4649_4252) - 0.5;
+    let u = 0.86 * x + 0.51 * y + 17.0 * warp;
+    let v = 0.86 * y - 0.51 * x - 12.0 * warp;
+    let base = smooth_value_noise(u + 23.1, v - 17.4, 52.0, seed ^ 0x424C_4F4D);
+    let lobe = smooth_value_noise(u - 9.7, v + 31.2, 19.0, seed ^ 0x4341_554C);
+    let pocket = 0.78 * base + 0.22 * lobe;
+    let lift = ease((pocket - 0.65) / 0.25);
+    let ring = ease(1.0 - (pocket - 0.67).abs() / 0.135);
+    (lift, ring * ease((base - 0.54) / 0.30) * 0.54)
+}
+
+/// Mix fibre-scale cracks back into small blooms. At neutral scale use exactly
+/// the broad field shared with region washes, with no extra fibre sampling.
+fn brush_backrun(x: f32, y: f32, frequency: f32, cracks: f32) -> (f32, f32) {
+    let seed = 0x5743_424C;
+    let (x, y) = (x * frequency, y * frequency);
+    let (lift, ring) = cauliflower_bloom_field(x, y, seed);
+    if cracks == 0.0 {
+        return (lift, ring);
+    }
+    let base = smooth_value_noise(x + 23.1, y - 17.4, 34.0, seed ^ 0x424C_4F4D);
+    let lobe = smooth_value_noise(x - 9.7, y + 31.2, 14.5, seed ^ 0x4341_554C);
+    let valley = 1.0 - cold_press_paper_height(x, y, seed ^ 0x4649_4252);
+    let pocket = 0.58 * base + 0.28 * lobe + 0.14 * valley;
+    let inner = ((pocket - 0.66) / 0.24).clamp(0.0, 1.0);
+    let line = (1.0 - (pocket - 0.61).abs() / 0.095).max(0.0);
+    let rim = line * line * (0.45 + 0.55 * valley);
+    (lift + cracks * (inner * inner - lift), ring + cracks * (rim - ring))
+}
+
+/// Maximum fractional extension of a wet dab. Scale down with pressure at the tip,
+/// and limit the extra working area of even the largest brush to six pixels per side.
+pub(super) fn capillary_spread(radius: f32, wet: f32, water: f32) -> f32 {
+    // Preserve the default 0.65 glaze footprint; extra water opens the fringe.
+    (6.0 / radius).min(0.16) * wet * ease((water - 0.65) / 0.35)
+}
+
+/// Coverage is measured in the expanded search disc. Only valleys and water-rich
+/// patches reach its edge; peaks hold the pigment back inside the original dab.
+pub(super) fn wet_front(x: i32, y: i32, coverage: f32, wet: f32, spread: f32) -> f32 {
+    if coverage <= 0.0 || coverage >= 1.0 / 1.12 {
+        return coverage;
     }
     let fx = x as f32;
     let fy = y as f32;
     let broad = smooth_value_noise(fx, fy, 30.0, 0x5741_5348) - 0.5;
     let mid = smooth_value_noise(fx - 7.1, fy + 13.4, 11.0, 0x2F91_C417) - 0.5;
     let paper = cold_press_paper_height(fx, fy, 0x5741_5348) - 0.5;
+    let edge = 1.0 - coverage * 1.12;
     let relief = 0.44 * broad + 0.32 * mid + 0.24 * paper;
-    let edge = (1.0 - coverage * 1.12).max(0.0);
-    let shaped = coverage + (0.54 + 0.78 * wet) * edge * (0.92 * relief - 0.16);
-    shaped.clamp(0.0, 1.0)
+    let dry = (0.54 + 0.78 * wet) * (0.92 * relief - 0.16);
+    if spread <= 0.0 {
+        return (coverage + edge * dry).clamp(0.0, 1.0);
+    }
+    let wick = ease(0.52 + 0.65 * broad + 0.62 * mid - 0.85 * paper);
+    let retreat = (0.12 + 1.55 * spread) * (1.0 - wick);
+    let mix = ease(spread / 0.07);
+    (coverage + edge * (dry * (1.0 - mix) - retreat * mix)).clamp(0.0, 1.0)
+}
+
+/// Vary both location and width of the evaporating rim. Dry stretches interrupt
+/// the band instead of drawing a dark parallel outline for each overlapping stroke.
+fn rim_deposit(coverage: f32, pool: f32, pocket: f32, paper: f32) -> f32 {
+    let center = 0.08 + 0.12 * pool + 0.05 * (paper - 0.5);
+    let width = 0.08 + 0.10 * pocket;
+    let band = ease(1.0 - (coverage - center).abs() / width);
+    band * ease((pocket - 0.36) / 0.49) * (0.82 - 0.46 * paper)
 }
 
 type Pigment = [f32; 4];
@@ -174,6 +221,7 @@ impl TiledBitmap {
         wet: f32,
         water_load: f32,
         grain: f32,
+        texture: crate::WatercolorTexture,
         alpha_lock: bool,
         clean_water_lift: f32,
     ) {
@@ -215,6 +263,10 @@ impl TiledBitmap {
             }
         }
         let bloom_strength = ((eff_wet - 0.30).max(0.0) * (0.45 + 0.55 * water_load.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+        let frequency = (1.0 - 2.0 * texture.backrun_scale).exp2();
+        let cracks = ease(1.0 - 2.0 * texture.backrun_scale);
+        let fine_contrast = cracks * (texture.backrun_strength - 0.5).max(0.0) * 1.6;
+        let bloom_strength = bloom_strength * (2.0 * texture.backrun_strength);
         for y in 0..height {
             for x in 0..width {
                 let i = y * width + x;
@@ -231,7 +283,7 @@ impl TiledBitmap {
                 if cov <= 0.015 { continue; }
                 let gx = origin[0] + x as i32;
                 let gy = origin[1] + y as i32;
-                let paper_h = cold_press_paper_height(gx as f32, gy as f32, 0x5741_5452);
+                let paper_h = texture.relief(cold_press_paper_height(gx as f32, gy as f32, 0x5741_5452));
 
                 // Blend RGB smoothly inside the wet pool so overlapping wet colors bloom
                 // organically across their shared wet zone.
@@ -256,16 +308,17 @@ impl TiledBitmap {
 
                 // Intermittent organic pooling along the evaporating meniscus (breaks uniform outline!)
                 let pool = water_pool_field(gx, gy, 0x319A_77E1);
-                let rim_var = water_pool_field(gx + 37, gy - 29, 0x7A4B_221D);
-                let rim_pocket = ((rim_var - 0.28) / 0.72).clamp(0.0, 1.0);
-                let rim_band = if cov > 0.025 && cov < 0.26 {
-                    let t = 1.0 - ((cov - 0.11).abs() / 0.12).clamp(0.0, 1.0);
-                    t * t * (0.04 + 1.18 * rim_pocket * rim_pocket) * (0.60 + 0.65 * (1.0 - paper_h))
+                // Dense washes already carry the previous stroke's paper pattern.
+                // Re-stamping the full backrun on each pass produces dark fissures.
+                let settling = 1.0 - 0.86 * ease((out_a - 0.28) / 0.48);
+                let rim_band = if cov < 0.42 {
+                    let pocket = water_pool_field(gx + 37, gy - 29, 0x7A4B_221D);
+                    rim_deposit(cov, pool, pocket, paper_h)
                 } else {
                     0.0
                 };
                 if rim_band > 0.005 && out_a > 0.01 {
-                    let rim_boost = rim_band * flow * (0.20 + 0.28 * eff_wet + clean_water_lift * 0.26);
+                    let rim_boost = rim_band * (2.0 * texture.wet_edge) * flow * settling * (0.20 + 0.28 * eff_wet + clean_water_lift * 0.26);
                     let shade = (1.0 - rim_boost * 0.26).clamp(0.72, 1.0);
                     for c in 0..3 {
                         rgb[c] = (rgb[c] * shade).clamp(0.0, 255.0);
@@ -277,13 +330,15 @@ impl TiledBitmap {
 
                 // Organic interior cauliflower backrun blooms when water load & wet_mix are high
                 if bloom_strength > 0.04 && cov > 0.14 && out_a > 0.015 {
-                    let (b_lift, b_ring) = cauliflower_bloom_field(gx as f32, gy as f32, 0x5743_424C);
-                    let mask = ((cov - 0.14) / 0.22).clamp(0.0, 1.0) * bloom_strength * flow;
+                    let (b_lift, b_ring) = brush_backrun(gx as f32, gy as f32, frequency, cracks);
+                    let mask = ease((cov - 0.14) / 0.22) * bloom_strength * flow * settling;
+                    // Restore the old dark, fine contours only at high strength and small scale.
+                    let b_ring = b_ring * (1.0 + fine_contrast);
                     if !alpha_lock {
                         let delta = (-0.22 * b_lift + 0.28 * b_ring) * mask;
                         out_a = (out_a * (1.0 + delta)).clamp(0.0, 0.95);
                     }
-                    if b_ring > 0.05 {
+                    if b_ring > 0.0 {
                         let ring_shade = (1.0 - 0.14 * b_ring * mask).clamp(0.84, 1.0);
                         for c in 0..3 {
                             rgb[c] = (rgb[c] * ring_shade).clamp(0.0, 255.0);
@@ -293,7 +348,7 @@ impl TiledBitmap {
 
                 // Cold-press valley settling (granulation) preserved after diffusion
                 if grain > 0.05 && !alpha_lock && out_a > 0.005 {
-                    let valley = (0.5 - paper_h) * grain * 0.34 * (0.45 + 0.55 * pool);
+                    let valley = (0.5 - paper_h) * grain * 0.34 * (0.45 + 0.55 * pool) * flow;
                     out_a = (out_a * (1.0 + valley)).clamp(0.0, 0.95);
                 }
 
@@ -387,6 +442,118 @@ mod tests {
         assert_eq!(paint(0.9, false), wet);
         paint(0., true);
         paint(0.9, true);
+    }
+
+    #[test]
+    fn watercolor_recipes_render_distinctly_and_preserve_nib() {
+        let mut brush = BrushPresetId::Watercolor.default_settings();
+        brush.radius = 34.;
+        brush.opacity = 0.74;
+        let mut saved = serde_json::to_value(brush).unwrap();
+        saved.as_object_mut().unwrap().remove("watercolor");
+        let restored: crate::BrushSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, brush);
+        let render = |b: &crate::BrushSettings| {
+            let mut sheet = TiledBitmap::new();
+            sheet.stroke_path_with_brush(
+                &[[12., 53.], [268., 53.]], b, Rgba8::rgb(26, 82, 139), false,
+            );
+            sheet
+        };
+        let mut samples = Vec::new();
+        for style in crate::WatercolorStyle::ALL {
+            style.apply(&mut brush);
+            assert_eq!((brush.radius, brush.opacity), (34., 0.74));
+            let image = render(&brush);
+            assert!(!image.tiles.is_empty() && !samples.contains(&image));
+            samples.push(image);
+        }
+        crate::WatercolorStyle::WetOnWet.apply(&mut brush);
+        let reference = render(&brush);
+        let mut controls = [brush; 6];
+        controls[0].watercolor.backrun_strength = 0.0;
+        controls[1].watercolor.backrun_scale = 0.05;
+        controls[2].watercolor.sediment = 0.0;
+        controls[3].watercolor.wet_edge = 0.0;
+        controls[4].watercolor.capillary = 0.0;
+        controls[5].watercolor.paper_roughness = 0.0;
+        for (i, b) in controls.iter().enumerate() {
+            assert!(render(b) != reference, "inactive material control {i}");
+        }
+        let mut no_blooms = controls[0];
+        no_blooms.watercolor.backrun_scale = 0.0;
+        assert_eq!(render(&no_blooms), render(&controls[0]));
+        let contained = render(&controls[4]);
+        for x in 12..268 {
+            assert_eq!(contained.alpha_at(x as f32, 18.), 0);
+        }
+    }
+
+    #[test]
+    fn capillary_fringe_is_local_variable_and_only_on_wet_paint() {
+        let paint = |wet, water, locked| {
+            let mut sheet = TiledBitmap::new();
+            let mut b = BrushPresetId::Watercolor.default_settings();
+            b.radius = 46.;
+            b.scatter = 0.;
+            b.opacity = 0.78;
+            b.pigment_depletion = 0.;
+            b.wet_mix = wet;
+            b.water_load = water;
+            sheet.stroke_path_with_brush_opts(
+                &[[-96., 46.], [288., 46.]],
+                &b,
+                Rgba8::rgb(12, 81, 122),
+                false,
+                locked,
+            );
+            sheet
+        };
+        let wet = paint(1., 1., false);
+        assert_eq!(wet, paint(1., 1., false));
+        assert!(paint(1., 1., true).tiles.is_empty());
+        assert_eq!(capillary_spread(46., 1., 0.65), 0.0);
+        let dry = paint(0., 1., false);
+        let low = paint(1., 0.2, false);
+        let mut depths = Vec::new();
+        for x in -96..288 {
+            let at = |sheet: &TiledBitmap, y: i32| sheet.alpha_at(x as f32, y as f32);
+            assert_eq!(at(&dry, -1), 0);
+            assert_eq!(at(&low, -1), 0);
+            assert_eq!(at(&wet, -7), 0);
+            assert_eq!(at(&wet, 98), 0);
+            depths.push((1..=6).filter(|d| at(&wet, -*d) > 3).count());
+        }
+        assert!(depths.iter().any(|&d| d >= 3));
+        assert!(depths.contains(&0));
+        assert!(capillary_spread(128., 1., 1.) * 128. <= 6.);
+    }
+
+    #[test]
+    fn watercolor_backruns_are_sparse_and_rims_follow_local_pooling() {
+        let mut strong = 0;
+        let mut variation = 0.;
+        for y in 0..256 {
+            let mut last = 0.;
+            for x in 0..256 {
+                let (_, ring) = cauliflower_bloom_field(x as f32, y as f32, 0x5743_424C);
+                strong += usize::from(ring > 0.25);
+                if x > 0 {
+                    variation += (ring - last).abs();
+                }
+                last = ring;
+            }
+        }
+        // Retain visible blooms, but avoid dense, high-frequency contour lines.
+        let area = 256 * 256;
+        let density = strong as f32 / area as f32;
+        let roughness = variation / area as f32;
+        assert!((0.01..0.25).contains(&density), "strong backrun fraction: {density}");
+        assert!(roughness < 0.025, "mean adjacent change: {roughness}");
+        assert_eq!(rim_deposit(0.1, 0.5, 0.1, 0.5), 0.0);
+        let rim = |cov, pool| rim_deposit(cov, pool, 0.9, 0.5);
+        assert!(rim(0.1, 0.1) > rim(0.2, 0.1));
+        assert!(rim(0.1, 0.9) < rim(0.2, 0.9));
     }
 
     #[test]
@@ -787,6 +954,42 @@ mod tests {
                 paint_region(&mut bm, 500.0, 390.0, &params, None);
             }
             save("04_region_watercolor_wash", 500.0, 390.0, bm);
+        }
+
+        // Same paper coordinates, pigment, radius and opacity for every recipe.
+        for style in crate::WatercolorStyle::ALL {
+            let mut bm = TiledBitmap::new();
+            let mut wc = BrushPresetId::Watercolor.default_settings();
+            style.apply(&mut wc);
+            wc.radius = 34.;
+            wc.opacity = 0.72;
+            bm.stroke_path_with_brush(
+                &[[52., 57.], [154., 74.], [292., 48.], [430., 68.]],
+                &wc, Rgba8::rgb(15, 87, 135), false,
+            );
+            wc.radius = 27.;
+            bm.stroke_path_with_brush(
+                &[[165., 36.], [231., 76.], [335., 95.], [440., 73.]],
+                &wc, Rgba8::rgb(213, 64, 38), false,
+            );
+            save(style.label(), 490.0, 136.0, bm);
+        }
+
+        // Single saturated wash, then overlapping parallel strokes at the same load.
+        {
+            let mut bm = TiledBitmap::new();
+            let mut wc = BrushPresetId::Watercolor.default_settings();
+            wc.radius = 46.0;
+            wc.opacity = 0.78;
+            wc.wet_mix = 1.0;
+            wc.water_load = 1.0;
+            wc.pigment_depletion = 0.0;
+            wc.scatter = 0.0;
+            let ink = Rgba8::rgb(12, 81, 122);
+            for y in [70., 197., 221., 245.] {
+                bm.stroke_path_with_brush(&[[65., y], [435., y]], &wc, ink, false);
+            }
+            save("05_capillary_edges", 500.0, 320.0, bm);
         }
     }
 }

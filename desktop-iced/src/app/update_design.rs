@@ -1395,6 +1395,16 @@ impl QuickAgentApp {
                 self.state.design_studio.brush.scatter = sc.clamp(0.0, 2.5);
                 Task::none()
             }
+            SelectWatercolorStyle(style) => {
+                let st = &mut self.state.design_studio;
+                style.apply(&mut st.brush);
+                st.notice = Some(format!("水彩材质：{}", style.label()));
+                Task::none()
+            }
+            SetWatercolorTexture(texture) => {
+                self.state.design_studio.brush.watercolor = texture.normalized();
+                Task::none()
+            }
             SetBrushWetMix(wm) => { self.state.design_studio.brush.wet_mix = wm.clamp(0.0, 1.0); Task::none() }
             SetBrushWaterLoad(wl) => { self.state.design_studio.brush.water_load = wl.clamp(0.0, 1.0); Task::none() }
             SetBrushPigmentDepletion(pd) => { self.state.design_studio.brush.pigment_depletion = pd.clamp(0.0, 1.0); Task::none() }

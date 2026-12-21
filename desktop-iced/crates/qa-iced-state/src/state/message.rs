@@ -257,6 +257,7 @@ pub enum Message {
     },
     LoadWorkspaceFiles,
     WorkspaceFilesLoaded { workspace: String, files: Vec<String> },
+    LocalFilesChecked(PermissionTarget, Arc<LocalFileSnapshot>),
     PreviewFile(String),
     PreviewFileAt {
         path: String,

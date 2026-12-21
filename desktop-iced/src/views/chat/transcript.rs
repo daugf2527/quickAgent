@@ -110,7 +110,9 @@ pub(in crate::views) fn view_chat_transcript<'a>(
         content_w
     };
     let change_card = |summary| {
-        let card = view_changes_card(summary, task_id, card_w, app.tone.is_dark(), p);
+        let files = app.local_files.get(&target)
+            .filter(|snapshot| snapshot.workspace == markdown_workspace);
+        let card = view_changes_card(summary, task_id, files.map(|s| &s.missing), card_w, app.tone.is_dark(), p);
         let edge = if app.prefer_left_panel { Alignment::End } else { Alignment::Start };
         container(card).width(Length::Fill).align_x(edge)
     };

@@ -694,6 +694,7 @@ pub fn paint_hatch_block(bitmap: &mut TiledBitmap, params: &HatchBlockParams) ->
             water_load: 0.0,
             pigment_depletion: 0.0,
             turn_deg: 0.0,
+            watercolor: Default::default(),
             flow: Default::default(),
         };
 
@@ -930,6 +931,7 @@ pub fn paint_sketch_guide(bitmap: &mut TiledBitmap, params: &SketchGuideParams) 
         water_load: 0.0,
         pigment_depletion: 0.0,
         turn_deg: 0.0,
+        watercolor: Default::default(),
         flow: Default::default(),
     };
 
@@ -1089,6 +1091,7 @@ pub fn paint_shadow_band(bitmap: &mut TiledBitmap, params: &ShadowBandParams) ->
             water_load: 0.0,
             pigment_depletion: 0.0,
             turn_deg: 0.0,
+            watercolor: Default::default(),
             flow: Default::default(),
         };
         let profile = crate::raster::PressureProfile::from_points(&offset_pts, &pressures).ok();

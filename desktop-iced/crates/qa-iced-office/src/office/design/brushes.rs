@@ -73,9 +73,10 @@ impl canvas::Program<Message> for BrushStrokePreview {
         } else {
             (self.settings.radius * 0.55).clamp(2.5, 16.0)
         };
-        if self.settings.preset == BrushPresetId::FlowLine {
-            // Use actual stroke coverage, not translucent preview stamps: the latter
-            // darken wide portions and obscure the independent ink control.
+        if self.settings.preset == BrushPresetId::FlowLine
+            || (!self.compact && self.settings.preset == BrushPresetId::Watercolor)
+        {
+            // Preview the real footprint and paper response, not translucent stamps.
             let mut brush = self.settings;
             brush.radius = base_r;
             let points: Vec<_> = (0..=64).map(|i| {
@@ -265,6 +266,61 @@ fn slider_row<'a>(
     .into()
 }
 
+fn watercolor_controls<'a>(brush: BrushSettings, p: Palette) -> Element<'a, Message> {
+    use rust_design::{WatercolorStyle, WatercolorTexture};
+    let mut controls = column![
+        text("水彩材质").size(11.0).font(bold_font())
+            .shaping(text::Shaping::Advanced).color(rgba(p.ink_3)),
+    ].spacing(7).width(Length::Fill);
+    for pair in WatercolorStyle::ALL.chunks(2) {
+        let mut choices = row![].spacing(6);
+        for &style in pair {
+            let mut sample = brush;
+            style.apply(&mut sample);
+            let active = sample == brush;
+            let bg = if active { p.brand_soft } else { p.bg_tint_solid };
+            let ink = if active { rgba(p.brand_deep) } else { rgba(p.ink_2) };
+            let label = text(style.label()).size(11.0).font(semibold_font())
+                .shaping(text::Shaping::Advanced).width(Length::Fill).center();
+            choices = choices.push(
+                button(label).padding([6, 4]).width(Length::FillPortion(1))
+                    .style(flat_button(bg, p.bg_tint_hover, ink, 6.0.into()))
+                    .on_press(Message::Design(DesignMessage::SelectWatercolorStyle(style))),
+            );
+        }
+        controls = controls.push(choices);
+    }
+    let current = brush.watercolor;
+    let adjust = |t| Message::Design(DesignMessage::SetWatercolorTexture(t));
+    let percent = |v: f32| format!("{:.0}%", v * 100.0);
+    controls
+        .push(slider_row("回流强度", percent(current.backrun_strength), 0.0..=1.0,
+            current.backrun_strength, 0.01, p, move |backrun_strength| {
+                adjust(WatercolorTexture { backrun_strength, ..current })
+            }))
+        .push(slider_row("回流尺度 · 细纹 → 大水花", percent(current.backrun_scale), 0.0..=1.0,
+            current.backrun_scale, 0.01, p, move |backrun_scale| {
+                adjust(WatercolorTexture { backrun_scale, ..current })
+            }))
+        .push(slider_row("颜料沉积", percent(current.sediment), 0.0..=1.0,
+            current.sediment, 0.01, p, move |sediment| {
+                adjust(WatercolorTexture { sediment, ..current })
+            }))
+        .push(slider_row("湿边积色", percent(current.wet_edge), 0.0..=1.0,
+            current.wet_edge, 0.01, p, move |wet_edge| {
+                adjust(WatercolorTexture { wet_edge, ..current })
+            }))
+        .push(slider_row("毛细扩散", percent(current.capillary), 0.0..=1.0,
+            current.capillary, 0.01, p, move |capillary| {
+                adjust(WatercolorTexture { capillary, ..current })
+            }))
+        .push(slider_row("纸张粗糙度", percent(current.paper_roughness), 0.0..=1.0,
+            current.paper_roughness, 0.01, p, move |paper_roughness| {
+                adjust(WatercolorTexture { paper_roughness, ..current })
+            }))
+        .into()
+}
+
 pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<'a, Message> {
     let ink1 = rgba(p.ink_1);
     let ink2 = rgba(p.ink_2);
@@ -360,7 +416,9 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
     }
 
     let mut flow_controls = column![].spacing(7).width(Length::Fill);
-    if st.brush.preset == BrushPresetId::FlowLine {
+    if st.brush.preset == BrushPresetId::Watercolor && st.active_imported_brush().is_none() {
+        flow_controls = flow_controls.push(watercolor_controls(st.brush, p));
+    } else if st.brush.preset == BrushPresetId::FlowLine {
         let f = st.brush.flow;
         let (rise, fall) = f.ramps();
         let mut shapes = row![].spacing(3).width(Length::Fill);

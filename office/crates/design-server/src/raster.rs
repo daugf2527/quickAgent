@@ -642,7 +642,8 @@ impl TiledBitmap {
     ) {
         let base_r = brush.radius.clamp(2.0, 128.0);
         let spacing = (base_r * brush.spacing.clamp(0.10, 1.5)).max(1.0);
-        let grain = brush.grain.clamp(0.15, 0.95);
+        let texture = brush.watercolor.normalized();
+        let grain = brush.grain.clamp(0.15, 0.95) * (2.0 * texture.sediment);
         let water_load = if brush.water_load > 0.001 {
             brush.water_load.clamp(0.0, 1.0)
         } else if clean_water {
@@ -779,9 +780,33 @@ impl TiledBitmap {
             min_y = min_y.min((cy - r - 2.0).floor() as i32);
             max_y = max_y.max((cy + r + 2.0).ceil() as i32);
         }
-        let bw = (max_x - min_x + 1).max(0) as usize;
-        let bh = (max_y - min_y + 1).max(0) as usize;
-        if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
+        // Do not let the optional fringe push a large wash over the allocation
+        // limit and switch the whole stroke to the simple-dab fallback.
+        const MAX_WASH_PIXELS: usize = 2_097_152;
+        let mut spread = if clean_water || alpha_lock {
+            0.0
+        } else {
+            let amount = texture.capillary * 2.0;
+            let load = (brush.water_load + (amount - 1.0).max(0.0) * 0.18).min(1.0);
+            let spread = media::capillary_spread(base_r, wet, load) * amount;
+            spread.min(6.0 / base_r).min(0.24)
+        };
+        let mut bw = (max_x - min_x + 1).max(0) as usize;
+        let mut bh = (max_y - min_y + 1).max(0) as usize;
+        if spread > 0.0 {
+            let pad = (base_r * spread).ceil() as usize;
+            let expanded = (bw + 2 * pad, bh + 2 * pad);
+            if expanded.0.saturating_mul(expanded.1) <= MAX_WASH_PIXELS {
+                min_x -= pad as i32;
+                max_x += pad as i32;
+                min_y -= pad as i32;
+                max_y += pad as i32;
+                (bw, bh) = expanded;
+            } else {
+                spread = 0.0;
+            }
+        }
+        if bw == 0 || bh == 0 || bw.saturating_mul(bh) > MAX_WASH_PIXELS {
             if !clean_water {
                 for (idx, &([cx, cy], r, flow, _, _)) in stroke_pts.iter().enumerate() {
                     self.dab_advanced(cx, cy, r, flow, brush, color, false, alpha_lock, idx as u32, None, None);
@@ -808,6 +833,7 @@ impl TiledBitmap {
                 sy += jy * r * brush.scatter.clamp(0.0, 1.5);
             }
             let (sa, ca) = angle.sin_cos();
+            let r = r * (1.0 + spread);
             let x0 = ((sx - r).floor() as i32).max(min_x);
             let x1 = ((sx + r).ceil() as i32).min(max_x);
             let y0 = ((sy - r).floor() as i32).max(min_y);
@@ -857,14 +883,15 @@ impl TiledBitmap {
                 for gx in min_x..=max_x {
                     let cell = &mut field[row + (gx - min_x) as usize];
                     if cell.0 <= 0.015 { continue; }
-                    cell.0 = media::wet_front(gx, gy, cell.0, wet);
+                    cell.0 = media::wet_front(gx, gy, cell.0, wet, 0.0);
                 }
             }
             let lift = (brush.opacity.clamp(0.15, 1.0) * water_load).clamp(0.15, 1.0);
-            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, alpha_lock, lift);
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, texture, alpha_lock, lift);
             return;
         }
 
+        let wet_overlap = (spread / 0.13).min(1.0) * 0.92;
         let sr = color.r as f32 / 255.0;
         let sg = color.g as f32 / 255.0;
         let sb = color.b as f32 / 255.0;
@@ -878,7 +905,7 @@ impl TiledBitmap {
                 let cell = &mut field[k];
                 let (mut cov, flow) = *cell;
                 if cov <= 0.015 { continue; }
-                cov = media::wet_front(gx, gy, cov, wet);
+                cov = media::wet_front(gx, gy, cov, wet, spread);
                 cell.0 = cov;
                 if cov <= 0.015 { continue; }
 
@@ -889,8 +916,13 @@ impl TiledBitmap {
                 let pool = media::water_pool_field(gx, gy, 0x5741_5452);
                 let pool_mul = 0.78 + 0.40 * pool;
 
-                let edge_feather = ((cov - 0.015) / 0.055).clamp(0.0, 1.0);
-                let edge_feather = edge_feather * edge_feather * (3.0 - 2.0 * edge_feather);
+                // Fade the new fringe before glazing. Scale the subsequent wet pickup
+                // too, so a faint tendril cannot drag a full-strength underlying wash.
+                let feather = ((cov - 0.015) / (0.055 + 1.70 * spread)).clamp(0.0, 1.0);
+                let edge_feather = feather * feather * (3.0 - 2.0 * feather);
+                if spread > 0.0 {
+                    cell.1 *= edge_feather;
+                }
 
                 let paper_h = if let Some(pat) = paper {
                     pat.sample_tiled(gx, gy)
@@ -898,6 +930,7 @@ impl TiledBitmap {
                     media::cold_press_paper_height(gx as f32, gy as f32, 0x5741_5452)
                 };
 
+                let paper_h = texture.relief(paper_h);
                 // Dry-brush flying-white (`飞白`) on high paper peaks when water_load is low,
                 // dry_edge > 0, or near a depleted tail.
                 let tail_dry = (depletion * progress * progress * 0.65).clamp(0.0, 0.55);
@@ -921,7 +954,7 @@ impl TiledBitmap {
                     let pocket = ((rim_var - 0.30) / 0.70).clamp(0.0, 1.0);
                     if cov < 0.28 {
                         let peak = 1.0 - ((cov - 0.12).abs() / 0.14).clamp(0.0, 1.0);
-                        0.86 + peak * peak * (0.08 + 0.56 * pocket * pocket)
+                        0.86 + peak * peak * (0.08 + 0.56 * pocket * pocket) * (2.0 * texture.wet_edge)
                     } else {
                         0.82 + (1.0 - cov) * 0.14
                     }
@@ -956,6 +989,9 @@ impl TiledBitmap {
                 let db = tile[idx + 2] as f32 / 255.0;
                 let da = tile[idx + 3] as f32 / 255.0;
 
+                // A water-rich overlap builds density more gradually than dry glazing.
+                // Preserve the first wash and let fresh pigment reach the opaque core.
+                let alpha = alpha * (1.0 - wet_overlap * da * (1.0 - cov));
                 // Translucent watercolor multiply-glazing where washes overlap
                 let glaze_strength = if wet > 0.01 { 0.34 } else { 0.56 };
                 let glaze_r = if da > 0.02 { pr * (1.0 - da * glaze_strength) + (pr * dr) * (da * glaze_strength) } else { pr };
@@ -985,7 +1021,7 @@ impl TiledBitmap {
             }
         }
         if wet > 0.0 {
-            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, alpha_lock, 0.0);
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, texture, alpha_lock, 0.0);
         }
     }
 

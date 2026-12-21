@@ -46,6 +46,16 @@ fn paint_stroke_item() -> Value {
             "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
             "wet_mix": { "type": "number", "description": "湿混 0..1：内置 watercolor 为笔内湿纸渗色与花椰菜回流（0 保持干叠）；clean_water 为清水润化推色强度；油画笔为 Oklab 沾色比例" },
             "water_load": { "type": "number", "description": "水彩笔腹含水量 0.0..1.0（watercolor / clean_water 专用：低值出枯笔飞白颗粒，高值出通透扩散与回流水痕）" },
+            "watercolor_style": {
+                "type": "string", "enum": ["clear", "traditional", "granulating", "wet_on_wet", "dry_brush"],
+                "description": "内置 watercolor 材质：清透、传统、重颗粒、湿画法、干笔。先应用材质，再覆盖单笔参数。"
+            },
+            "backrun_strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "回流强度，0 关闭水痕" },
+            "backrun_scale": { "type": "number", "minimum": 0, "maximum": 1, "description": "回流尺度，小值为细密龟裂，大值为大块水花" },
+            "sediment": { "type": "number", "minimum": 0, "maximum": 1, "description": "颜料沉积强度" },
+            "wet_edge": { "type": "number", "minimum": 0, "maximum": 1, "description": "湿边积色强度" },
+            "capillary": { "type": "number", "minimum": 0, "maximum": 1, "description": "毛细扩散，湿画时向笔尖外渗，0 关闭外渗" },
+            "paper_roughness": { "type": "number", "minimum": 0, "maximum": 1, "description": "局部纸张粗糙度，影响颗粒和飞白" },
             "pigment_depletion": { "type": "number", "description": "水彩单笔颜料消耗 0.0..1.0（watercolor 专用：越大则一笔从笔腹浓润自然渐淡至笔尾枯笔飞白）" },
             "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
             "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },

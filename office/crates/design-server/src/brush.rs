@@ -156,6 +156,7 @@ impl BrushPresetId {
             dry_edge: 0.0,
             water_load: 0.0,
             pigment_depletion: 0.0,
+            watercolor: WatercolorTexture::default(),
         };
         match self {
             Self::InkPen => BrushSettings {
@@ -370,6 +371,114 @@ impl BrushPresetId {
     }
 }
 
+/// Independent watercolor material controls, normalized to 0..=1. Neutral settings
+/// reproduce the original wash, including when reading older saved brushes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatercolorTexture {
+    pub backrun_strength: f32,
+    /// Small values give fine fractured rings, large values broad pools.
+    pub backrun_scale: f32,
+    pub sediment: f32,
+    pub wet_edge: f32,
+    pub capillary: f32,
+    pub paper_roughness: f32,
+}
+
+impl Default for WatercolorTexture {
+    fn default() -> Self {
+        Self {
+            backrun_strength: 0.5,
+            backrun_scale: 0.5,
+            sediment: 0.5,
+            wet_edge: 0.5,
+            capillary: 0.5,
+            paper_roughness: 0.5,
+        }
+    }
+}
+
+impl WatercolorTexture {
+    pub(crate) fn relief(self, height: f32) -> f32 {
+        (height + (height - 0.5) * (2.0 * self.paper_roughness - 1.0)).clamp(0.0, 1.0)
+    }
+
+    pub fn normalized(self) -> Self {
+        let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 };
+        Self {
+            backrun_strength: unit(self.backrun_strength),
+            backrun_scale: unit(self.backrun_scale),
+            sediment: unit(self.sediment),
+            wet_edge: unit(self.wet_edge),
+            capillary: unit(self.capillary),
+            paper_roughness: unit(self.paper_roughness),
+        }
+    }
+}
+
+/// Material recipes, not separate brush tools. Applying one preserves size,
+/// opacity, pressure, nib and other drawing controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatercolorStyle {
+    Clear,
+    Traditional,
+    Granulating,
+    WetOnWet,
+    DryBrush,
+}
+
+impl WatercolorStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Clear,
+        Self::Traditional,
+        Self::Granulating,
+        Self::WetOnWet,
+        Self::DryBrush,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "清透水彩",
+            Self::Traditional => "传统水彩",
+            Self::Granulating => "重颗粒水彩",
+            Self::WetOnWet => "湿画法水彩",
+            Self::DryBrush => "干笔水彩",
+        }
+    }
+
+    pub fn apply(self, brush: &mut BrushSettings) {
+        let (wet, water, depletion, dry, grain, texture) = match self {
+            Self::Clear => (0.48, 0.72, 0.18, 0.0, 0.18, WatercolorTexture {
+                backrun_strength: 0.08, backrun_scale: 0.78, sediment: 0.12,
+                wet_edge: 0.18, capillary: 0.27, paper_roughness: 0.2,
+            }),
+            Self::Traditional => (0.90, 0.81, 0.30, 0.12, 0.54, WatercolorTexture {
+                backrun_strength: 0.94, backrun_scale: 0.17, sediment: 0.62,
+                wet_edge: 0.74, capillary: 0.42, paper_roughness: 0.58,
+            }),
+            Self::Granulating => (0.83, 0.74, 0.25, 0.24, 0.92, WatercolorTexture {
+                backrun_strength: 0.96, backrun_scale: 0.10, sediment: 1.0,
+                wet_edge: 0.82, capillary: 0.24, paper_roughness: 0.89,
+            }),
+            Self::WetOnWet => (1.0, 1.0, 0.16, 0.0, 0.38, WatercolorTexture {
+                backrun_strength: 0.80, backrun_scale: 0.72, sediment: 0.40,
+                wet_edge: 0.66, capillary: 1.0, paper_roughness: 0.43,
+            }),
+            Self::DryBrush => (0.0, 0.10, 0.78, 0.89, 0.85, WatercolorTexture {
+                backrun_strength: 0.0, backrun_scale: 0.32, sediment: 0.78,
+                wet_edge: 0.24, capillary: 0.0, paper_roughness: 0.97,
+            }),
+        };
+        brush.wet_mix = wet;
+        brush.water_load = water;
+        brush.pigment_depletion = depletion;
+        brush.dry_edge = dry;
+        brush.grain = grain;
+        brush.watercolor = texture;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BrushSettings {
     pub preset: BrushPresetId,
@@ -397,7 +506,7 @@ pub struct BrushSettings {
     /// Taper stroke width smoothly near start & end of path.
     pub taper: bool,
     /// Wet pigment pickup for oil brushes; built-in watercolor uses 0 for dry glazing
-    /// and 0..=1 for local diffusion inside the current wash.
+    /// and 0..=1 for local diffusion, with a narrow capillary fringe at high water loads.
     #[serde(default)]
     pub wet_mix: f32,
     /// Color Dynamics: per-dab hue jitter in degrees (`0.0..=30.0`).
@@ -416,6 +525,8 @@ pub struct BrushSettings {
     /// Watercolor tip pigment exhaustion along a stroke (`0.0..=1.0`, rich start to airy tail).
     #[serde(default)]
     pub pigment_depletion: f32,
+    #[serde(default)]
+    pub watercolor: WatercolorTexture,
 }
 
 impl BrushSettings {

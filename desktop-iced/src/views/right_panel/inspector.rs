@@ -648,7 +648,18 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 container(
                     column![
                         ui_icon(UiIcon::Doc, 22.0, ink3),
-                        text("无法定位本地图片文件")
+                        text("本地图片不存在或无法访问")
+                            .size(13.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink1),
+                        text(tab.path.clone())
+                            .size(11.5)
+                            .font(mono_font())
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                        text("图片可能已删除或移动。恢复到原路径后将自动显示。")
                             .size(12.0)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),

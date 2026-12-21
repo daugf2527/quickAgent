@@ -1,6 +1,7 @@
 //! Modular Elm-architecture update handlers and helpers for `QuickAgentApp`.
 
 mod demo_presets;
+mod local_files;
 mod update_blueprint;
 mod update_chat;
 mod update_chat_actions;
@@ -408,6 +409,7 @@ impl QuickAgentApp {
             ) => self.update_chat(msg),
             msg @ (
                 Message::LoadWorkspaceFiles
+                | Message::LocalFilesChecked(..)
                 | Message::WorkspaceFilesLoaded { .. }
                 | Message::PreviewFile(..)
                 | Message::PreviewFileAt { .. }

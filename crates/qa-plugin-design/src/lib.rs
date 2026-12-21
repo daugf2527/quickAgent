@@ -1358,6 +1358,33 @@ fn handle_align_layers(workspace: &Workspace, args: &Value) -> Result<Value> {
     }))
 }
 
+/// Apply the recipe before any individual stroke overrides, including grain and water.
+fn parse_watercolor(stroke: &Value, brush: &mut rust_design::BrushSettings) -> Result<()> {
+    if let Some(raw) = stroke.get("watercolor_style") {
+        ensure!(brush.preset == BrushPresetId::Watercolor, "watercolor_style requires preset watercolor");
+        let style: rust_design::WatercolorStyle = serde_json::from_value(raw.clone())
+            .context("invalid watercolor_style")?;
+        style.apply(brush);
+    }
+    let t = &mut brush.watercolor;
+    for (name, slot) in [
+        ("backrun_strength", &mut t.backrun_strength),
+        ("backrun_scale", &mut t.backrun_scale),
+        ("sediment", &mut t.sediment),
+        ("wet_edge", &mut t.wet_edge),
+        ("capillary", &mut t.capillary),
+        ("paper_roughness", &mut t.paper_roughness),
+    ] {
+        if let Some(raw) = stroke.get(name) {
+            ensure!(brush.preset == BrushPresetId::Watercolor, "{name} requires preset watercolor");
+            let value = raw.as_f64().with_context(|| format!("{name} must be a number"))?;
+            ensure!((0.0..=1.0).contains(&value), "{name} must be in 0..=1");
+            *slot = value as f32;
+        }
+    }
+    Ok(())
+}
+
 fn parse_flow(stroke: &Value, settings: &mut rust_design::BrushSettings) -> Result<()> {
     let Some(raw) = stroke.get("flow") else { return Ok(()) };
     ensure!(settings.preset == BrushPresetId::FlowLine, "flow requires preset flow_line");
@@ -1502,6 +1529,10 @@ fn handle_paint_stroke(
             let mut settings = matched_imported
                 .map(|b| b.settings)
                 .unwrap_or_else(|| preset.default_settings());
+            if matched_imported.is_none() {
+                parse_watercolor(stroke, &mut settings)
+                    .with_context(|| format!("invalid strokes[{stroke_index}]"))?;
+            }
             if let Some(r) = stroke["radius"].as_f64() {
                 settings.radius = (r as f32).clamp(1.0, 128.0);
             }
@@ -2299,6 +2330,45 @@ mod tests {
 
         let fourth = load_installed_brushes_from_cached(dir.path());
         assert!(Arc::ptr_eq(&third, &fourth), "post-refresh call must hit cache");
+    }
+
+    #[test]
+    fn watercolor_recipe_and_stroke_overrides_reach_the_saved_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let mut args = json!({
+            "path": "water.qdesign", "layer_name": "wash",
+            "strokes": [{
+                "preset": "watercolor", "watercolor_style": "traditional",
+                "points": [[40, 80], [240, 80]], "color": "#174883",
+                "radius": 31, "water_load": 1.0, "grain": 0.84,
+                "backrun_strength": 0.95, "backrun_scale": 0.12, "sediment": 0.8,
+                "wet_edge": 0.92, "capillary": 0.7, "paper_roughness": 0.28
+            }]
+        });
+        let response = dispatch(&ws, "design__paint_stroke", &args).unwrap();
+        let saved = read_doc(&dir.path().join("water.qdesign")).unwrap();
+        let layer = saved.layers.iter().find(|n| n.id == response["layer_id"]).unwrap();
+        let NodeKind::Raster { bitmap } = &layer.kind else { panic!("expected raster") };
+        let mut brush = BrushPresetId::Watercolor.default_settings();
+        rust_design::WatercolorStyle::Traditional.apply(&mut brush);
+        brush.radius = 31.;
+        brush.water_load = 1.;
+        brush.grain = 0.84;
+        brush.watercolor = rust_design::WatercolorTexture {
+            backrun_strength: 0.95, backrun_scale: 0.12, sediment: 0.8,
+            wet_edge: 0.92, capillary: 0.7, paper_roughness: 0.28,
+        };
+        let mut expected = TiledBitmap::new();
+        expected.stroke_path_with_brush(&[[40., 80.], [240., 80.]], &brush, Rgba8::rgb(23, 72, 131), false);
+        assert!(bitmap == &expected);
+        for (field, invalid) in [("capillary", json!(1.01)), ("watercolor_style", json!("unknown"))] {
+            let old = args["strokes"][0][field].take();
+            args["strokes"][0][field] = invalid;
+            let err = dispatch(&ws, "design__paint_stroke", &args).unwrap_err();
+            assert!(format!("{err:#}").contains(field));
+            args["strokes"][0][field] = old;
+        }
     }
 
     #[test]

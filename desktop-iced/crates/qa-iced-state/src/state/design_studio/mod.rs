@@ -582,6 +582,8 @@ pub enum DesignMessage {
     SetBrushGrain(f32),
     SetBrushScatter(f32),
     SetBrushWetMix(f32),
+    SelectWatercolorStyle(rust_design::WatercolorStyle),
+    SetWatercolorTexture(rust_design::WatercolorTexture),
     SetBrushWaterLoad(f32),
     SetBrushPigmentDepletion(f32),
     SetBrushHueJitter(f32),

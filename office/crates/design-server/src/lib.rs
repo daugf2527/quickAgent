@@ -29,7 +29,7 @@ pub use bezier::{
     insert_point_on_path, parse_svg_path_d, parse_svg_subpaths, path_bounds,
     remove_point_from_path, rounded_rect_to_bezier, smooth_freehand_to_bezier,
 };
-pub use brush::{BrushPresetId, BrushSettings};
+pub use brush::{BrushPresetId, BrushSettings, WatercolorStyle, WatercolorTexture};
 pub use flow::{FlowProfile, FlowShape};
 pub use brush_pack::{
     BrushTipMask, ImportedBrush, load_brush_file, load_brushes_from_dir, parse_gbr, parse_gih,

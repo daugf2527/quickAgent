@@ -208,10 +208,18 @@ fn empty_and_fully_reverted_cards_are_hidden_in_history_and_at_the_tail() {
 fn edited_paths_open_code_diffs_but_preview_images_and_plugin_documents() {
     use crate::state::Message;
     let path = "src/lib.rs";
-    assert!(matches!(file_row_action(7, path), ("编辑", Message::SelectDiffFile(7, p)) if p == path));
-    for path in [r"C:\assets\logo.PNG", r"\\?\C:\docs\report.xlsx", "docs/spec.pdf"] {
-        assert!(matches!(file_row_action(7, path).1, Message::PreviewFile(p) if p == path));
+    let (label, row, open) = file_row_action(7, path, false);
+    assert_eq!(label, "编辑");
+    assert!(matches!(row, Some(Message::SelectDiffFile(7, p)) if p == path));
+    assert!(matches!(open, Some(Message::PreviewFile(p)) if p == path));
+    for path in [r"C:\assets\logo.PNG", r"\\?\C:\docs\report.xlsx", "docs/spec.pdf", "清透水彩.png"] {
+        let (_, row, open) = file_row_action(7, path, false);
+        assert!(matches!(row, Some(Message::PreviewFile(p)) if p == path));
+        assert!(matches!(open, Some(Message::PreviewFile(p)) if p == path));
+        assert!(matches!(file_row_action(7, path, true), ("已删除", None, None)));
     }
+    assert!(matches!(file_row_action(7, path, true),
+        ("已删除", Some(Message::SelectDiffFile(7, p)), None) if p == path));
 }
 
 #[test]
@@ -224,7 +232,7 @@ fn edited_files_card_builds_rows_beyond_the_visible_viewport() {
 
     let summary = edited_turn(7, 12);
     let palette = crate::theme::PaperTone::PureWhite.palette();
-    let card = view_changes_card(&summary, Some("task"), 600.0, false, palette);
+    let card = view_changes_card(&summary, Some("task"), None, 600.0, false, palette);
     assert!(has_list(&Tree::new(card.as_widget()), summary.files.len()));
 }
 

@@ -54,17 +54,27 @@ pub(super) fn inline_changes_for_latest_turn<'a>(
     has_edits(latest).then_some(latest)
 }
 
-pub(super) fn file_row_action(turn: usize, path: &str) -> (&'static str, Message) {
-    match classify_file_open_kind(path) {
-        FileOpenKind::Plugin { .. } => ("插件打开", Message::PreviewFile(path.to_owned())),
-        FileOpenKind::Image { .. } => ("看图", Message::PreviewFile(path.to_owned())),
-        FileOpenKind::Code { .. } => ("编辑", Message::SelectDiffFile(turn, path.to_owned())),
-    }
+/// The filename can still open a historical text diff when the working copy is gone.
+/// The trailing action always targets the live file, never the historical version.
+pub(super) fn file_row_action(
+    turn: usize,
+    path: &str,
+    missing: bool,
+) -> (&'static str, Option<Message>, Option<Message>) {
+    let kind = classify_file_open_kind(path);
+    let open = (!missing).then(|| Message::PreviewFile(path.to_owned()));
+    let (label, row) = match kind {
+        FileOpenKind::Plugin { .. } => ("插件打开", open.clone()),
+        FileOpenKind::Image { .. } => ("看图", open.clone()),
+        FileOpenKind::Code { .. } => ("编辑", Some(Message::SelectDiffFile(turn, path.to_owned()))),
+    };
+    (if missing { "已删除" } else { label }, row, open)
 }
 
 pub(super) fn view_changes_card<'a>(
     summary: &TurnChangeSummary,
     task_id: Option<&str>,
+    missing_paths: Option<&std::collections::HashSet<String>>,
     content_w: f32,
     dark: bool,
     p: Palette,
@@ -143,6 +153,7 @@ pub(super) fn view_changes_card<'a>(
 
     let mut flist = column![].spacing(2);
     for f in &summary.files {
+        let missing = missing_paths.is_some_and(|paths| paths.contains(&f.path));
         let stat_width = (f.added.to_string().len() + f.deleted.to_string().len()) as f32 * 7.0;
         let max_units = ((content_w - 156.0 - stat_width) / 7.5).max(6.0) as usize;
         let tail = edited_path_label(&f.path, max_units);
@@ -153,7 +164,7 @@ pub(super) fn view_changes_card<'a>(
             .font(mono_font())
             .wrapping(text::Wrapping::None)
             .shaping(text::Shaping::Advanced)
-            .color(ink1)
+            .color(if missing { ink3 } else { ink1 })
             .width(Length::Fill);
         let path_row: Element<'_, Message> = tooltip(
             path_text,
@@ -172,7 +183,7 @@ pub(super) fn view_changes_card<'a>(
         )
         .gap(6)
         .into();
-        let (open_lbl, row_action) = file_row_action(turn_num, &f.path);
+        let (open_lbl, row_action, open_action) = file_row_action(turn_num, &f.path, missing);
         let mut file_row_content = row![
             material_file_icon(&f.path, 16.0),
             path_row,
@@ -221,7 +232,7 @@ pub(super) fn view_changes_card<'a>(
                         ink1,
                         6.0.into(),
                     ))
-                    .on_press(row_action),
+                    .on_press_maybe(row_action),
                 button(
                     text(open_lbl)
                         .size(11.0)
@@ -231,7 +242,9 @@ pub(super) fn view_changes_card<'a>(
                 .style(move |_theme, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
-                        background: Some(iced::Background::Color(if hovered {
+                        background: Some(iced::Background::Color(if missing {
+                            p.bg_tint_solid
+                        } else if hovered {
                             p.brand_soft
                         } else {
                             Color::TRANSPARENT
@@ -246,7 +259,7 @@ pub(super) fn view_changes_card<'a>(
                         snap: true,
                     }
                 })
-                .on_press(Message::PreviewFile(f.path.clone())),
+                .on_press_maybe(open_action),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
