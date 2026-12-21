@@ -1,0 +1,335 @@
+name: Release QuickAgent (All Platforms)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.2.2; leave blank to use Cargo.toml)"
+        type: string
+        required: false
+        default: ""
+      include_macos_x86_64:
+        description: "Also build macOS Intel (x86_64) package"
+        type: boolean
+        default: false
+      internal_daily_report:
+        description: "Include internal daily_report plugin (--internal-daily-report)"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        type: boolean
+        default: false
+      notes:
+        description: "Optional custom release notes (Markdown; blank = auto-generate from commits)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-all-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version & tag
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            RAW="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          fi
+          VERSION="${RAW#v}"
+          VERSION="${VERSION#V}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid release version '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $VERSION (tag: v$VERSION)"
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config rsync dpkg-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev \
+            libssl-dev libgtk-3-dev
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x86_64
+          workspaces: |
+            . -> target
+            desktop-iced -> desktop-iced/target
+            office -> office/target
+
+      - name: Sync package version & build Linux artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 scripts/sync-release-version.py "$VERSION"
+          args=()
+          if [[ "${{ github.event_name == 'push' || inputs.internal_daily_report }}" == "true" ]]; then
+            args+=(--internal-daily-report)
+          fi
+          bash scripts/package-linux-iced.sh "${args[@]}"
+          ls -lh dist/QuickAgent-"$VERSION"-Linux-* dist/quickagent_"$VERSION"_*
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-Linux-*.tar.gz
+            dist/quickagent_${{ needs.prepare.outputs.version }}_*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x64
+          workspaces: |
+            . -> .win-work/target
+            desktop-iced -> .win-work/target
+            office -> .win-work/target
+
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Sync package version & build Windows artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python scripts/sync-release-version.py $env:VERSION
+          $workRoot = Join-Path $env:GITHUB_WORKSPACE ".win-work"
+          $outDir   = Join-Path $env:GITHUB_WORKSPACE "dist"
+          $args = @(
+            "-Version", $env:VERSION,
+            "-WorkRoot", $workRoot,
+            "-OutDir", $outDir
+          )
+          if ("${{ github.event_name == 'push' || inputs.internal_daily_report }}" -eq "true") {
+            $args += "-InternalDailyReport"
+          }
+          & .\scripts\package-windows-iced.ps1 @args
+          Get-ChildItem -LiteralPath $outDir
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-Windows-*.zip
+            dist/QuickAgent-Setup-${{ needs.prepare.outputs.version }}-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos-arm64:
+    name: Build macOS (Apple Silicon arm64)
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-arm64
+          workspaces: |
+            . -> target
+            desktop-iced -> desktop-iced/target
+            office -> office/target
+
+      - name: Sync package version & build macOS arm64 artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          python3 scripts/sync-release-version.py "$VERSION"
+          args=()
+          if [[ "${{ github.event_name == 'push' || inputs.internal_daily_report }}" == "true" ]]; then
+            args+=(--internal-daily-report)
+          fi
+          bash scripts/package-macos-iced.sh "${args[@]}"
+          ls -lh dist/QuickAgent-"$VERSION"-macOS-*
+
+      - name: Upload macOS arm64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-macOS-arm64-portable.tar.gz
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-macOS-arm64.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos-x86_64:
+    name: Build macOS (Intel x86_64)
+    needs: prepare
+    if: ${{ github.event_name == 'push' || inputs.include_macos_x86_64 }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-x86_64
+          workspaces: |
+            . -> target
+            desktop-iced -> desktop-iced/target
+            office -> office/target
+
+      - name: Sync package version & build macOS x86_64 artifacts
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          python3 scripts/sync-release-version.py "$VERSION"
+          args=()
+          if [[ "${{ github.event_name == 'push' || inputs.internal_daily_report }}" == "true" ]]; then
+            args+=(--internal-daily-report)
+          fi
+          bash scripts/package-macos-iced.sh "${args[@]}"
+          ls -lh dist/QuickAgent-"$VERSION"-macOS-*
+
+      - name: Upload macOS x86_64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-x86_64
+          path: |
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-macOS-x86_64-portable.tar.gz
+            dist/QuickAgent-${{ needs.prepare.outputs.version }}-macOS-x86_64.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build-linux
+      - build-windows
+      - build-macos-arm64
+      - build-macos-x86_64
+    if: ${{ always() && needs.prepare.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos-arm64.result == 'success' && (needs.build-macos-x86_64.result == 'success' || needs.build-macos-x86_64.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & latest.json
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets/
+          if [[ -n "$CUSTOM_NOTES" ]]; then
+            printf '%s\n' "$CUSTOM_NOTES" > release-notes.md
+          else
+            printf 'QuickAgent %s 正式发布（支持应用内自动校验 SHA-256 并重启更新）。\n' "$TAG" > release-notes.md
+          fi
+          python3 scripts/generate-release-manifest.py \
+            --version "$VERSION" \
+            --dir release-assets \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --notes-file release-notes.md
+          cat release-assets/SHA256SUMS.txt
+          cat release-assets/latest.json
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading updated assets (--clobber)..."
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            flags=(--title "QuickAgent $TAG" --target "${GITHUB_SHA}")
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              flags+=(--prerelease)
+            fi
+            if [[ -n "$CUSTOM_NOTES" ]]; then
+              flags+=(--notes-file release-notes.md)
+            else
+              flags+=(--generate-notes)
+            fi
+            gh release create "$TAG" release-assets/* "${flags[@]}"
+          fi
