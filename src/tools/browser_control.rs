@@ -711,22 +711,80 @@ async fn open(ws: &str, url: &str) -> Result<Value> {
         );
     }
     timeout(Duration::from_secs(20), async {
-        let mut stable=0;
+        let mut stable = 0usize;
         let mut last_href = String::new();
         let mut last_ready = String::new();
-        for _ in 0..40 {
-            let state=eval(ws,"({href:location.href,ready:document.readyState,loaded:(performance.getEntriesByType('navigation')[0]||{}).loadEventEnd>0})").await?;
+        for iter in 0..80usize {
+            let state = evaluate(
+                &mut cdp,
+                "({href:location.href,ready:document.readyState,loaded:(performance.getEntriesByType('navigation')[0]||{}).loadEventEnd>0,textLen:(document.body&&document.body.innerText||'').trim().length})",
+            )
+            .await?;
             last_href = state["href"].as_str().unwrap_or("").to_owned();
-            if !last_href.starts_with("chrome-error://") { check_page_url(&last_href, true)?; }
+            let is_error = last_href.starts_with("chrome-error://");
+            if !is_error {
+                check_page_url(&last_href, true)?;
+            }
             last_ready = state["ready"].as_str().unwrap_or("").to_owned();
+            let loaded = state["loaded"] == true;
+            let text_len = state["textLen"].as_u64().unwrap_or(0) as usize;
             let current = ref_document(&mut cdp).await?;
-            let committed = loader.map_or_else(|| current != prior || page_url_matches(&last_href, url), |id| current[1] == id);
-            let ready=last_ready=="complete" && state["loaded"]==true && committed && !last_href.starts_with("chrome-error://");
-            stable=if ready {stable+1}else{0};if stable>=2 {return Ok::<(),anyhow::Error>(());}
+            let committed = loader.map_or_else(
+                || current != prior || page_url_matches(&last_href, url),
+                |id| current[1] == id,
+            );
+            let required_stable = page_load_required_stable(
+                iter,
+                &last_ready,
+                loaded,
+                committed,
+                is_error,
+                text_len,
+            );
+            stable = if required_stable.is_some() {
+                stable + 1
+            } else {
+                0
+            };
+            if let Some(need) = required_stable
+                && stable >= need
+            {
+                return Ok::<(), anyhow::Error>(());
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
-        }anyhow::bail!("page load did not become ready for {url} (last href={last_href:?}, readyState={last_ready:?})")
-    }).await.context("page load timed out")??;
+        }
+        anyhow::bail!(
+            "page load did not become ready for {url} (last href={last_href:?}, readyState={last_ready:?})"
+        )
+    })
+    .await
+    .context("page load timed out")??;
     read(ws, "").await
+}
+
+/// Decide whether the current navigation poll satisfies readiness and how many consecutive
+/// stable ticks are required before returning the rendered page.
+/// - Normal `complete` pages require 2 ticks (~0.5s).
+/// - After 6s (`iter >= 24`), `interactive` pages with substantial visible text (`>= 80` chars)
+///   are accepted after 3 stable ticks so blocked third-party trackers/fonts never stall reads.
+fn page_load_required_stable(
+    iter: usize,
+    ready_state: &str,
+    loaded: bool,
+    committed: bool,
+    is_error: bool,
+    text_len: usize,
+) -> Option<usize> {
+    if !committed || is_error {
+        return None;
+    }
+    if ready_state == "complete" && loaded {
+        return Some(2);
+    }
+    if iter >= 24 && ready_state == "interactive" && text_len >= 80 {
+        return Some(3);
+    }
+    None
 }
 
 fn page_url_matches(href: &str, url: &str) -> bool {
@@ -1643,22 +1701,28 @@ async fn launch(visible: bool, persistent: Option<std::path::PathBuf>) -> Result
     let mut child = Command::new(&browser);
     if !visible {
         child.arg("--headless=new").arg("--disable-gpu");
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            child.creation_flags(CREATE_NO_WINDOW);
+        }
     }
     child
         .args([
             "--disable-extensions",
             "--no-first-run",
+            "--no-default-browser-check",
             "--remote-debugging-port=0",
         ])
-        .arg(format!("--user-data-dir={}", dir.display()))
+        .arg(format_user_data_dir_arg(&dir))
         .args(["--window-size=1280,800", "about:blank"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(!visible);
     let mut child = child.spawn().context("could not start the browser")?;
-    let port = timeout(Duration::from_secs(8), async {
-        for _ in 0..40 {
+    let port = timeout(Duration::from_secs(16), async {
+        for _ in 0..100 {
             ensure!(child.try_wait()?.is_none(), "Chrome exited at startup (the persistent profile may already be open)");
             if let Ok(text) = tokio::fs::read_to_string(&marker).await && previous.as_ref() != Some(&text) {
                 if let Some(port) = text
@@ -1702,9 +1766,27 @@ fn page_target(page: &Value) -> bool {
         })
 }
 
+fn format_user_data_dir_arg(dir: &Path) -> String {
+    let clean = crate::tools::file_edit::strip_verbatim_prefix(dir);
+    format!("--user-data-dir={}", clean.display())
+}
+
+fn local_cdp_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .context("could not build local CDP HTTP client")
+}
+
 async fn page_socket(port: u16) -> Result<String> {
-    let list: Value = reqwest::get(format!("http://127.0.0.1:{port}/json/list"))
+    let client = local_cdp_http_client()?;
+    let list: Value = client
+        .get(format!("http://127.0.0.1:{port}/json/list"))
+        .send()
         .await?
+        .error_for_status()?
         .json()
         .await?;
     if let Some(ws) = list.as_array().and_then(|pages| {
@@ -1717,7 +1799,7 @@ async fn page_socket(port: u16) -> Result<String> {
     }) {
         return Ok(ws.to_owned());
     }
-    let created: Value = reqwest::Client::new()
+    let created: Value = client
         .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
         .send()
         .await?
