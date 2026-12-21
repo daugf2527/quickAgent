@@ -38,6 +38,7 @@ const BRAND_CLASSIC_BL_DARK: &[u8] = classic_brand_svg!("30 8 62 62", "#45d3a2")
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockIcon {
     Home,
+    Editor,
     Workbench,
     Git,
     Ssh,
@@ -316,7 +317,7 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
         DockIcon::Ssh => Some(DOCK_SSH_PNG),
         DockIcon::Office => Some(DOCK_OFFICE_PNG),
         DockIcon::Plugins => Some(DOCK_PLUGINS_PNG),
-        DockIcon::Settings | DockIcon::Pin | DockIcon::Sun | DockIcon::Moon => None,
+        DockIcon::Editor | DockIcon::Settings | DockIcon::Pin | DockIcon::Sun | DockIcon::Moon => None,
     };
     if let Some(png_bytes) = png_opt {
         let handle = cached_dock_png_handle(png_bytes, size);
@@ -324,6 +325,19 @@ pub fn dock_icon<'a, M: 'a>(kind: DockIcon, size: f32, color: Color) -> Element<
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .filter_method(iced::widget::image::FilterMethod::Linear)
+            .into();
+    }
+    if kind == DockIcon::Editor {
+        const EDITOR_DOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <rect x="2.2" y="2.2" width="19.6" height="19.6" rx="5.2" fill="#2563EB"/>
+  <rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4.2" fill="#3B82F6" fill-opacity="0.35"/>
+  <path d="M9.4 8.6L6.0 12.0L9.4 15.4" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14.6 8.6L18.0 12.0L14.6 15.4" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M13.1 7.6L10.9 16.4" stroke="#BAE6FD" stroke-width="1.9" stroke-linecap="round"/>
+</svg>"##;
+        return iced::widget::svg(Handle::from_memory(EDITOR_DOCK_SVG))
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
             .into();
     }
 

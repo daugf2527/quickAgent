@@ -754,6 +754,9 @@ impl QuickAgentApp {
             // Navigation
             Message::SelectDock(dock) => {
                 self.state.active_dock = dock;
+                if dock == ActiveDock::Home {
+                    self.state.editor_overview = false;
+                }
                 self.state.active_modal = None;
                 self.state.open_row_menu = None;
                 match dock {
@@ -1292,6 +1295,12 @@ impl QuickAgentApp {
                     if self.state.editor.inline_fs_op.is_some() {
                         return self.update_editor(EditorMessage::CancelInlineFs);
                     }
+                    if self.state.editor.completion_open {
+                        return self.update_editor(EditorMessage::DismissCompletion);
+                    }
+                    if self.state.editor.hover_card.is_some() {
+                        return self.update_editor(EditorMessage::DismissHover);
+                    }
                     if self.state.editor.goto_line_open {
                         return self.update_editor(EditorMessage::CloseGotoLine);
                     }
@@ -1369,6 +1378,13 @@ impl QuickAgentApp {
                         self.update_editor(EditorMessage::OpenGotoLine)
                     } else {
                         Task::none()
+                    }
+                }
+                ShortcutKey::ToggleEditorMode => {
+                    if self.state.active_dock == ActiveDock::Home && self.state.editor_overview {
+                        self.update(Message::ToggleEditorOverview)
+                    } else {
+                        self.update_editor(EditorMessage::EnterEditorMode)
                     }
                 }
             },

@@ -2,12 +2,17 @@
 
 mod chrome;
 mod explorer;
+mod lsp_panels;
 
 pub use chrome::{
     view_breadcrumbs, view_find_replace_bar, view_goto_line_bar, view_quick_open_overlay,
     view_status_bar,
 };
 pub use explorer::view_explorer_panel;
+pub use lsp_panels::{
+    view_editor_bottom_panel, view_editor_mode_header, view_lsp_completion_card,
+    view_lsp_hover_card, view_lsp_inline_actions, view_split_secondary_pane,
+};
 
 /// Concise language display name for the editor bottom status bar.
 pub fn language_label(path: &str) -> &'static str {

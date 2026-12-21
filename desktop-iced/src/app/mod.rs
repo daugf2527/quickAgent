@@ -16,6 +16,7 @@ mod update_design_proto;
 mod update_design_region;
 mod update_design_transform;
 mod update_editor;
+mod update_lsp;
 mod update_excel;
 mod update_git_daily;
 mod update_import;

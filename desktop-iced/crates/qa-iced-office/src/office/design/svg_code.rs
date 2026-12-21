@@ -259,6 +259,8 @@ pub(super) fn view_svg_source_panel<'a>(
         editor: native_editor.into(),
         count,
         marked: None,
+        active_line: None,
+        diagnostics: Vec::new(),
         viewport: &st.source_editor_viewport,
         palette: p,
     };

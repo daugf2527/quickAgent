@@ -5519,6 +5519,7 @@ dependencies = [
  "png 0.17.16",
  "qa-iced-core",
  "qa-iced-kernel",
+ "qa-lsp",
  "resvg",
  "roxmltree",
  "rust-design",
@@ -5549,6 +5550,17 @@ dependencies = [
  "serde_json",
  "tiny-skia",
  "unicode-segmentation",
+ "urlencoding",
+]
+
+[[package]]
+name = "qa-lsp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tokio",
  "urlencoding",
 ]
 
@@ -5684,6 +5696,7 @@ dependencies = [
  "qa-iced-office",
  "qa-iced-state",
  "qa-iced-ui",
+ "qa-lsp",
  "quickagent-bridge",
  "reqwest",
  "resvg",

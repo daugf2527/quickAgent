@@ -758,6 +758,7 @@ pub enum ShortcutKey {
     QuickOpen,
     GlobalSearch,
     GotoLine,
+    ToggleEditorMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

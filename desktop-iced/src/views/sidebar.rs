@@ -63,13 +63,14 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     let ink3 = rgba(p.ink_3);
     let brand = rgba(p.brand);
 
-    let nav_items: [(ActiveDock, DockIcon, &'static str); 6] = [
-        (ActiveDock::Home, DockIcon::Home, "首页 / 新会话"),
-        (ActiveDock::Workbench, DockIcon::Workbench, "流程与蓝图工作台"),
-        (ActiveDock::Git, DockIcon::Git, "Git"),
-        (ActiveDock::Ssh, DockIcon::Ssh, "远程终端 (SSH)"),
-        (ActiveDock::Office, DockIcon::Office, "办公创作台"),
-        (ActiveDock::Plugins, DockIcon::Plugins, "插件工具与技能页面"),
+    let nav_items: [(Option<ActiveDock>, DockIcon, &'static str); 7] = [
+        (Some(ActiveDock::Home), DockIcon::Home, "首页 / 对话模式"),
+        (None, DockIcon::Editor, "代码编辑器模式 (Ctrl+Shift+E)"),
+        (Some(ActiveDock::Workbench), DockIcon::Workbench, "流程与蓝图工作台"),
+        (Some(ActiveDock::Git), DockIcon::Git, "Git"),
+        (Some(ActiveDock::Ssh), DockIcon::Ssh, "远程终端 (SSH)"),
+        (Some(ActiveDock::Office), DockIcon::Office, "办公创作台"),
+        (Some(ActiveDock::Plugins), DockIcon::Plugins, "插件工具与技能页面"),
     ];
 
     let mut top_group = column![]
@@ -77,16 +78,26 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
         .align_x(Alignment::Center)
         .width(Length::Fill);
 
-    for (tab, icon, label) in nav_items {
-        let active = app.active_dock == tab
-            || (tab == ActiveDock::Office && app.active_dock.is_office_family());
+    for (tab_opt, icon, label) in nav_items {
+        let active = match tab_opt {
+            None => app.active_dock == ActiveDock::Home && app.editor_overview,
+            Some(ActiveDock::Home) => app.active_dock == ActiveDock::Home && !app.editor_overview,
+            Some(tab) => {
+                app.active_dock == tab
+                    || (tab == ActiveDock::Office && app.active_dock.is_office_family())
+            }
+        };
         let icon_color = if active { brand } else { ink3 };
         let bg = if active { p.brand_soft } else { Color::TRANSPARENT };
         let hover_bg = if active { p.brand_soft } else { p.bg_tint_solid };
-        let msg = if tab == ActiveDock::Home && app.active_dock == ActiveDock::Home {
-            Message::StartNewChat
-        } else {
-            Message::SelectDock(tab)
+        let msg = match tab_opt {
+            None => Message::Editor(EditorMessage::EnterEditorMode),
+            Some(ActiveDock::Home)
+                if app.active_dock == ActiveDock::Home && !app.editor_overview =>
+            {
+                Message::StartNewChat
+            }
+            Some(tab) => Message::SelectDock(tab),
         };
         let btn = button(
             container(dock_icon(icon, 24.0, icon_color))

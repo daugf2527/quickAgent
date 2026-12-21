@@ -19,6 +19,7 @@ members = [
     "crates/qa-iced-state",
     "crates/qa-iced-ui",
     "crates/qa-iced-office",
+    "crates/qa-lsp",
 ]
 resolver = "3"
 
@@ -28,6 +29,7 @@ qa-iced-kernel = { path = "crates/qa-iced-kernel" }
 qa-iced-state = { path = "crates/qa-iced-state" }
 qa-iced-ui = { path = "crates/qa-iced-ui" }
 qa-iced-office = { path = "crates/qa-iced-office" }
+qa-lsp = { path = "crates/qa-lsp" }
 mimalloc = { version = "0.1", default-features = false }
 flate2 = "1"
 anyhow = "1"

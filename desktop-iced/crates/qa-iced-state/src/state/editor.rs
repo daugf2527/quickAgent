@@ -10,6 +10,13 @@ pub enum EditorSidebarTab {
     Search,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditorBottomTab {
+    #[default]
+    Problems,
+    References,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineFsOp {
     NewFile { parent_dir: String, draft: String },
@@ -65,6 +72,21 @@ pub struct EditorUiState {
     // Editor display ergonomics
     pub font_size: f32,
     pub word_wrap: bool,
+
+    // Classic Cursor Editor: Split pane + LSP (Diagnostics / Hover / Completion / References)
+    pub split_open: bool,
+    pub split_tab_idx: Option<usize>,
+    pub bottom_panel_open: bool,
+    pub bottom_tab: EditorBottomTab,
+    pub lsp_status: HashMap<qa_lsp::LspServerKind, qa_lsp::LspServerStatus>,
+    pub diagnostics: HashMap<String, Vec<qa_lsp::LspDiagnostic>>,
+    pub hover_card: Option<qa_lsp::LspHover>,
+    pub hover_loading: bool,
+    pub completions: Vec<qa_lsp::LspCompletionItem>,
+    pub completion_open: bool,
+    pub completion_selected: usize,
+    pub references: Vec<qa_lsp::LspLocation>,
+    pub references_symbol: String,
 }
 
 impl Default for EditorUiState {
@@ -103,6 +125,19 @@ impl Default for EditorUiState {
             goto_line_draft: String::new(),
             font_size: 12.5,
             word_wrap: false,
+            split_open: false,
+            split_tab_idx: None,
+            bottom_panel_open: false,
+            bottom_tab: EditorBottomTab::Problems,
+            lsp_status: HashMap::new(),
+            diagnostics: HashMap::new(),
+            hover_card: None,
+            hover_loading: false,
+            completions: Vec::new(),
+            completion_open: false,
+            completion_selected: 0,
+            references: Vec::new(),
+            references_symbol: String::new(),
         }
     }
 }
@@ -122,6 +157,37 @@ impl EditorUiState {
         self.inline_fs_op = None;
         self.global_results.clear();
         self.quick_open_results.clear();
+        self.lsp_status.clear();
+        self.diagnostics.clear();
+        self.hover_card = None;
+        self.hover_loading = false;
+        self.completions.clear();
+        self.completion_open = false;
+        self.completion_selected = 0;
+        self.references.clear();
+        self.references_symbol.clear();
+    }
+
+    pub fn diagnostic_counts(&self) -> (usize, usize) {
+        let mut errors = 0usize;
+        let mut warnings = 0usize;
+        for items in self.diagnostics.values() {
+            for d in items {
+                match d.severity {
+                    qa_lsp::LspSeverity::Error => errors += 1,
+                    qa_lsp::LspSeverity::Warning => warnings += 1,
+                    _ => {}
+                }
+            }
+        }
+        (errors, warnings)
+    }
+
+    pub fn diagnostics_for_file(&self, path: &str) -> &[qa_lsp::LspDiagnostic] {
+        self.diagnostics
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Best parent folder target for "New File" / "New Folder" based on current selection.
@@ -267,4 +333,42 @@ pub enum EditorMessage {
     CloseOtherTabs(usize),
     CloseAllTabs,
     AskAiAboutActiveFile,
+    AskAiAboutSelection,
+
+    // Cursor Editor mode, Split view & Advanced line editing
+    EnterEditorMode,
+    ToggleSplitView,
+    SelectSplitTab(usize),
+    ToggleBottomPanel(Option<EditorBottomTab>),
+    JumpToLocation { path: String, line: usize },
+    ToggleLineComment,
+    MoveLine(i32),
+    DuplicateLine,
+    DeleteLine,
+
+    // LSP semantic engine
+    LspPollEvents,
+    LspSyncActive,
+    LspRestart,
+    LspHoverAtCursor,
+    LspHoverLoaded(Result<Option<qa_lsp::LspHover>, String>),
+    DismissHover,
+    LspGotoDefinition,
+    LspDefinitionLoaded(Result<Vec<qa_lsp::LspLocation>, String>),
+    LspFindReferences,
+    LspReferencesLoaded {
+        symbol: String,
+        result: Result<Vec<qa_lsp::LspLocation>, String>,
+    },
+    LspTriggerCompletion,
+    LspCompletionLoaded(Result<Vec<qa_lsp::LspCompletionItem>, String>),
+    LspCompletionStep(i32),
+    LspApplyCompletion(Option<usize>),
+    DismissCompletion,
+    LspFormatDocument,
+    LspFormatLoaded {
+        tab_id: iced::widget::Id,
+        result: Result<Vec<qa_lsp::LspTextEdit>, String>,
+    },
+    AskAiFixDiagnostic(qa_lsp::LspDiagnostic),
 }

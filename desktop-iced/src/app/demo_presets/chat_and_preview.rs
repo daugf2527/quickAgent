@@ -916,11 +916,13 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         | "right_preview_image"
                         | "right_preview_editor"
                         | "right_workspace_tree"
-                        | "editor_ide_overview",
+                        | "editor_ide_overview"
+                        | "cursor_editor_lsp",
                     ) => {
                         let show_image = shot_state.as_deref() == Some("right_preview_image");
                         let show_tree_right = shot_state.as_deref() == Some("right_workspace_tree");
-                        let show_ide = shot_state.as_deref() == Some("editor_ide_overview");
+                        let show_lsp = shot_state.as_deref() == Some("cursor_editor_lsp");
+                        let show_ide = shot_state.as_deref() == Some("editor_ide_overview") || show_lsp;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
                             tasks_out.push(self.update(Message::SelectTask(id)));
@@ -1147,7 +1149,46 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         self.state.editor.git_status.insert("desktop-iced/src/views/editor/chrome.rs".into(), '?');
                         self.state.editor.git_status.insert("desktop-iced/src/views/right_panel.rs".into(), 'M');
                         self.state.editor.git_status.insert("desktop-iced/src/main.rs".into(), 'M');
-                        if show_ide {
+                        if show_lsp {
+                            self.state.editor.lsp_status.insert(
+                                qa_lsp::LspServerKind::RustAnalyzer,
+                                qa_lsp::LspServerStatus::Ready("rust-analyzer".into()),
+                            );
+                            self.state.editor.diagnostics.insert(
+                                "desktop-iced/src/views/right_panel.rs".into(),
+                                vec![
+                                    qa_lsp::LspDiagnostic {
+                                        path: "desktop-iced/src/views/right_panel.rs".into(),
+                                        line: 14,
+                                        col: 8,
+                                        end_line: 14,
+                                        end_col: 28,
+                                        severity: qa_lsp::LspSeverity::Error,
+                                        code: Some("E0308".into()),
+                                        source: Some("rustc".into()),
+                                        message: "mismatched types: expected `Option<ParsedFileLink>`, found `Result<_, _>`".into(),
+                                    },
+                                    qa_lsp::LspDiagnostic {
+                                        path: "desktop-iced/src/views/right_panel.rs".into(),
+                                        line: 27,
+                                        col: 4,
+                                        end_line: 27,
+                                        end_col: 18,
+                                        severity: qa_lsp::LspSeverity::Warning,
+                                        code: Some("dead_code".into()),
+                                        source: Some("rustc".into()),
+                                        message: "function `format_line_badge` is never used".into(),
+                                    },
+                                ],
+                            );
+                            self.state.editor.hover_card = Some(qa_lsp::LspHover {
+                                contents: "pub fn open_preview_target(app: &mut AppRuntime, href: &str) -> Option<ParsedFileLink>\n\nResolve local `#L15-L22` target and jump to the matching line.".into(),
+                                line: 10,
+                                col: 8,
+                            });
+                            self.state.editor.bottom_panel_open = true;
+                            self.state.editor.bottom_tab = EditorBottomTab::Problems;
+                        } else if show_ide {
                             self.state.editor.find_open = true;
                             self.state.editor.find_query = "parse".into();
                             if let Some(tab) = self.state.open_preview_tabs.first() {

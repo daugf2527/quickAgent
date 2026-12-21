@@ -356,6 +356,9 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     .wrapping(text::Wrapping::None).color(ink2)).width(Length::Fill).clip(true),
             );
         } else {
+            if app.editor_overview && tab.doc.as_ref().is_some_and(|d| !d.binary) {
+                toolbar = toolbar.push(crate::views::editor::view_lsp_inline_actions(app, p));
+            }
             toolbar = toolbar.push(space::horizontal());
         }
         if let Some((start, end)) = tab.highlight_lines {
@@ -790,9 +793,21 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     preview_syntax::editor_format,
                 );
             let editor = editor.on_action(Message::PreviewEditorAction);
+            let active_line = Some(tab.editor.cursor().position.line + 1);
+            let diags: Vec<(usize, u8)> = app
+                .editor
+                .diagnostics_for_file(&tab.path)
+                .iter()
+                .map(|d| (d.line, d.severity as u8))
+                .collect();
             let numbered = NumberedEditor {
-                editor: editor.into(), count, marked: tab.highlight_lines,
-                viewport: &tab.editor_viewport, palette: p,
+                editor: editor.into(),
+                count,
+                marked: tab.highlight_lines,
+                active_line,
+                diagnostics: diags,
+                viewport: &tab.editor_viewport,
+                palette: p,
             };
             let scroller = scrollable(numbered.into_element())
                 .id(preview_code_scroll_id())
@@ -814,14 +829,41 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             if app.editor.goto_line_open {
                 editor_pane = editor_pane.push(crate::views::editor::view_goto_line_bar(app, count, p));
             }
-            editor_pane = editor_pane
-                .push(
+            if let Some(hover) = crate::views::editor::view_lsp_hover_card(app, p) {
+                editor_pane = editor_pane.push(hover);
+            }
+            if let Some(comp) = crate::views::editor::view_lsp_completion_card(app, p) {
+                editor_pane = editor_pane.push(comp);
+            }
+            let main_code_stage: Element<'a, Message> = if app.editor_overview && app.editor.split_open {
+                let half_w = (panel_width * 0.48).max(200.0);
+                let mut split_row = row![
                     container(scroller)
                         .clip(true)
-                        .width(Length::Fill)
+                        .width(Length::FillPortion(1))
                         .height(Length::Fill),
-                )
-                .push(crate::views::editor::view_status_bar(app, tab, p));
+                ]
+                .spacing(8)
+                .width(Length::Fill)
+                .height(Length::Fill);
+                if let Some(secondary) =
+                    crate::views::editor::view_split_secondary_pane(app, p, half_w)
+                {
+                    split_row = split_row.push(secondary);
+                }
+                split_row.into()
+            } else {
+                container(scroller)
+                    .clip(true)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            };
+            editor_pane = editor_pane.push(main_code_stage);
+            if let Some(bottom) = crate::views::editor::view_editor_bottom_panel(app, p) {
+                editor_pane = editor_pane.push(bottom);
+            }
+            editor_pane = editor_pane.push(crate::views::editor::view_status_bar(app, tab, p));
             col = col.push(editor_pane);
         }
         }
@@ -909,6 +951,39 @@ fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Bin
             Key::Character(c) if c.eq_ignore_ascii_case("y") && key.modifiers.command() => {
                 return Some(Binding::Custom(Message::Editor(EditorMessage::Redo)));
             }
+            Key::Character(c) if c == "/" && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::ToggleLineComment)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("d") && key.modifiers.command() && key.modifiers.shift() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::DuplicateLine)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("k") && key.modifiers.command() && key.modifiers.shift() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::DeleteLine)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("l") && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::AskAiAboutSelection)));
+            }
+            Key::Character(c) if c == "\\" && key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::ToggleSplitView)));
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("f") && key.modifiers.shift() && key.modifiers.alt() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::LspFormatDocument)));
+            }
+            Key::Named(Named::ArrowUp) if key.modifiers.alt() && !key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::MoveLine(-1))));
+            }
+            Key::Named(Named::ArrowDown) if key.modifiers.alt() && !key.modifiers.command() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::MoveLine(1))));
+            }
+            Key::Named(Named::F12) if key.modifiers.shift() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::LspFindReferences)));
+            }
+            Key::Named(Named::F12) => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::LspGotoDefinition)));
+            }
+            Key::Named(Named::Space) if key.modifiers.control() => {
+                return Some(Binding::Custom(Message::Editor(EditorMessage::LspTriggerCompletion)));
+            }
             Key::Named(Named::Tab) if !key.modifiers.command() && !key.modifiers.alt() => {
                 return Some(Binding::Custom(Message::Editor(EditorMessage::InsertTabIndent)));
             }
@@ -926,28 +1001,15 @@ fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Bin
 }
 
 pub fn view_editor_overview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache) -> Element<'a, Message> {
-    let ws = app.active_session_workspace();
-    let ws_name = if ws.trim().is_empty() {
-        "编辑器".to_string()
-    } else {
-        format!("编辑器 · {}", workspace_basename(&ws))
-    };
-    let header = row![
-        ui_icon(UiIcon::Doc, 14.0, rgba(p.brand_deep)),
-        text(ws_name)
-            .size(13.0)
-            .font(semibold_font())
-            .shaping(text::Shaping::Advanced)
-            .color(rgba(p.ink_1)),
-        space::horizontal(),
-        inspector_command("快速打开 (Ctrl+P)", Message::Editor(EditorMessage::OpenQuickOpen), p),
-        inspector_command("返回对话", Message::ToggleEditorOverview, p),
-    ].spacing(6).align_y(Alignment::Center);
+    let header = crate::views::editor::view_editor_mode_header(app, p);
     let width = app.workspace_columns().center.max(MIN_CENTER_LAYOUT);
     let body = view_preview(app, p, cache, width);
     container(column![header, body].spacing(8).height(Length::Fill))
-        .width(Length::Fill).height(Length::Fill).padding(12)
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into())).into()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(12)
+        .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
+        .into()
 }
 
 pub fn view_editor_explorer(app: &AppRuntime, p: Palette) -> Element<'_, Message> {
@@ -961,7 +1023,13 @@ pub fn view_editor_explorer(app: &AppRuntime, p: Palette) -> Element<'_, Message
         .width(Length::Fixed(app.workspace_columns().left.max(MIN_SIDEBAR_WIDTH)))
         .height(Length::Fill)
         .clip(true)
-        .style(move |_| flat_surface(p.bg_tint_panel, 0.0.into()))
+        .style(move |_| {
+            flat_surface(p.bg_paper, 0.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.14),
+                width: 0.0,
+                radius: 0.0.into(),
+            })
+        })
         .into()
 }
 

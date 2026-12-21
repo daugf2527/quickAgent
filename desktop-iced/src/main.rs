@@ -124,6 +124,7 @@ pub(crate) struct QuickAgentApp {
     pub(crate) text_cache: MacTextCache,
     pub(crate) headless_preset: Option<String>,
     pub(crate) persist_ui_prefs: bool,
+    pub(crate) lsp: Arc<qa_lsp::LspManager>,
     sidebar_cache: Option<app::sidebar_cache::SidebarCache>,
 }
 
@@ -402,6 +403,7 @@ impl QuickAgentApp {
             text_cache,
             headless_preset: None,
             persist_ui_prefs: load_prefs,
+            lsp: Arc::new(qa_lsp::LspManager::new()),
             sidebar_cache: None,
         }
     }
@@ -597,6 +599,9 @@ impl QuickAgentApp {
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Escape) => Some(Message::KeyShortcut(ShortcutKey::Escape)),
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("e") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleEditorMode))
+                }
                 Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("f") => {
                     Some(Message::KeyShortcut(ShortcutKey::GlobalSearch))
                 }
@@ -640,6 +645,15 @@ impl QuickAgentApp {
         let mem_ticker = time::every(Duration::from_secs(10)).map(|_| Message::MemoryTick);
 
         let mut subscriptions = vec![win_and_keys, ticker, mem_ticker];
+        if self.state.active_dock == ActiveDock::Home
+            && (self.state.editor_overview || self.state.right_open)
+            && !self.state.open_preview_tabs.is_empty()
+        {
+            subscriptions.push(
+                time::every(Duration::from_millis(350))
+                    .map(|_| Message::Editor(EditorMessage::LspPollEvents)),
+            );
+        }
         if self.state.is_active_running()
             && !self.state.loading_task
             && let (Some(client), Some(task_id)) = (

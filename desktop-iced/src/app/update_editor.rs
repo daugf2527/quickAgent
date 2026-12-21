@@ -83,6 +83,10 @@ impl QuickAgentApp {
     }
 
     pub(super) fn update_editor(&mut self, msg: EditorMessage) -> Task<Message> {
+        let msg = match self.update_editor_lsp_and_advanced(msg) {
+            Ok(task) => return task,
+            Err(remaining) => remaining,
+        };
         use EditorMessage::*;
         match msg {
             RefreshTree => {
@@ -811,6 +815,7 @@ impl QuickAgentApp {
                     false,
                 )
             }
+            _ => Task::none(),
         }
     }
 

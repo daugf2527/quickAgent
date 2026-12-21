@@ -58,6 +58,9 @@ pub struct NumberedEditor<'a> {
     pub editor: Element<'a, Message>,
     pub count: usize,
     pub marked: Option<(usize, usize)>,
+    pub active_line: Option<usize>,
+    /// Optional per-line LSP diagnostic markers `(line_1based, severity_code: 1=error, 2=warn)`.
+    pub diagnostics: Vec<(usize, u8)>,
     pub viewport: &'a Cell<Option<Rectangle>>,
     pub palette: Palette,
 }
@@ -212,15 +215,34 @@ impl Widget<Message, Theme, Renderer> for NumberedEditor<'_> {
                 color,
             );
         };
-        for i in visible_lines.clone().filter(|&i| marked(i)) {
-            fill(
-                renderer,
-                visible.x,
-                line_top(i),
-                visible.width,
-                LINE_HEIGHT,
-                p.brand_soft,
-            );
+        let diag_sev = |line_1: usize| -> Option<u8> {
+            self.diagnostics
+                .iter()
+                .filter(|&&(ln, _)| ln == line_1)
+                .map(|&(_, sev)| sev)
+                .min()
+        };
+        for i in visible_lines.clone() {
+            let line_1 = i + 1;
+            if marked(i) {
+                fill(renderer, visible.x, line_top(i), visible.width, LINE_HEIGHT, p.brand_soft);
+            } else if let Some(sev) = diag_sev(line_1) {
+                let wash = if sev == 1 {
+                    rgba(p.coral).scale_alpha(0.09)
+                } else {
+                    rgba(p.ochre).scale_alpha(0.08)
+                };
+                fill(renderer, visible.x, line_top(i), visible.width, LINE_HEIGHT, wash);
+            } else if self.active_line == Some(line_1) {
+                fill(
+                    renderer,
+                    visible.x,
+                    line_top(i),
+                    visible.width,
+                    LINE_HEIGHT,
+                    p.bg_tint_solid.scale_alpha(0.65),
+                );
+            }
         }
         self.editor.as_widget().draw(
             &tree.children[0],
@@ -249,14 +271,37 @@ impl Widget<Message, Theme, Renderer> for NumberedEditor<'_> {
             p.bg_tint_hover,
         );
         for i in visible_lines {
+            let line_1 = i + 1;
             let y = line_top(i);
+            let sev = diag_sev(line_1);
             if marked(i) {
                 fill(renderer, visible.x, y, gutter, LINE_HEIGHT, p.brand_soft);
                 fill(renderer, visible.x, y, 2.0, LINE_HEIGHT, rgba(p.brand));
+            } else if self.active_line == Some(line_1) {
+                fill(renderer, visible.x, y, 2.0, LINE_HEIGHT, rgba(p.brand).scale_alpha(0.65));
+            }
+            if let Some(s) = sev {
+                let dot_c = if s == 1 { rgba(p.coral) } else { rgba(p.ochre) };
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: visible.x + 4.0,
+                            y: y + (LINE_HEIGHT - 6.0) * 0.5,
+                            width: 6.0,
+                            height: 6.0,
+                        },
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Border::default()
+                        },
+                        ..renderer::Quad::default()
+                    },
+                    dot_c,
+                );
             }
             renderer.fill_text(
                 text::Text {
-                    content: (i + 1).to_string(),
+                    content: line_1.to_string(),
                     bounds: Size::new(gutter - 8.0, LINE_HEIGHT),
                     size: Pixels(11.0),
                     line_height: text::LineHeight::Absolute(Pixels(LINE_HEIGHT)),
@@ -267,7 +312,11 @@ impl Widget<Message, Theme, Renderer> for NumberedEditor<'_> {
                     wrapping: text::Wrapping::None,
                 },
                 Point::new(visible.x + gutter - 8.0, y),
-                if marked(i) {
+                if sev == Some(1) {
+                    rgba(p.coral)
+                } else if sev == Some(2) {
+                    rgba(p.ochre)
+                } else if marked(i) || self.active_line == Some(line_1) {
                     rgba(p.brand_deep)
                 } else {
                     rgba(p.ink_3)

@@ -167,7 +167,7 @@ impl QuickAgentApp {
             Message::SelectPreviewTab(idx) => {
                 if idx < self.state.open_preview_tabs.len() {
                     self.state.active_preview_idx = idx;
-                    return self.restore_preview_scroll();
+                    return Task::batch([self.restore_preview_scroll(), self.lsp_sync_active_tab()]);
                 }
                 Task::none()
             }
@@ -219,10 +219,12 @@ impl QuickAgentApp {
                 tab.editor_columns = Self::preview_columns(&doc.text);
                 tab.editor_viewport.set(None);
                 tab.doc = Some(doc);
-                if active && let Some((start, _)) = tab.highlight_lines {
-                    return self.scroll_preview_to_line(start);
+                let highlight_start = tab.highlight_lines.map(|(s, _)| s);
+                let sync = self.lsp_sync_active_tab();
+                if active && let Some(start) = highlight_start {
+                    return Task::batch([self.scroll_preview_to_line(start), sync]);
                 }
-                Task::none()
+                sync
             }
             Message::TogglePreviewMarkdown => {
                 if let Some(tab) = self.state.active_preview_tab_mut() {
@@ -232,7 +234,11 @@ impl QuickAgentApp {
             }
             Message::ToggleEditorOverview => {
                 self.state.editor_overview = !self.state.editor_overview;
-                Task::batch([self.restore_preview_scroll(), self.ensure_preview_catalog()])
+                Task::batch([
+                    self.restore_preview_scroll(),
+                    self.ensure_preview_catalog(),
+                    self.lsp_sync_active_tab(),
+                ])
             }
             Message::ToggleEditorChanges => {
                 let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none() };
@@ -287,11 +293,40 @@ impl QuickAgentApp {
                 if is_edit && !can_edit {
                     return Task::none();
                 }
+                let auto_pair = match &action {
+                    text_editor::Action::Edit(text_editor::Edit::Insert(ch)) => match ch {
+                        '(' => Some(')'),
+                        '[' => Some(']'),
+                        '{' => Some('}'),
+                        '"' => Some('"'),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 if is_edit {
                     self.push_active_tab_undo();
+                    self.state.editor.hover_card = None;
                 }
                 let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none(); };
+                let should_pair = auto_pair.is_some()
+                    && tab.editor.selection().is_none()
+                    && {
+                        let pos = tab.editor.cursor().position;
+                        let next_ch = tab
+                            .editor
+                            .line(pos.line)
+                            .and_then(|l| l.text.chars().nth(pos.column));
+                        next_ch.is_none_or(|c| {
+                            c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | ':')
+                        })
+                    };
                 tab.editor.perform(action);
+                if let Some(close) = auto_pair.filter(|_| should_pair) {
+                    tab.editor
+                        .perform(text_editor::Action::Edit(text_editor::Edit::Insert(close)));
+                    tab.editor
+                        .perform(text_editor::Action::Move(text_editor::Motion::Left));
+                }
                 if is_edit {
                     let text = tab.editor.text();
                     tab.dirty = tab.doc.as_ref().is_some_and(|doc| text != doc.text);
@@ -299,6 +334,7 @@ impl QuickAgentApp {
                     if self.state.editor.find_open {
                         self.state.editor.recompute_find_matches(&text);
                     }
+                    return Task::batch([self.reveal_preview_cursor(), self.lsp_sync_active_tab()]);
                 }
                 self.reveal_preview_cursor()
             }
@@ -361,6 +397,8 @@ impl QuickAgentApp {
                 tab.saving = false;
                 match res {
                     Ok(resp) => {
+                        let path = tab.path.clone();
+                        let saved_clone = saved_text.clone();
                         tab.dirty = tab.editor.text() != saved_text;
                         if let Some(doc) = &mut tab.doc {
                             doc.version = resp.version;
@@ -368,9 +406,10 @@ impl QuickAgentApp {
                             doc.line_ending = resp.line_ending;
                             doc.text = saved_text;
                         }
-                        if !active { return Task::none(); }
-                        let name = workspace_basename(&tab.path);
-                        self.notify_toast(format!("已保存 {name}"), false)
+                        let lsp_save = self.lsp_notify_saved(path, saved_clone);
+                        if !active { return lsp_save; }
+                        let name = workspace_basename(&self.state.active_preview_tab().map(|t| t.path.clone()).unwrap_or_default());
+                        Task::batch([lsp_save, self.notify_toast(format!("已保存 {name}"), false)])
                     }
                     Err(err) => self.notify_toast(format!("保存失败：{err}"), true),
                 }
