@@ -23,13 +23,14 @@ pub enum BrushPresetId {
     FoliageScatter,
     MarkerChisel,
     Watercolor,
+    CleanWater,
     Calligraphy,
     SparkleScatter,
     SoftEraser,
 }
 
 impl BrushPresetId {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::InkPen,
         Self::FlowLine,
         Self::SoftAirbrush,
@@ -44,6 +45,7 @@ impl BrushPresetId {
         Self::FoliageScatter,
         Self::MarkerChisel,
         Self::Watercolor,
+        Self::CleanWater,
         Self::Calligraphy,
         Self::SparkleScatter,
         Self::SoftEraser,
@@ -75,6 +77,7 @@ impl BrushPresetId {
             Self::FoliageScatter => "树影光斑",
             Self::MarkerChisel => "扁头马克笔",
             Self::Watercolor => "水彩晕染",
+            Self::CleanWater => "水彩清水笔",
             Self::Calligraphy => "书法平尖",
             Self::SparkleScatter => "星尘散点",
             Self::SoftEraser => "柔边橡皮",
@@ -97,6 +100,7 @@ impl BrushPresetId {
             Self::FoliageScatter => "斑驳叶影 · 阳光散点",
             Self::MarkerChisel => "斜角扁头 · 叠色",
             Self::Watercolor => "柔边低流量 · 晕染",
+            Self::CleanWater => "0颜料加水 · 柔化洗亮",
             Self::Calligraphy => "35° 平尖 · 手写体",
             Self::SparkleScatter => "高间距散布 · 粒子",
             Self::SoftEraser => "柔和擦除 · 通道",
@@ -123,6 +127,8 @@ impl BrushPresetId {
             }
             "marker_chisel" | "marker" => Some(Self::MarkerChisel),
             "watercolor" | "water" => Some(Self::Watercolor),
+            "clean_water" | "cleanwater" | "clear_water" | "water_brush" | "waterbrush"
+            | "清水笔" => Some(Self::CleanWater),
             "calligraphy" | "flat" => Some(Self::Calligraphy),
             "sparkle_scatter" | "sparkle" | "scatter" => Some(Self::SparkleScatter),
             "soft_eraser" | "eraser" => Some(Self::SoftEraser),
@@ -148,6 +154,8 @@ impl BrushPresetId {
             hue_jitter: 0.0,
             value_jitter: 0.0,
             dry_edge: 0.0,
+            water_load: 0.0,
+            pigment_depletion: 0.0,
         };
         match self {
             Self::InkPen => BrushSettings {
@@ -307,12 +315,29 @@ impl BrushPresetId {
             Self::Watercolor => BrushSettings {
                 radius: 22.0,
                 hardness: 0.32,
-                opacity: 0.26,
-                spacing: 0.24,
+                opacity: 0.30,
+                spacing: 0.20,
                 roundness: 0.88,
                 angle_deg: 15.0,
-                grain: 0.36,
-                scatter: 0.08,
+                grain: 0.42,
+                scatter: 0.05,
+                wet_mix: 0.45,
+                water_load: 0.65,
+                pigment_depletion: 0.30,
+                ..base(self)
+            },
+            Self::CleanWater => BrushSettings {
+                radius: 24.0,
+                hardness: 0.25,
+                opacity: 0.58,
+                spacing: 0.18,
+                roundness: 0.90,
+                angle_deg: 0.0,
+                grain: 0.38,
+                scatter: 0.03,
+                wet_mix: 0.88,
+                water_load: 0.92,
+                pigment_depletion: 0.0,
                 ..base(self)
             },
             Self::Calligraphy => BrushSettings {
@@ -384,6 +409,13 @@ pub struct BrushSettings {
     /// Dual-brush / dry-edge canvas tooth breakup (`0.0..=1.0`, creates organic "干笔飞白" edges).
     #[serde(default)]
     pub dry_edge: f32,
+    /// Watercolor belly water content (`0.0..=1.0`, controls capillary diffusion, backrun blooms,
+    /// and dry-brush breakup on paper peaks).
+    #[serde(default)]
+    pub water_load: f32,
+    /// Watercolor tip pigment exhaustion along a stroke (`0.0..=1.0`, rich start to airy tail).
+    #[serde(default)]
+    pub pigment_depletion: f32,
 }
 
 impl BrushSettings {

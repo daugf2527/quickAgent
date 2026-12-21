@@ -1395,18 +1395,11 @@ impl QuickAgentApp {
                 self.state.design_studio.brush.scatter = sc.clamp(0.0, 2.5);
                 Task::none()
             }
-            SetBrushWetMix(wm) => {
-                self.state.design_studio.brush.wet_mix = wm.clamp(0.0, 1.0);
-                Task::none()
-            }
-            SetBrushHueJitter(hj) => {
-                self.state.design_studio.brush.hue_jitter = hj.clamp(0.0, 30.0);
-                Task::none()
-            }
-            SetBrushDryEdge(de) => {
-                self.state.design_studio.brush.dry_edge = de.clamp(0.0, 1.0);
-                Task::none()
-            }
+            SetBrushWetMix(wm) => { self.state.design_studio.brush.wet_mix = wm.clamp(0.0, 1.0); Task::none() }
+            SetBrushWaterLoad(wl) => { self.state.design_studio.brush.water_load = wl.clamp(0.0, 1.0); Task::none() }
+            SetBrushPigmentDepletion(pd) => { self.state.design_studio.brush.pigment_depletion = pd.clamp(0.0, 1.0); Task::none() }
+            SetBrushHueJitter(hj) => { self.state.design_studio.brush.hue_jitter = hj.clamp(0.0, 30.0); Task::none() }
+            SetBrushDryEdge(de) => { self.state.design_studio.brush.dry_edge = de.clamp(0.0, 1.0); Task::none() }
             SetLayerBlur(v) => self.handle_layer_filter_change(|fl| fl.blur_px = v.clamp(0.0, 48.0)),
             SetLayerBloom(v) => {
                 self.handle_layer_filter_change(|fl| fl.bloom_strength = v.clamp(0.0, 1.6))

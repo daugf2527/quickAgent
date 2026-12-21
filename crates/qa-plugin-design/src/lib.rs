@@ -1541,6 +1541,12 @@ fn handle_paint_stroke(
             if let Some(de) = stroke["dry_edge"].as_f64() {
                 settings.dry_edge = (de as f32).clamp(0.0, 1.0);
             }
+            if let Some(wl) = stroke["water_load"].as_f64() {
+                settings.water_load = (wl as f32).clamp(0.0, 1.0);
+            }
+            if let Some(pd) = stroke["pigment_depletion"].as_f64() {
+                settings.pigment_depletion = (pd as f32).clamp(0.0, 1.0);
+            }
             let alpha_lock = stroke["alpha_lock"].as_bool().unwrap_or(call_alpha_lock);
             let erase = stroke["erase"].as_bool().unwrap_or(
                 matched_imported
@@ -1563,7 +1569,10 @@ fn handle_paint_stroke(
             total_segments += pts.len().saturating_sub(1).max(1);
             let is_smudge = matched_imported
                 .map(|b| b.is_smudge)
-                .unwrap_or(preset == BrushPresetId::SmudgeBlender);
+                .unwrap_or(matches!(
+                    preset,
+                    BrushPresetId::SmudgeBlender | BrushPresetId::CleanWater
+                ));
             let compact_pts = compact_anim_points(&pts, 16);
             raw_animated_strokes.push(json!({
                 "layer_id": layer_id,

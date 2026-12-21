@@ -691,6 +691,8 @@ pub fn paint_hatch_block(bitmap: &mut TiledBitmap, params: &HatchBlockParams) ->
             hue_jitter: 0.0,
             value_jitter: 0.03,
             dry_edge: 0.25 + grain * 0.25,
+            water_load: 0.0,
+            pigment_depletion: 0.0,
             turn_deg: 0.0,
             flow: Default::default(),
         };
@@ -925,6 +927,8 @@ pub fn paint_sketch_guide(bitmap: &mut TiledBitmap, params: &SketchGuideParams) 
         hue_jitter: 0.0,
         value_jitter: 0.02,
         dry_edge: 0.22 + grain * 0.2,
+        water_load: 0.0,
+        pigment_depletion: 0.0,
         turn_deg: 0.0,
         flow: Default::default(),
     };
@@ -1082,6 +1086,8 @@ pub fn paint_shadow_band(bitmap: &mut TiledBitmap, params: &ShadowBandParams) ->
             hue_jitter: 0.0,
             value_jitter: 0.02,
             dry_edge: 0.22 + frac * 0.25,
+            water_load: 0.0,
+            pigment_depletion: 0.0,
             turn_deg: 0.0,
             flow: Default::default(),
         };

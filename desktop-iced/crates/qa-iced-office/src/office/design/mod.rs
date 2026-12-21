@@ -575,9 +575,8 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                 BrushPresetId::SoftAirbrush,
                 BrushPresetId::PencilHatch,
                 BrushPresetId::ImpastoMix,
-                BrushPresetId::PaletteKnife,
-                BrushPresetId::BristleRake,
                 BrushPresetId::Watercolor,
+                BrushPresetId::CleanWater,
                 BrushPresetId::SmudgeBlender,
             ]
         };
@@ -591,7 +590,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                         .shaping(text::Shaping::Advanced)
                         .color(if active { brand_deep } else { ink2 }),
                 )
-                .padding([3, 7])
+                .padding([3, 6])
                 .style(flat_button(
                     if active { p.brand_soft } else { p.bg_tint_solid },
                     p.bg_tint_hover,
@@ -645,7 +644,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                     .font(mono_font())
                     .color(ink2),
             )
-            .push(compact_slider(1.0..=96.0, st.brush_radius, 0.5, 84.0, p, |v| {
+            .push(compact_slider(1.0..=96.0, st.brush_radius, 0.5, 68.0, p, |v| {
                 Message::Design(DesignMessage::SetBrushRadius(v))
             }))
             .push(
@@ -830,7 +829,7 @@ pub fn view_design_studio<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Me
                         .shaping(text::Shaping::Advanced)
                         .color(if active { brand_deep } else { ink2 }),
                 )
-                .padding([3, 7])
+                .padding([3, 6])
                 .style(flat_button(
                     if active { p.brand_soft } else { p.bg_tint_solid },
                     p.bg_tint_hover,

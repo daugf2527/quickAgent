@@ -874,13 +874,41 @@ pub fn paint_region(
                             (body * tooth_mod).clamp(0.0, 1.0)
                         }
                         RegionStyle::WatercolorWash { grain, wet_edge } => {
-                            let tooth = paper_tooth(px, py, params.seed, paper_texture);
-                            let gran = (1.0 - grain.clamp(0.0, 1.0) * 0.38)
-                                + grain.clamp(0.0, 1.0) * 0.38 * tooth;
-                            // Classic watercolor wet-edge rim right inside the boundary.
-                            let rim_band = (1.0 - (sdf + 2.2).abs() / 3.8).clamp(0.0, 1.0);
-                            let rim_boost = 1.0 + rim_band * wet_edge.clamp(0.0, 1.0) * 0.55;
-                            (intensity * gran * rim_boost).clamp(0.0, 0.95)
+                            let g = grain.clamp(0.0, 1.0);
+                            let we = wet_edge.clamp(0.0, 1.0);
+                            let paper_h = if let Some(pat) = paper_texture {
+                                pat.sample_tiled(px.floor() as i32, py.floor() as i32)
+                            } else {
+                                crate::raster::media::cold_press_paper_height(px, py, params.seed ^ 0x5743_5247)
+                            };
+                            // Capillary irregular shoreline: break straight polygon edges along paper valleys
+                            let cap_wave = (paper_h - 0.5) * (2.6 + we * 4.2);
+                            let eff_sdf = sdf + cap_wave;
+                            if eff_sdf > 0.6 {
+                                0.0
+                            } else {
+                                let edge_soft = smoothstep(0.6, -1.8, eff_sdf);
+                                // Cold-press valley granulation
+                                let gran = (1.0 - g * 0.42) + g * 0.42 * (1.0 - paper_h * 0.85);
+                                // Interior cauliflower backrun blooms & uneven pooling
+                                let (b_lift, b_ring) =
+                                    crate::raster::media::cauliflower_bloom_field(px, py, params.seed ^ 0x5743_424C);
+                                let bloom_mod = 1.0 + we * (-0.20 * b_lift + 0.30 * b_ring);
+                                // Intermittent meniscus dark water-mark (only pools where water gathers)
+                                let rim_band = (1.0 - (eff_sdf + 2.4).abs() / 4.2).clamp(0.0, 1.0);
+                                let rim_pocket = ((1.0 - paper_h) * 0.55 + b_ring * 0.65).clamp(0.0, 1.0);
+                                let rim_boost = 1.0 + rim_band * rim_band * we * (0.14 + 0.72 * rim_pocket);
+                                if rim_band * rim_pocket * we > 0.16 {
+                                    let shade = (1.0 - rim_band * rim_pocket * we * 0.16).clamp(0.82, 1.0);
+                                    color = Rgba8::new(
+                                        (color.r as f32 * shade).round() as u8,
+                                        (color.g as f32 * shade).round() as u8,
+                                        (color.b as f32 * shade).round() as u8,
+                                        color.a,
+                                    );
+                                }
+                                (intensity * edge_soft * gran * bloom_mod * rim_boost).clamp(0.0, 0.94)
+                            }
                         }
                         RegionStyle::ImpastoBlock {
                             angle_deg,

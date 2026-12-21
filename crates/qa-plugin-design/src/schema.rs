@@ -31,7 +31,7 @@ fn paint_stroke_item() -> Value {
             },
             "preset": {
                 "type": "string",
-                "description": "画笔预设名（可选，默认 ink_pen）。支持内置预设（ink_pen / flow_line / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / impasto_mix / palette_knife / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / calligraphy / sparkle_scatter / soft_eraser）以及已安装的 Krita/PS 扩展笔刷名"
+                "description": "画笔预设名（可选，默认 ink_pen）。支持内置预设（ink_pen / flow_line / soft_airbrush / charcoal_pencil / pencil_hatch / cross_hatch / smudge_blender / impasto_mix / palette_knife / flat_painter / bristle_rake / foliage_scatter / marker_chisel / watercolor / clean_water / calligraphy / sparkle_scatter / soft_eraser）以及已安装的 Krita/PS 扩展笔刷名"
             },
             "turn_deg": { "type": "number", "minimum": -180, "maximum": 180, "description": "单笔往返转锋：从 angle_deg 平滑转到中段 angle_deg + turn_deg，再回正。与 angle_profile 二选一。" },
             "angle_profile": {
@@ -44,7 +44,9 @@ fn paint_stroke_item() -> Value {
             "roundness": { "type": "number", "description": "笔尖扁圆度 0.15..1.0" },
             "grain": { "type": "number", "description": "画布肌理强度 0.0..1.0" },
             "scatter": { "type": "number", "description": "散布抖动 0.0..2.5" },
-            "wet_mix": { "type": "number", "description": "湿混 0..1：内置 watercolor 为笔内湿纸渗色（0 保持干叠）；油画笔为 Oklab 沾色比例" },
+            "wet_mix": { "type": "number", "description": "湿混 0..1：内置 watercolor 为笔内湿纸渗色与花椰菜回流（0 保持干叠）；clean_water 为清水润化推色强度；油画笔为 Oklab 沾色比例" },
+            "water_load": { "type": "number", "description": "水彩笔腹含水量 0.0..1.0（watercolor / clean_water 专用：低值出枯笔飞白颗粒，高值出通透扩散与回流水痕）" },
+            "pigment_depletion": { "type": "number", "description": "水彩单笔颜料消耗 0.0..1.0（watercolor 专用：越大则一笔从笔腹浓润自然渐淡至笔尾枯笔飞白）" },
             "hue_jitter": { "type": "number", "description": "色彩动态：每印章色相微抖动度数 0.0..30.0（推荐 3..7 去塑料感）" },
             "value_jitter": { "type": "number", "description": "色彩动态：明度微抖动 0.0..0.35（推荐 0.04..0.09）" },
             "dry_edge": { "type": "number", "description": "干笔飞白破碎边缘强度 0.0..1.0（推荐 0.3..0.65）" },
@@ -409,7 +411,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     },
                     "recommended_preset": {
                         "type": "string",
-                        "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "smudge_blender", "marker_chisel", "watercolor", "calligraphy", "soft_eraser"]
+                        "enum": ["ink_pen", "soft_airbrush", "charcoal_pencil", "smudge_blender", "marker_chisel", "watercolor", "clean_water", "calligraphy", "soft_eraser"]
                     },
                     "recommended_color": { "type": "string", "description": "推荐给学员的画笔/描边 Hex 色值（如 #2B2F36）" },
                     "recommended_radius": { "type": "number", "description": "推荐给学员的画笔半径 px" }

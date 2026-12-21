@@ -1,7 +1,7 @@
 //! Krita-inspired sparse `64x64` tiled RGBA8 bitmap engine.
 //! Blank regions allocate zero memory; brush & eraser strokes only touch affected tiles.
 
-mod media;
+pub(crate) mod media;
 mod pressure;
 
 pub use pressure::{AngleProfile, PressureProfile};
@@ -520,7 +520,7 @@ impl TiledBitmap {
         }
         if !erase && tip.is_none() {
             if let Some(wash) = imported.filter(|b| b.is_watercolor) {
-                self.stroke_path_watercolor(path, brush, color, wash.paper_texture.as_ref(), alpha_lock, 0.0);
+                self.stroke_path_watercolor(path, brush, color, wash.paper_texture.as_ref(), alpha_lock, 0.0, false);
                 return;
             }
             if brush.preset == BrushPresetId::SmudgeBlender {
@@ -529,7 +529,12 @@ impl TiledBitmap {
             }
             if brush.preset == BrushPresetId::Watercolor {
                 let wet = brush.wet_mix.clamp(0.0, 1.0);
-                self.stroke_path_watercolor(path, brush, color, None, alpha_lock, wet);
+                self.stroke_path_watercolor(path, brush, color, None, alpha_lock, wet, false);
+                return;
+            }
+            if brush.preset == BrushPresetId::CleanWater {
+                let wet = brush.wet_mix.clamp(0.25, 1.0);
+                self.stroke_path_watercolor(path, brush, color, None, alpha_lock, wet, true);
                 return;
             }
             if brush.preset.is_hatch() {
@@ -618,10 +623,13 @@ impl TiledBitmap {
         }
     }
 
-    /// Authentic watercolor wash engine:
-    /// 1) Translucent multiply-tinted glazing so overlapping washes build luminous color
-    /// 2) Wet-edge pigment pooling (subtle darker rim along the drying boundary)
-    /// 3) Cold-press watercolor paper tooth (real Torchon texture or two-scale procedural grain)
+    /// Authentic physical watercolor wash & 0-pigment clean-water engine:
+    /// 1) Smooth Catmull-Rom + pressure-eased brush footprint (eliminates polygonal taper kinks)
+    /// 2) Dual-zone belly water (`water_load`) vs tip pigment depletion (`pigment_depletion`)
+    /// 3) Dry-brush bristle split & cold-press paper-peak flying-white (`飞白`)
+    /// 4) Translucent multiply-glazing + wet capillary diffusion + cauliflower backrun blooms
+    /// 5) 0-pigment Clean Water brush (`clean_water = true`) for softening seams & lifting highlights
+    #[allow(clippy::too_many_arguments)]
     fn stroke_path_watercolor(
         &mut self,
         path: StrokePath<'_>,
@@ -630,50 +638,165 @@ impl TiledBitmap {
         paper: Option<&crate::brush_pack::BrushTipMask>,
         alpha_lock: bool,
         wet: f32,
+        clean_water: bool,
     ) {
         let base_r = brush.radius.clamp(2.0, 128.0);
-        let spacing = (base_r * brush.spacing.clamp(0.14, 1.5)).max(1.2);
+        let spacing = (base_r * brush.spacing.clamp(0.10, 1.5)).max(1.0);
         let grain = brush.grain.clamp(0.15, 0.95);
-        let src_a = (color.a as f32 / 255.0) * (brush.opacity.clamp(0.08, 0.75) * 0.65);
+        let water_load = if brush.water_load > 0.001 {
+            brush.water_load.clamp(0.0, 1.0)
+        } else if clean_water {
+            0.92
+        } else {
+            (0.45 + 0.45 * wet).clamp(0.35, 0.95)
+        };
+        let depletion = if clean_water {
+            0.0
+        } else {
+            brush.pigment_depletion.clamp(0.0, 1.0)
+        };
+        let src_a = (color.a as f32 / 255.0) * (brush.opacity.clamp(0.08, 0.80) * 0.66);
 
-        let mut stroke_pts = Vec::new();
-        path.sample(self.offset, spacing, true, |dab| {
+        // Smooth sparse multi-point watercolor paths with Catmull-Rom subdivision so curved
+        // strokes and tapered tails never show ruler-straight polygonal corners.
+        // 1-point dots and 2-point lines stay verbatim to preserve exact bounding envelopes.
+        let smooth_pts: Vec<[f32; 2]>;
+        let sampled_path = if path.points.len() >= 3 {
+            let mut out = Vec::with_capacity(path.points.len() * 4);
+            let n = path.points.len();
+            for i in 0..n - 1 {
+                let p0 = path.points[i.saturating_sub(1)];
+                let p1 = path.points[i];
+                let p2 = path.points[i + 1];
+                let p3 = path.points[(i + 2).min(n - 1)];
+                let seg_len = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
+                let subdivs = ((seg_len / (base_r * 0.35).max(4.0)).ceil() as usize).clamp(1, 10);
+                for s in 0..subdivs {
+                    let t = s as f32 / subdivs as f32;
+                    let t2 = t * t;
+                    let t3 = t2 * t;
+                    let x = 0.5
+                        * ((2.0 * p1[0])
+                            + (-p0[0] + p2[0]) * t
+                            + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                            + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3);
+                    let y = 0.5
+                        * ((2.0 * p1[1])
+                            + (-p0[1] + p2[1]) * t
+                            + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                            + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3);
+                    out.push([x, y]);
+                }
+            }
+            out.push(*path.points.last().unwrap());
+            smooth_pts = out;
+            StrokePath {
+                points: &smooth_pts,
+                pressure: path.pressure,
+            }
+        } else {
+            path
+        };
+
+        // Sample dabs: (center, radius, flow, progress, angle)
+        let mut stroke_pts: Vec<([f32; 2], f32, f32, f32, f32)> = Vec::new();
+        sampled_path.sample(self.offset, spacing, true, |dab| {
             if dab.pressure > 0.0 {
-                let (tr, ta) = if path.pressure.is_some() && path.points.len() > 1 {
+                let (tr, ta) = if sampled_path.pressure.is_some() && sampled_path.points.len() > 1 {
+                    stroke_taper_factors(dab.progress, brush, false)
+                } else if brush.taper && sampled_path.points.len() > 1 {
                     stroke_taper_factors(dab.progress, brush, false)
                 } else {
                     (1.0, 1.0)
                 };
-                stroke_pts.push((dab.center, (base_r * tr * dab.pressure).max(1.0), ta * dab.pressure));
+                // Smooth perceptual radius & flow response to pressure: a sable watercolor tip
+                // narrows to a fine delicate point while keeping translucent pigment readability
+                // (avoiding both hard polygonal wedges and prematurely vanished tips).
+                let (p_smooth, p_flow) = if sampled_path.pressure.is_some() {
+                    let p = dab.pressure.clamp(0.0, 1.0);
+                    (
+                        (0.55 * p + 0.45 * p.powf(0.72)).clamp(0.04, 1.0),
+                        (0.35 * p + 0.65 * p.powf(0.55)).clamp(0.06, 1.0),
+                    )
+                } else {
+                    (1.0, 1.0)
+                };
+                let r = (base_r * tr * p_smooth).max(1.2);
+                let flow = (ta * p_flow).clamp(0.06, 1.0);
+                stroke_pts.push((dab.center, r, flow, dab.progress, dab.angle));
             }
         });
         if stroke_pts.is_empty() {
             return;
         }
 
+        // Smooth radius & flow along arc length (2 passes of cosine kernel) so piecewise-linear
+        // pressure knots turn into silky curved watercolor brush silhouettes.
+        if stroke_pts.len() >= 5 && sampled_path.pressure.is_some() {
+            let len = stroke_pts.len();
+            let mut r_buf = vec![0.0f32; len];
+            let mut f_buf = vec![0.0f32; len];
+            for _ in 0..2 {
+                for i in 0..len {
+                    if i == 0 || i + 1 == len {
+                        r_buf[i] = stroke_pts[i].1;
+                        f_buf[i] = stroke_pts[i].2;
+                        continue;
+                    }
+                    let mut rw = 0.0;
+                    let mut fw = 0.0;
+                    let mut wsum = 0.0;
+                    for d in -2isize..=2 {
+                        let j = (i as isize + d).clamp(0, (len - 1) as isize) as usize;
+                        let w = match d.abs() {
+                            0 => 0.38,
+                            1 => 0.24,
+                            _ => 0.07,
+                        };
+                        rw += stroke_pts[j].1 * w;
+                        fw += stroke_pts[j].2 * w;
+                        wsum += w;
+                    }
+                    r_buf[i] = rw / wsum;
+                    f_buf[i] = fw / wsum;
+                }
+                for i in 0..len {
+                    stroke_pts[i].1 = r_buf[i];
+                    stroke_pts[i].2 = f_buf[i];
+                }
+            }
+        }
+
         // Accumulate a per-stroke wash coverage field over touched bounding box so wet-edge
-        // pooling forms cleanly around the WHOLE stroke perimeter (not around every single circle dab!).
+        // pooling forms cleanly around the WHOLE stroke perimeter.
         let mut min_x = i32::MAX;
         let mut max_x = i32::MIN;
         let mut min_y = i32::MAX;
         let mut max_y = i32::MIN;
-        for &([cx, cy], base_r, _) in &stroke_pts {
-            min_x = min_x.min((cx - base_r - 2.0).floor() as i32);
-            max_x = max_x.max((cx + base_r + 2.0).ceil() as i32);
-            min_y = min_y.min((cy - base_r - 2.0).floor() as i32);
-            max_y = max_y.max((cy + base_r + 2.0).ceil() as i32);
+        for &([cx, cy], r, _, _, _) in &stroke_pts {
+            min_x = min_x.min((cx - r - 2.0).floor() as i32);
+            max_x = max_x.max((cx + r + 2.0).ceil() as i32);
+            min_y = min_y.min((cy - r - 2.0).floor() as i32);
+            max_y = max_y.max((cy + r + 2.0).ceil() as i32);
         }
         let bw = (max_x - min_x + 1).max(0) as usize;
         let bh = (max_y - min_y + 1).max(0) as usize;
         if bw == 0 || bh == 0 || bw * bh > 2_097_152 {
-            // Safety fallback for gigantic canvas-wide strokes
-            for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
-                self.dab_advanced(cx, cy, base_r, flow, brush, color, false, alpha_lock, idx as u32, None, None);
+            if !clean_water {
+                for (idx, &([cx, cy], r, flow, _, _)) in stroke_pts.iter().enumerate() {
+                    self.dab_advanced(cx, cy, r, flow, brush, color, false, alpha_lock, idx as u32, None, None);
+                }
             }
             return;
         }
+        // `field`: (coverage, flow) passed into `diffuse_wash`; `meta`: (progress, bristle_factor)
         let mut field = vec![(0.0f32, 0.0f32); bw * bh];
-        for (idx, &([cx, cy], base_r, flow)) in stroke_pts.iter().enumerate() {
+        let mut meta = vec![(0.0f32, 1.0f32); bw * bh];
+        let dry_bristle = (brush.dry_edge.clamp(0.0, 1.0)
+            + (0.45 - water_load).max(0.0) * 1.15)
+            .clamp(0.0, 1.0);
+
+        for (idx, &([cx, cy], r, flow, progress, angle)) in stroke_pts.iter().enumerate() {
             let mut sx = cx;
             let mut sy = cy;
             if brush.scatter > 0.05 {
@@ -681,28 +804,65 @@ impl TiledBitmap {
                 let h2 = hash_u32((idx as u32).wrapping_mul(19349663) ^ 0x85EBCA6B);
                 let jx = (h1 as f32 / u32::MAX as f32) * 2.0 - 1.0;
                 let jy = (h2 as f32 / u32::MAX as f32) * 2.0 - 1.0;
-                sx += jx * base_r * brush.scatter.clamp(0.0, 1.5);
-                sy += jy * base_r * brush.scatter.clamp(0.0, 1.5);
+                sx += jx * r * brush.scatter.clamp(0.0, 1.5);
+                sy += jy * r * brush.scatter.clamp(0.0, 1.5);
             }
-            let x0 = ((sx - base_r).floor() as i32).max(min_x);
-            let x1 = ((sx + base_r).ceil() as i32).min(max_x);
-            let y0 = ((sy - base_r).floor() as i32).max(min_y);
-            let y1 = ((sy + base_r).ceil() as i32).min(max_y);
+            let (sa, ca) = angle.sin_cos();
+            let x0 = ((sx - r).floor() as i32).max(min_x);
+            let x1 = ((sx + r).ceil() as i32).min(max_x);
+            let y0 = ((sy - r).floor() as i32).max(min_y);
+            let y1 = ((sy + r).ceil() as i32).min(max_y);
             for gy in y0..=y1 {
                 let dy = gy as f32 + 0.5 - sy;
                 let row = (gy - min_y) as usize * bw;
                 for gx in x0..=x1 {
                     let dx = gx as f32 + 0.5 - sx;
-                    let d = (dx * dx + dy * dy).sqrt() / base_r;
+                    let d = (dx * dx + dy * dy).sqrt() / r;
                     if d < 1.0 {
                         let cov = (1.0 - d * d).clamp(0.0, 1.0);
-                        let cell = &mut field[row + (gx - min_x) as usize];
-                        if cov * flow > cell.0 * cell.1 {
-                            *cell = (cov, flow);
+                        let k = row + (gx - min_x) as usize;
+                        // Decouple geometric coverage from low-pressure flow so tapered tips stay
+                        // smooth rather than hard-clipped polygons.
+                        if cov > field[k].0 {
+                            let bristle = if dry_bristle > 0.04 && !clean_water {
+                                // Irregular multi-harmonic bristle tufts anchored to paper grain
+                                // (avoids uniform parallel stripes while preserving dry-brush split hairs).
+                                let v_perp = (-dx * sa + dy * ca) / r.max(2.0);
+                                let grain_warp =
+                                    media::cold_press_paper_height(gx as f32, gy as f32, 0x4252_5354);
+                                let h1 = (v_perp * 7.8 + grain_warp * 4.2 + progress * 1.7).sin();
+                                let h2 = (v_perp * 19.3 - grain_warp * 6.5 - progress * 2.9).cos();
+                                let h3 = (v_perp * 31.7 + progress * 5.3).sin();
+                                let strand = (0.50 + 0.26 * h1 + 0.16 * h2 + 0.08 * h3).clamp(0.0, 1.0);
+                                let edge_emphasis = 0.55 + 0.45 * (1.0 - cov);
+                                (1.0 - dry_bristle * edge_emphasis * 0.48 * (1.0 - strand)).clamp(0.28, 1.0)
+                            } else {
+                                1.0
+                            };
+                            field[k] = (cov, flow.max(field[k].1 * 0.85));
+                            meta[k] = (progress, bristle);
+                        } else if flow > field[k].1 && cov > field[k].0 * 0.72 {
+                            field[k].1 = flow;
                         }
                     }
                 }
             }
+        }
+
+        // Clean Water Brush: 0 pigment added — only re-wets, diffuses seams, lifts belly highlights,
+        // and pushes existing pigment into subtle water-marks at the wetted perimeter!
+        if clean_water {
+            for gy in min_y..=max_y {
+                let row = (gy - min_y) as usize * bw;
+                for gx in min_x..=max_x {
+                    let cell = &mut field[row + (gx - min_x) as usize];
+                    if cell.0 <= 0.015 { continue; }
+                    cell.0 = media::wet_front(gx, gy, cell.0, wet);
+                }
+            }
+            let lift = (brush.opacity.clamp(0.15, 1.0) * water_load).clamp(0.15, 1.0);
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, alpha_lock, lift);
+            return;
         }
 
         let sr = color.r as f32 / 255.0;
@@ -714,52 +874,69 @@ impl TiledBitmap {
             let ty = gy.div_euclid(TILE_SIZE);
             let ly = gy.rem_euclid(TILE_SIZE) as usize;
             for gx in min_x..=max_x {
-                let cell = &mut field[row + (gx - min_x) as usize];
+                let k = row + (gx - min_x) as usize;
+                let cell = &mut field[k];
                 let (mut cov, flow) = *cell;
                 if cov <= 0.015 { continue; }
                 cov = media::wet_front(gx, gy, cov, wet);
                 cell.0 = cov;
                 if cov <= 0.015 { continue; }
 
-                // Smooth low-frequency water-pool modulation so interior wash breathes
-                // organically (luminous translucent pockets + subtly richer pools).
+                let (progress, bristle_fac) = meta[k];
+                // Per-stroke tip pigment depletion (rich start -> luminous airy tail)
+                let pigment_remain = (1.0 - depletion * 0.58 * progress.powf(0.85)).clamp(0.28, 1.0);
+                // Belly carries slightly more water than tip; subtle internal value shift
                 let pool = media::water_pool_field(gx, gy, 0x5741_5452);
-                let pool_mul = 0.76 + 0.42 * pool;
+                let pool_mul = 0.78 + 0.40 * pool;
 
-                // Crisp surface-tension meniscus edge (narrow 2-4px antialiasing ramp)
                 let edge_feather = ((cov - 0.015) / 0.055).clamp(0.0, 1.0);
                 let edge_feather = edge_feather * edge_feather * (3.0 - 2.0 * edge_feather);
 
-                // Dry-glaze pigment rim (when wet == 0; wet washes settle their rim after diffusion)
+                let paper_h = if let Some(pat) = paper {
+                    pat.sample_tiled(gx, gy)
+                } else {
+                    media::cold_press_paper_height(gx as f32, gy as f32, 0x5741_5452)
+                };
+
+                // Dry-brush flying-white (`飞白`) on high paper peaks when water_load is low,
+                // dry_edge > 0, or near a depleted tail.
+                let tail_dry = (depletion * progress * progress * 0.65).clamp(0.0, 0.55);
+                let local_dry = (dry_bristle + tail_dry).clamp(0.0, 1.0);
+                let dry_keep = if local_dry > 0.06 {
+                    let thresh = 0.92 - local_dry * 0.48;
+                    let peak_break = ((paper_h - thresh) / 0.16).clamp(0.0, 1.0);
+                    let edge_boost = 0.45 + 0.55 * (1.0 - cov);
+                    (1.0 - peak_break * local_dry * edge_boost * 0.92).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if dry_keep <= 0.02 {
+                    cell.0 = 0.0;
+                    continue;
+                }
+
+                // Intermittent dry-glaze rim (breaks uniform closed outline even when wet == 0)
                 let fringe = if wet <= 0.01 {
+                    let rim_var = media::water_pool_field(gx + 37, gy - 29, 0x7A4B_221D);
+                    let pocket = ((rim_var - 0.30) / 0.70).clamp(0.0, 1.0);
                     if cov < 0.28 {
                         let peak = 1.0 - ((cov - 0.12).abs() / 0.14).clamp(0.0, 1.0);
-                        0.86 + peak * peak * (0.34 + 0.32 * pool)
+                        0.86 + peak * peak * (0.08 + 0.56 * pocket * pocket)
                     } else {
-                        // Capillary flow leaves the interior slightly brighter and more luminous
                         0.82 + (1.0 - cov) * 0.14
                     }
                 } else {
-                    // For wet washes, keep center luminous & let `diffuse_wash` settle the crisp rim
                     0.82 + (1.0 - cov) * 0.16
                 };
 
-                // Paper grain modulation (real Torchon paper if present, else procedural cold-press)
-                let tooth = if let Some(pat) = paper {
-                    pat.sample_tiled(gx, gy)
-                } else {
-                    0.55 * organic_canvas_tooth(gx, gy, 0x5741_5452)
-                        + 0.45 * paper_grain_noise(gx, gy, 0x5741_5452)
-                };
-                // Granulation: pigment settles subtly into paper valleys rather than turning fuzzy
-                let grain_mul = (1.0 - grain * 0.36) + grain * 0.36 * (1.0 - tooth * 0.85);
-                let alpha = (src_a * flow * edge_feather * fringe * pool_mul * grain_mul).clamp(0.0, 0.90);
+                // Granulation: pigment settles into cold-press paper valleys
+                let grain_mul = (1.0 - grain * 0.38) + grain * 0.38 * (1.0 - paper_h * 0.85);
+                let alpha = (src_a * flow * pigment_remain * bristle_fac * dry_keep * edge_feather * fringe * pool_mul * grain_mul).clamp(0.0, 0.90);
                 if alpha <= 0.003 {
                     cell.0 = 0.0;
                     continue;
                 }
-                // Subtle darkening along dry-glaze rim
-                let rim_dark = if wet <= 0.01 && fringe > 1.05 { 0.89 } else { 1.0 };
+                let rim_dark = if wet <= 0.01 && fringe > 1.06 { 0.88 } else { 1.0 };
                 let pr = (sr * rim_dark).clamp(0.0, 1.0);
                 let pg = (sg * rim_dark).clamp(0.0, 1.0);
                 let pb = (sb * rim_dark).clamp(0.0, 1.0);
@@ -780,12 +957,11 @@ impl TiledBitmap {
                 let da = tile[idx + 3] as f32 / 255.0;
 
                 // Translucent watercolor multiply-glazing where washes overlap
-                let glaze_strength = if wet > 0.01 { 0.36 } else { 0.56 };
+                let glaze_strength = if wet > 0.01 { 0.34 } else { 0.56 };
                 let glaze_r = if da > 0.02 { pr * (1.0 - da * glaze_strength) + (pr * dr) * (da * glaze_strength) } else { pr };
                 let glaze_g = if da > 0.02 { pg * (1.0 - da * glaze_strength) + (pg * dg) * (da * glaze_strength) } else { pg };
                 let glaze_b = if da > 0.02 { pb * (1.0 - da * glaze_strength) + (pb * db) * (da * glaze_strength) } else { pb };
 
-                // Locked paint replaces colour without changing destination coverage.
                 let da = if alpha_lock { 1.0 } else { da };
                 let out_a = (alpha + da * (1.0 - alpha)).clamp(0.0, 1.0);
                 if out_a > 1e-5 {
@@ -809,7 +985,7 @@ impl TiledBitmap {
             }
         }
         if wet > 0.0 {
-            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, grain, alpha_lock);
+            self.diffuse_wash([min_x, min_y], bw, &field, base_r, wet, water_load, grain, alpha_lock, 0.0);
         }
     }
 

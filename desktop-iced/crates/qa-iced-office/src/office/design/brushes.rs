@@ -94,8 +94,15 @@ impl canvas::Program<Message> for BrushStrokePreview {
             return vec![frame.into_geometry()];
         }
         let steps = if self.settings.scatter > 0.8 { 18 } else { 52 };
+        let is_clean_water = self.settings.preset == BrushPresetId::CleanWater;
         let draw_col = if is_eraser {
             Color::from_rgba8(255, 255, 255, 0.92)
+        } else if is_clean_water {
+            if self.dark {
+                Color::from_rgba8(125, 206, 245, 0.72)
+            } else {
+                Color::from_rgba8(82, 168, 224, 0.62)
+            }
         } else {
             Color::from_rgb8(self.color.r, self.color.g, self.color.b)
         };
@@ -530,10 +537,10 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
             |v| Message::Design(DesignMessage::SetBrushSpacing(v)),
         ),
         slider_row(
-            if st.brush.preset == BrushPresetId::Watercolor {
-                "湿纸渗色"
-            } else {
-                "湿混色（Oklab）"
+            match st.brush.preset {
+                BrushPresetId::Watercolor => "湿纸渗色",
+                BrushPresetId::CleanWater => "清水润化",
+                _ => "湿混色（Oklab）",
             },
             format!("{:.0}%", st.brush.wet_mix * 100.0),
             0.0..=1.0,
@@ -562,6 +569,37 @@ pub fn view_brushes_panel<'a>(st: &'a DesignStudioState, p: Palette) -> Element<
         ),
     ]
     .spacing(7);
+
+    let dynamics = if matches!(
+        st.brush.preset,
+        BrushPresetId::Watercolor | BrushPresetId::CleanWater
+    ) && st.active_imported_brush().is_none()
+    {
+        let d = dynamics.push(slider_row(
+            "笔腹含水量",
+            format!("{:.0}%", st.brush.water_load * 100.0),
+            0.0..=1.0,
+            st.brush.water_load,
+            0.02,
+            p,
+            |v| Message::Design(DesignMessage::SetBrushWaterLoad(v)),
+        ));
+        if st.brush.preset == BrushPresetId::Watercolor {
+            d.push(slider_row(
+                "颜料消耗",
+                format!("{:.0}%", st.brush.pigment_depletion * 100.0),
+                0.0..=1.0,
+                st.brush.pigment_depletion,
+                0.02,
+                p,
+                |v| Message::Design(DesignMessage::SetBrushPigmentDepletion(v)),
+            ))
+        } else {
+            d
+        }
+    } else {
+        dynamics
+    };
 
     let dynamics = if st.brush.preset.supports_nib_turn() && st.active_imported_brush().is_none() {
         dynamics.push(slider_row(

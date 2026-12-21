@@ -582,6 +582,8 @@ pub enum DesignMessage {
     SetBrushGrain(f32),
     SetBrushScatter(f32),
     SetBrushWetMix(f32),
+    SetBrushWaterLoad(f32),
+    SetBrushPigmentDepletion(f32),
     SetBrushHueJitter(f32),
     SetBrushDryEdge(f32),
     SetBrushStabilizer(f32),
