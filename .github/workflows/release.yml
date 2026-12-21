@@ -225,7 +225,7 @@ jobs:
   build-macos-x86_64:
     name: Build macOS (Intel x86_64)
     needs: prepare
-    if: ${{ github.event_name == 'push' || inputs.include_macos_x86_64 }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_macos_x86_64 }}
     runs-on: macos-15-intel
     timeout-minutes: 75
     steps:
