@@ -587,7 +587,14 @@ fn normalize_edit_file_args(args: &mut Value) {
     let is_anchor_shorthand = obj.get("old_text").is_some_and(Value::is_string) && has_new_text;
     let is_line_range_shorthand =
         obj.get("start_line").is_some() && obj.get("end_line").is_some() && has_new_text;
-    if is_anchor_shorthand || is_line_range_shorthand {
+    let is_symbol_shorthand = obj.get("symbol").is_some_and(Value::is_string) && has_new_text;
+    let is_hash_anchor_shorthand =
+        obj.get("start_anchor").is_some_and(Value::is_string) && has_new_text;
+    if is_anchor_shorthand
+        || is_line_range_shorthand
+        || is_symbol_shorthand
+        || is_hash_anchor_shorthand
+    {
         let mut edit = serde_json::Map::new();
         if let Some(old_text) = obj.remove("old_text") {
             edit.insert("old_text".into(), old_text);
@@ -600,6 +607,18 @@ fn normalize_edit_file_args(args: &mut Value) {
         }
         if let Some(end_line) = obj.remove("end_line") {
             edit.insert("end_line".into(), end_line);
+        }
+        if let Some(start_anchor) = obj.remove("start_anchor") {
+            edit.insert("start_anchor".into(), start_anchor);
+        }
+        if let Some(end_anchor) = obj.remove("end_anchor") {
+            edit.insert("end_anchor".into(), end_anchor);
+        }
+        if let Some(symbol) = obj.remove("symbol") {
+            edit.insert("symbol".into(), symbol);
+        }
+        if let Some(symbol_mode) = obj.remove("symbol_mode") {
+            edit.insert("symbol_mode".into(), symbol_mode);
         }
         if let Some(hint) = obj.remove("line_hint") {
             edit.insert("line_hint".into(), hint);

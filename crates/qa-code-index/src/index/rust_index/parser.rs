@@ -772,11 +772,11 @@ fn build_index_scoped(
     )?)
 }
 
-struct ParsedRustFile {
-    symbols: Vec<RustSymbol>,
+pub(in crate::index) struct ParsedRustFile {
+    pub(in crate::index) symbols: Vec<RustSymbol>,
 }
 
-fn parse_rust_file(root: &Path, path: &Path, content: &str, file: &File) -> ParsedRustFile {
+pub(in crate::index) fn parse_rust_file(root: &Path, path: &Path, content: &str, file: &File) -> ParsedRustFile {
     let file_path = relative_display(root, path);
     let lines: Vec<&str> = content.lines().collect();
     let mut collector = RustCollector {

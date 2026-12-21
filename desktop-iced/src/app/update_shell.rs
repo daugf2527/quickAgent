@@ -791,7 +791,30 @@ impl QuickAgentApp {
             Message::SelectChatSubView(sv) => {
                 self.state.chat_sub_view = sv;
                 if sv == ChatSubView::Flow {
-                    return self.update(Message::LoadTaskFrames);
+                    let load_frames = self.update(Message::LoadTaskFrames);
+                    if self.state.chat_has_more_history
+                        && !self.state.loading_earlier_chat
+                        && let (Some(client), Some(task_id)) = (
+                            self.state.client.clone(),
+                            self.state.active_task_id.clone(),
+                        )
+                    {
+                        self.state.loading_earlier_chat = true;
+                        let load_all = Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let events =
+                                        client.get_task_events(&task_id).unwrap_or_default();
+                                    (task_id, events)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            |(task_id, events)| Message::TaskEventsLoaded { task_id, events },
+                        );
+                        return Task::batch([load_frames, load_all]);
+                    }
+                    return load_frames;
                 }
                 Task::none()
             }
@@ -934,6 +957,9 @@ impl QuickAgentApp {
                 };
                 if let ConfirmAction::SwitchProject(change) = dlg.action {
                     return self.switch_project(change);
+                }
+                if let ConfirmAction::DiscardDirtyTab(idx) = dlg.action {
+                    return self.force_close_preview_tab(idx);
                 }
                 if let ConfirmAction::DeleteWorkspaceEntry(rel) = dlg.action {
                     let ws = self.state.active_workspace();
@@ -1128,7 +1154,8 @@ impl QuickAgentApp {
                             Message::RewindDone,
                         )
                     }
-                    ConfirmAction::DeleteWorkspaceEntry(_) => unreachable!(),
+                    ConfirmAction::DeleteWorkspaceEntry(_)
+                    | ConfirmAction::DiscardDirtyTab(_) => unreachable!(),
                 }
             }
             Message::DismissToast(id) => {
@@ -1272,125 +1299,7 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::KeyShortcut(key) => match key {
-                ShortcutKey::Escape => {
-                    if self.state.image_menu.take().is_some() {
-                        return Task::none();
-                    }
-                    if let Some((key, _)) = self.state.outside_approval() {
-                        return self.update(Message::DismissApproval(key));
-                    }
-                    if self.state.active_dock == ActiveDock::Database
-                        && (self.state.db.commit.is_some()
-                            || self.state.db.diagnosis_commit.is_some()
-                            || self.state.db.quick_jump_open
-                            || self.state.db.export_path.is_some()
-                            || self.state.db.tab().is_some_and(|t| t.grid.editing.is_some()))
-                    {
-                        return self.update(Message::Db(DbMessage::CancelDialog));
-                    }
-                    if self.state.editor.quick_open_visible {
-                        return self.update_editor(EditorMessage::CloseQuickOpen);
-                    }
-                    if self.state.editor.inline_fs_op.is_some() {
-                        return self.update_editor(EditorMessage::CancelInlineFs);
-                    }
-                    if self.state.editor.tree_context_menu.is_some() {
-                        return self.update_editor(EditorMessage::CloseTreeContextMenu);
-                    }
-                    if self.state.editor.completion_open {
-                        return self.update_editor(EditorMessage::DismissCompletion);
-                    }
-                    if self.state.editor.hover_card.is_some() {
-                        return self.update_editor(EditorMessage::DismissHover);
-                    }
-                    if self.state.editor.goto_line_open {
-                        return self.update_editor(EditorMessage::CloseGotoLine);
-                    }
-                    if self.state.editor.find_open {
-                        return self.update_editor(EditorMessage::CloseFind);
-                    }
-                    if self.state.model_picker.target.is_some() {
-                        return self.update(Message::CloseModelPicker);
-                    }
-                    if self.state.lightbox.is_some() {
-                        self.state.lightbox = None;
-                    } else if self.state.ssh.server_modal.is_some() {
-                        self.state.ssh.server_modal = None;
-                    } else if self.state.confirm_dialog.is_some() {
-                        self.state.confirm_dialog = None;
-                    } else if self.state.rename_dialog.is_some() {
-                        self.state.rename_dialog = None;
-                    } else if self.state.active_modal.is_some() {
-                        self.state.active_modal = None;
-                    } else if self.state.open_row_menu.is_some() {
-                        self.state.open_row_menu = None;
-                    } else if self.state.sidebar_search_open {
-                        self.state.sidebar_search_open = false;
-                        self.state.sidebar_search.clear();
-                        self.state.search_snippets.clear();
-                    } else if self.state.workspace_menu_open {
-                        self.state.workspace_menu_open = false;
-                    } else if self.state.model_menu_open {
-                        self.state.model_menu_open = false;
-                    } else if self.state.select_mode {
-                        self.state.select_mode = false;
-                    }
-                    Task::none()
-                }
-                ShortcutKey::FocusSearch => {
-                    if self.state.active_dock == ActiveDock::Database {
-                        let open = !self.state.db.quick_jump_open;
-                        return self.update(Message::Db(DbMessage::QuickJump(open)));
-                    }
-                    self.state.active_dock = ActiveDock::Home;
-                    self.state.sidebar_collapsed = false;
-                    self.state.sidebar_search_open = true;
-                    Task::none()
-                }
-                ShortcutKey::OpenHistory => {
-                    if self.state.active_dock == ActiveDock::Home
-                        && (self.state.editor_overview || self.state.right_open)
-                        && self.state.active_preview_tab().is_some()
-                    {
-                        self.update_editor(EditorMessage::OpenFind { with_replace: false })
-                    } else {
-                        self.update(Message::OpenModal(ModalKind::History))
-                    }
-                }
-                ShortcutKey::QuickOpen => {
-                    if self.state.active_dock == ActiveDock::Home {
-                        self.update_editor(EditorMessage::OpenQuickOpen)
-                    } else {
-                        Task::none()
-                    }
-                }
-                ShortcutKey::GlobalSearch => {
-                    if self.state.active_dock == ActiveDock::Home {
-                        self.state.editor_overview = true;
-                        self.state.editor.sidebar_tab = EditorSidebarTab::Search;
-                        self.ensure_editor_tree_loaded()
-                    } else {
-                        Task::none()
-                    }
-                }
-                ShortcutKey::GotoLine => {
-                    if self.state.active_dock == ActiveDock::Home
-                        && self.state.active_preview_tab().is_some()
-                    {
-                        self.update_editor(EditorMessage::OpenGotoLine)
-                    } else {
-                        Task::none()
-                    }
-                }
-                ShortcutKey::ToggleEditorMode => {
-                    if self.state.active_dock == ActiveDock::Home && self.state.editor_overview {
-                        self.update(Message::ToggleEditorOverview)
-                    } else {
-                        self.update_editor(EditorMessage::EnterEditorMode)
-                    }
-                }
-            },
+            Message::KeyShortcut(key) => self.update_shortcut(key),
 
             // Companion CodeChatDock (G03)
             Message::CloseLightbox => {

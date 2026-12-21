@@ -116,34 +116,105 @@ impl Watch {
     }
 }
 
+#[derive(Hash)]
+struct OpenCodeWatch {
+    workspace: String,
+    tab_id: Id,
+    path: String,
+    known_fp: Option<(u64, u64)>,
+}
+
 impl QuickAgentApp {
     pub(crate) fn local_file_subscriptions(
         &self,
-    ) -> impl Iterator<Item = Subscription<Message>> + '_ {
-        [PermissionTarget::Main, PermissionTarget::CodeChat].into_iter().filter_map(|target| {
-            let watch = Arc::new(Watch::new(&self.state, target)?);
-            Some(Subscription::run_with(watch, |watch| {
-                let watch = Arc::clone(watch);
-                iced::stream::channel(1, move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
-                    use iced::futures::SinkExt;
-                    let mut last = None;
-                    loop {
-                        let current = Arc::clone(&watch);
-                        if let Ok(snapshot) = tokio::task::spawn_blocking(move || current.scan()).await
-                            && last.as_deref() != Some(&snapshot)
-                        {
-                            let snapshot = Arc::new(snapshot);
-                            let msg = Message::LocalFilesChecked(watch.target, Arc::clone(&snapshot));
-                            if output.send(msg).await.is_err() {
-                                break;
+    ) -> Vec<Subscription<Message>> {
+        let mut subs: Vec<Subscription<Message>> = [PermissionTarget::Main, PermissionTarget::CodeChat]
+            .into_iter()
+            .filter_map(|target| {
+                let watch = Arc::new(Watch::new(&self.state, target)?);
+                Some(Subscription::run_with(watch, |watch| {
+                    let watch = Arc::clone(watch);
+                    iced::stream::channel(1, move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+                        use iced::futures::SinkExt;
+                        let mut last = None;
+                        loop {
+                            let current = Arc::clone(&watch);
+                            if let Ok(snapshot) = tokio::task::spawn_blocking(move || current.scan()).await
+                                && last.as_deref() != Some(&snapshot)
+                            {
+                                let snapshot = Arc::new(snapshot);
+                                let msg = Message::LocalFilesChecked(watch.target, Arc::clone(&snapshot));
+                                if output.send(msg).await.is_err() {
+                                    break;
+                                }
+                                last = Some(snapshot);
                             }
-                            last = Some(snapshot);
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                         }
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                })
-            }))
-        })
+                    })
+                }))
+            })
+            .collect();
+
+        // Watch active open code tab on disk for Agent/external edits (auto hot-reload or conflict banner).
+        if self.state.active_dock == ActiveDock::Home
+            && (self.state.editor_overview || self.state.right_open)
+            && let Some(tab) = self.state.active_preview_tab()
+            && !tab.is_image
+            && !tab.loading
+            && tab.doc.as_ref().is_some_and(|d| !d.binary && !d.truncated)
+        {
+            let ws = self.state.active_session_workspace();
+            if !ws.trim().is_empty() {
+                let cw = Arc::new(OpenCodeWatch {
+                    workspace: ws,
+                    tab_id: tab.id.clone(),
+                    path: tab.path.clone(),
+                    known_fp: tab.disk_fingerprint,
+                });
+                subs.push(Subscription::run_with(cw, |cw| {
+                    let cw = Arc::clone(cw);
+                    iced::stream::channel(1, move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+                        use iced::futures::SinkExt;
+                        let mut last_fp = cw.known_fp;
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            let ws_c = cw.workspace.clone();
+                            let path_c = cw.path.clone();
+                            let polled = tokio::task::spawn_blocking(move || {
+                                let fp = crate::app::update_preview::read_disk_fingerprint(&ws_c, &path_c)?;
+                                if Some(fp) == last_fp {
+                                    return None;
+                                }
+                                let (abs, _) = crate::kernel::resolve_workspace_rel(&ws_c, &path_c, false).ok()?;
+                                let bytes = std::fs::read(abs).ok()?;
+                                if bytes.len() > 4 * 1024 * 1024 {
+                                    return None;
+                                }
+                                let text = String::from_utf8(bytes).ok()?;
+                                Some((fp, text))
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some((fp, disk_text)) = polled {
+                                last_fp = Some(fp);
+                                let msg = Message::Editor(crate::state::EditorMessage::ExternalFilePolled {
+                                    tab_id: cw.tab_id.clone(),
+                                    disk_text,
+                                    fingerprint: fp,
+                                });
+                                if output.send(msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    })
+                }));
+            }
+        }
+
+        subs
     }
 }
 

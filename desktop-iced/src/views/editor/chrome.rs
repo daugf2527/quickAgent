@@ -3,12 +3,13 @@
 
 use super::language_label;
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
-use crate::kernel::workspace_basename;
-use crate::state::{AppRuntime, EditorMessage, Message, OpenPreviewTab};
-use crate::theme::{Palette, borderless_input, flat_button, flat_surface, paper_scroll, rgba};
+use crate::state::{AppRuntime, EditorBottomTab, EditorMessage, Message, OpenPreviewTab};
+use crate::theme::{Palette, borderless_input, flat_button, flat_surface, rgba};
 use crate::views::{mono_font, semibold_font, ui_font};
-use iced::widget::{button, column, container, mouse_area, row, space, text, text_input};
-use iced::{Alignment, Border, Color, Element, Length, Shadow, Vector};
+use crate::widgets::leaf_dot;
+use iced::widget::{button, column, container, row, space, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length};
+use qa_lsp::{LspServerKind, LspServerStatus};
 
 /// Clickable Zed/VSCode Breadcrumbs bar (`desktop-iced › src › views › inspector.rs`).
 pub fn view_breadcrumbs<'a>(path: &'a str, p: Palette) -> Element<'a, Message> {
@@ -77,7 +78,9 @@ pub fn view_find_replace_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a,
     let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
     let (brand, brand_deep) = (rgba(p.brand), rgba(p.brand_deep));
 
-    let counter = if ed.find_query.is_empty() {
+    let counter = if let Some(err) = &ed.find_error {
+        err.chars().take(18).collect()
+    } else if ed.find_query.is_empty() {
         "输入查找".to_string()
     } else if ed.find_matches.is_empty() {
         "0 / 0".to_string()
@@ -126,6 +129,34 @@ pub fn view_find_replace_bar<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a,
             5.0.into(),
         ))
         .on_press(Message::Editor(EditorMessage::ToggleFindCase)),
+        button(
+            text("Ab")
+                .size(10.5)
+                .font(if ed.find_whole_word { semibold_font() } else { mono_font() })
+                .color(if ed.find_whole_word { brand_deep } else { ink3 }),
+        )
+        .padding([3, 6])
+        .style(flat_button(
+            if ed.find_whole_word { p.brand_soft } else { p.bg_tint_solid },
+            p.bg_tint_hover,
+            ink1,
+            5.0.into(),
+        ))
+        .on_press(Message::Editor(EditorMessage::ToggleFindWholeWord)),
+        button(
+            text(".*")
+                .size(10.5)
+                .font(if ed.find_regex { semibold_font() } else { mono_font() })
+                .color(if ed.find_regex { brand_deep } else { ink3 }),
+        )
+        .padding([3, 6])
+        .style(flat_button(
+            if ed.find_regex { p.brand_soft } else { p.bg_tint_solid },
+            p.bg_tint_hover,
+            ink1,
+            5.0.into(),
+        ))
+        .on_press(Message::Editor(EditorMessage::ToggleFindRegex)),
         button(ui_icon(UiIcon::ArrowUp, 11.5, ink2))
             .padding([4, 6])
             .style(flat_button(p.bg_tint_solid, p.bg_tint_hover, ink1, 5.0.into()))
@@ -245,225 +276,256 @@ pub fn view_goto_line_bar<'a>(app: &'a AppRuntime, total_lines: usize, p: Palett
     .into()
 }
 
-/// Zed / VSCode-style bottom editor status bar with cursor line/col, language, wrap, font zoom & AI bridge.
+/// Non-blocking banner shown when a dirty tab was modified externally (e.g. by Agent or git).
+pub fn view_disk_conflict_banner<'a>(tab: &'a OpenPreviewTab, p: Palette) -> Option<Element<'a, Message>> {
+    tab.disk_conflict.as_ref()?;
+    let (ink1, brand, brand_deep, ochre) = (
+        rgba(p.ink_1),
+        rgba(p.brand),
+        rgba(p.brand_deep),
+        rgba(p.ochre),
+    );
+    let id = tab.id.clone();
+    Some(
+        container(
+            row![
+                leaf_dot(6.0, ochre),
+                text("磁盘文件已被外部或 Agent 更新，当前标签页存在未保存修改")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink1),
+                space::horizontal(),
+                button(
+                    text("采用磁盘版本")
+                        .size(10.5)
+                        .font(semibold_font())
+                        .shaping(text::Shaping::Advanced)
+                        .color(p.brand_ink),
+                )
+                .padding([3, 8])
+                .style(flat_button(brand, brand_deep, p.brand_ink, 5.0.into()))
+                .on_press(Message::Editor(EditorMessage::ReloadTabFromDisk(id.clone()))),
+                button(
+                    text("保留本地修改")
+                        .size(10.5)
+                        .shaping(text::Shaping::Advanced)
+                        .color(ink1),
+                )
+                .padding([3, 8])
+                .style(flat_button(p.bg_paper, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Editor(EditorMessage::DismissDiskConflict(id))),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([5, 10])
+        .width(Length::Fill)
+        .style(move |_| {
+            flat_surface(p.bg_tint_solid, 6.0.into()).border(Border {
+                color: ochre.scale_alpha(0.45),
+                width: 1.0,
+                radius: 6.0.into(),
+            })
+        })
+        .into(),
+    )
+}
+
+/// Vanilla VS Code-style single-row bottom status bar:
+/// Left: Git branch · Problems (⊗ E ⚠ W) · LSP status
+/// Right: Ln/Col/Multi-cursor · Indent · UTF-8 · LF/CRLF · Language · Wrap · Command Palette
 pub fn view_status_bar<'a>(
     app: &'a AppRuntime,
     tab: &'a OpenPreviewTab,
     p: Palette,
 ) -> Element<'a, Message> {
-    let (ink1, ink2) = (rgba(p.ink_1), rgba(p.ink_2));
-    let brand_deep = rgba(p.brand_deep);
-    let pos = tab.editor.cursor().position;
-    let total_lines = tab.editor.line_count().max(1);
+    let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
+    let (brand, brand_deep) = (rgba(p.brand), rgba(p.brand_deep));
+    let pos = tab.code.cursor_pos();
+    let cursor_count = tab.code.selections().len();
+    let selected_chars = tab.code.selections().total_selected_chars(tab.code.buffer());
     let lang = language_label(&tab.path);
-    let eol = tab
-        .doc
-        .as_ref()
-        .map(|d| if d.line_ending == "\r\n" { "CRLF" } else { "LF" })
-        .unwrap_or("LF");
+    let eol = tab.code.line_ending().label();
+    let indent_label = tab.code.indent().label();
 
-    let pill = |label: String, active: bool, msg: Message| {
+    let cursor_label = if cursor_count > 1 {
+        format!("行 {}, 列 {} ({cursor_count} 光标)", pos.line + 1, pos.col + 1)
+    } else if selected_chars > 0 {
+        format!("行 {}, 列 {} (已选 {selected_chars})", pos.line + 1, pos.col + 1)
+    } else {
+        format!("行 {}, 列 {}", pos.line + 1, pos.col + 1)
+    };
+
+    let (err_count, warn_count) = app.editor.diagnostic_counts();
+    let diag_color = if err_count > 0 {
+        rgba(p.coral)
+    } else if warn_count > 0 {
+        rgba(p.ochre)
+    } else {
+        ink2
+    };
+
+    let active_kind = LspServerKind::from_path(&tab.path);
+    let active_lsp_status = active_kind.and_then(|k| app.editor.lsp_status.get(&k));
+    let (lsp_dot, lsp_label) = match active_lsp_status {
+        Some(LspServerStatus::Ready(bin)) => (brand, bin.clone()),
+        Some(LspServerStatus::Starting(bin)) => (rgba(p.ochre), format!("启动中 {bin}")),
+        Some(LspServerStatus::Unavailable(bin)) => (ink3, format!("未装 {bin}")),
+        Some(LspServerStatus::Error(_)) => (rgba(p.coral), "LSP 异常".into()),
+        _ => match active_kind {
+            Some(k) => (ink3, k.display_name().to_owned()),
+            None => (ink3, String::new()),
+        },
+    };
+
+    let pill = |label: String, active: bool, fg: Color, msg: Message| {
         button(
             text(label)
-                .size(10.0)
+                .size(10.5)
                 .font(mono_font())
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced)
-                .color(if active { brand_deep } else { ink2 }),
+                .color(if active { brand_deep } else { fg }),
         )
         .padding([2, 6])
         .style(flat_button(
             if active { p.brand_soft } else { Color::TRANSPARENT },
             p.bg_tint_hover,
             ink1,
-            5.0.into(),
+            4.0.into(),
         ))
         .on_press(msg)
     };
 
-    let info = row![
-            pill(
-                format!("行 {}, 列 {}", pos.line + 1, pos.column + 1),
-                false,
-                Message::Editor(EditorMessage::OpenGotoLine),
-            ),
-            text(format!("共 {total_lines} 行"))
-                .size(10.0)
-                .font(mono_font())
-                .color(ink2)
-                .wrapping(text::Wrapping::None),
-            text("·").size(10.0).color(ink2),
-            text(lang)
-                .size(10.0)
-                .font(semibold_font())
-                .color(ink2)
-                .wrapping(text::Wrapping::None),
-            text(format!("UTF-8 · {eol}"))
-                .size(10.0)
-                .font(mono_font())
-                .color(ink2)
-                .wrapping(text::Wrapping::None),
-    ].spacing(5).align_y(Alignment::Center);
-    let actions = row![
-            pill(
-                if app.editor.word_wrap { "折行: 开".into() } else { "折行: 关".into() },
-                app.editor.word_wrap,
-                Message::Editor(EditorMessage::ToggleWordWrap),
-            ),
-            pill("A-".into(), false, Message::Editor(EditorMessage::StepFontSize(-1))),
-            pill("A+".into(), false, Message::Editor(EditorMessage::StepFontSize(1))),
+    let mut left = row![].spacing(4).align_y(Alignment::Center);
+    if let Some(branch) = app
+        .editor
+        .git_branch
+        .as_deref()
+        .or_else(|| app.git.snapshot.as_ref().map(|s| s.branch.as_str()))
+        .filter(|b| !b.is_empty() && *b != "—")
+    {
+        left = left.push(
             button(
-                row![
-                    ui_icon(UiIcon::Bolt, 11.0, brand_deep),
-                    text("引用给 AI")
-                        .size(10.0)
-                        .font(semibold_font())
-                        .wrapping(text::Wrapping::None)
-                        .shaping(text::Shaping::Advanced)
-                        .color(brand_deep),
-                ]
-                .spacing(3)
-                .align_y(Alignment::Center),
-            )
-            .padding([2, 7])
-            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, brand_deep, 5.0.into()))
-            .on_press(Message::Editor(EditorMessage::AskAiAboutActiveFile)),
-    ].spacing(4).align_y(Alignment::Center);
-    // Wrap whole groups so the last action never collapses to a sliver in a narrow pane.
-    container(row![info, actions].spacing(8).align_y(Alignment::Center).wrap())
-        .padding([4, 0])
-        .width(Length::Fill)
-        .into()
-}
-
-/// Zed-style centered Quick Open File Finder modal (`Ctrl+P`).
-pub fn view_quick_open_overlay<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
-    let ed = &app.editor;
-    if !ed.quick_open_visible {
-        return None;
-    }
-    let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
-    let brand_deep = rgba(p.brand_deep);
-
-    let mut list = column![].spacing(2).width(Length::Fill);
-    if ed.quick_open_results.is_empty() {
-        list = list.push(
-            container(
-                text("未找到匹配的工作区文件")
-                    .size(12.0)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink3),
-            )
-            .padding([16, 12]),
-        );
-    } else {
-        for (idx, path) in ed.quick_open_results.iter().enumerate() {
-            let selected = idx == ed.quick_open_selected;
-            let base = workspace_basename(path);
-            let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
-            list = list.push(
-                button(
-                    row![
-                        material_file_icon(path, 16.0),
-                        text(base)
-                            .size(12.0)
-                            .font(if selected { semibold_font() } else { ui_font() })
-                            .wrapping(text::Wrapping::None)
-                            .color(if selected { brand_deep } else { ink1 }),
-                        text(dir)
-                            .size(10.5)
-                            .font(mono_font())
-                            .wrapping(text::Wrapping::None)
-                            .color(ink3),
-                        space::horizontal(),
-                    ]
-                    .spacing(7)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(flat_button(
-                    if selected { p.brand_soft } else { Color::TRANSPARENT },
-                    p.bg_tint_hover,
-                    ink1,
-                    7.0.into(),
-                ))
-                .on_press(Message::Editor(EditorMessage::QuickOpenConfirm(Some(
-                    path.clone(),
-                )))),
-            );
-        }
-    }
-
-    let card = container(
-        column![
-            row![
-                ui_icon(UiIcon::Search, 14.0, brand_deep),
-                text_input("快速打开工作区文件（支持模糊路径匹配）…", &ed.quick_open_query)
-                    .size(13.0)
-                    .padding([6, 8])
-                    .style(borderless_input(p))
-                    .on_input(|v| Message::Editor(EditorMessage::QuickOpenQueryChanged(v)))
-                    .on_submit(Message::Editor(EditorMessage::QuickOpenConfirm(None))),
-                button(ui_icon(UiIcon::Close, 12.5, ink3))
-                    .padding(5)
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
-                    .on_press(Message::Editor(EditorMessage::CloseQuickOpen)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            container(paper_scroll(list, p).width(Length::Fill).height(Length::Fixed(320.0)))
-                .width(Length::Fill),
-            row![
-                text("Ctrl+P 快速打开 · Enter 打开首项 · Esc 关闭")
-                    .size(10.5)
-                    .shaping(text::Shaping::Advanced)
-                    .color(ink2),
-                space::horizontal(),
-                text(format!("{} 个候选", ed.quick_open_results.len()))
+                text(format!("⎇ {branch}"))
                     .size(10.5)
                     .font(mono_font())
-                    .color(ink3),
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(10),
+                    .wrapping(text::Wrapping::None)
+                    .color(ink2),
+            )
+            .padding([2, 6])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+            .on_press(Message::SelectDock(crate::state::ActiveDock::Git)),
+        );
+    }
+    left = left.push(pill(
+        format!("⊗ {err_count} ⚠ {warn_count}"),
+        app.editor.bottom_panel_open && app.editor.bottom_tab == EditorBottomTab::Problems,
+        diag_color,
+        Message::Editor(EditorMessage::ToggleBottomPanel(Some(EditorBottomTab::Problems))),
+    ));
+    left = left.push(pill(
+        ">_ 终端".into(),
+        app.editor.bottom_panel_open && app.editor.bottom_tab == EditorBottomTab::Terminal,
+        ink2,
+        Message::Editor(EditorMessage::ToggleBottomPanel(Some(EditorBottomTab::Terminal))),
+    ));
+    if !lsp_label.is_empty() {
+        let lsp_failed = matches!(
+            active_lsp_status,
+            Some(LspServerStatus::Error(_) | LspServerStatus::Unavailable(_))
+        );
+        let lsp_msg = if lsp_failed {
+            Message::Editor(EditorMessage::ToggleBottomPanel(Some(EditorBottomTab::Output)))
+        } else {
+            Message::Editor(EditorMessage::LspRestart)
+        };
+        left = left.push(
+            button(
+                row![
+                    leaf_dot(5.0, lsp_dot),
+                    text(lsp_label)
+                        .size(10.2)
+                        .font(mono_font())
+                        .wrapping(text::Wrapping::None)
+                        .shaping(text::Shaping::Advanced)
+                        .color(if lsp_failed { rgba(p.coral) } else { ink2 }),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 6])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+            .on_press(lsp_msg),
+        );
+    }
+
+    let mut right = row![
+        pill(
+            cursor_label,
+            cursor_count > 1,
+            ink2,
+            Message::Editor(EditorMessage::OpenGotoLine),
+        ),
+        pill(
+            indent_label,
+            false,
+            ink2,
+            Message::Editor(EditorMessage::CycleIndentSpec),
+        ),
+        text("UTF-8")
+            .size(10.2)
+            .font(mono_font())
+            .color(ink3)
+            .wrapping(text::Wrapping::None),
+        pill(
+            eol.to_owned(),
+            false,
+            ink2,
+            Message::Editor(EditorMessage::ToggleLineEnding),
+        ),
+        text(lang)
+            .size(10.5)
+            .font(semibold_font())
+            .color(ink2)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+
+    if app.editor.auto_save {
+        right = right.push(pill(
+            "自动保存".into(),
+            true,
+            brand_deep,
+            Message::Editor(EditorMessage::ToggleAutoSave),
+        ));
+    }
+    right = right.push(pill(
+        if app.editor.word_wrap { "折行".into() } else { "不折行".into() },
+        app.editor.word_wrap,
+        ink3,
+        Message::Editor(EditorMessage::ToggleWordWrap),
+    ));
+
+    container(
+        row![left, space::horizontal(), right]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
     )
-    .padding(14)
-    .width(Length::Fixed(560.0))
+    .padding([3, 6])
+    .width(Length::Fill)
+    .height(Length::Fixed(24.0))
+    .align_y(Alignment::Center)
     .style(move |_| {
-        flat_surface(p.bg_paper, 14.0.into())
-            .border(Border {
-                color: rgba(p.ink_4).scale_alpha(0.28),
-                width: 1.0,
-                radius: 14.0.into(),
-            })
-            .shadow(Shadow {
-                color: Color::BLACK.scale_alpha(0.20),
-                offset: Vector::new(0.0, 14.0),
-                blur_radius: 36.0,
-            })
-    });
-
-    let backdrop = mouse_area(
-        container(
-            container(card)
-                .padding(iced::Padding {
-                    top: 64.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(|_| flat_surface(Color::BLACK.scale_alpha(0.24), 0.0.into())),
-    )
-    .on_press(Message::Editor(EditorMessage::CloseQuickOpen));
-
-    Some(backdrop.into())
+        flat_surface(p.bg_tint_solid, 6.0.into()).border(Border {
+            color: rgba(p.ink_4).scale_alpha(0.14),
+            width: 1.0,
+            radius: 6.0.into(),
+        })
+    })
+    .into()
 }

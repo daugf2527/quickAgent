@@ -5,10 +5,12 @@ pub(crate) use qa_iced_core::{font_engine, icons, math_format, theme, workspace_
 pub(crate) use qa_iced_state::kernel;
 pub(crate) use qa_iced_state::state;
 
+pub mod code_editor;
 pub mod markdown_view;
 pub mod numbered_editor;
 pub mod preview_syntax;
 pub mod selection_toolbar;
+pub mod terminal_widget;
 pub mod text_cache;
 pub mod typography;
 pub mod ui;

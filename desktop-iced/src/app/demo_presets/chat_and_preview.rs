@@ -194,8 +194,57 @@ impl QuickAgentApp {
                         self.state.hero_mode = true;
                     }
                     Some("row_menu") => {
+                        if self.state.tasks.is_empty() {
+                            let ws1 = "D:/enterpriseProject/codex-workspace-mcp".to_string();
+                            let ws2 = "D:/enterpriseProject/rag-go".to_string();
+                            self.state.projects = vec![
+                                ProjectItem { path: ws1.clone(), title: "codex-workspace-mcp".into() },
+                                ProjectItem { path: ws2.clone(), title: "rag-go".into() },
+                            ];
+                            self.state.selected_workspace = Some(ws1.clone());
+                            self.state.tasks = vec![
+                                TaskItem {
+                                    task_id: "demo-pin-1".into(),
+                                    prompt: "Code Agent Editor Design".into(),
+                                    title: Some("Code Agent Editor Design".into()),
+                                    model: "gpt-5.4".into(),
+                                    status: "completed".into(),
+                                    workspace: Some(ws1.clone()),
+                                    kind: Some("code".into()),
+                                    created_at: 1_760_000_000,
+                                    updated_at: 1_760_000_900,
+                                    ..TaskItem::default()
+                                },
+                                TaskItem {
+                                    task_id: "demo-pin-2".into(),
+                                    prompt: "UI 表格与排版优化设计".into(),
+                                    title: Some("UI 表格与排版优化设计".into()),
+                                    model: "gpt-5.4".into(),
+                                    status: "completed".into(),
+                                    workspace: Some(ws1),
+                                    kind: Some("code".into()),
+                                    created_at: 1_760_000_000,
+                                    updated_at: 1_760_000_500,
+                                    ..TaskItem::default()
+                                },
+                                TaskItem {
+                                    task_id: "demo-pin-3".into(),
+                                    prompt: "检查远程最新提交".into(),
+                                    title: Some("检查远程最新提交".into()),
+                                    model: "gpt-5.4".into(),
+                                    status: "completed".into(),
+                                    workspace: Some(ws2),
+                                    kind: Some("code".into()),
+                                    created_at: 1_760_000_000,
+                                    updated_at: 1_760_000_300,
+                                    ..TaskItem::default()
+                                },
+                            ];
+                        }
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
+                            self.state.hero_mode = false;
+                            self.state.active_task_id = Some(id.clone());
                             tasks_out.push(self.update(Message::SelectTask(id.clone())));
                             self.state.open_row_menu = Some(RowMenuTarget::Session(id));
                         }
@@ -524,12 +573,11 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                             new.splice(3..3, (1..=3).map(|i| format!("// top insertion {i}")));
                             (old.join("\n"), new.join("\n"))
                         } else {
-                            let new = tab.editor.text();
+                            let new = tab.code.text();
                             let old = new.replace("19.0", "17.0").replace("active_preview_idx = idx", "active_preview_idx = 0");
                             (old, new)
                         };
-                        tab.editor = text_editor::Content::with_text(&new);
-                        tab.editor_columns = Self::preview_columns(&new);
+                        tab.code = qa_editor_core::CodeDocument::new(&tab.path, &new);
                         let doc = tab.doc.as_mut().unwrap();
                         doc.bytes = new.len();
                         doc.text = new;
@@ -695,15 +743,13 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 diff: None,
                                 path: path.clone(),
                                 doc: Some(WorkspaceDoc {
-                                    path, version: "v1".into(), bytes: text.len(), line_ending: "lf".into(),
+                                    path: path.clone(), version: "v1".into(), bytes: text.len(), line_ending: "lf".into(),
                                     truncated: false, binary: false, editable: true, text: text.clone(),
                                 }),
-                                editor_columns: Self::preview_columns(&text),
-                                editor_viewport: Default::default(), highlight_lines: None,
+                                highlight_lines: None,
                                 is_image: false, is_svg: false, image_path: None, markdown_source: false,
-                                editor: iced::widget::text_editor::Content::with_text(&text),
-                                undo_stack: Vec::new(),
-                                redo_stack: Vec::new(),
+                                code: qa_editor_core::CodeDocument::new(&path, &text),
+                                is_preview: false, disk_fingerprint: None, disk_conflict: None,
                                 dirty: false, saving: false, loading: false, error: None,
                             }];
                             self.state.active_preview_idx = 0;
@@ -972,16 +1018,20 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         .join("\n");
                         let icon_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                             .join("assets/icons/icon.png");
-                        let sample_editor = iced::widget::text_editor::Content::with_text(&sample_rs);
+                        let sample_code = qa_editor_core::CodeDocument::new(
+                            "desktop-iced/src/views/right_panel.rs",
+                            &sample_rs,
+                        );
                         let md_text = "# QuickAgent Desktop Parity\n\n- **G07**: Multi-tab file preview & `#L` jump\n".to_string();
-                        let md_editor = iced::widget::text_editor::Content::with_text(&md_text);
+                        let md_code = qa_editor_core::CodeDocument::new(
+                            "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md",
+                            &md_text,
+                        );
                         self.state.open_preview_tabs = vec![
                             OpenPreviewTab {
                                 id: iced::widget::Id::unique(),
                                 diff: None,
                                 path: "desktop-iced/src/views/right_panel.rs".into(),
-                                editor_columns: Self::preview_columns(&sample_rs),
-                                editor_viewport: Default::default(),
                                 doc: Some(WorkspaceDoc {
                                     path: "desktop-iced/src/views/right_panel.rs".into(),
                                     version: "v1".into(),
@@ -997,10 +1047,10 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 is_svg: false,
                                 image_path: None,
                                 markdown_source: false,
-
-                                editor: sample_editor,
-                                undo_stack: Vec::new(),
-                                redo_stack: Vec::new(),
+                                code: sample_code,
+                                is_preview: false,
+                                disk_fingerprint: None,
+                                disk_conflict: None,
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -1010,8 +1060,6 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 id: iced::widget::Id::unique(),
                                 diff: None,
                                 path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
-                                editor_columns: Self::preview_columns(&md_text),
-                                editor_viewport: Default::default(),
                                 doc: Some(WorkspaceDoc {
                                     path: "docs/PLAN_DESKTOP_ICED_REACT_PARITY.md".into(),
                                     version: "v1".into(),
@@ -1027,9 +1075,10 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 is_svg: false,
                                 image_path: None,
                                 markdown_source: false,
-                                editor: md_editor,
-                                undo_stack: Vec::new(),
-                                redo_stack: Vec::new(),
+                                code: md_code,
+                                is_preview: false,
+                                disk_fingerprint: None,
+                                disk_conflict: None,
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -1039,17 +1088,16 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                                 id: iced::widget::Id::unique(),
                                 diff: None,
                                 path: "desktop-iced/assets/icons/icon.png".into(),
-                                editor_columns: 0,
-                                editor_viewport: Default::default(),
                                 doc: None,
                                 highlight_lines: None,
                                 is_image: true,
                                 is_svg: false,
                                 image_path: icon_path.is_file().then_some(icon_path),
                                 markdown_source: false,
-                                editor: iced::widget::text_editor::Content::new(),
-                                undo_stack: Vec::new(),
-                                redo_stack: Vec::new(),
+                                code: qa_editor_core::CodeDocument::default(),
+                                is_preview: false,
+                                disk_fingerprint: None,
+                                disk_conflict: None,
                                 dirty: false,
                                 saving: false,
                                 loading: false,
@@ -1078,6 +1126,7 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                             rel_path: rel.into(),
                             is_dir,
                             size: if is_dir { 0 } else { 2048 },
+                            git_ignored: false,
                         };
                         self.state.editor.dir_children.insert(
                             String::new(),
@@ -1152,6 +1201,40 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         self.state.editor.git_status.insert("desktop-iced/src/views/right_panel.rs".into(), 'M');
                         self.state.editor.git_status.insert("desktop-iced/src/main.rs".into(), 'M');
                         if show_lsp {
+                            self.state.editor.git_branch = Some("feat/vanilla-vscode".into());
+                            self.state.editor.git_line_marks.insert(
+                                "desktop-iced/src/views/right_panel.rs".into(),
+                                vec![(7, 0), (14, 1), (15, 1), (19, 2)],
+                            );
+                            self.state.git.workspace = self.state.active_workspace();
+                            self.state.git.snapshot = Some(GitSnapshot {
+                                branch: "feat/vanilla-vscode".into(),
+                                ahead: 2,
+                                behind: 0,
+                                branches: vec!["feat/vanilla-vscode".into(), "main".into()],
+                                status: vec![
+                                    GitStatusEntry {
+                                        code: "M ".into(),
+                                        path: "desktop-iced/src/views/right_panel.rs".into(),
+                                        staged: true,
+                                        unstaged: false,
+                                    },
+                                    GitStatusEntry {
+                                        code: " M".into(),
+                                        path: "desktop-iced/src/main.rs".into(),
+                                        staged: false,
+                                        unstaged: true,
+                                    },
+                                    GitStatusEntry {
+                                        code: "??".into(),
+                                        path: "desktop-iced/src/views/editor/scm_panel.rs".into(),
+                                        staged: false,
+                                        unstaged: true,
+                                    },
+                                ],
+                                commits: Vec::new(),
+                                stashes: Vec::new(),
+                            });
                             self.state.editor.lsp_status.insert(
                                 qa_lsp::LspServerKind::RustAnalyzer,
                                 qa_lsp::LspServerStatus::Ready("rust-analyzer".into()),
@@ -1200,9 +1283,8 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         } else if show_ide {
                             self.state.editor.find_open = true;
                             self.state.editor.find_query = "parse".into();
-                            if let Some(tab) = self.state.open_preview_tabs.first() {
-                                let txt = tab.editor.text();
-                                self.state.editor.recompute_find_matches(&txt);
+                            if let Some(code_snap) = self.state.open_preview_tabs.first().map(|t| t.code.clone()) {
+                                self.state.editor.recompute_find_matches_for_doc(&code_snap);
                             }
                         }
                         if !show_image {

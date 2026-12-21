@@ -5445,6 +5445,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qa-editor-core"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "qa-iced-core"
 version = "0.1.0"
 dependencies = [
@@ -5469,6 +5477,7 @@ dependencies = [
  "png 0.17.16",
  "qa-iced-core",
  "quickagent-bridge",
+ "regex",
  "reqwest",
  "resvg",
  "rfd",
@@ -5517,6 +5526,7 @@ dependencies = [
  "iced",
  "image",
  "png 0.17.16",
+ "qa-editor-core",
  "qa-iced-core",
  "qa-iced-kernel",
  "qa-lsp",
@@ -5543,9 +5553,11 @@ dependencies = [
  "iced",
  "iced_highlighter",
  "iced_runtime",
+ "qa-editor-core",
  "qa-iced-core",
  "qa-iced-kernel",
  "qa-iced-state",
+ "qa-terminal",
  "reqwest",
  "serde_json",
  "tiny-skia",
@@ -5603,6 +5615,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "qa-terminal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5691,12 +5712,14 @@ dependencies = [
  "libc",
  "mimalloc",
  "png 0.17.16",
+ "qa-editor-core",
  "qa-iced-core",
  "qa-iced-kernel",
  "qa-iced-office",
  "qa-iced-state",
  "qa-iced-ui",
  "qa-lsp",
+ "qa-terminal",
  "quickagent-bridge",
  "reqwest",
  "resvg",

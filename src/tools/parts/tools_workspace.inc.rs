@@ -1135,10 +1135,12 @@ impl Workspace {
         })
     }
     pub fn replace_range(&self, request: ReplaceRangeRequest) -> Result<ReplaceRangeResponse> {
-        validate_replace_range(request.start_line, request.end_line)?;
         check_write_size(request.replacement.len())?;
-        if request.expected_old_text.is_none() && request.expected_code_hash.is_none() {
-            return Err(ToolError::WritePreconditionRequired("replace_range requires expected_old_text or expected_code_hash from current source".into()));
+        if request.expected_old_text.is_none()
+            && request.expected_code_hash.is_none()
+            && request.start_anchor.is_none()
+        {
+            return Err(ToolError::WritePreconditionRequired("replace_range requires expected_old_text, expected_code_hash, or start_anchor from current source".into()));
         }
         let workspace = self.with_root(request.workspace_root.as_deref())?;
         let path = crate::tools::file_edit::workspace_path(&workspace.root, &request.path)?;
@@ -1150,10 +1152,23 @@ impl Workspace {
         let original = fs::read(&path)?;
         crate::tools::file_edit::check_hash(Some(&original), request.expected_code_hash.as_deref())?;
         let content = String::from_utf8(original.clone())?;
+        let (start_line, end_line) = if let Some(sa) = request.start_anchor.as_deref() {
+            let s = crate::tools::file_edit::resolve_hash_anchor(&content, sa)
+                .map_err(ToolError::InvalidEdit)?;
+            let e = match request.end_anchor.as_deref() {
+                Some(ea) => crate::tools::file_edit::resolve_hash_anchor(&content, ea)
+                    .map_err(ToolError::InvalidEdit)?,
+                None => s,
+            };
+            (s, e)
+        } else {
+            validate_replace_range(request.start_line, request.end_line)?;
+            (request.start_line, request.end_line)
+        };
         let updated = crate::tools::file_edit::line_replacement(
             &content,
-            request.start_line,
-            request.end_line,
+            start_line,
+            end_line,
             &request.replacement,
             request.expected_old_text.as_deref(),
         )?;
@@ -1165,8 +1180,8 @@ impl Workspace {
         );
         Ok(ReplaceRangeResponse {
             path: workspace.relative_display(&path)?,
-            start_line: request.start_line,
-            end_line: request.end_line,
+            start_line,
+            end_line,
             bytes_written: if changed { updated.len() } else { 0 },
             changed,
             code_hash: crate::index::symbol_description::content_hash(updated.as_bytes()),
@@ -1175,8 +1190,8 @@ impl Workspace {
             preview: changed.then(|| crate::tools::file_edit::preview_for_line_ranges(
                 &updated,
                 &[(
-                    request.start_line,
-                    request.start_line + request.replacement.lines().count().max(1) - 1,
+                    start_line,
+                    start_line + request.replacement.lines().count().max(1) - 1,
                 )],
             )),
         })
@@ -1205,7 +1220,8 @@ impl Workspace {
         let original = fs::read(&path)?;
         crate::tools::file_edit::check_hash(Some(&original), request.expected_code_hash.as_deref())?;
         let content = String::from_utf8(original.clone())?;
-        let (updated, changed_ranges) = crate::tools::file_edit::text_edits_with_ranges_replace_all(
+        let (updated, changed_ranges) = crate::tools::file_edit::text_edits_for_path(
+            Some(&path),
             &content,
             &request.edits,
             request.replace_all,

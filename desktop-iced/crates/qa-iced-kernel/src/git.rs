@@ -421,6 +421,54 @@ pub fn read_git_file_diff(workspace: &str, rel_path: &str) -> String {
         .unwrap_or_else(|| "(无工作区 diff 或为未跟踪新文件)".to_owned())
 }
 
+/// Parse `git diff -U0` hunk headers into `(1-based line, kind)` gutter marks:
+/// `0 = Added`, `1 = Modified`, `2 = Deleted`.
+pub fn parse_git_gutter_hunks(diff: &str) -> Vec<(usize, u8)> {
+    let mut marks = Vec::new();
+    for line in diff.lines() {
+        let Some(rest) = line.strip_prefix("@@ -") else {
+            continue;
+        };
+        let Some((old_part, after_plus)) = rest.split_once(" +") else {
+            continue;
+        };
+        let Some((new_part, _)) = after_plus.split_once(" @@") else {
+            continue;
+        };
+        let old_cnt: usize = old_part
+            .split_once(',')
+            .map_or(1, |(_, c)| c.parse::<usize>().unwrap_or(1));
+        let (new_start, new_cnt): (usize, usize) = match new_part.split_once(',') {
+            Some((s, c)) => (
+                s.parse::<usize>().unwrap_or(1),
+                c.parse::<usize>().unwrap_or(1),
+            ),
+            None => (new_part.parse::<usize>().unwrap_or(1), 1),
+        };
+        if new_cnt == 0 {
+            marks.push((new_start.max(1), 2)); // Deleted
+        } else {
+            let kind = if old_cnt == 0 { 0 } else { 1 }; // Added vs Modified
+            for ln in new_start..new_start.saturating_add(new_cnt).min(new_start + 2000) {
+                marks.push((ln, kind));
+            }
+        }
+    }
+    marks
+}
+
+/// Compute live line-level Git gutter marks for `rel_path` against `HEAD` (`git diff -U0 HEAD -- <path>`).
+pub fn compute_git_gutter_marks(workspace: &str, rel_path: &str) -> Vec<(usize, u8)> {
+    let norm = rel_path.trim().replace('\\', "/");
+    if workspace.trim().is_empty() || norm.is_empty() {
+        return Vec::new();
+    }
+    run_git_text(workspace, &["diff", "-U0", "HEAD", "--", &norm])
+        .or_else(|| run_git_text(workspace, &["diff", "-U0", "--", &norm]))
+        .map(|raw| parse_git_gutter_hunks(&raw))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod workbench_tests {
     use super::*;
@@ -457,5 +505,25 @@ mod workbench_tests {
         assert_eq!(history[1].message, "远端提交\n\n完整说明\n第二行\t有制表符");
         run(&["branch", "--unset-upstream"]);
         assert!(read_git_snapshot(ws).commits.iter().all(|c| !c.on_upstream));
+    }
+
+    #[test]
+    fn parse_git_gutter_hunks_classifies_added_modified_and_deleted() {
+        let diff = "\
+@@ -5,0 +6,2 @@
++added 1
++added 2
+@@ -10,2 +12,2 @@
+-old a
+-old b
++mod a
++mod b
+@@ -20,3 +22,0 @@
+-del 1
+-del 2
+-del 3
+";
+        let marks = parse_git_gutter_hunks(diff);
+        assert_eq!(marks, vec![(6, 0), (7, 0), (12, 1), (13, 1), (22, 2)]);
     }
 }

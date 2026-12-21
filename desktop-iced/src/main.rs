@@ -6,7 +6,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub use qa_iced_core::{ansi, font_engine, icons, math_format, theme, workspace_columns};
 pub use qa_iced_kernel::{gpu_guard, weather};
 pub use qa_iced_state::state;
-pub use qa_iced_ui::{markdown_view, preview_syntax, selection_toolbar, text_cache, widgets};
+pub use qa_iced_ui::{code_editor, markdown_view, preview_syntax, selection_toolbar, terminal_widget, text_cache, widgets};
 mod app;
 mod executor;
 mod headless;
@@ -125,6 +125,7 @@ pub(crate) struct QuickAgentApp {
     pub(crate) headless_preset: Option<String>,
     pub(crate) persist_ui_prefs: bool,
     pub(crate) lsp: Arc<qa_lsp::LspManager>,
+    pub(crate) terminal: Arc<qa_terminal::TerminalManager>,
     sidebar_cache: Option<app::sidebar_cache::SidebarCache>,
 }
 
@@ -405,6 +406,7 @@ impl QuickAgentApp {
             headless_preset: None,
             persist_ui_prefs: load_prefs,
             lsp: Arc::new(qa_lsp::LspManager::new()),
+            terminal: Arc::new(qa_terminal::TerminalManager::new()),
             sidebar_cache: None,
         }
     }
@@ -600,25 +602,62 @@ impl QuickAgentApp {
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
                 Key::Named(Named::Escape) => Some(Message::KeyShortcut(ShortcutKey::Escape)),
+                Key::Named(Named::F1) => Some(Message::KeyShortcut(ShortcutKey::CommandPalette)),
+                Key::Character(ref c) if modifiers.command() && modifiers.alt() && c.eq_ignore_ascii_case("p") => {
+                    Some(Message::ToggleWindowPin)
+                }
+                Key::Character(ref c) if !modifiers.command() && modifiers.alt() && modifiers.shift() && c.eq_ignore_ascii_case("p") => {
+                    Some(Message::KeyShortcut(ShortcutKey::TogglePinActiveConversation))
+                }
+                Key::Character(ref c) if modifiers.command() && modifiers.alt() && c.eq_ignore_ascii_case("b") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleRightAiPanel))
+                }
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("p") => {
+                    Some(Message::KeyShortcut(ShortcutKey::CommandPalette))
+                }
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("o") => {
+                    Some(Message::KeyShortcut(ShortcutKey::GotoSymbol))
+                }
                 Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("e") => {
                     Some(Message::KeyShortcut(ShortcutKey::ToggleEditorMode))
                 }
                 Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("f") => {
                     Some(Message::KeyShortcut(ShortcutKey::GlobalSearch))
                 }
-                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("p") => {
-                    Some(Message::ToggleWindowPin)
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("m") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleProblems))
                 }
-                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("p") => {
+                Key::Character(ref c) if modifiers.command() && modifiers.shift() && c.eq_ignore_ascii_case("t") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ReopenClosedTab))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("p") => {
                     Some(Message::KeyShortcut(ShortcutKey::QuickOpen))
                 }
-                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("g") => {
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("g") => {
                     Some(Message::KeyShortcut(ShortcutKey::GotoLine))
                 }
-                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("k") => {
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("b") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleLeftSidebar))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c == "`" => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleTerminal))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("j") => {
+                    Some(Message::KeyShortcut(ShortcutKey::ToggleBottomPanel))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("w") => {
+                    Some(Message::KeyShortcut(ShortcutKey::CloseActiveTab))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c == "1" => {
+                    Some(Message::KeyShortcut(ShortcutKey::FocusPane(1)))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c == "2" => {
+                    Some(Message::KeyShortcut(ShortcutKey::FocusPane(2)))
+                }
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("k") => {
                     Some(Message::KeyShortcut(ShortcutKey::FocusSearch))
                 }
-                Key::Character(ref c) if modifiers.command() && c.eq_ignore_ascii_case("f") => {
+                Key::Character(ref c) if modifiers.command() && !modifiers.shift() && !modifiers.alt() && c.eq_ignore_ascii_case("f") => {
                     Some(Message::KeyShortcut(ShortcutKey::OpenHistory))
                 }
                 _ => None,
@@ -654,6 +693,17 @@ impl QuickAgentApp {
             subscriptions.push(
                 time::every(Duration::from_millis(350))
                     .map(|_| Message::Editor(EditorMessage::LspPollEvents)),
+            );
+        }
+        if self.state.active_dock == ActiveDock::Home
+            && self.state.editor_overview
+            && self.state.editor.bottom_panel_open
+            && self.state.editor.bottom_tab == EditorBottomTab::Terminal
+            && !self.state.editor.terminal_tabs.is_empty()
+        {
+            subscriptions.push(
+                time::every(Duration::from_millis(50))
+                    .map(|_| Message::Editor(EditorMessage::TerminalPoll)),
             );
         }
         if self.state.is_active_running()
@@ -755,26 +805,33 @@ impl QuickAgentApp {
             .height(Length::Fill);
 
         if home {
-            let collapsed = self.state.sidebar_collapsed && !overview;
-            let left = if overview {
-                views::right_panel::view_editor_explorer(&self.state, p)
-            } else {
-                views::sidebar::view_sidebar(&self.state, p, &self.text_cache)
-            };
-            body_row = body_row.push(horizontal_viewport(
-                "workspace-left", columns.left,
-                if collapsed { COLLAPSED_WIDTH } else { MIN_SIDEBAR_WIDTH }, false, left,
-            ));
-            if !collapsed {
-                body_row = body_row.push(make_resizer(ResizeSide::Left));
+            let hide_overview_left = overview && self.state.editor.left_sidebar_hidden;
+            if !hide_overview_left {
+                let collapsed = self.state.sidebar_collapsed && !overview;
+                let left = if overview {
+                    views::right_panel::view_editor_explorer(&self.state, p)
+                } else {
+                    views::sidebar::view_sidebar(&self.state, p, &self.text_cache)
+                };
+                body_row = body_row.push(horizontal_viewport(
+                    "workspace-left", columns.left,
+                    if collapsed { COLLAPSED_WIDTH } else { MIN_SIDEBAR_WIDTH }, false, left,
+                ));
+                if !collapsed {
+                    body_row = body_row.push(make_resizer(ResizeSide::Left));
+                }
             }
         }
 
         let (center, right) = if overview {
-            (views::right_panel::view_editor_overview(&self.state, p, &self.text_cache), Some(main_surface))
+            let right_ai = (!self.state.editor.right_ai_hidden).then_some(main_surface);
+            (
+                views::right_panel::view_editor_overview(&self.state, &self.terminal, p, &self.text_cache),
+                right_ai,
+            )
         } else {
             let right = if home && !self.state.hero_mode && self.state.right_open {
-                Some(views::right_panel::view_right_inspector(&self.state, p, &self.text_cache))
+                Some(views::right_panel::view_right_inspector(&self.state, &self.terminal, p, &self.text_cache))
             } else if self.state.supports_code_chat_dock() && self.state.code_chat.open {
                 Some(views::right_panel::view_code_chat_dock(&self.state, p, &self.text_cache))
             } else {
@@ -846,6 +903,12 @@ impl QuickAgentApp {
         }
         if let Some(tree_menu) = views::editor::view_tree_context_menu(&self.state, p) {
             layers.push(tree_menu);
+        }
+        if let Some(code_menu) = views::editor::view_code_context_menu(&self.state, p) {
+            layers.push(code_menu);
+        }
+        if let Some(tab_menu) = views::editor::view_tab_context_menu(&self.state, p) {
+            layers.push(tab_menu);
         }
         stack(layers).into()
     }

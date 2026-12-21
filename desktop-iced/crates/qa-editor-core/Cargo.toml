@@ -1,0 +1,11 @@
+[package]
+name = "qa-editor-core"
+version = "0.1.0"
+edition = "2024"
+authors = ["hahaliangchen"]
+license = "AGPL-3.0-only"
+description = "Pure-Rust VS Code-grade code editor core: line-indexed buffer, multi-cursor, code folding, incremental undo, search/regex, and language editing ergonomics"
+
+[dependencies]
+regex = "1"
+unicode-segmentation = "1"

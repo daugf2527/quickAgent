@@ -210,11 +210,10 @@ impl QuickAgentApp {
             Message::ShowBlueprintTurn { task_id, turn } => {
                 self.state.chat_sub_view = ChatSubView::Flow;
                 self.state.active_dock = ActiveDock::Home;
+                let select = self.update(Message::SelectTask(task_id));
                 self.state.flow.selected_turn = Some(turn);
                 self.state.flow.selected_frame_id = None;
-                let select = self.update(Message::SelectTask(task_id));
-                let load = self.update(Message::LoadTaskFrames);
-                Task::batch([select, load])
+                select
             }
             Message::ToggleBlueprintTurnHighlight => {
                 if self.state.blueprint.highlight_turn.is_some() {

@@ -10,5 +10,6 @@ pub mod source_read;
 pub mod symbol_description;
 pub mod symbol_index_state;
 pub mod symbol_query;
+pub mod symbol_span;
 pub mod syntax_guard;
 pub mod ts_index;

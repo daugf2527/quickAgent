@@ -15,6 +15,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 png = "0.17"
 qa-iced-core = { path = "../qa-iced-core" }
 quickagent-bridge = { path = "../../../quickagent-bridge" }
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 resvg = { version = "0.45", default-features = false }
 serde = { version = "1", features = ["derive"] }

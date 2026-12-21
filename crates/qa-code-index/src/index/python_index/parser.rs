@@ -731,9 +731,9 @@ fn build_index_scoped(
     )?)
 }
 
-struct ParsedPythonFile {
+pub(in crate::index) struct ParsedPythonFile {
     file: PythonFileInfo,
-    symbols: Vec<PythonSymbol>,
+    pub(in crate::index) symbols: Vec<PythonSymbol>,
 }
 
 struct LineMap {
@@ -780,7 +780,7 @@ pub(in crate::index) fn parse_python_source(content: &str) -> std::result::Resul
     })
 }
 
-fn parse_python_file(root: &Path, path: &Path, content: &str, stmts: &[Stmt]) -> ParsedPythonFile {
+pub(in crate::index) fn parse_python_file(root: &Path, path: &Path, content: &str, stmts: &[Stmt]) -> ParsedPythonFile {
     let file_path = relative_display(root, path);
     let lines: Vec<&str> = content.lines().collect();
     let line_map = LineMap::new(content);

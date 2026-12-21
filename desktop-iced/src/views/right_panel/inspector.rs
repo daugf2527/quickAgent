@@ -3,8 +3,6 @@
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::{strip_verbatim_prefix, workspace_basename};
 use crate::markdown_view::{MarkdownMedia, render_markdown};
-use crate::preview_syntax;
-use crate::views::preview_editor::{self, INSET, LINE_HEIGHT, NumberedEditor};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
@@ -14,33 +12,13 @@ use crate::views::{
 use crate::widgets::leaf_dot;
 use crate::workspace_columns::{MIN_CENTER_LAYOUT, MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH};
 use iced::widget::{
-    Id, button, column, container, image, row, scrollable, space, svg, text,
-    text_editor,
+    Id, button, column, container, image, mouse_area, row, space, svg, text,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Theme};
-use iced_highlighter::Highlighter;
+use iced::{Alignment, Border, Color, ContentFit, Element, Length, Padding};
 
 use super::observer::view_observer_body;
 
-fn preview_code_editor_style(
-    p: Palette,
-) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
-    let ink1 = rgba(p.ink_1);
-    let ink3 = rgba(p.ink_3);
-    move |_theme, _status| text_editor::Style {
-        background: Background::Color(Color::TRANSPARENT),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 10.0.into(),
-        },
-        placeholder: ink3,
-        value: ink1,
-        selection: p.brand_soft,
-    }
-}
-
-pub use preview_editor::LINE_HEIGHT as PREVIEW_CODE_LINE_HEIGHT;
+pub use crate::code_editor::LINE_HEIGHT as PREVIEW_CODE_LINE_HEIGHT;
 
 pub fn preview_code_scroll_id() -> Id {
     Id::new("right_preview_code_scroll")
@@ -68,6 +46,7 @@ fn truncate_tab_label(name: &str, max_chars: usize) -> String {
 
 pub fn view_right_inspector<'a>(
     app: &'a AppRuntime,
+    terminal: &'a qa_terminal::TerminalManager,
     p: Palette,
     cache: &MacTextCache,
 ) -> Element<'a, Message> {
@@ -181,7 +160,7 @@ pub fn view_right_inspector<'a>(
 
     let body: Element<'a, Message> = match effective_tab {
         InspectorTab::Observer => view_observer_body(app, p, cache),
-        InspectorTab::Preview => view_preview(app, p, cache, app.workspace_columns().right.max(MIN_INSPECTOR_WIDTH)),
+        InspectorTab::Preview => view_preview(app, terminal, p, cache, app.workspace_columns().right.max(MIN_INSPECTOR_WIDTH)),
     };
 
     let body_wrap = container(body)
@@ -201,28 +180,47 @@ pub fn view_right_inspector<'a>(
         .into()
 }
 
-fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel_width: f32) -> Element<'a, Message> {
+fn view_preview<'a>(
+    app: &'a AppRuntime,
+    terminal: &'a qa_terminal::TerminalManager,
+    p: Palette,
+    cache: &MacTextCache,
+    panel_width: f32,
+) -> Element<'a, Message> {
     let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
     let (brand, brand_deep, coral) = (rgba(p.brand), rgba(p.brand_deep), rgba(p.coral));
     let active_tab = app.active_preview_tab();
     let mut col = column![].spacing(8).width(Length::Fill).height(Length::Fill);
 
-    // 1. G07 Horizontal scrollable pure-paper multi-tab bar
+    // 1. VS Code-style single-row Tab Bar (preview italic, duplicate disambiguation,
+    // middle-click close, right-click context menu, and compact right-end controls)
     if !app.open_preview_tabs.is_empty() {
+        let mut base_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for t in &app.open_preview_tabs {
+            *base_counts.entry(workspace_basename(&t.path)).or_insert(0) += 1;
+        }
         let mut tabs_row = row![].spacing(2).align_y(Alignment::Center);
         for (idx, tab) in app.open_preview_tabs.iter().enumerate() {
             let is_active = idx == app.active_preview_idx;
             let base = workspace_basename(&tab.path);
-            let label = truncate_tab_label(&base, 14);
+            let dup = base_counts.get(&base).copied().unwrap_or(0) > 1;
+            let label = truncate_tab_label(&base, 18);
+            let tab_font = if tab.is_preview {
+                iced::Font {
+                    style: iced::font::Style::Italic,
+                    ..if is_active { semibold_font() } else { ui_font() }
+                }
+            } else if is_active {
+                semibold_font()
+            } else {
+                ui_font()
+            };
             let mut pill_row = row![
-                material_file_icon(&tab.path, 16.0),
+                material_file_icon(&tab.path, 15.0),
                 text(label)
                     .size(11.5)
-                    .font(if is_active {
-                        semibold_font()
-                    } else {
-                        ui_font()
-                    })
+                    .font(tab_font)
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
                     .color(if is_active { ink1 } else { ink2 }),
@@ -230,27 +228,19 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             .spacing(5)
             .align_y(Alignment::Center);
 
-            if tab.dirty {
-                pill_row = pill_row.push(leaf_dot(5.5, rgba(p.ochre)));
+            if dup && let Some((parent, _)) = tab.path.rsplit_once('/') {
+                let short_parent = parent.rsplit('/').next().unwrap_or(parent);
+                pill_row = pill_row.push(
+                    text(short_parent)
+                        .size(10.0)
+                        .font(mono_font())
+                        .wrapping(text::Wrapping::None)
+                        .color(ink3),
+                );
             }
 
-            if let Some((start, end)) = tab.highlight_lines {
-                let badge_txt = if start == end {
-                    format!("L{start}")
-                } else {
-                    format!("L{start}-{end}")
-                };
-                pill_row = pill_row.push(
-                    container(
-                        text(badge_txt)
-                            .size(9.5)
-                            .font(mono_font())
-                            .wrapping(text::Wrapping::None)
-                            .color(brand_deep),
-                    )
-                    .padding([1, 5])
-                    .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-                );
+            if tab.dirty {
+                pill_row = pill_row.push(leaf_dot(5.5, rgba(p.ochre)));
             }
 
             let select_btn = button(pill_row)
@@ -259,7 +249,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     Color::TRANSPARENT,
                     Color::TRANSPARENT,
                     ink1,
-                    8.0.into(),
+                    6.0.into(),
                 ))
                 .on_press(Message::SelectPreviewTab(idx));
 
@@ -281,7 +271,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             ))
             .on_press(Message::ClosePreviewTab(idx));
 
-            tabs_row = tabs_row.push(
+            let tab_pill = mouse_area(
                 container(
                     row![select_btn, close_btn]
                         .spacing(2)
@@ -295,20 +285,108 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 })
                 .style(move |_| {
                     let fill = if is_active { p.bg_tint_solid } else { Color::TRANSPARENT };
-                    flat_surface(fill, 6.0.into())
+                    flat_surface(fill, 6.0.into()).border(Border {
+                        color: if is_active {
+                            rgba(p.brand).scale_alpha(0.35)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if is_active { 1.0 } else { 0.0 },
+                        radius: 6.0.into(),
+                    })
                 }),
-            );
-        }
-        col = col.push(
-            paper_scroll_x(
-                tabs_row.padding(Padding {
-                    bottom: 4.0,
-                    ..Padding::ZERO
-                }),
-                p,
             )
-            .width(Length::Fill),
-        );
+            .on_middle_press(Message::ClosePreviewTab(idx))
+            .on_right_press(Message::Editor(EditorMessage::OpenTabContextMenu(idx)))
+            .on_double_click(Message::Editor(EditorMessage::PinTab(idx)));
+
+            tabs_row = tabs_row.push(tab_pill);
+        }
+
+        let tabs_scroll = paper_scroll_x(
+            tabs_row.padding(Padding {
+                bottom: 2.0,
+                ..Padding::ZERO
+            }),
+            p,
+        )
+        .width(Length::Fill);
+
+        if app.editor_overview {
+            let mut right_actions = row![].spacing(4).align_y(Alignment::Center);
+            if let Some(tab) = active_tab
+                && !tab.is_image
+                && tab.doc.as_ref().is_some_and(|d| !d.binary)
+            {
+                if tab.dirty || tab.saving {
+                    right_actions = right_actions.push(
+                        button(
+                            text(if tab.saving { "保存中…" } else { "保存" })
+                                .size(10.5)
+                                .font(bold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(p.brand_ink),
+                        )
+                        .padding([3, 9])
+                        .style(flat_button(brand, brand_deep, p.brand_ink, 6.0.into()))
+                        .on_press(Message::PreviewSaveActiveFile),
+                    );
+                }
+                if is_markdown_path(&tab.path) {
+                    right_actions = right_actions.push(
+                        button(
+                            text(if tab.markdown_source { "预览" } else { "源码" })
+                                .size(10.5)
+                                .font(semibold_font())
+                                .wrapping(text::Wrapping::None)
+                                .shaping(text::Shaping::Advanced)
+                                .color(ink2),
+                        )
+                        .padding([3, 7])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                        .on_press(Message::TogglePreviewMarkdown),
+                    );
+                }
+                right_actions = right_actions.push(
+                    button(
+                        text(if app.editor.split_open { "单栏" } else { "分屏" })
+                            .size(10.5)
+                            .font(if app.editor.split_open { semibold_font() } else { ui_font() })
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced)
+                            .color(if app.editor.split_open { brand_deep } else { ink2 }),
+                    )
+                    .padding([3, 7])
+                    .style(flat_button(
+                        if app.editor.split_open { p.brand_soft } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        5.0.into(),
+                    ))
+                    .on_press(Message::Editor(EditorMessage::ToggleSplitView)),
+                );
+            }
+            right_actions = right_actions.push(
+                button(
+                    text("⌘")
+                        .size(11.5)
+                        .font(mono_font())
+                        .color(ink2),
+                )
+                .padding([3, 7])
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Editor(EditorMessage::OpenCommandPalette)),
+            );
+            col = col.push(
+                row![tabs_scroll, right_actions]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+            );
+        } else {
+            col = col.push(tabs_scroll);
+        }
     }
 
     let exploring = app.editor.right_show_explorer && !app.editor_overview;
@@ -319,9 +397,11 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             .into();
     }
 
-    // Keep file commands separate from the read-only snapshot.
+    // In side-inspector mode, keep compact file toolbar; in full Editor Mode (Vanilla VS Code),
+    // top chrome is strictly 2 layers (Tab Bar + Breadcrumbs) with zero redundant button rows!
+    if !app.editor_overview {
     let mut toolbar = row![].spacing(5).align_y(Alignment::Center);
-    if !app.editor_overview && active_tab.is_some() {
+    if active_tab.is_some() {
         let tree_on = app.editor.right_show_explorer;
         toolbar = toolbar.push(
             button(
@@ -348,7 +428,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         );
     }
     if let Some(tab) = active_tab
-        && !(app.editor.right_show_explorer && !app.editor_overview)
+        && !app.editor.right_show_explorer
     {
         if tab.is_image {
             toolbar = toolbar.push(
@@ -356,9 +436,6 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                     .wrapping(text::Wrapping::None).color(ink2)).width(Length::Fill).clip(true),
             );
         } else {
-            if app.editor_overview && tab.doc.as_ref().is_some_and(|d| !d.binary) {
-                toolbar = toolbar.push(crate::views::editor::view_lsp_inline_actions(app, p));
-            }
             toolbar = toolbar.push(space::horizontal());
         }
         if let Some((start, end)) = tab.highlight_lines {
@@ -556,6 +633,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
         col = col.push(paper_scroll_x(toolbar.width(Length::Shrink), p).width(Length::Fill));
     } else {
         col = col.push(toolbar);
+    }
     }
 
     if !exploring && let Some(tab) = active_tab.filter(|tab| !tab.is_image) {
@@ -759,7 +837,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 );
             } else if is_markdown_path(&tab.path) && !tab.markdown_source {
                 let md_el = render_markdown(
-                    &tab.editor.text(),
+                    &tab.code.text(),
                     (panel_width - 40.0).max(180.0),
                     p,
                     cache,
@@ -774,66 +852,23 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                         .height(Length::FillPortion(7)),
                 );
         } else {
-            let count = tab.editor.line_count().max(1);
-            let gutter = preview_editor::gutter_width(count);
-            let font_sz = app.editor.font_size.clamp(10.0, 20.0);
-            let wrap = app.editor.word_wrap;
-            let char_w = font_sz * 0.64;
-            let width = if wrap {
-                (panel_width - 40.0).max(240.0)
-            } else {
-                (tab.editor_columns as f32 * char_w + gutter + 2.0 * INSET)
-                    .max(panel_width - 40.0)
-            };
-            let editor = text_editor(&tab.editor)
-                .font(mono_font())
-                .size(font_sz)
-                .line_height(text::LineHeight::Absolute(iced::Pixels(LINE_HEIGHT)))
-                .wrapping(if wrap {
-                    text::Wrapping::WordOrGlyph
-                } else {
-                    text::Wrapping::None
-                })
-                .width(width)
-                .height(Length::Fixed(count as f32 * LINE_HEIGHT + 2.0 * INSET))
-                .padding(Padding { left: gutter + INSET, ..Padding::new(INSET) })
-                .style(preview_code_editor_style(p))
-                .key_binding(preview_editor_binding)
-                .highlight_with::<Highlighter>(
-                    preview_syntax::settings(&tab.path, app.tone.is_dark()),
-                    preview_syntax::editor_format,
-                );
-            let editor = editor.on_action(Message::PreviewEditorAction);
-            let active_line = Some(tab.editor.cursor().position.line + 1);
-            let diags: Vec<(usize, u8)> = app
-                .editor
-                .diagnostics_for_file(&tab.path)
-                .iter()
-                .map(|d| (d.line, d.severity as u8))
-                .collect();
-            let numbered = NumberedEditor {
-                editor: editor.into(),
-                count,
-                marked: tab.highlight_lines,
-                active_line,
-                diagnostics: diags,
-                viewport: &tab.editor_viewport,
-                palette: p,
-            };
-            let scroller = scrollable(numbered.into_element())
-                .id(preview_code_scroll_id())
-                .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::new().width(8).scroller_width(6),
-                    horizontal: scrollable::Scrollbar::new().width(8).scroller_width(6),
-                })
-                .style(paper_scrollbar_style(p))
-                .width(Length::Fill)
-                .height(Length::Fill);
+            let count = tab.code.line_count().max(1);
+            let editable = doc.editable && !doc.binary && !doc.truncated;
+            let code_widget = crate::views::editor::view_code_editor_pane(
+                tab,
+                EditorPaneFocus::Primary,
+                app,
+                p,
+                editable,
+            );
 
             let mut editor_pane = column![]
                 .spacing(5)
                 .width(Length::Fill)
                 .height(Length::Fill);
+            if let Some(conflict) = crate::views::editor::view_disk_conflict_banner(tab, p) {
+                editor_pane = editor_pane.push(conflict);
+            }
             if app.editor.find_open {
                 editor_pane = editor_pane.push(crate::views::editor::view_find_replace_bar(app, p));
             }
@@ -849,7 +884,7 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
             let main_code_stage: Element<'a, Message> = if app.editor_overview && app.editor.split_open {
                 let half_w = (panel_width * 0.48).max(200.0);
                 let mut split_row = row![
-                    container(scroller)
+                    container(code_widget)
                         .clip(true)
                         .width(Length::FillPortion(1))
                         .height(Length::Fill),
@@ -864,14 +899,14 @@ fn view_preview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache, panel
                 }
                 split_row.into()
             } else {
-                container(scroller)
+                container(code_widget)
                     .clip(true)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into()
             };
             editor_pane = editor_pane.push(main_code_stage);
-            if let Some(bottom) = crate::views::editor::view_editor_bottom_panel(app, p) {
+            if let Some(bottom) = crate::views::editor::view_editor_bottom_panel(app, terminal, p) {
                 editor_pane = editor_pane.push(bottom);
             }
             editor_pane = editor_pane.push(crate::views::editor::view_status_bar(app, tab, p));
@@ -927,98 +962,23 @@ pub(super) fn inspector_command<'a>(label: &'static str, message: Message, p: Pa
         .on_press(message).into()
 }
 
-fn preview_editor_binding(key: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
-    use iced::keyboard::{Key, key::Named};
-    use text_editor::Binding;
-    if matches!(key.status, text_editor::Status::Focused { .. }) {
-        match key.key.as_ref() {
-            Key::Character(c) if c.eq_ignore_ascii_case("s") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::PreviewSaveActiveFile));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("f") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenFind {
-                    with_replace: false,
-                })));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("h") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenFind {
-                    with_replace: true,
-                })));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("g") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenGotoLine)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("p") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::OpenQuickOpen)));
-            }
-            Key::Character(c)
-                if c.eq_ignore_ascii_case("z") && key.modifiers.command() && key.modifiers.shift() =>
-            {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::Redo)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("z") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::Undo)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("y") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::Redo)));
-            }
-            Key::Character(c) if c == "/" && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::ToggleLineComment)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("d") && key.modifiers.command() && key.modifiers.shift() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::DuplicateLine)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("k") && key.modifiers.command() && key.modifiers.shift() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::DeleteLine)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("l") && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::AskAiAboutSelection)));
-            }
-            Key::Character(c) if c == "\\" && key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::ToggleSplitView)));
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("f") && key.modifiers.shift() && key.modifiers.alt() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::LspFormatDocument)));
-            }
-            Key::Named(Named::ArrowUp) if key.modifiers.alt() && !key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::MoveLine(-1))));
-            }
-            Key::Named(Named::ArrowDown) if key.modifiers.alt() && !key.modifiers.command() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::MoveLine(1))));
-            }
-            Key::Named(Named::F12) if key.modifiers.shift() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::LspFindReferences)));
-            }
-            Key::Named(Named::F12) => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::LspGotoDefinition)));
-            }
-            Key::Named(Named::Space) if key.modifiers.control() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::LspTriggerCompletion)));
-            }
-            Key::Named(Named::Tab) if !key.modifiers.command() && !key.modifiers.alt() => {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::InsertTabIndent)));
-            }
-            Key::Named(Named::Enter)
-                if !key.modifiers.command() && !key.modifiers.alt() && !key.modifiers.shift() =>
-            {
-                return Some(Binding::Custom(Message::Editor(EditorMessage::InsertNewlineIndent)));
-            }
-            Key::Named(Named::PageUp) => return Some(Binding::Custom(Message::EditorPage(-1, key.modifiers.shift()))),
-            Key::Named(Named::PageDown) => return Some(Binding::Custom(Message::EditorPage(1, key.modifiers.shift()))),
-            _ => {}
-        }
-    }
-    Binding::from_key_press(key)
-}
-
-pub fn view_editor_overview<'a>(app: &'a AppRuntime, p: Palette, cache: &MacTextCache) -> Element<'a, Message> {
-    let header = crate::views::editor::view_editor_mode_header(app, p);
+pub fn view_editor_overview<'a>(
+    app: &'a AppRuntime,
+    terminal: &'a qa_terminal::TerminalManager,
+    p: Palette,
+    cache: &MacTextCache,
+) -> Element<'a, Message> {
     let width = app.workspace_columns().center.max(MIN_CENTER_LAYOUT);
-    let body = view_preview(app, p, cache, width);
-    container(column![header, body].spacing(8).height(Length::Fill))
+    let body = view_preview(app, terminal, p, cache, width);
+    container(body)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(12)
+        .padding(Padding {
+            top: 8.0,
+            right: 10.0,
+            bottom: 8.0,
+            left: 10.0,
+        })
         .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
         .into()
 }

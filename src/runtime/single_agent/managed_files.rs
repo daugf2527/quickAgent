@@ -361,7 +361,7 @@ pub(super) fn prepare(root: &Path, task: &str, workspace: &Path, name: &str, mut
         }
     };
     let changed = crate::tools::file_edit::snapshot(&path)?.as_deref() != base.as_deref();
-    let (proposed, request_only) = match proposed_content(name, &args, base.as_deref()) {
+    let (proposed, request_only) = match proposed_content(name, &path, &args, base.as_deref()) {
         Ok(bytes) => (bytes, false),
         Err(_) if changed => (serde_json::to_vec_pretty(&args)?, true),
         Err(error) => return Err(error),
@@ -376,21 +376,33 @@ pub(super) fn prepare(root: &Path, task: &str, workspace: &Path, name: &str, mut
     Ok(Prepared { workspace: work, relative: rel, target: path, base, proposed, request_only, args })
 }
 
-fn proposed_content(name: &str, args: &Value, base: Option<&[u8]>) -> Result<Vec<u8>> {
+fn proposed_content(name: &str, path: &Path, args: &Value, base: Option<&[u8]>) -> Result<Vec<u8>> {
     Ok(match name {
         "write_file" => args["content"].as_str().context("content required")?.as_bytes().to_vec(),
         "edit_file" => {
             let source = std::str::from_utf8(base.context("cannot edit a missing baseline")?)?;
             let edits: Vec<crate::tools::TextEdit> = serde_json::from_value(args["edits"].clone())?;
             let replace_all = args["replace_all"].as_bool().unwrap_or(false);
-            crate::tools::file_edit::text_edits_with_ranges_replace_all(source, &edits, replace_all)?
+            crate::tools::file_edit::text_edits_for_path(Some(path), source, &edits, replace_all)?
                 .0
                 .into_bytes()
         }
         "replace_range" => {
             let source = std::str::from_utf8(base.context("cannot edit a missing baseline")?)?;
-            let start = args["start_line"].as_u64().context("start_line required")? as usize;
-            let end = args["end_line"].as_u64().context("end_line required")? as usize;
+            let (start, end) = if let Some(sa) = args["start_anchor"].as_str() {
+                let s = crate::tools::file_edit::resolve_hash_anchor(source, sa)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let e = match args["end_anchor"].as_str() {
+                    Some(ea) => crate::tools::file_edit::resolve_hash_anchor(source, ea)
+                        .map_err(|e| anyhow::anyhow!(e))?,
+                    None => s,
+                };
+                (s, e)
+            } else {
+                let start = args["start_line"].as_u64().context("start_line required")? as usize;
+                let end = args["end_line"].as_u64().context("end_line required")? as usize;
+                (start, end)
+            };
             let replacement = args["replacement"].as_str().context("replacement required")?;
             crate::tools::file_edit::line_replacement(source, start, end, replacement, args["expected_old_text"].as_str())?.into_bytes()
         }

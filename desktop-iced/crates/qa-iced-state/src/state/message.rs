@@ -757,9 +757,20 @@ pub enum ShortcutKey {
     FocusSearch,
     OpenHistory,
     QuickOpen,
+    CommandPalette,
+    GotoSymbol,
     GlobalSearch,
     GotoLine,
     ToggleEditorMode,
+    ToggleLeftSidebar,
+    ToggleBottomPanel,
+    ToggleTerminal,
+    ToggleProblems,
+    ToggleRightAiPanel,
+    CloseActiveTab,
+    ReopenClosedTab,
+    FocusPane(u8),
+    TogglePinActiveConversation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

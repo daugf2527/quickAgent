@@ -3,9 +3,7 @@
 use crate::QuickAgentApp;
 use crate::kernel::*;
 use crate::state::*;
-use crate::views;
 use iced::Task;
-use iced::widget::{operation, scrollable, text_editor};
 
 impl QuickAgentApp {
     pub(super) fn load_workspace_dir_task(&mut self, workspace: String, rel_dir: String) -> Task<Message> {
@@ -59,36 +57,36 @@ impl QuickAgentApp {
         Task::none()
     }
 
-    pub(super) fn push_active_tab_undo(&mut self) {
-        let Some(tab) = self.state.active_preview_tab_mut() else {
-            return;
-        };
-        let snap = tab.editor.text();
-        if tab.undo_stack.last().is_some_and(|prev| prev == &snap) {
-            return;
+    pub(super) fn scroll_preview_to_line(&mut self, line_1based: usize) -> Task<Message> {
+        if let Some(tab) = self.state.active_preview_tab_mut() {
+            Self::scroll_tab_to_doc_line(tab, line_1based);
         }
-        tab.undo_stack.push(snap);
-        if tab.undo_stack.len() > 100 {
-            tab.undo_stack.remove(0);
-        }
-        tab.redo_stack.clear();
-    }
-
-    pub(super) fn scroll_preview_to_line(&self, line_1based: usize) -> Task<Message> {
-        let y = (line_1based.saturating_sub(5) as f32) * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
-        operation::scroll_to(
-            views::right_panel::preview_code_scroll_id(),
-            scrollable::AbsoluteOffset { x: 0.0, y },
-        )
+        Task::none()
     }
 
     pub(super) fn update_editor(&mut self, msg: EditorMessage) -> Task<Message> {
         if !matches!(
             msg,
-            EditorMessage::OpenTreeContextMenu { .. } | EditorMessage::LspPollEvents
+            EditorMessage::OpenTreeContextMenu { .. }
+                | EditorMessage::OpenTabContextMenu(_)
+                | EditorMessage::CodeAction { .. }
+                | EditorMessage::LspPollEvents
+                | EditorMessage::ExternalFilePolled { .. }
+                | EditorMessage::GitBranchLoaded { .. }
+                | EditorMessage::GitLineMarksLoaded { .. }
         ) {
             self.state.editor.tree_context_menu = None;
+            self.state.editor.code_context_menu = None;
+            self.state.editor.tab_context_menu = None;
         }
+        let msg = match self.update_editor_terminal(msg) {
+            Ok(task) => return task,
+            Err(remaining) => remaining,
+        };
+        let msg = match self.update_editor_tabs_and_chrome(msg) {
+            Ok(task) => return task,
+            Err(remaining) => remaining,
+        };
         let msg = match self.update_editor_lsp_and_advanced(msg) {
             Ok(task) => return task,
             Err(remaining) => remaining,
@@ -194,10 +192,10 @@ impl QuickAgentApp {
             }
             SetSidebarTab(tab) => {
                 self.state.editor.sidebar_tab = tab;
-                if tab == EditorSidebarTab::Explorer {
-                    self.ensure_editor_tree_loaded()
-                } else {
-                    Task::none()
+                match tab {
+                    EditorSidebarTab::Explorer => self.ensure_editor_tree_loaded(),
+                    EditorSidebarTab::SourceControl => self.update(Message::LoadGit),
+                    EditorSidebarTab::Search => Task::none(),
                 }
             }
             TreeFilterChanged(query) => {
@@ -395,6 +393,15 @@ impl QuickAgentApp {
 
             GlobalQueryChanged(q) => {
                 self.state.editor.global_query = q;
+                self.state.editor.global_error = None;
+                Task::none()
+            }
+            GlobalReplaceQueryChanged(q) => {
+                self.state.editor.global_replace_query = q;
+                Task::none()
+            }
+            ToggleGlobalReplaceOpen => {
+                self.state.editor.global_replace_open = !self.state.editor.global_replace_open;
                 Task::none()
             }
             ToggleGlobalCase => {
@@ -405,30 +412,71 @@ impl QuickAgentApp {
                     Task::none()
                 }
             }
+            ToggleGlobalWholeWord => {
+                self.state.editor.global_whole_word = !self.state.editor.global_whole_word;
+                if !self.state.editor.global_query.trim().is_empty() {
+                    self.update_editor(RunGlobalSearch)
+                } else {
+                    Task::none()
+                }
+            }
+            ToggleGlobalRegex => {
+                self.state.editor.global_regex = !self.state.editor.global_regex;
+                if !self.state.editor.global_query.trim().is_empty() {
+                    self.update_editor(RunGlobalSearch)
+                } else {
+                    Task::none()
+                }
+            }
+            GlobalIncludeChanged(v) => {
+                self.state.editor.global_include = v;
+                Task::none()
+            }
+            GlobalExcludeChanged(v) => {
+                self.state.editor.global_exclude = v;
+                Task::none()
+            }
             RunGlobalSearch => {
                 let query = self.state.editor.global_query.trim().to_owned();
                 if query.is_empty() {
                     self.state.editor.global_results.clear();
+                    self.state.editor.global_error = None;
                     self.state.editor.global_searching = false;
                     return Task::none();
                 }
                 let ws = self.state.active_session_workspace();
-                let cs = self.state.editor.global_case_sensitive;
+                let opts = WorkspaceSearchOptions {
+                    case_sensitive: self.state.editor.global_case_sensitive,
+                    whole_word: self.state.editor.global_whole_word,
+                    use_regex: self.state.editor.global_regex,
+                    include_glob: self.state.editor.global_include.clone(),
+                    exclude_glob: self.state.editor.global_exclude.clone(),
+                };
                 self.state.editor.global_searching = true;
+                self.state.editor.global_error = None;
                 Task::perform(
                     async move {
                         let ws_c = ws.clone();
                         let q_c = query.clone();
-                        let groups = tokio::task::spawn_blocking(move || {
-                            search_workspace_text(&ws_c, &q_c, cs, 240)
+                        let res = tokio::task::spawn_blocking(move || {
+                            search_workspace_text_opts(&ws_c, &q_c, &opts, 240)
                         })
                         .await
-                        .unwrap_or_default();
-                        Message::Editor(GlobalSearchLoaded {
-                            workspace: ws,
-                            query,
-                            groups,
-                        })
+                        .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                        match res {
+                            Ok(groups) => Message::Editor(GlobalSearchLoaded {
+                                workspace: ws,
+                                query,
+                                groups,
+                                error: None,
+                            }),
+                            Err(err) => Message::Editor(GlobalSearchLoaded {
+                                workspace: ws,
+                                query,
+                                groups: Vec::new(),
+                                error: Some(format!("{err:#}")),
+                            }),
+                        }
                     },
                     |m| m,
                 )
@@ -437,12 +485,91 @@ impl QuickAgentApp {
                 workspace,
                 query,
                 groups,
+                error,
             } => {
                 if self.state.active_session_workspace() == workspace
                     && self.state.editor.global_query.trim() == query
                 {
                     self.state.editor.global_searching = false;
                     self.state.editor.global_results = groups;
+                    self.state.editor.global_error = error;
+                }
+                Task::none()
+            }
+            GlobalReplaceInFile(path) => self.run_global_replace(Some(path)),
+            GlobalReplaceAll => self.run_global_replace(None),
+            GlobalReplaceDone {
+                workspace,
+                files,
+                count,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.state.editor.global_error = Some(err.clone());
+                    return self.notify_toast(format!("全局替换失败：{err}"), true);
+                }
+                if self.state.active_session_workspace() != workspace {
+                    return Task::none();
+                }
+                let t_search = self.update_editor(RunGlobalSearch);
+                let t_toast = self.notify_toast(
+                    format!("已在 {files} 个文件中替换 {count} 处匹配"),
+                    false,
+                );
+                Task::batch([t_search, t_toast])
+            }
+            ToggleOpenEditorsSection => {
+                self.state.editor.open_editors_expanded = !self.state.editor.open_editors_expanded;
+                Task::none()
+            }
+            ToggleOutlineSection => {
+                self.state.editor.outline_expanded = !self.state.editor.outline_expanded;
+                Task::none()
+            }
+            OpenGitDiffTab { path, staged } => {
+                let ws = self.state.active_session_workspace();
+                let path_c = path.clone();
+                let t_open = self.update(Message::PreviewFile(path.clone()));
+                let t_diff = Task::perform(
+                    async move {
+                        let p2 = path_c.clone();
+                        let diff_text = tokio::task::spawn_blocking(move || {
+                            read_git_file_diff_scoped(&ws, &p2, staged)
+                        })
+                        .await
+                        .unwrap_or_default();
+                        Message::Editor(GitDiffTabLoaded {
+                            path: path_c,
+                            staged,
+                            diff_text,
+                        })
+                    },
+                    |m| m,
+                );
+                Task::batch([t_open, t_diff])
+            }
+            GitDiffTabLoaded {
+                path,
+                staged: _,
+                diff_text,
+            } => {
+                if let Some(idx) = self
+                    .state
+                    .open_preview_tabs
+                    .iter()
+                    .position(|t| t.path == path)
+                {
+                    self.state.active_preview_idx = idx;
+                    let lines = parse_unified_diff_lines(&diff_text);
+                    if let Some(tab) = self.state.open_preview_tabs.get_mut(idx) {
+                        tab.diff = Some(PreviewDiff {
+                            turn: 0,
+                            request: iced::widget::Id::unique(),
+                            visible: true,
+                            split: true,
+                            result: Some(Ok(std::sync::Arc::new(lines))),
+                        });
+                    }
                 }
                 Task::none()
             }
@@ -450,6 +577,9 @@ impl QuickAgentApp {
             OpenQuickOpen => {
                 self.state.editor.quick_open_visible = true;
                 self.state.editor.quick_open_selected = 0;
+                if self.state.editor.quick_open_query.starts_with(['>', '@', ':']) {
+                    self.state.editor.quick_open_query.clear();
+                }
                 let query = self.state.editor.quick_open_query.clone();
                 let ws = self.state.active_session_workspace();
                 Task::perform(
@@ -470,6 +600,18 @@ impl QuickAgentApp {
                     |m| m,
                 )
             }
+            OpenCommandPalette => {
+                self.state.editor.quick_open_visible = true;
+                self.state.editor.quick_open_query = "> ".into();
+                self.state.editor.quick_open_selected = 0;
+                Task::none()
+            }
+            OpenSymbolPalette => {
+                self.state.editor.quick_open_visible = true;
+                self.state.editor.quick_open_query = "@".into();
+                self.state.editor.quick_open_selected = 0;
+                Task::none()
+            }
             CloseQuickOpen => {
                 self.state.editor.quick_open_visible = false;
                 Task::none()
@@ -477,6 +619,9 @@ impl QuickAgentApp {
             QuickOpenQueryChanged(query) => {
                 self.state.editor.quick_open_query = query.clone();
                 self.state.editor.quick_open_selected = 0;
+                if self.state.editor.palette_mode() != PaletteMode::Files {
+                    return Task::none();
+                }
                 let ws = self.state.active_session_workspace();
                 Task::perform(
                     async move {
@@ -510,7 +655,19 @@ impl QuickAgentApp {
                 Task::none()
             }
             QuickOpenStep(delta) => {
-                let len = self.state.editor.quick_open_results.len();
+                let len = match self.state.editor.palette_mode() {
+                    PaletteMode::Commands => crate::views::editor::command_palette::filter_palette_commands(
+                        self.state.editor.palette_stripped_query(),
+                    )
+                    .len(),
+                    PaletteMode::Symbols => self
+                        .state
+                        .active_preview_tab()
+                        .map(|t| t.code.outline().len())
+                        .unwrap_or(0),
+                    PaletteMode::GotoLine => 1,
+                    PaletteMode::Files => self.state.editor.quick_open_results.len(),
+                };
                 if len > 0 {
                     let cur = self.state.editor.quick_open_selected as i32;
                     let next = (cur + delta).rem_euclid(len as i32) as usize;
@@ -519,37 +676,72 @@ impl QuickAgentApp {
                 Task::none()
             }
             QuickOpenConfirm(explicit) => {
-                let chosen = explicit.or_else(|| {
-                    self.state
-                        .editor
-                        .quick_open_results
-                        .get(self.state.editor.quick_open_selected)
-                        .cloned()
-                });
+                let mode = self.state.editor.palette_mode();
+                let stripped = self.state.editor.palette_stripped_query().to_owned();
+                let selected = self.state.editor.quick_open_selected;
                 self.state.editor.quick_open_visible = false;
-                if let Some(path) = chosen {
-                    self.state.editor.right_show_explorer = false;
-                    self.update(Message::PreviewFile(path))
-                } else {
-                    Task::none()
+
+                match mode {
+                    PaletteMode::Commands => {
+                        let cmds = crate::views::editor::command_palette::filter_palette_commands(&stripped);
+                        if let Some(cmd) = cmds.get(selected) {
+                            return self.update_editor(RunPaletteCommand(cmd.id.to_owned()));
+                        }
+                        Task::none()
+                    }
+                    PaletteMode::Symbols => {
+                        let q_lower = stripped.to_ascii_lowercase();
+                        let chosen = self.state.active_preview_tab().and_then(|t| {
+                            let path = t.path.clone();
+                            t.code
+                                .outline()
+                                .into_iter()
+                                .filter(|s| q_lower.is_empty() || s.name.to_ascii_lowercase().contains(&q_lower))
+                                .nth(selected)
+                                .map(|s| (path, s.line))
+                        });
+                        if let Some((path, line)) = chosen {
+                            return self.update_editor(JumpToLocation { path, line });
+                        }
+                        Task::none()
+                    }
+                    PaletteMode::GotoLine => {
+                        self.state.editor.goto_line_draft = stripped;
+                        self.update_editor(GotoLineConfirm)
+                    }
+                    PaletteMode::Files => {
+                        let chosen = explicit.or_else(|| {
+                            self.state.editor.quick_open_results.get(selected).cloned()
+                        });
+                        if let Some(path) = chosen {
+                            self.state.editor.right_show_explorer = false;
+                            self.update(Message::PreviewFile(path))
+                        } else {
+                            Task::none()
+                        }
+                    }
                 }
+            }
+            RunPaletteCommand(cmd_id) => {
+                self.state.editor.quick_open_visible = false;
+                self.execute_palette_command(&cmd_id)
             }
 
             OpenFind { with_replace } => {
                 self.state.editor.find_open = true;
                 self.state.editor.replace_open = with_replace || self.state.editor.replace_open;
                 self.state.editor.goto_line_open = false;
-                if let Some((sel_opt, txt)) = self.state.active_preview_tab().map(|tab| {
+                if let Some((sel_opt, doc)) = self.state.active_preview_tab().map(|tab| {
                     let sel = tab
-                        .editor
-                        .selection()
+                        .code
+                        .primary_selection_text()
                         .filter(|s| !s.trim().is_empty() && !s.contains('\n'));
-                    (sel, tab.editor.text())
+                    (sel, tab.code.clone())
                 }) {
                     if let Some(sel) = sel_opt {
                         self.state.editor.find_query = sel;
                     }
-                    self.state.editor.recompute_find_matches(&txt);
+                    self.state.editor.recompute_find_matches_for_doc(&doc);
                 }
                 Task::none()
             }
@@ -557,14 +749,14 @@ impl QuickAgentApp {
                 self.state.editor.find_open = false;
                 self.state.editor.replace_open = false;
                 self.state.editor.find_matches.clear();
+                self.state.editor.find_error = None;
                 Task::none()
             }
             FindQueryChanged(q) => {
                 self.state.editor.find_query = q;
                 self.state.editor.find_current = 0;
-                if let Some(tab) = self.state.active_preview_tab() {
-                    let txt = tab.editor.text();
-                    self.state.editor.recompute_find_matches(&txt);
+                if let Some(doc) = self.state.active_preview_tab().map(|t| t.code.clone()) {
+                    self.state.editor.recompute_find_matches_for_doc(&doc);
                 }
                 self.focus_current_find_match()
             }
@@ -574,9 +766,22 @@ impl QuickAgentApp {
             }
             ToggleFindCase => {
                 self.state.editor.find_case_sensitive = !self.state.editor.find_case_sensitive;
-                if let Some(tab) = self.state.active_preview_tab() {
-                    let txt = tab.editor.text();
-                    self.state.editor.recompute_find_matches(&txt);
+                if let Some(doc) = self.state.active_preview_tab().map(|t| t.code.clone()) {
+                    self.state.editor.recompute_find_matches_for_doc(&doc);
+                }
+                self.focus_current_find_match()
+            }
+            ToggleFindWholeWord => {
+                self.state.editor.find_whole_word = !self.state.editor.find_whole_word;
+                if let Some(doc) = self.state.active_preview_tab().map(|t| t.code.clone()) {
+                    self.state.editor.recompute_find_matches_for_doc(&doc);
+                }
+                self.focus_current_find_match()
+            }
+            ToggleFindRegex => {
+                self.state.editor.find_regex = !self.state.editor.find_regex;
+                if let Some(doc) = self.state.active_preview_tab().map(|t| t.code.clone()) {
+                    self.state.editor.recompute_find_matches_for_doc(&doc);
                 }
                 self.focus_current_find_match()
             }
@@ -590,73 +795,61 @@ impl QuickAgentApp {
                 self.focus_current_find_match()
             }
             ReplaceCurrent => {
-                let query = self.state.editor.find_query.clone();
-                if query.is_empty() || self.state.editor.find_matches.is_empty() {
+                if self.state.editor.find_query.is_empty() || self.state.editor.find_matches.is_empty() {
                     return Task::none();
                 }
                 let idx = self.state.editor.find_current.min(self.state.editor.find_matches.len() - 1);
-                let (target_line, col_chars, len_chars) = self.state.editor.find_matches[idx];
+                let matched = self.state.editor.find_matches[idx];
                 let repl = self.state.editor.replace_query.clone();
-                let Some(tab) = self.state.active_preview_tab() else {
-                    return Task::none();
-                };
-                if !tab.doc.as_ref().is_some_and(|d| d.editable && !d.binary && !d.truncated) {
+                let editable = self
+                    .state
+                    .active_preview_tab()
+                    .and_then(|t| t.doc.as_ref())
+                    .is_some_and(|d| d.editable && !d.binary && !d.truncated);
+                if !editable {
                     return self.notify_toast("当前文件不可编辑", true);
                 }
-                let current_text = tab.editor.text();
-                let mut lines: Vec<String> = current_text.split('\n').map(str::to_owned).collect();
-                if let Some(line) = lines.get_mut(target_line.saturating_sub(1)) {
-                    let start_b = line
-                        .char_indices()
-                        .nth(col_chars)
-                        .map(|(b, _)| b)
-                        .unwrap_or(line.len());
-                    let end_b = line
-                        .char_indices()
-                        .nth(col_chars + len_chars)
-                        .map(|(b, _)| b)
-                        .unwrap_or(line.len());
-                    if start_b <= end_b {
-                        self.push_active_tab_undo();
-                        line.replace_range(start_b..end_b, &repl);
-                        let next_text = lines.join("\n");
-                        if let Some(tab) = self.state.active_preview_tab_mut() {
-                            tab.editor = text_editor::Content::with_text(&next_text);
-                            tab.dirty = tab.doc.as_ref().is_some_and(|d| next_text != d.text);
-                            tab.editor_columns = Self::preview_columns(&next_text);
-                        }
-                        self.state.editor.recompute_find_matches(&next_text);
-                        return self.focus_current_find_match();
-                    }
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    tab.code.replace_match(matched, &repl);
+                    let next_text = tab.code.text();
+                    tab.dirty = tab.doc.as_ref().is_some_and(|d| next_text != d.text);
+                    let doc_snap = tab.code.clone();
+                    self.state.editor.recompute_find_matches_for_doc(&doc_snap);
+                    return Task::batch([self.focus_current_find_match(), self.lsp_sync_active_tab()]);
                 }
                 Task::none()
             }
             ReplaceAll => {
-                let query = self.state.editor.find_query.clone();
-                if query.is_empty() {
+                if self.state.editor.find_query.is_empty() {
                     return Task::none();
                 }
                 let repl = self.state.editor.replace_query.clone();
-                let cs = self.state.editor.find_case_sensitive;
-                let Some(tab) = self.state.active_preview_tab() else {
-                    return Task::none();
-                };
-                if !tab.doc.as_ref().is_some_and(|d| d.editable && !d.binary && !d.truncated) {
+                let query = self.state.editor.search_query();
+                let editable = self
+                    .state
+                    .active_preview_tab()
+                    .and_then(|t| t.doc.as_ref())
+                    .is_some_and(|d| d.editable && !d.binary && !d.truncated);
+                if !editable {
                     return self.notify_toast("当前文件不可编辑", true);
                 }
-                let orig = tab.editor.text();
-                let (next_text, count) = replace_all_text(&orig, &query, &repl, cs);
-                if count == 0 {
+                let Some(tab) = self.state.active_preview_tab_mut() else {
                     return Task::none();
+                };
+                match tab.code.replace_all(&query, &repl) {
+                    Ok(0) => Task::none(),
+                    Ok(count) => {
+                        let next_text = tab.code.text();
+                        tab.dirty = tab.doc.as_ref().is_some_and(|d| next_text != d.text);
+                        let doc_snap = tab.code.clone();
+                        self.state.editor.recompute_find_matches_for_doc(&doc_snap);
+                        Task::batch([
+                            self.lsp_sync_active_tab(),
+                            self.notify_toast(format!("已替换 {count} 处匹配"), false),
+                        ])
+                    }
+                    Err(err) => self.notify_toast(err, true),
                 }
-                self.push_active_tab_undo();
-                if let Some(tab) = self.state.active_preview_tab_mut() {
-                    tab.editor = text_editor::Content::with_text(&next_text);
-                    tab.dirty = tab.doc.as_ref().is_some_and(|d| next_text != d.text);
-                    tab.editor_columns = Self::preview_columns(&next_text);
-                }
-                self.state.editor.recompute_find_matches(&next_text);
-                self.notify_toast(format!("已替换 {count} 处匹配"), false)
             }
 
             OpenGotoLine => {
@@ -676,100 +869,64 @@ impl QuickAgentApp {
             GotoLineConfirm => {
                 let raw = self.state.editor.goto_line_draft.trim().to_owned();
                 self.state.editor.goto_line_open = false;
-                let Ok(line) = raw.parse::<usize>() else {
-                    return Task::none();
+                let (line, col) = if let Some((l, c)) = raw.split_once(':') {
+                    (
+                        l.trim().parse::<usize>().unwrap_or(0),
+                        c.trim().parse::<usize>().unwrap_or(1).saturating_sub(1),
+                    )
+                } else {
+                    (raw.parse::<usize>().unwrap_or(0), 0)
                 };
                 if line == 0 {
                     return Task::none();
                 }
                 if let Some(tab) = self.state.active_preview_tab_mut() {
-                    let max_line = tab.editor.line_count().max(1);
+                    let max_line = tab.code.line_count().max(1);
                     let target = line.min(max_line);
+                    tab.code.set_cursor(qa_editor_core::Pos::new(target - 1, col));
                     tab.highlight_lines = Some((target, target));
                     tab.markdown_source = true;
-                    return self.scroll_preview_to_line(target);
+                    Self::scroll_tab_to_doc_line(tab, target);
                 }
                 Task::none()
             }
 
-            Undo => {
-                let Some(tab) = self.state.active_preview_tab_mut() else {
-                    return Task::none();
-                };
-                if let Some(prev) = tab.undo_stack.pop() {
-                    let cur = tab.editor.text();
-                    tab.redo_stack.push(cur);
-                    tab.editor = text_editor::Content::with_text(&prev);
-                    tab.dirty = tab.doc.as_ref().is_some_and(|d| prev != d.text);
-                    tab.editor_columns = Self::preview_columns(&prev);
+            CodeAction { pane, action } => self.handle_code_editor_action(pane, action),
+            CloseCodeContextMenu => {
+                self.state.editor.code_context_menu = None;
+                Task::none()
+            }
+            CycleIndentSpec => self.cycle_active_indent_spec(),
+            ToggleLineEnding => self.toggle_active_line_ending(),
+            FoldAll => {
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    tab.code.fold_all();
                 }
                 Task::none()
             }
-            Redo => {
-                let Some(tab) = self.state.active_preview_tab_mut() else {
-                    return Task::none();
-                };
-                if let Some(next) = tab.redo_stack.pop() {
-                    let cur = tab.editor.text();
-                    tab.undo_stack.push(cur);
-                    tab.editor = text_editor::Content::with_text(&next);
-                    tab.dirty = tab.doc.as_ref().is_some_and(|d| next != d.text);
-                    tab.editor_columns = Self::preview_columns(&next);
+            UnfoldAll => {
+                if let Some(tab) = self.state.active_preview_tab_mut() {
+                    tab.code.unfold_all();
                 }
                 Task::none()
             }
-            InsertTabIndent => {
-                let editable = self
-                    .state
-                    .active_preview_tab()
-                    .and_then(|t| t.doc.as_ref())
-                    .is_some_and(|d| d.editable && !d.binary && !d.truncated);
-                if !editable {
-                    return Task::none();
-                }
-                self.push_active_tab_undo();
-                if let Some(tab) = self.state.active_preview_tab_mut() {
-                    tab.editor.perform(text_editor::Action::Edit(
-                        text_editor::Edit::Paste(std::sync::Arc::new("    ".to_owned())),
-                    ));
-                    let txt = tab.editor.text();
-                    tab.dirty = tab.doc.as_ref().is_some_and(|d| txt != d.text);
-                    tab.editor_columns = Self::preview_columns(&txt);
-                }
-                self.reveal_preview_cursor()
-            }
-            InsertNewlineIndent => {
-                let editable = self
-                    .state
-                    .active_preview_tab()
-                    .and_then(|t| t.doc.as_ref())
-                    .is_some_and(|d| d.editable && !d.binary && !d.truncated);
-                if !editable {
-                    return Task::none();
-                }
-                self.push_active_tab_undo();
-                if let Some(tab) = self.state.active_preview_tab_mut() {
-                    let cur_line = tab.editor.cursor().position.line;
-                    let indent: String = tab
-                        .editor
-                        .line(cur_line)
-                        .map(|l| {
-                            l.text
-                                .chars()
-                                .take_while(|c| *c == ' ' || *c == '\t')
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let insert = format!("\n{indent}");
-                    tab.editor.perform(text_editor::Action::Edit(
-                        text_editor::Edit::Paste(std::sync::Arc::new(insert)),
-                    ));
-                    let txt = tab.editor.text();
-                    tab.dirty = tab.doc.as_ref().is_some_and(|d| txt != d.text);
-                    tab.editor_columns = Self::preview_columns(&txt);
-                }
-                self.reveal_preview_cursor()
-            }
+
+            Undo => self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::Undo,
+            ),
+            Redo => self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::Redo,
+            ),
+            InsertTabIndent => self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::Indent { outdent: false },
+            ),
+            InsertNewlineIndent => self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::InsertNewline,
+            ),
             StepFontSize(delta) => {
                 self.state.editor.font_size =
                     (self.state.editor.font_size + delta as f32).clamp(10.0, 20.0);
@@ -778,20 +935,6 @@ impl QuickAgentApp {
             ToggleWordWrap => {
                 self.state.editor.word_wrap = !self.state.editor.word_wrap;
                 Task::none()
-            }
-            CloseOtherTabs(keep) => {
-                if keep < self.state.open_preview_tabs.len() {
-                    let kept = self.state.open_preview_tabs.remove(keep);
-                    self.state.open_preview_tabs.clear();
-                    self.state.open_preview_tabs.push(kept);
-                    self.state.active_preview_idx = 0;
-                }
-                Task::none()
-            }
-            CloseAllTabs => {
-                self.state.open_preview_tabs.clear();
-                self.state.active_preview_idx = 0;
-                self.ensure_editor_tree_loaded()
             }
             AskAiAboutActiveFile => {
                 let Some((path, highlight_lines)) = self
@@ -825,8 +968,49 @@ impl QuickAgentApp {
         }
     }
 
+    fn run_global_replace(&mut self, single_file: Option<String>) -> Task<Message> {
+        let query = self.state.editor.global_query.trim().to_owned();
+        if query.is_empty() {
+            return Task::none();
+        }
+        let ws = self.state.active_session_workspace();
+        let repl = self.state.editor.global_replace_query.clone();
+        let opts = WorkspaceSearchOptions {
+            case_sensitive: self.state.editor.global_case_sensitive,
+            whole_word: self.state.editor.global_whole_word,
+            use_regex: self.state.editor.global_regex,
+            include_glob: self.state.editor.global_include.clone(),
+            exclude_glob: self.state.editor.global_exclude.clone(),
+        };
+        Task::perform(
+            async move {
+                let ws_c = ws.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    replace_workspace_text_opts(&ws_c, &query, &repl, &opts, single_file.as_deref())
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                match res {
+                    Ok((files, count)) => Message::Editor(EditorMessage::GlobalReplaceDone {
+                        workspace: ws,
+                        files,
+                        count,
+                        error: None,
+                    }),
+                    Err(err) => Message::Editor(EditorMessage::GlobalReplaceDone {
+                        workspace: ws,
+                        files: 0,
+                        count: 0,
+                        error: Some(format!("{err:#}")),
+                    }),
+                }
+            },
+            |m| m,
+        )
+    }
+
     fn focus_current_find_match(&mut self) -> Task<Message> {
-        let Some(&(line, _, _)) = self
+        let Some(&matched) = self
             .state
             .editor
             .find_matches
@@ -834,40 +1018,13 @@ impl QuickAgentApp {
         else {
             return Task::none();
         };
+        let line_1 = matched.line + 1;
         if let Some(tab) = self.state.active_preview_tab_mut() {
-            tab.highlight_lines = Some((line, line));
+            tab.code.set_selection(matched.start_pos(), matched.end_pos());
+            tab.highlight_lines = None;
             tab.markdown_source = true;
+            Self::scroll_tab_to_doc_line(tab, line_1);
         }
-        self.scroll_preview_to_line(line)
+        Task::none()
     }
-}
-
-fn replace_all_text(haystack: &str, needle: &str, replacement: &str, case_sensitive: bool) -> (String, usize) {
-    if needle.is_empty() {
-        return (haystack.to_owned(), 0);
-    }
-    if case_sensitive {
-        let count = haystack.matches(needle).count();
-        return (haystack.replace(needle, replacement), count);
-    }
-    let needle_lower = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(haystack.len());
-    let mut count = 0usize;
-    let mut rest = haystack;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
-        if let Some(pos) = lower.find(&needle_lower) {
-            // Ensure char boundaries match safely when slicing original UTF-8
-            if rest.is_char_boundary(pos) && rest.is_char_boundary(pos + needle.len()) {
-                out.push_str(&rest[..pos]);
-                out.push_str(replacement);
-                rest = &rest[pos + needle.len()..];
-                count += 1;
-                continue;
-            }
-        }
-        out.push_str(rest);
-        break;
-    }
-    (out, count)
 }

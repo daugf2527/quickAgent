@@ -741,8 +741,14 @@ pub struct ReplaceRangeRequest {
     #[serde(default)]
     pub workspace_root: Option<String>,
     pub path: String,
+    #[serde(default)]
     pub start_line: usize,
+    #[serde(default)]
     pub end_line: usize,
+    #[serde(default)]
+    pub start_anchor: Option<String>,
+    #[serde(default)]
+    pub end_anchor: Option<String>,
     pub replacement: String,
     pub expected_old_text: Option<String>,
     pub expected_code_hash: Option<String>,
@@ -762,6 +768,15 @@ pub struct ReplaceRangeResponse {
     pub preview: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolEditMode {
+    Replace,
+    InsertBefore,
+    InsertAfter,
+    EditInside,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct TextEdit {
     #[serde(default)]
@@ -772,6 +787,14 @@ pub struct TextEdit {
     pub start_line: Option<usize>,
     #[serde(default)]
     pub end_line: Option<usize>,
+    #[serde(default)]
+    pub start_anchor: Option<String>,
+    #[serde(default)]
+    pub end_anchor: Option<String>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub symbol_mode: Option<SymbolEditMode>,
     #[serde(default)]
     pub line_hint: Option<usize>,
     #[serde(default)]

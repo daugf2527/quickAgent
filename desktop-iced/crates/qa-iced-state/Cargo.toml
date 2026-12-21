@@ -17,6 +17,7 @@ png = "0.17"
 qa-iced-core = { path = "../qa-iced-core" }
 qa-iced-kernel = { path = "../qa-iced-kernel" }
 qa-lsp = { path = "../qa-lsp" }
+qa-editor-core = { path = "../qa-editor-core" }
 resvg = { version = "0.45", default-features = false }
 roxmltree = "0.20"
 rust-design = { path = "../../../office/crates/design-server" }

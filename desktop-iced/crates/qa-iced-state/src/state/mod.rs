@@ -688,22 +688,15 @@ impl AppRuntime {
         let name = crate::kernel::workspace_basename(&path);
         let line_badge = if tab.is_image {
             None
-        } else if let Some(sel) = tab.editor.selection().filter(|s| !s.trim().is_empty()) {
-            let sel_lines = sel.lines().count().max(1);
-            let cur_1 = tab.editor.cursor().position.line + 1;
-            let full = tab.editor.text();
-            let (s, e) = if let Some(pos) = full.find(&sel) {
-                let start = full[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
-                (start, start + sel_lines.saturating_sub(1))
-            } else {
-                let start = cur_1.saturating_sub(sel_lines.saturating_sub(1)).max(1);
-                (start, cur_1.max(start))
-            };
+        } else if let Some(_sel) = tab.code.primary_selection_text().filter(|s| !s.trim().is_empty()) {
+            let p = tab.code.selections().primary();
+            let s = p.start().line + 1;
+            let e = p.end().line + 1;
             Some(if s == e { format!("L{s}") } else { format!("L{s}-{e}") })
         } else if let Some((s, e)) = tab.highlight_lines {
             Some(if s == e { format!("L{s}") } else { format!("L{s}-{e}") })
         } else {
-            let cur_1 = tab.editor.cursor().position.line + 1;
+            let cur_1 = tab.code.cursor_pos().line + 1;
             (cur_1 > 1).then(|| format!("L{cur_1}"))
         };
         let attached = self.editor.dismissed_context_file.as_deref() != Some(path.as_str());
@@ -725,7 +718,7 @@ impl AppRuntime {
             prompt.push_str(&format!("（聚焦位置：{loc}）"));
         }
         if !tab.is_image
-            && let Some(sel) = tab.editor.selection().filter(|s| !s.trim().is_empty())
+            && let Some(sel) = tab.code.primary_selection_text().filter(|s| !s.trim().is_empty())
         {
             let excerpt: String = sel.chars().take(1200).collect();
             prompt.push_str(&format!("\n用户当前选中代码：\n```\n{excerpt}\n```"));

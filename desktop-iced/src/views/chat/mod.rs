@@ -443,6 +443,45 @@ fn view_conversation_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, 
     // Right Utils: History Search (Ctrl+F) + Duration Badge + Right Inspector Toggle
     let mut right_utils = row![].spacing(7).align_y(Alignment::Center);
 
+    if let Some(active_task) = app.active_task() {
+        let is_pinned = active_task.pinned;
+        let tid = active_task.task_id.clone();
+        let pin_chat_btn = header_tip(
+            button(
+                container(ui_icon(
+                    UiIcon::Pin,
+                    14.5,
+                    if is_pinned { brand } else { ink2 },
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(flat_button(
+                if is_pinned {
+                    p.brand_soft
+                } else {
+                    Color::TRANSPARENT
+                },
+                p.bg_tint_solid,
+                ink1,
+                8.0.into(),
+            ))
+            .on_press(Message::PinTask(tid, !is_pinned)),
+            if is_pinned {
+                "取消置顶此会话 (Alt+Shift+P)"
+            } else {
+                "置顶此会话 (Alt+Shift+P)"
+            },
+            p,
+        );
+        right_utils = right_utils.push(pin_chat_btn);
+    }
+
     let history_btn = header_tip(
         button(
             container(ui_icon(UiIcon::Search, 15.0, ink2))

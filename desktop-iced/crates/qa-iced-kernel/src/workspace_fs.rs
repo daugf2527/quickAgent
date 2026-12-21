@@ -12,6 +12,16 @@ pub struct WorkspaceDirEntry {
     pub rel_path: String,
     pub is_dir: bool,
     pub size: u64,
+    pub git_ignored: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceSearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+    pub include_glob: String,
+    pub exclude_glob: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +128,18 @@ pub fn list_workspace_dir(workspace: &str, rel_dir: &str) -> Vec<WorkspaceDirEnt
         norm_rel.split('/').count() + 1
     };
 
+    let root_norm = normalize_workspace_root(workspace).ok();
+    let gitignore = root_norm.as_deref().and_then(|root| {
+        let gi_path = root.join(".gitignore");
+        if gi_path.is_file() {
+            let mut b = ignore::gitignore::GitignoreBuilder::new(root);
+            let _ = b.add(gi_path);
+            b.build().ok()
+        } else {
+            None
+        }
+    });
+
     let mut entries = Vec::new();
     for item in rd.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
@@ -140,11 +162,15 @@ pub fn list_workspace_dir(workspace: &str, rel_dir: &str) -> Vec<WorkspaceDirEnt
         } else {
             format!("{norm_rel}/{name}")
         };
+        let git_ignored = gitignore
+            .as_ref()
+            .is_some_and(|gi| gi.matched_path_or_any_parents(&rel_path, is_dir).is_ignore());
         entries.push(WorkspaceDirEntry {
             name,
             rel_path,
             is_dir,
             size: if is_dir { 0 } else { meta.len() },
+            git_ignored,
         });
     }
 
@@ -201,20 +227,8 @@ fn fuzzy_score(path: &str, query_lower: &str) -> Option<i32> {
     None
 }
 
-/// Fast Zed/VSCode-style fuzzy file finder across the workspace (for `Ctrl+P` and Explorer filter).
-pub fn search_workspace_files_fuzzy(workspace: &str, query: &str, limit: usize) -> Vec<String> {
-    let Ok(root) = normalize_workspace_root(workspace) else {
-        return Vec::new();
-    };
-    if limit == 0 {
-        return Vec::new();
-    }
-    let query_lower = query.trim().replace('\\', "/").to_ascii_lowercase();
-    let mut scored: Vec<(i32, String)> = Vec::new();
-    let max_scan = 15_000usize;
-    let mut scanned = 0usize;
-
-    let walker = ignore::WalkBuilder::new(&root)
+fn build_workspace_walker(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
         .filter_entry(|entry| {
@@ -230,7 +244,23 @@ pub fn search_workspace_files_fuzzy(workspace: &str, query: &str, limit: usize) 
                 !is_ignored_root_file(depth, &name)
             }
         })
-        .build();
+        .build()
+}
+
+/// Fast Zed/VSCode-style fuzzy file finder across the workspace (for `Ctrl+P` and Explorer filter).
+pub fn search_workspace_files_fuzzy(workspace: &str, query: &str, limit: usize) -> Vec<String> {
+    let Ok(root) = normalize_workspace_root(workspace) else {
+        return Vec::new();
+    };
+    if limit == 0 {
+        return Vec::new();
+    }
+    let query_lower = query.trim().replace('\\', "/").to_ascii_lowercase();
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    let max_scan = 15_000usize;
+    let mut scanned = 0usize;
+
+    let walker = build_workspace_walker(&root);
 
     for entry in walker.skip(1).flatten() {
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -262,25 +292,91 @@ pub fn search_workspace_files_fuzzy(workspace: &str, query: &str, limit: usize) 
     scored.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
-/// Fast VSCode/Zed-style global workspace text search (`Ctrl+Shift+F`).
-pub fn search_workspace_text(
+fn build_workspace_search_regex(query: &str, opts: &WorkspaceSearchOptions) -> Result<regex::Regex> {
+    let mut pat = if opts.use_regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    if opts.whole_word {
+        pat = format!(r"\b(?:{pat})\b");
+    }
+    regex::RegexBuilder::new(&pat)
+        .case_insensitive(!opts.case_sensitive)
+        .build()
+        .map_err(|e| anyhow::anyhow!("正则表达式无效：{e}"))
+}
+
+fn glob_pattern_matches(pattern: &str, rel_posix: &str) -> bool {
+    let pat = pattern.trim().replace('\\', "/");
+    if pat.is_empty() {
+        return false;
+    }
+    let target = if pat.contains('/') {
+        rel_posix
+    } else {
+        rel_posix.rsplit('/').next().unwrap_or(rel_posix)
+    };
+    // Simple wildcard matcher supporting `*` and `?` (case-insensitive on filenames)
+    let p_chars: Vec<char> = pat.to_ascii_lowercase().chars().collect();
+    let t_chars: Vec<char> = target.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t_chars.len() {
+        if pi < p_chars.len() && (p_chars[pi] == '?' || p_chars[pi] == t_chars[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p_chars.len() && p_chars[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p_chars.len() && p_chars[pi] == '*' {
+        pi += 1;
+    }
+    pi == p_chars.len()
+}
+
+fn path_passes_filters(rel_posix: &str, include_glob: &str, exclude_glob: &str) -> bool {
+    let inc_list: Vec<&str> = include_glob
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !inc_list.is_empty() && !inc_list.iter().any(|pat| glob_pattern_matches(pat, rel_posix)) {
+        return false;
+    }
+    let exc_list: Vec<&str> = exclude_glob
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if exc_list.iter().any(|pat| glob_pattern_matches(pat, rel_posix)) {
+        return false;
+    }
+    true
+}
+
+/// Fast VSCode/Zed-style global workspace text search with regex, whole-word, and glob filters.
+pub fn search_workspace_text_opts(
     workspace: &str,
     query: &str,
-    case_sensitive: bool,
+    opts: &WorkspaceSearchOptions,
     max_matches: usize,
-) -> Vec<WorkspaceSearchGroup> {
+) -> Result<Vec<WorkspaceSearchGroup>> {
     let needle_raw = query.trim();
     if needle_raw.is_empty() || max_matches == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(root) = normalize_workspace_root(workspace) else {
-        return Vec::new();
-    };
-    let needle = if case_sensitive {
-        needle_raw.to_owned()
-    } else {
-        needle_raw.to_ascii_lowercase()
-    };
+    let root = normalize_workspace_root(workspace)?;
+    let re = build_workspace_search_regex(needle_raw, opts)?;
 
     let mut groups: Vec<WorkspaceSearchGroup> = Vec::new();
     let mut total_hits = 0usize;
@@ -288,29 +384,20 @@ pub fn search_workspace_text(
     let max_files_scanned = 6000usize;
     let mut files_scanned = 0usize;
 
-    let walker = ignore::WalkBuilder::new(&root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|entry| {
-            let depth = entry.depth();
-            if depth == 0 {
-                return true;
-            }
-            let name = entry.file_name().to_string_lossy();
-            let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
-            if is_dir {
-                !is_ignored_dir_name(depth, &name)
-            } else {
-                !is_ignored_root_file(depth, &name)
-            }
-        })
-        .build();
+    let walker = build_workspace_walker(&root);
 
     for entry in walker.skip(1).flatten() {
         if total_hits >= max_matches || files_scanned >= max_files_scanned {
             break;
         }
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(&root) else {
+            continue;
+        };
+        let rel_posix = rel.to_string_lossy().replace('\\', "/");
+        if !path_passes_filters(&rel_posix, &opts.include_glob, &opts.exclude_glob) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -323,7 +410,6 @@ pub fn search_workspace_text(
         let Ok(bytes) = std::fs::read(entry.path()) else {
             continue;
         };
-        // Skip binary files quickly by probing NUL bytes in prefix
         if bytes.iter().take(4096).any(|&b| b == 0) {
             continue;
         }
@@ -336,13 +422,8 @@ pub fn search_workspace_text(
             if total_hits + file_hits.len() >= max_matches {
                 break;
             }
-            let found_byte = if case_sensitive {
-                line.find(&needle)
-            } else {
-                line.to_ascii_lowercase().find(&needle)
-            };
-            if let Some(byte_pos) = found_byte {
-                let col = line[..byte_pos.min(line.len())].chars().count() + 1;
+            if let Some(m) = re.find(line) {
+                let col = line[..m.start()].chars().count() + 1;
                 let trimmed = line.trim();
                 let preview = if trimmed.chars().count() > 110 {
                     let s: String = trimmed.chars().take(109).collect();
@@ -362,18 +443,106 @@ pub fn search_workspace_text(
         }
 
         if !file_hits.is_empty() {
-            let Ok(rel) = entry.path().strip_prefix(&root) else {
-                continue;
-            };
             total_hits += file_hits.len();
             groups.push(WorkspaceSearchGroup {
-                path: rel.to_string_lossy().replace('\\', "/"),
+                path: rel_posix,
                 hits: file_hits,
             });
         }
     }
 
-    groups
+    Ok(groups)
+}
+
+/// Replace all matches across the workspace (or inside a single `target_rel_file`), returning
+/// `(files_modified, total_replacements)`.
+pub fn replace_workspace_text_opts(
+    workspace: &str,
+    query: &str,
+    replacement: &str,
+    opts: &WorkspaceSearchOptions,
+    target_rel_file: Option<&str>,
+) -> Result<(usize, usize)> {
+    let needle_raw = query.trim();
+    ensure!(!needle_raw.is_empty(), "搜索关键词不能为空");
+    let root = normalize_workspace_root(workspace)?;
+    let re = build_workspace_search_regex(needle_raw, opts)?;
+    let max_file_bytes = 2 * 1024 * 1024u64;
+
+    let files: Vec<PathBuf> = if let Some(rel) = target_rel_file {
+        let (abs, _) = resolve_workspace_rel(workspace, rel, false)?;
+        vec![abs]
+    } else {
+        let mut out = Vec::new();
+        let walker = build_workspace_walker(&root);
+        for entry in walker.skip(1).flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let Ok(rel) = entry.path().strip_prefix(&root) else {
+                continue;
+            };
+            let rel_posix = rel.to_string_lossy().replace('\\', "/");
+            if !path_passes_filters(&rel_posix, &opts.include_glob, &opts.exclude_glob) {
+                continue;
+            }
+            out.push(entry.into_path());
+            if out.len() >= 4000 {
+                break;
+            }
+        }
+        out
+    };
+
+    let mut files_modified = 0usize;
+    let mut total_replacements = 0usize;
+    for abs in files {
+        let Ok(meta) = std::fs::metadata(&abs) else {
+            continue;
+        };
+        if meta.len() == 0 || meta.len() > max_file_bytes {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&abs) else {
+            continue;
+        };
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let count = re.find_iter(text).count();
+        if count == 0 {
+            continue;
+        }
+        let replaced = if opts.use_regex {
+            re.replace_all(text, replacement)
+        } else {
+            re.replace_all(text, regex::NoExpand(replacement))
+        };
+        if replaced.as_ref() != text {
+            std::fs::write(&abs, replaced.as_bytes()).context("写回替换结果失败")?;
+            files_modified += 1;
+            total_replacements += count;
+        }
+    }
+
+    Ok((files_modified, total_replacements))
+}
+
+/// Fast VSCode/Zed-style global workspace text search (`Ctrl+Shift+F`).
+pub fn search_workspace_text(
+    workspace: &str,
+    query: &str,
+    case_sensitive: bool,
+    max_matches: usize,
+) -> Vec<WorkspaceSearchGroup> {
+    let opts = WorkspaceSearchOptions {
+        case_sensitive,
+        ..Default::default()
+    };
+    search_workspace_text_opts(workspace, query, &opts, max_matches).unwrap_or_default()
 }
 
 /// Parse `git status --porcelain` into a POSIX relative path -> status char map (`M`/`A`/`D`/`?`/`R`)
@@ -529,6 +698,23 @@ mod tests {
 
         let hits = search_workspace_text(&ws_raw, "zedstyle", false, 20);
         assert_eq!(hits.len(), 2);
+
+        // Regex + whole-word + include glob + global replace
+        let opts = WorkspaceSearchOptions {
+            case_sensitive: false,
+            whole_word: true,
+            use_regex: true,
+            include_glob: "*.rs".into(),
+            exclude_glob: "*helper.rs".into(),
+        };
+        let filtered = search_workspace_text_opts(&ws_raw, "zed[a-z]+", &opts, 20).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].path, "src/nested/main.rs");
+
+        let (files_mod, count) = replace_workspace_text_opts(&ws_raw, "ZedStyle", "VSCodeStyle", &opts, None).unwrap();
+        assert_eq!(files_mod, 1);
+        assert_eq!(count, 1);
+        assert!(std::fs::read_to_string(tmp.join("src/nested/main.rs")).unwrap().contains("VSCodeStyle"));
 
         let renamed = rename_workspace_entry(&ws_raw, "src/helper.rs", "src/utils.rs").unwrap();
         assert_eq!(renamed, "src/utils.rs");

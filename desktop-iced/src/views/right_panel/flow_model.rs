@@ -623,10 +623,13 @@ pub(super) fn build_flow_turns_from_blocks(
                 interjection: false,
                 ..
             } => {
-                if let Some(prev) = current.take()
-                    && let Some(group) = prev.finish(false)
-                {
-                    turns.push(group);
+                if let Some(mut prev) = current.take() {
+                    if turns.is_empty() && prev.request.is_none() && *turn > 1 {
+                        prev.turn = *turn - 1;
+                    }
+                    if let Some(group) = prev.finish(false) {
+                        turns.push(group);
+                    }
                 }
                 let tnum = if *turn > 0 { *turn } else { turns.len() + 1 };
                 let mut tb = TurnBuilder::new(tnum);
@@ -1018,5 +1021,43 @@ mod tests {
         assert!(turn.final_reply.is_none());
         assert!(turn.pre_nodes.iter().any(|node| node.kind == "progress"));
         assert!(turn.pre_nodes.iter().all(|node| node.kind != "final_reply"));
+    }
+
+    #[test]
+    fn orphan_leading_blocks_before_turn_three_infer_turn_two_instead_of_one() {
+        let blocks = vec![
+            tool_block(50, "read_file", "读取了文件", "tail slice", json!({})),
+            TranscriptBlock::Assistant {
+                seq: 51,
+                turn: 0,
+                text: "第二轮回复".into(),
+                reasoning: String::new(),
+                streaming: false,
+                tool_progress: None,
+                question: None,
+            },
+            TranscriptBlock::User {
+                seq: 52,
+                turn: 3,
+                text: "第三轮请求".into(),
+                studio_badge: None,
+                attachments: Vec::new(),
+                interjection: false,
+            },
+            TranscriptBlock::Assistant {
+                seq: 53,
+                turn: 3,
+                text: "第三轮回复".into(),
+                reasoning: String::new(),
+                streaming: false,
+                tool_progress: None,
+                question: None,
+            },
+        ];
+
+        let turns = build_flow_turns_from_blocks(&blocks, false);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].turn, 2);
+        assert_eq!(turns[1].turn, 3);
     }
 }

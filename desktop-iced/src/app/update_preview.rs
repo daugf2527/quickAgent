@@ -1,10 +1,8 @@
 //! Workspace file explorer, multi-tab preview/editor, saving, and task flow frames handlers.
 
 use crate::QuickAgentApp;
-use crate::{views};
 use crate::kernel::*;
 use crate::state::*;
-use iced::widget::{operation, scrollable, text_editor};
 use iced::Task;
 
 impl QuickAgentApp {
@@ -122,8 +120,11 @@ impl QuickAgentApp {
                     }
                     if lines.is_some() {
                         tab.highlight_lines = lines;
-                        tab.editor_viewport.set(None);
                         tab.markdown_source = true;
+                        if let Some((start, _)) = lines {
+                            tab.code.set_cursor(qa_editor_core::Pos::new(start.saturating_sub(1), 0));
+                            Self::scroll_tab_to_doc_line(tab, start);
+                        }
                     }
                     if is_img {
                         tab.is_image = true;
@@ -140,21 +141,21 @@ impl QuickAgentApp {
                     } else {
                         None
                     };
+                    let fingerprint = read_disk_fingerprint(&ws, &norm_path);
                     self.state.open_preview_tabs.push(OpenPreviewTab {
                         diff: None,
                         id: iced::widget::Id::unique(),
                         path: norm_path.clone(),
-                        editor_columns: 0,
-                        editor_viewport: Default::default(),
                         doc: None,
                         highlight_lines: lines,
                         is_image: is_img,
                         is_svg,
                         image_path: img_path,
                         markdown_source: lines.is_some(),
-                        editor: iced::widget::text_editor::Content::new(),
-                        undo_stack: Vec::new(),
-                        redo_stack: Vec::new(),
+                        code: qa_editor_core::CodeDocument::new(&norm_path, ""),
+                        is_preview: false,
+                        disk_fingerprint: fingerprint,
+                        disk_conflict: None,
                         dirty: false,
                         saving: false,
                         loading: !is_img,
@@ -165,13 +166,10 @@ impl QuickAgentApp {
                 };
 
                 if already_loaded {
-                    if let Some((start, _)) = lines {
-                        let y = (start.saturating_sub(5) as f32)
-                            * views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
-                        return operation::scroll_to(
-                            views::right_panel::preview_code_scroll_id(),
-                            scrollable::AbsoluteOffset { x: 0.0, y },
-                        );
+                    if let Some((start, _)) = lines
+                        && let Some(tab) = self.state.active_preview_tab_mut()
+                    {
+                        Self::scroll_tab_to_doc_line(tab, start);
                     }
                     return Task::none();
                 }
@@ -186,8 +184,21 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::ClosePreviewTab(idx) => {
-                if idx < self.state.open_preview_tabs.len() {
-                    self.state.open_preview_tabs.remove(idx);
+                if let Some(tab) = self.state.open_preview_tabs.get(idx) {
+                    if tab.dirty {
+                        let name = workspace_basename(&tab.path);
+                        return self.update(Message::RequestConfirm(ConfirmDialogState {
+                            title: format!("关闭未保存的文件「{name}」？"),
+                            body: "当前标签页包含未保存的修改，直接关闭将丢失这些更改。".into(),
+                            confirm_label: "放弃修改并关闭".into(),
+                            action: ConfirmAction::DiscardDirtyTab(idx),
+                        }));
+                    }
+                    let removed = self.state.open_preview_tabs.remove(idx);
+                    self.state.editor.closed_tabs_history.push(removed.path);
+                    if self.state.editor.closed_tabs_history.len() > 25 {
+                        self.state.editor.closed_tabs_history.remove(0);
+                    }
                     if self.state.open_preview_tabs.is_empty() {
                         self.state.active_preview_idx = 0;
                     } else if self.state.active_preview_idx >= self.state.open_preview_tabs.len() {
@@ -227,18 +238,28 @@ impl QuickAgentApp {
                     }
                 };
                 tab.error = None;
-                tab.editor = text_editor::Content::with_text(&doc.text);
+                tab.code = qa_editor_core::CodeDocument::new(&tab.path, &doc.text);
+                tab.code.set_line_ending(qa_editor_core::LineEnding::from_str_hint(&doc.line_ending));
+                tab.code.mark_saved();
+                tab.disk_conflict = None;
                 tab.dirty = false;
                 tab.saving = false;
-                tab.editor_columns = Self::preview_columns(&doc.text);
-                tab.editor_viewport.set(None);
-                tab.doc = Some(doc);
-                let highlight_start = tab.highlight_lines.map(|(s, _)| s);
-                let sync = self.lsp_sync_active_tab();
-                if active && let Some(start) = highlight_start {
-                    return Task::batch([self.scroll_preview_to_line(start), sync]);
+                let ws_now = self.state.active_session_workspace();
+                let mut loaded_path: Option<String> = None;
+                if let Some(tab) = self.state.preview_by_id_mut(&id) {
+                    tab.disk_fingerprint = read_disk_fingerprint(&ws_now, &tab.path);
+                    loaded_path = Some(tab.path.clone());
+                    let highlight_start = tab.highlight_lines.map(|(s, _)| s);
+                    if active && let Some(start) = highlight_start {
+                        tab.code.set_cursor(qa_editor_core::Pos::new(start.saturating_sub(1), 0));
+                        Self::scroll_tab_to_doc_line(tab, start);
+                    }
+                    tab.doc = Some(doc);
                 }
-                sync
+                let git_marks_t = loaded_path
+                    .map(|p| self.load_git_line_marks_task(ws_now, p))
+                    .unwrap_or_else(Task::none);
+                Task::batch([self.lsp_sync_active_tab(), git_marks_t])
             }
             Message::TogglePreviewMarkdown => {
                 if let Some(tab) = self.state.active_preview_tab_mut() {
@@ -286,72 +307,14 @@ impl QuickAgentApp {
                 }
                 Task::none()
             }
-            Message::EditorPage(direction, selecting) => {
-                let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none(); };
-                let page = tab.editor_viewport.get().map_or(20, |v| {
-                    (v.height / views::right_panel::PREVIEW_CODE_LINE_HEIGHT).floor().max(2.0) as usize - 1
-                });
-                let motion = if direction < 0 { text_editor::Motion::Up } else { text_editor::Motion::Down };
-                for _ in 0..page {
-                    tab.editor.perform(if selecting { text_editor::Action::Select(motion) } else { text_editor::Action::Move(motion) });
-                }
-                self.reveal_preview_cursor()
-            }
-            Message::PreviewEditorAction(action) => {
-                let is_edit = action.is_edit();
-                let can_edit = self
-                    .state
-                    .active_preview_tab()
-                    .and_then(|t| t.doc.as_ref())
-                    .is_some_and(|doc| doc.editable && !doc.binary && !doc.truncated);
-                if is_edit && !can_edit {
-                    return Task::none();
-                }
-                let auto_pair = match &action {
-                    text_editor::Action::Edit(text_editor::Edit::Insert(ch)) => match ch {
-                        '(' => Some(')'),
-                        '[' => Some(']'),
-                        '{' => Some('}'),
-                        '"' => Some('"'),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if is_edit {
-                    self.push_active_tab_undo();
-                    self.state.editor.hover_card = None;
-                }
-                let Some(tab) = self.state.active_preview_tab_mut() else { return Task::none(); };
-                let should_pair = auto_pair.is_some()
-                    && tab.editor.selection().is_none()
-                    && {
-                        let pos = tab.editor.cursor().position;
-                        let next_ch = tab
-                            .editor
-                            .line(pos.line)
-                            .and_then(|l| l.text.chars().nth(pos.column));
-                        next_ch.is_none_or(|c| {
-                            c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | ':')
-                        })
-                    };
-                tab.editor.perform(action);
-                if let Some(close) = auto_pair.filter(|_| should_pair) {
-                    tab.editor
-                        .perform(text_editor::Action::Edit(text_editor::Edit::Insert(close)));
-                    tab.editor
-                        .perform(text_editor::Action::Move(text_editor::Motion::Left));
-                }
-                if is_edit {
-                    let text = tab.editor.text();
-                    tab.dirty = tab.doc.as_ref().is_some_and(|doc| text != doc.text);
-                    tab.editor_columns = Self::preview_columns(&text);
-                    if self.state.editor.find_open {
-                        self.state.editor.recompute_find_matches(&text);
-                    }
-                    return Task::batch([self.reveal_preview_cursor(), self.lsp_sync_active_tab()]);
-                }
-                self.reveal_preview_cursor()
-            }
+            Message::EditorPage(direction, selecting) => self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::Page {
+                    delta: direction,
+                    selecting,
+                },
+            ),
+            Message::PreviewEditorAction(_) => Task::none(),
             Message::PreviewSaveActiveFile => {
                 let ws = self.state.active_session_workspace();
                 let Some(tab) = self.state.active_preview_tab_mut() else {
@@ -363,7 +326,7 @@ impl QuickAgentApp {
                 let id = tab.id.clone();
                 let path = tab.path.clone();
                 let base_ver = tab.doc.as_ref().map(|d| d.version.clone()).unwrap_or_default();
-                let next_text = tab.editor.text();
+                let next_text = tab.code.text();
                 tab.saving = true;
                 if let Some(client) = self.state.client.clone() {
                     Task::perform(
@@ -413,17 +376,26 @@ impl QuickAgentApp {
                     Ok(resp) => {
                         let path = tab.path.clone();
                         let saved_clone = saved_text.clone();
-                        tab.dirty = tab.editor.text() != saved_text;
+                        tab.dirty = tab.code.text() != saved_text;
+                        tab.disk_conflict = None;
+                        if !tab.dirty {
+                            tab.code.mark_saved();
+                        }
                         if let Some(doc) = &mut tab.doc {
                             doc.version = resp.version;
                             doc.bytes = resp.bytes;
                             doc.line_ending = resp.line_ending;
                             doc.text = saved_text;
                         }
+                        let ws_now = self.state.active_session_workspace();
+                        if let Some(tab) = self.state.preview_by_id_mut(&id) {
+                            tab.disk_fingerprint = read_disk_fingerprint(&ws_now, &path);
+                        }
+                        let git_marks_t = self.load_git_line_marks_task(ws_now, path.clone());
                         let lsp_save = self.lsp_notify_saved(path, saved_clone);
-                        if !active { return lsp_save; }
+                        if !active { return Task::batch([lsp_save, git_marks_t]); }
                         let name = workspace_basename(&self.state.active_preview_tab().map(|t| t.path.clone()).unwrap_or_default());
-                        Task::batch([lsp_save, self.notify_toast(format!("已保存 {name}"), false)])
+                        Task::batch([lsp_save, git_marks_t, self.notify_toast(format!("已保存 {name}"), false)])
                     }
                     Err(err) => self.notify_toast(format!("保存失败：{err}"), true),
                 }
@@ -499,35 +471,7 @@ impl QuickAgentApp {
         }
     }
 
-    pub(super) fn preview_columns(text: &str) -> usize {
-        text.lines().map(views::preview_editor::columns).max().unwrap_or_default()
-    }
-
     pub(super) fn restore_preview_scroll(&self) -> Task<Message> {
-        let Some(tab) = self.state.active_preview_tab() else { return Task::none(); };
-        let offset = tab.editor_viewport.get().map_or_else(|| scrollable::AbsoluteOffset {
-            x: 0.0,
-            y: tab.highlight_lines.map_or(0.0, |(start, _)| (start.saturating_sub(5) as f32)
-                * views::right_panel::PREVIEW_CODE_LINE_HEIGHT),
-        }, |v| scrollable::AbsoluteOffset { x: v.x, y: v.y });
-        operation::scroll_to(views::right_panel::preview_code_scroll_id(), offset)
-    }
-
-    pub(super) fn reveal_preview_cursor(&self) -> Task<Message> {
-        let Some(tab) = self.state.active_preview_tab() else { return Task::none(); };
-        let Some(v) = tab.editor_viewport.get() else { return Task::none(); };
-        let pos = tab.editor.cursor().position;
-        let row_h = views::right_panel::PREVIEW_CODE_LINE_HEIGHT;
-        let row_top = views::preview_editor::INSET + pos.line as f32 * row_h;
-        let mut offset = scrollable::AbsoluteOffset { x: v.x, y: v.y };
-        if row_top < v.y {
-            offset.y = (row_top - row_h).max(0.0);
-        } else if row_top + row_h + 12.0 > v.y + v.height {
-            offset.y = row_top + row_h + 12.0 - v.height;
-        }
-        if offset.y != v.y {
-            return operation::scroll_to(views::right_panel::preview_code_scroll_id(), offset);
-        }
         Task::none()
     }
 
@@ -593,6 +537,35 @@ impl QuickAgentApp {
         )
     }
 
+    pub(super) fn force_close_preview_tab(&mut self, idx: usize) -> Task<Message> {
+        if idx < self.state.open_preview_tabs.len() {
+            let removed = self.state.open_preview_tabs.remove(idx);
+            self.state.editor.closed_tabs_history.push(removed.path);
+            if self.state.open_preview_tabs.is_empty() {
+                self.state.active_preview_idx = 0;
+            } else if self.state.active_preview_idx >= self.state.open_preview_tabs.len() {
+                self.state.active_preview_idx = self.state.open_preview_tabs.len() - 1;
+            } else if idx < self.state.active_preview_idx {
+                self.state.active_preview_idx -= 1;
+            }
+        }
+        self.ensure_preview_catalog()
+    }
+}
+
+pub(crate) fn read_disk_fingerprint(workspace: &str, rel_path: &str) -> Option<(u64, u64)> {
+    let (abs, _) = resolve_workspace_rel(workspace, rel_path, false).ok()?;
+    let meta = std::fs::metadata(abs).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Some((mtime_ms, meta.len()))
 }
 
 #[cfg(test)]
@@ -611,7 +584,7 @@ mod inspector_tests {
         let _ = app.update(Message::SelectDiffFile(1, path.into()));
         let tab = app.state.active_preview_tab_mut().unwrap();
         tab.dirty = true;
-        tab.editor = text_editor::Content::with_text("unsaved");
+        tab.code = qa_editor_core::CodeDocument::new(path, "unsaved");
         let tab_id = tab.id.clone();
         let first = tab.visible_diff().unwrap().request.clone();
         let _ = app.update(Message::SelectDiffFile(3, path.into()));
@@ -635,7 +608,7 @@ mod inspector_tests {
         let _ = app.update(Message::ToggleEditorChanges);
         let tab = app.state.active_preview_tab().unwrap();
         assert!(tab.visible_diff().is_none() && tab.dirty);
-        assert_eq!(tab.editor.text(), "unsaved");
+        assert_eq!(tab.code.text(), "unsaved");
         let _ = app.update(Message::ToggleEditorChanges);
         assert_eq!(app.state.active_preview_tab().unwrap().visible_diff().unwrap().turn, 3);
         let _ = app.update(Message::PreviewFile(path.into()));
@@ -709,8 +682,8 @@ mod inspector_tests {
         assert!(app.state.active_preview_tab().unwrap().loading);
         select(&mut app, "a");
         let tab = app.state.active_preview_tab_mut().unwrap();
-        assert_eq!(tab.editor.text(), "A");
-        tab.editor = text_editor::Content::with_text("newer edit");
+        assert_eq!(tab.code.text(), "A");
+        tab.code = qa_editor_core::CodeDocument::new("same.rs", "newer edit");
         tab.dirty = true;
         tab.saving = true;
         select(&mut app, "b");
@@ -724,7 +697,7 @@ mod inspector_tests {
         select(&mut app, "a");
         let tab = app.state.active_preview_tab().unwrap();
         assert!(tab.dirty && !tab.saving);
-        assert_eq!(tab.editor.text(), "newer edit");
+        assert_eq!(tab.code.text(), "newer edit");
         assert_eq!(tab.doc.as_ref().unwrap().version, "2");
     }
 }

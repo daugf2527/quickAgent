@@ -143,7 +143,7 @@ fn render_dir_rows<'a>(
                     .font(if expanded { semibold_font() } else { ui_font() })
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
-                    .color(ink1),
+                    .color(if entry.git_ignored { ink3 } else { ink1 }),
                 space::horizontal(),
             ]
             .spacing(5)
@@ -189,7 +189,13 @@ fn render_dir_rows<'a>(
                     .font(if is_open_tab { semibold_font() } else { ui_font() })
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
-                    .color(if is_open_tab { rgba(p.brand_deep) } else { ink2 }),
+                    .color(if is_open_tab {
+                        rgba(p.brand_deep)
+                    } else if entry.git_ignored {
+                        ink3
+                    } else {
+                        ink2
+                    }),
                 space::horizontal(),
             ]
             .spacing(5)
@@ -317,134 +323,196 @@ fn view_inline_fs_bar<'a>(op: &'a InlineFsOp, p: Palette) -> Element<'a, Message
     .into()
 }
 
-fn view_global_search_tab<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    let (ink1, ink2, ink3) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3));
-    let (brand, brand_deep) = (rgba(p.brand), rgba(p.brand_deep));
-    let ed = &app.editor;
-
-    let search_bar = row![
-        text_input("全局搜索代码内容（Enter 执行）…", &ed.global_query)
-            .size(11.5)
-            .padding([5, 8])
-            .font(mono_font())
-            .style(borderless_input(p))
-            .on_input(|v| Message::Editor(EditorMessage::GlobalQueryChanged(v)))
-            .on_submit(Message::Editor(EditorMessage::RunGlobalSearch)),
-        button(
-            text("Aa")
-                .size(11.0)
-                .font(if ed.global_case_sensitive { semibold_font() } else { mono_font() })
-                .color(if ed.global_case_sensitive { brand_deep } else { ink3 }),
-        )
-        .padding([4, 6])
-        .style(flat_button(
-            if ed.global_case_sensitive { p.brand_soft } else { p.bg_tint_solid },
-            p.bg_tint_hover,
-            ink1,
-            6.0.into(),
-        ))
-        .on_press(Message::Editor(EditorMessage::ToggleGlobalCase)),
-        button(
-            text("搜索")
-                .size(11.0)
+fn view_open_editors_section<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
+    if app.open_preview_tabs.is_empty() {
+        return None;
+    }
+    let (ink1, ink2, ink3, brand_deep) = (
+        rgba(p.ink_1),
+        rgba(p.ink_2),
+        rgba(p.ink_3),
+        rgba(p.brand_deep),
+    );
+    let expanded = app.editor.open_editors_expanded;
+    let hdr = button(
+        row![
+            text(if expanded { "▾" } else { "▸" })
+                .size(10.0)
+                .color(ink3),
+            text(format!("打开的编辑器 ({})", app.open_preview_tabs.len()))
+                .size(10.0)
                 .font(semibold_font())
                 .shaping(text::Shaping::Advanced)
-                .color(p.brand_ink),
-        )
-        .padding([4, 9])
-        .style(flat_button(brand, brand_deep, p.brand_ink, 6.0.into()))
-        .on_press(Message::Editor(EditorMessage::RunGlobalSearch)),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-
-    let total_hits: usize = ed.global_results.iter().map(|g| g.hits.len()).sum();
-    let status_line = if ed.global_searching {
-        "正在扫描工作区文件…".to_string()
-    } else if ed.global_query.trim().is_empty() {
-        "输入关键词后按 Enter 搜索整个工作区（Ctrl+Shift+F）".to_string()
-    } else if total_hits == 0 {
-        "未找到匹配项".to_string()
-    } else {
-        format!("共 {total_hits} 处匹配 · 分布于 {} 个文件", ed.global_results.len())
-    };
-
-    let mut list = column![].spacing(6).width(Length::Fill);
-    for group in &ed.global_results {
-        let mut grp_col = column![
-            row![
-                material_file_icon(&group.path, 14.0),
-                text(group.path.as_str())
-                    .size(11.0)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .color(ink1),
-                space::horizontal(),
-                container(
-                    text(group.hits.len().to_string())
-                        .size(9.5)
-                        .font(mono_font())
-                        .color(brand_deep),
-                )
-                .padding([1, 5])
-                .style(move |_| flat_surface(p.brand_soft, 999.0.into())),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
+                .color(ink3),
+            space::horizontal(),
         ]
-        .spacing(2);
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([3, 4])
+    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+    .on_press(Message::Editor(EditorMessage::ToggleOpenEditorsSection));
 
-        for hit in &group.hits {
-            let line_no = hit.line;
-            grp_col = grp_col.push(
+    if !expanded {
+        return Some(hdr.into());
+    }
+
+    let mut rows = column![hdr].spacing(1).width(Length::Fill);
+    for (idx, tab) in app.open_preview_tabs.iter().take(12).enumerate() {
+        let active = idx == app.active_preview_idx;
+        let base = workspace_basename(&tab.path);
+        let mut r = row![
+            material_file_icon(&tab.path, 13.5),
+            text(base)
+                .size(11.3)
+                .font(if active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if active { brand_deep } else { ink2 }),
+            space::horizontal(),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        if tab.dirty {
+            r = r.push(leaf_dot(5.0, rgba(p.ochre)));
+        }
+        rows = rows.push(
+            row![
+                button(r)
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(flat_button(
+                        if active { p.brand_soft } else { Color::TRANSPARENT },
+                        p.bg_tint_hover,
+                        ink1,
+                        5.0.into(),
+                    ))
+                    .on_press(Message::SelectPreviewTab(idx)),
+                button(ui_icon(UiIcon::Close, 10.0, ink3))
+                    .padding([3, 4])
+                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+                    .on_press(Message::ClosePreviewTab(idx)),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+    }
+
+    Some(
+        container(rows)
+            .padding([3, 2])
+            .width(Length::Fill)
+            .style(move |_| flat_surface(p.bg_tint_solid.scale_alpha(0.35), 7.0.into()))
+            .into(),
+    )
+}
+
+fn view_outline_section<'a>(app: &'a AppRuntime, p: Palette) -> Option<Element<'a, Message>> {
+    let tab = app.active_preview_tab()?;
+    if tab.is_image || tab.doc.as_ref().is_some_and(|d| d.binary) {
+        return None;
+    }
+    let symbols = tab.code.outline();
+    let (ink1, ink2, ink3, brand_deep) = (
+        rgba(p.ink_1),
+        rgba(p.ink_2),
+        rgba(p.ink_3),
+        rgba(p.brand_deep),
+    );
+    let expanded = app.editor.outline_expanded;
+    let hdr = button(
+        row![
+            text(if expanded { "▾" } else { "▸" })
+                .size(10.0)
+                .color(ink3),
+            text(format!("大纲 ({})", symbols.len()))
+                .size(10.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+            space::horizontal(),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([3, 4])
+    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+    .on_press(Message::Editor(EditorMessage::ToggleOutlineSection));
+
+    if !expanded {
+        return Some(hdr.into());
+    }
+
+    let mut list = column![].spacing(1).width(Length::Fill);
+    if symbols.is_empty() {
+        list = list.push(
+            container(
+                text("当前文件无可提取的符号大纲")
+                    .size(10.5)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            )
+            .padding([4, 6]),
+        );
+    } else {
+        for sym in symbols.into_iter().take(60) {
+            let line = sym.line;
+            let path = tab.path.clone();
+            list = list.push(
                 button(
                     row![
-                        text(format!("L{line_no}"))
-                            .size(10.0)
-                            .font(mono_font())
-                            .color(brand_deep)
-                            .wrapping(text::Wrapping::None),
-                        text(hit.preview.as_str())
+                        container(
+                            text(sym.kind)
+                                .size(9.0)
+                                .font(mono_font())
+                                .color(brand_deep),
+                        )
+                        .padding([1, 4])
+                        .style(move |_| flat_surface(p.brand_soft, 4.0.into())),
+                        text(sym.name)
                             .size(11.0)
                             .font(mono_font())
                             .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
                             .color(ink2),
+                        space::horizontal(),
+                        text(format!("L{line}"))
+                            .size(9.5)
+                            .font(mono_font())
+                            .color(ink3),
                     ]
-                    .spacing(6)
+                    .spacing(5)
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
                 )
                 .width(Length::Fill)
                 .padding([3, 6])
                 .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
-                .on_press(Message::PreviewFileAt {
-                    path: group.path.clone(),
-                    lines: Some((line_no, line_no)),
-                }),
+                .on_press(Message::Editor(EditorMessage::JumpToLocation { path, line })),
             );
         }
-
-        list = list.push(
-            container(grp_col)
-                .padding([6, 8])
-                .width(Length::Fill)
-                .style(move |_| flat_surface(p.bg_paper, 8.0.into())),
-        );
     }
 
-    column![
-        search_bar,
-        text(status_line)
-            .size(10.5)
-            .shaping(text::Shaping::Advanced)
-            .color(ink3),
-        paper_scroll(list, p).width(Length::Fill).height(Length::Fill),
-    ]
-    .spacing(6)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    Some(
+        container(
+            column![
+                hdr,
+                paper_scroll(list, p)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(128.0)),
+            ]
+            .spacing(2),
+        )
+        .padding([3, 2])
+        .width(Length::Fill)
+        .style(move |_| flat_surface(p.bg_tint_solid.scale_alpha(0.35), 7.0.into()))
+        .into(),
+    )
 }
 
 /// Shared Zed/VSCode-style Explorer + Global Search panel, reused in BOTH:
@@ -480,11 +548,48 @@ pub fn view_explorer_panel<'a>(
 
     let mut header = row![].spacing(4).align_y(Alignment::Center).width(Length::Fill);
     if show_search_tab {
+        let git_dirty_cnt = app
+            .git
+            .snapshot
+            .as_ref()
+            .map(|s| s.status.len())
+            .unwrap_or_else(|| {
+                ed.git_status
+                    .values()
+                    .filter(|&&c| c != 'm')
+                    .count()
+            });
+        let git_tab_label = if git_dirty_cnt > 0 {
+            format!("Git ({git_dirty_cnt})")
+        } else {
+            "Git".to_string()
+        };
+        let git_active = ed.sidebar_tab == EditorSidebarTab::SourceControl;
+        let git_btn = button(
+            text(git_tab_label)
+                .size(11.0)
+                .font(if git_active { semibold_font() } else { ui_font() })
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(if git_active { ink1 } else { ink3 }),
+        )
+        .padding([3, 7])
+        .style(flat_button(
+            if git_active { p.bg_paper } else { Color::TRANSPARENT },
+            p.bg_tint_hover,
+            ink1,
+            6.0.into(),
+        ))
+        .on_press(Message::Editor(EditorMessage::SetSidebarTab(
+            EditorSidebarTab::SourceControl,
+        )));
+
         header = header.push(
             container(
                 row![
-                    tab_btn(EditorSidebarTab::Explorer, "文件树"),
-                    tab_btn(EditorSidebarTab::Search, "全局搜索"),
+                    tab_btn(EditorSidebarTab::Explorer, "文件"),
+                    tab_btn(EditorSidebarTab::Search, "搜索"),
+                    git_btn,
                 ]
                 .spacing(2),
             )
@@ -532,7 +637,22 @@ pub fn view_explorer_panel<'a>(
 
     if show_search_tab && ed.sidebar_tab == EditorSidebarTab::Search {
         return container(
-            column![header, view_global_search_tab(app, p)]
+            column![header, super::search_panel::view_global_search_tab(app, p)]
+                .spacing(8)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .padding([8, 8])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .style(move |_| flat_surface(p.bg_paper, 12.0.into()))
+        .into();
+    }
+
+    if show_search_tab && ed.sidebar_tab == EditorSidebarTab::SourceControl {
+        return container(
+            column![header, super::scm_panel::view_scm_sidebar_tab(app, p)]
                 .spacing(8)
                 .width(Length::Fill)
                 .height(Length::Fill),
@@ -563,6 +683,10 @@ pub fn view_explorer_panel<'a>(
         .spacing(6)
         .width(Length::Fill)
         .height(Length::Fill);
+
+    if show_search_tab && let Some(open_sec) = view_open_editors_section(app, p) {
+        body = body.push(open_sec);
+    }
 
     if let Some(op) = &ed.inline_fs_op {
         body = body.push(view_inline_fs_bar(op, p));
@@ -642,6 +766,10 @@ pub fn view_explorer_panel<'a>(
             .width(Length::Fill)
             .height(Length::Fill),
     );
+
+    if show_search_tab && let Some(outline_sec) = view_outline_section(app, p) {
+        body = body.push(outline_sec);
+    }
 
     container(body)
         .id(Id::new("preview-workspace-files"))

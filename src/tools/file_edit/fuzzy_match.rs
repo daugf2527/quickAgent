@@ -1,7 +1,11 @@
 //! Multi-tier fuzzy text-edit anchor matching (typography, whitespace, indentation, and context fallback).
 
-use super::{closest_lines, line_range_span_and_body, newline, normalize, select_anchor};
-use crate::tools::{Result, ToolError};
+use super::{
+    closest_lines_with_start, hashline, line_range_bytes, line_range_span_and_body, newline,
+    normalize, select_anchor, token_match,
+};
+use crate::tools::{Result, SymbolEditMode, ToolError};
+use std::path::Path;
 
 // Normalize only the typography variants accepted by the last-resort anchor matcher.
 pub(super) fn normalize_typography(text: &str) -> (String, Vec<(usize, usize)>) {
@@ -786,6 +790,17 @@ pub fn text_edits_with_ranges_replace_all(
     edits: &[crate::tools::TextEdit],
     replace_all: bool,
 ) -> Result<(String, Vec<(usize, usize)>)> {
+    text_edits_for_path(None, source, edits, replace_all)
+}
+
+/// Apply text edits with optional file path context (enabling AST `symbol` editing,
+/// `start_anchor`/`end_anchor` hashlines, token-stream fuzzy fallback, and AST symbol hints).
+pub fn text_edits_for_path(
+    path: Option<&Path>,
+    source: &str,
+    edits: &[crate::tools::TextEdit],
+    replace_all: bool,
+) -> Result<(String, Vec<(usize, usize)>)> {
     if edits.is_empty() || edits.len() > 128 {
         return Err(ToolError::InvalidEdit(
             "provide between 1 and 128 edits".into(),
@@ -798,10 +813,19 @@ pub fn text_edits_with_ranges_replace_all(
                 message: "start_line and end_line must both be provided together".into(),
             });
         }
+        if edit.end_anchor.is_some() && edit.start_anchor.is_none() {
+            return Err(ToolError::IndexedEdit {
+                index,
+                message: "end_anchor requires start_anchor".into(),
+            });
+        }
     }
-    let all_line_ranges = edits
-        .iter()
-        .all(|edit| edit.start_line.is_some() && edit.end_line.is_some());
+    let all_line_ranges = edits.iter().all(|edit| {
+        edit.start_line.is_some()
+            && edit.end_line.is_some()
+            && edit.symbol.is_none()
+            && edit.start_anchor.is_none()
+    });
     let execution_order: Vec<usize> = if all_line_ranges && edits.len() > 1 {
         let mut sorted: Vec<(usize, usize, usize)> = edits
             .iter()
@@ -844,6 +868,129 @@ pub fn text_edits_with_ranges_replace_all(
     for index in execution_order {
         let edit = &edits[index];
         let invalid = |message| ToolError::IndexedEdit { index, message };
+
+        // 1) Hashline anchor range (`start_anchor` + optional `end_anchor`, e.g. `42#a3f1`)
+        if let Some(start_anchor) = edit.start_anchor.as_deref() {
+            let start = hashline::resolve_hash_anchor(&output, start_anchor).map_err(invalid)?;
+            let end = match edit.end_anchor.as_deref() {
+                Some(end_anchor) => hashline::resolve_hash_anchor(&output, end_anchor).map_err(invalid)?,
+                None => start,
+            };
+            let expected = (!edit.old_text.is_empty()).then_some(edit.old_text.as_str());
+            let (begin, finish, body) =
+                line_range_span_and_body(&output, start, end, &edit.new_text, expected)
+                    .map_err(|err| invalid(err.to_string()))?;
+            output.replace_range(begin..finish, &body);
+            adjust_ranges(&mut ranges, begin, finish, body.len());
+            continue;
+        }
+
+        // 2) AST symbol-level or symbol-scoped edit (`symbol` + optional `symbol_mode`)
+        if let Some(sym_query) = edit.symbol.as_deref() {
+            let effective_path = path.unwrap_or_else(|| Path::new("snippet.rs"));
+            let spans = qa_code_index::index::symbol_span::extract_file_symbol_spans(
+                effective_path,
+                &output,
+            );
+            let sym = qa_code_index::index::symbol_span::resolve_symbol_span(
+                &spans,
+                sym_query,
+                edit.line_hint,
+            )
+            .map_err(invalid)?;
+            let mode = edit.symbol_mode.unwrap_or_else(|| {
+                if edit.old_text.is_empty() {
+                    SymbolEditMode::Replace
+                } else {
+                    SymbolEditMode::EditInside
+                }
+            });
+            match mode {
+                SymbolEditMode::Replace => {
+                    let expected = (!edit.old_text.is_empty()).then_some(edit.old_text.as_str());
+                    let (begin, finish, body) = line_range_span_and_body(
+                        &output,
+                        sym.start_line,
+                        sym.end_line,
+                        &edit.new_text,
+                        expected,
+                    )
+                    .map_err(|err| invalid(err.to_string()))?;
+                    output.replace_range(begin..finish, &body);
+                    adjust_ranges(&mut ranges, begin, finish, body.len());
+                    continue;
+                }
+                SymbolEditMode::InsertBefore => {
+                    let (begin, finish, body) = line_range_span_and_body(
+                        &output,
+                        sym.start_line,
+                        sym.start_line - 1,
+                        &edit.new_text,
+                        None,
+                    )
+                    .map_err(|err| invalid(err.to_string()))?;
+                    output.replace_range(begin..finish, &body);
+                    adjust_ranges(&mut ranges, begin, finish, body.len());
+                    continue;
+                }
+                SymbolEditMode::InsertAfter => {
+                    let (begin, finish, body) = line_range_span_and_body(
+                        &output,
+                        sym.end_line + 1,
+                        sym.end_line,
+                        &edit.new_text,
+                        None,
+                    )
+                    .map_err(|err| invalid(err.to_string()))?;
+                    output.replace_range(begin..finish, &body);
+                    adjust_ranges(&mut ranges, begin, finish, body.len());
+                    continue;
+                }
+                SymbolEditMode::EditInside => {
+                    if edit.old_text.is_empty() {
+                        return Err(invalid(
+                            "symbol_mode='edit_inside' requires non-empty old_text".into(),
+                        ));
+                    }
+                    let Some((sym_b, sym_e)) =
+                        line_range_bytes(&output, sym.start_line, sym.end_line)
+                    else {
+                        return Err(invalid(format!(
+                            "symbol `{}` span L{}-L{} out of bounds",
+                            sym.qualified_name, sym.start_line, sym.end_line
+                        )));
+                    };
+                    let slice = &output[sym_b..sym_e];
+                    let rel_hint = edit
+                        .line_hint
+                        .map(|h| h.saturating_sub(sym.start_line - 1).max(1));
+                    let replacements = match_anchor_replacements(
+                        slice,
+                        &edit.old_text,
+                        &edit.new_text,
+                        rel_hint,
+                        replace_all || edit.replace_all,
+                        ending,
+                        None,
+                    )
+                    .map_err(|msg| {
+                        invalid(format!(
+                            "inside symbol `{}` (L{}-L{}): {msg}",
+                            sym.qualified_name, sym.start_line, sym.end_line
+                        ))
+                    })?;
+                    for (s, e, body) in replacements.into_iter().rev() {
+                        let abs_s = sym_b + s;
+                        let abs_e = sym_b + e;
+                        output.replace_range(abs_s..abs_e, &body);
+                        adjust_ranges(&mut ranges, abs_s, abs_e, body.len());
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // 3) Explicit 1-based line-range edit
         if let (Some(start), Some(end)) = (edit.start_line, edit.end_line) {
             let expected = (!edit.old_text.is_empty()).then_some(edit.old_text.as_str());
             let (begin, finish, body) =
@@ -854,135 +1001,20 @@ pub fn text_edits_with_ranges_replace_all(
             continue;
         }
         if edit.old_text.is_empty() {
-            return Err(invalid("old_text must be a nonempty unique anchor (or provide start_line + end_line); insert by retaining the anchor in new_text".into()));
+            return Err(invalid("old_text must be a nonempty unique anchor (or provide start_line + end_line, start_anchor, or symbol); insert by retaining the anchor in new_text".into()));
         }
-        // Model excerpts commonly use LF for a CRLF file. Match exact bytes first,
-        // then newline-normalized bytes, then trailing-whitespace-normalized full lines,
-        // then uniform leading-indentation-shifted full lines (auto-reindenting new_text),
-        // then a unique whole-line core with verified unchanged edge context,
-        // then a conservative Unicode typography normalization,
-        // and finally a conservative formatter/whitespace-collapsed unique match.
-        let normalized = normalize(&edit.old_text).replace('\n', ending);
-        let replacement = normalize(&edit.new_text).replace('\n', ending);
-        let old_preview = old_text_preview(&edit.old_text);
-        let not_found_error = |current: &str| {
-            invalid(match closest_lines(current, &edit.old_text) {
-                Some(lines) => format!("old_text not found ({old_preview}); no edits applied. The closest {lines}\nCopy old_text exactly from these lines, without the line numbers."),
-                None => format!("old_text not found ({old_preview}), and no line of it appears in the file; no edits applied"),
-            })
-        };
-        let replacements: Vec<(usize, usize, String)> = if output.contains(&edit.old_text) {
-            if replace_all || edit.replace_all {
-                output
-                    .match_indices(&edit.old_text)
-                    .map(|(start, _)| (start, start + edit.old_text.len(), replacement.clone()))
-                    .collect()
-            } else {
-                let start = select_anchor(&output, &edit.old_text, edit.line_hint).map_err(invalid)?;
-                vec![(start, start + edit.old_text.len(), replacement.clone())]
-            }
-        } else if output.contains(&normalized) {
-            if replace_all || edit.replace_all {
-                output
-                    .match_indices(&normalized)
-                    .map(|(start, _)| (start, start + normalized.len(), replacement.clone()))
-                    .collect()
-            } else {
-                let start = select_anchor(&output, &normalized, edit.line_hint).map_err(invalid)?;
-                vec![(start, start + normalized.len(), replacement.clone())]
-            }
-        } else {
-            let ws_matches = find_trailing_ws_spans(&output, &edit.old_text);
-            if !ws_matches.is_empty() {
-                if replace_all || edit.replace_all {
-                    let mut filtered = Vec::new();
-                    let mut cursor = 0usize;
-                    for (s, e) in ws_matches {
-                        if s >= cursor {
-                            filtered.push((s, e, replacement.clone()));
-                            cursor = e;
-                        }
-                    }
-                    filtered
-                } else {
-                    let (s, e) = select_span(&output, &ws_matches, edit.line_hint).map_err(invalid)?;
-                    vec![(s, e, replacement.clone())]
-                }
-            } else {
-                let (old_base, indent_matches) = find_indent_shifted_spans(&output, &edit.old_text);
-                if indent_matches.is_empty() {
-                    let all = replace_all || edit.replace_all;
-                    let trimmed_context = if all {
-                        None
-                    } else {
-                        find_trimmed_context_span(&output, &edit.old_text, &edit.new_text, edit.line_hint)
-                    };
-                    if let Some(fallback) = trimmed_context {
-                        vec![fallback]
-                    } else {
-                        let spans = find_typography_spans(&output, &edit.old_text, all);
-                        if spans.is_empty() {
-                            if !all {
-                                if let Some(fallback) = find_collapsed_ws_match(
-                                    &output,
-                                    &edit.old_text,
-                                    &edit.new_text,
-                                    edit.line_hint,
-                                    ending,
-                                )
-                                .map_err(invalid)?
-                                {
-                                    vec![fallback]
-                                } else {
-                                    return Err(not_found_error(&output));
-                                }
-                            } else {
-                                return Err(not_found_error(&output));
-                            }
-                        } else if all {
-                            spans.into_iter().map(|(s, e)| (s, e, replacement.clone())).collect()
-                        } else {
-                            let (s, e) = select_span(&output, &spans, edit.line_hint).map_err(invalid)?;
-                            vec![(s, e, replacement.clone())]
-                        }
-                    }
-                } else {
-                    let selected_matches: Vec<IndentMatch> = if replace_all || edit.replace_all {
-                        let mut filtered = Vec::new();
-                        let mut cursor = 0usize;
-                        for m in indent_matches {
-                            if m.span.0 >= cursor {
-                                cursor = m.span.1;
-                                filtered.push(m);
-                            }
-                        }
-                        filtered
-                    } else {
-                        let raw_spans: Vec<(usize, usize)> = indent_matches.iter().map(|m| m.span).collect();
-                        let chosen = select_span(&output, &raw_spans, edit.line_hint).map_err(invalid)?;
-                        let matched = indent_matches
-                            .into_iter()
-                            .find(|m| m.span == chosen)
-                            .expect("selected span comes from indent_matches");
-                        vec![matched]
-                    };
-                    let mut reindented = Vec::with_capacity(selected_matches.len());
-                    for m in selected_matches {
-                        let Some(new_body) = reindent_replacement(
-                            &edit.new_text,
-                            &old_base,
-                            &m.file_base,
-                            m.mode,
-                            ending,
-                        ) else {
-                            return Err(not_found_error(&output));
-                        };
-                        reindented.push((m.span.0, m.span.1, new_body));
-                    }
-                    reindented
-                }
-            }
-        };
+
+        let replacements = match_anchor_replacements(
+            &output,
+            &edit.old_text,
+            &edit.new_text,
+            edit.line_hint,
+            replace_all || edit.replace_all,
+            ending,
+            path,
+        )
+        .map_err(invalid)?;
+
         for (start, end, body) in replacements.into_iter().rev() {
             output.replace_range(start..end, &body);
             adjust_ranges(&mut ranges, start, end, body.len());
@@ -990,5 +1022,161 @@ pub fn text_edits_with_ranges_replace_all(
     }
     ranges.sort_by_key(|r| r.0);
     Ok((output, ranges))
+}
+
+fn match_anchor_replacements(
+    output: &str,
+    old_text: &str,
+    new_text: &str,
+    line_hint: Option<usize>,
+    all: bool,
+    ending: &str,
+    path: Option<&Path>,
+) -> std::result::Result<Vec<(usize, usize, String)>, String> {
+    // Multi-tier anchor matching:
+    // 1) Exact bytes
+    // 2) Newline-normalized bytes
+    // 3) Trailing-whitespace-normalized full lines
+    // 4) Uniform leading-indentation-shifted full lines (auto-reindenting new_text)
+    // 5) Unique whole-line core with verified unchanged edge context
+    // 6) Conservative Unicode typography normalization
+    // 7) Formatter/whitespace-collapsed unique match
+    // 8) Compiler-grade lexical token-stream match (ignoring comments, wrapping & trailing commas)
+    let normalized = normalize(old_text).replace('\n', ending);
+    let replacement = normalize(new_text).replace('\n', ending);
+    let old_preview = old_text_preview(old_text);
+    let not_found_error = |current: &str| {
+        match closest_lines_with_start(current, old_text) {
+            Some((closest_ln, lines)) => {
+                let sym_hint = path
+                    .and_then(|p| {
+                        let spans =
+                            qa_code_index::index::symbol_span::extract_file_symbol_spans(p, current);
+                        qa_code_index::index::symbol_span::enclosing_symbol_at_line(&spans, closest_ln)
+                            .map(|s| {
+                                format!(
+                                    "\nInside AST symbol `{}` (lines {}-{}). Tip: you can pass `symbol: \"{}\"` to scope or replace this symbol directly.",
+                                    s.qualified_name, s.start_line, s.end_line, s.qualified_name
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "old_text not found ({old_preview}); no edits applied. The closest {lines}\nCopy old_text exactly from these lines, without the line numbers.{sym_hint}"
+                )
+            }
+            None => format!(
+                "old_text not found ({old_preview}), and no line of it appears in the file; no edits applied"
+            ),
+        }
+    };
+
+    if output.contains(old_text) {
+        if all {
+            return Ok(output
+                .match_indices(old_text)
+                .map(|(start, _)| (start, start + old_text.len(), replacement.clone()))
+                .collect());
+        } else {
+            let start = select_anchor(output, old_text, line_hint)?;
+            return Ok(vec![(start, start + old_text.len(), replacement)]);
+        }
+    }
+    if output.contains(&normalized) {
+        if all {
+            return Ok(output
+                .match_indices(&normalized)
+                .map(|(start, _)| (start, start + normalized.len(), replacement.clone()))
+                .collect());
+        } else {
+            let start = select_anchor(output, &normalized, line_hint)?;
+            return Ok(vec![(start, start + normalized.len(), replacement)]);
+        }
+    }
+
+    let ws_matches = find_trailing_ws_spans(output, old_text);
+    if !ws_matches.is_empty() {
+        if all {
+            let mut filtered = Vec::new();
+            let mut cursor = 0usize;
+            for (s, e) in ws_matches {
+                if s >= cursor {
+                    filtered.push((s, e, replacement.clone()));
+                    cursor = e;
+                }
+            }
+            return Ok(filtered);
+        } else {
+            let (s, e) = select_span(output, &ws_matches, line_hint)?;
+            return Ok(vec![(s, e, replacement)]);
+        }
+    }
+
+    let (old_base, indent_matches) = find_indent_shifted_spans(output, old_text);
+    if !indent_matches.is_empty() {
+        let selected_matches: Vec<IndentMatch> = if all {
+            let mut filtered = Vec::new();
+            let mut cursor = 0usize;
+            for m in indent_matches {
+                if m.span.0 >= cursor {
+                    cursor = m.span.1;
+                    filtered.push(m);
+                }
+            }
+            filtered
+        } else {
+            let raw_spans: Vec<(usize, usize)> = indent_matches.iter().map(|m| m.span).collect();
+            let chosen = select_span(output, &raw_spans, line_hint)?;
+            let matched = indent_matches
+                .into_iter()
+                .find(|m| m.span == chosen)
+                .expect("selected span comes from indent_matches");
+            vec![matched]
+        };
+        let mut reindented = Vec::with_capacity(selected_matches.len());
+        for m in selected_matches {
+            let Some(new_body) =
+                reindent_replacement(new_text, &old_base, &m.file_base, m.mode, ending)
+            else {
+                return Err(not_found_error(output));
+            };
+            reindented.push((m.span.0, m.span.1, new_body));
+        }
+        return Ok(reindented);
+    }
+
+    if !all
+        && let Some(fallback) = find_trimmed_context_span(output, old_text, new_text, line_hint)
+    {
+        return Ok(vec![fallback]);
+    }
+
+    let spans = find_typography_spans(output, old_text, all);
+    if !spans.is_empty() {
+        if all {
+            return Ok(spans
+                .into_iter()
+                .map(|(s, e)| (s, e, replacement.clone()))
+                .collect());
+        } else {
+            let (s, e) = select_span(output, &spans, line_hint)?;
+            return Ok(vec![(s, e, replacement)]);
+        }
+    }
+
+    if !all {
+        if let Some(fallback) =
+            find_collapsed_ws_match(output, old_text, new_text, line_hint, ending)?
+        {
+            return Ok(vec![fallback]);
+        }
+        if let Some(fallback) =
+            token_match::find_token_stream_match(output, old_text, new_text, line_hint, ending)?
+        {
+            return Ok(vec![fallback]);
+        }
+    }
+
+    Err(not_found_error(output))
 }
 

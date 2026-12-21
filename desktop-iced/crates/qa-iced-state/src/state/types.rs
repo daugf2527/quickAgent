@@ -306,6 +306,7 @@ pub enum ConfirmAction {
     UndoTurnChanges(String, usize),
     RewindToTurn(String, usize),
     DeleteWorkspaceEntry(String),
+    DiscardDirtyTab(usize),
 }
 
 #[derive(Debug, Clone)]

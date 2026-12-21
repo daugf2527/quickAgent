@@ -882,3 +882,210 @@ fn collapsed_ws_fallback_preserves_safety_guards() {
     assert!(updated.contains("fn first() {\n    let retained = after\n"));
     assert!(updated.contains("fn second() {\n    let retained = true;\n"));
 }
+
+#[test]
+fn ast_symbol_replace_insert_and_scoped_edit_inside_work_across_languages() {
+    use crate::tools::SymbolEditMode;
+
+    // 1. Rust: `edit_inside` scopes identical `return 0;` to the named method without ambiguity
+    let rust_src = concat!(
+        "pub struct Worker;\n",
+        "impl Worker {\n",
+        "    pub fn alpha(&self) -> i32 {\n",
+        "        return 0;\n",
+        "    }\n",
+        "    pub fn beta(&self) -> i32 {\n",
+        "        return 0;\n",
+        "    }\n",
+        "}\n",
+    );
+    let (updated, _) = text_edits_for_path(
+        Some(Path::new("src/worker.rs")),
+        rust_src,
+        &[crate::tools::TextEdit {
+            symbol: Some("Worker::beta".into()),
+            old_text: "return 0;".into(),
+            new_text: "return 42;".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(updated.contains("fn alpha(&self) -> i32 {\n        return 0;"));
+    assert!(updated.contains("fn beta(&self) -> i32 {\n        return 42;"));
+
+    // 2. Rust: whole-symbol `replace` + `insert_after`
+    let (updated2, _) = text_edits_for_path(
+        Some(Path::new("src/worker.rs")),
+        &updated,
+        &[
+            crate::tools::TextEdit {
+                symbol: Some("Worker::alpha".into()),
+                new_text: "    pub fn alpha(&self) -> i32 {\n        100\n    }".into(),
+                ..Default::default()
+            },
+            crate::tools::TextEdit {
+                symbol: Some("Worker::beta".into()),
+                symbol_mode: Some(SymbolEditMode::InsertAfter),
+                new_text: "    pub fn gamma(&self) -> i32 { 7 }".into(),
+                ..Default::default()
+            },
+        ],
+        false,
+    )
+    .unwrap();
+    assert!(updated2.contains("pub fn alpha(&self) -> i32 {\n        100\n    }"));
+    assert!(updated2.contains("pub fn gamma(&self) -> i32 { 7 }"));
+
+    // 3. TypeScript & Python symbol replacement
+    let ts_src = "export class Api {\n  ping(): string {\n    return 'old';\n  }\n}\n";
+    let (ts_out, _) = text_edits_for_path(
+        Some(Path::new("src/api.ts")),
+        ts_src,
+        &[crate::tools::TextEdit {
+            symbol: Some("Api.ping".into()),
+            new_text: "  ping(): string {\n    return 'pong';\n  }".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(ts_out.contains("return 'pong';"));
+
+    let py_src = "class Job:\n    def run(self):\n        return 1\n";
+    let (py_out, _) = text_edits_for_path(
+        Some(Path::new("job.py")),
+        py_src,
+        &[crate::tools::TextEdit {
+            symbol: Some("Job.run".into()),
+            old_text: "return 1".into(),
+            new_text: "return 2".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(py_out.contains("return 2"));
+}
+
+#[test]
+fn hashline_anchors_verify_auto_relocate_on_drift_and_reject_mismatches() {
+    let original = "line_a\nlet target_val = compute(123);\nlet tail_val = 999;\n";
+    let h_target = line_hash("let target_val = compute(123);");
+    let h_tail = line_hash("let tail_val = 999;");
+
+    // Exact anchor match
+    let (res, _) = text_edits_for_path(
+        None,
+        original,
+        &[crate::tools::TextEdit {
+            start_anchor: Some(format!("2#{h_target}")),
+            end_anchor: Some(format!("3#{h_tail}")),
+            new_text: "let target_val = compute(456);\nlet tail_val = 1000;".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(res.contains("compute(456)"));
+    assert!(res.contains("tail_val = 1000"));
+
+    // Drifted file (+3 prepended lines): stale line number `2#<hash>` still auto-relocates uniquely!
+    let drifted = format!("// prepended 1\n// prepended 2\n// prepended 3\n{original}");
+    let (relocated, _) = text_edits_for_path(
+        None,
+        &drifted,
+        &[crate::tools::TextEdit {
+            start_anchor: Some(format!("L2#{}", &h_target[..2])),
+            new_text: "let target_val = relocated_ok();".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    assert!(relocated.contains("relocated_ok()"));
+
+    // Mismatched hash fails safely and shows actual hashed nearby lines
+    let err = text_edits_for_path(
+        None,
+        original,
+        &[crate::tools::TextEdit {
+            start_anchor: Some("2#0000".into()),
+            new_text: "boom".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("did not match") && err.contains(&format!("L2#{h_target}|")));
+}
+
+#[test]
+fn token_stream_fallback_handles_inline_comments_and_wrapping_with_guardrails() {
+    // Source contains inline comments + multi-line wrapping + trailing comma that agent omitted in old_text
+    let src = concat!(
+        "fn setup() {\n",
+        "    let cfg = Config::build(\n",
+        "        /* host */ \"127.0.0.1\",\n",
+        "        // default port\n",
+        "        8080,\n",
+        "    );\n",
+        "}\n",
+    );
+    let (updated, _) = text_edits_for_path(
+        Some(Path::new("src/cfg.rs")),
+        src,
+        &[crate::tools::TextEdit {
+            old_text: "  let cfg = Config::build(\"127.0.0.1\", 8080);".into(),
+            new_text: "  let cfg = Config::build(\"0.0.0.0\", 9090);".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap();
+    // Auto-reindents to 4 spaces matching the target file!
+    assert!(updated.contains("    let cfg = Config::build(\"0.0.0.0\", 9090);"));
+
+    // Guardrail: short (<6 tokens) anchor must NOT match via token-stream fallback
+    let short_err = text_edits_for_path(
+        Some(Path::new("src/cfg.rs")),
+        "fn f() {\n    let x = /* c */ 1;\n}\n",
+        &[crate::tools::TextEdit {
+            old_text: "let x = 1;".into(),
+            new_text: "let x = 2;".into(),
+            ..Default::default()
+        }],
+        false,
+    );
+    assert!(short_err.is_err());
+}
+
+#[test]
+fn not_found_error_includes_enclosing_ast_symbol_hint() {
+    let src = concat!(
+        "pub struct Router;\n",
+        "impl Router {\n",
+        "    pub fn dispatch(&self, path: &str) -> bool {\n",
+        "        let normalized = path.trim();\n",
+        "        !normalized.is_empty()\n",
+        "    }\n",
+        "}\n",
+    );
+    let err = text_edits_for_path(
+        Some(Path::new("src/router.rs")),
+        src,
+        &[crate::tools::TextEdit {
+            old_text: "        let normalized = path.trim();\n        normalized.len() > 0".into(),
+            new_text: "        true".into(),
+            ..Default::default()
+        }],
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("Inside AST symbol `Router::dispatch` (lines 3-6)"),
+        "expected enclosing symbol hint, got: {err}"
+    );
+}

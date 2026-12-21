@@ -156,7 +156,7 @@ pub fn build_index_scoped(
 
 pub struct ParsedTsFile {
     parse_error: Option<String>,
-    symbols: Vec<TsSymbol>,
+    pub(in crate::index) symbols: Vec<TsSymbol>,
     re_exports: Vec<TsReExport>,
 }
 

@@ -730,13 +730,13 @@ fn build_index_scoped(
     )?)
 }
 
-struct ParsedGoFile {
+pub(in crate::index) struct ParsedGoFile {
     parse_error: Option<String>,
     file: GoFileInfo,
-    symbols: Vec<GoSymbol>,
+    pub(in crate::index) symbols: Vec<GoSymbol>,
 }
 
-fn parse_go_file(root: &Path, path: &Path, content: &str) -> ParsedGoFile {
+pub(in crate::index) fn parse_go_file(root: &Path, path: &Path, content: &str) -> ParsedGoFile {
     let relative_path = relative_display(root, path);
     let lines: Vec<&str> = content.lines().collect();
     let mut symbols = Vec::new();

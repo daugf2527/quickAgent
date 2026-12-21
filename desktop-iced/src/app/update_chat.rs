@@ -10,10 +10,22 @@ impl QuickAgentApp {
     pub(super) fn update_chat(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::PinTask(tid, pinned) => {
+                self.state.open_row_menu = None;
+                if let Some(task) = self.state.tasks.iter_mut().find(|t| t.task_id == tid) {
+                    task.pinned = pinned;
+                    if pinned {
+                        task.archived = false;
+                    }
+                }
+                let save_cache = self.save_sidebar_cache();
+                let toast = self.notify_toast(
+                    if pinned { "已置顶此会话" } else { "已取消会话置顶" },
+                    false,
+                );
                 let Some(client) = self.state.client.clone() else {
-                    return Task::none();
+                    return Task::batch([save_cache, toast]);
                 };
-                Task::perform(
+                let sync = Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
                             let _ = client.update_session(&tid, json!({ "pinned": pinned }));
@@ -23,7 +35,8 @@ impl QuickAgentApp {
                         .unwrap_or_default()
                     },
                     Message::TasksRefreshed,
-                )
+                );
+                Task::batch([save_cache, toast, sync])
             }
             Message::ArchiveTask(tid, archived) => {
                 let Some(client) = self.state.client.clone() else {

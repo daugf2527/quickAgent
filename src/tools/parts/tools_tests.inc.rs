@@ -443,6 +443,8 @@
                 path: "demo.txt".to_string(),
                 start_line: 2,
                 end_line: 2,
+                start_anchor: None,
+                end_anchor: None,
                 replacement: "BETA".to_string(),
                 expected_old_text: Some("beta".to_string()),
                 expected_code_hash: None,
@@ -469,6 +471,8 @@
                 path: "demo.txt".to_string(),
                 start_line: 2,
                 end_line: 1,
+                start_anchor: None,
+                end_anchor: None,
                 replacement: "inserted".to_string(),
                 expected_old_text: None,
                 expected_code_hash: Some(hash),
@@ -486,6 +490,8 @@
                 path: "demo.txt".to_string(),
                 start_line: 3,
                 end_line: 1,
+                start_anchor: None,
+                end_anchor: None,
                 replacement: "nope".to_string(),
                 expected_old_text: None,
                 expected_code_hash: Some(response.code_hash),
@@ -517,6 +523,7 @@
         assert!(wrote.index_refresh["error"].as_str().unwrap().starts_with("L1:8: trailing comma"), "{}", wrote.index_refresh);
         let fixed = workspace.replace_range(ReplaceRangeRequest {
             workspace_root: None, path: "config.json".into(), start_line: 1, end_line: 1,
+            start_anchor: None, end_anchor: None,
             replacement: "{\"a\":1}".into(), expected_old_text: None, expected_code_hash: Some(wrote.code_hash),
         }).unwrap();
         assert_eq!(fixed.index_refresh["status"], "syntax_ok");

@@ -11,10 +11,13 @@ use std::{
 };
 
 mod fuzzy_match;
+pub mod hashline;
+mod token_match;
 #[cfg(test)]
 mod tests;
 
-pub use fuzzy_match::text_edits_with_ranges_replace_all;
+pub use fuzzy_match::{text_edits_for_path, text_edits_with_ranges_replace_all};
+pub use hashline::{format_hashed_line, line_hash, resolve_hash_anchor};
 #[cfg(test)]
 #[allow(unused_imports)]
 use fuzzy_match::*;
@@ -566,7 +569,26 @@ fn numbered(lines: &[&str], first: usize, count: usize) -> String {
 /// lines agree on, ignoring indentation; for a single line with a small
 /// difference, the line sharing the most words with it. None when nothing
 /// in the file resembles it.
-pub(super) fn closest_lines(source: &str, old_text: &str) -> Option<String> {
+/// Convert a 1-based inclusive line range into byte offsets `(start_byte, end_byte)` in `source`.
+pub(super) fn line_range_bytes(source: &str, start_line: usize, end_line: usize) -> Option<(usize, usize)> {
+    if start_line == 0 || end_line < start_line {
+        return None;
+    }
+    let spans: Vec<(usize, usize)> = source
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let begin = *offset;
+            *offset += line.len();
+            Some((begin, *offset))
+        })
+        .collect();
+    if end_line > spans.len() {
+        return None;
+    }
+    Some((spans[start_line - 1].0, spans[end_line - 1].1))
+}
+
+pub(super) fn closest_lines_with_start(source: &str, old_text: &str) -> Option<(usize, String)> {
     let lines: Vec<&str> = source.lines().collect();
     let old: Vec<&str> = old_text.lines().collect();
     let mut at = std::collections::HashMap::<&str, Vec<usize>>::new();
@@ -575,7 +597,6 @@ pub(super) fn closest_lines(source: &str, old_text: &str) -> Option<String> {
     }
     let mut votes = std::collections::HashMap::<usize, usize>::new();
     for (j, line) in old.iter().enumerate() {
-        // Braces and blank lines match everywhere and say nothing.
         if line.trim().len() < 4 {
             continue;
         }
@@ -597,7 +618,15 @@ pub(super) fn closest_lines(source: &str, old_text: &str) -> Option<String> {
     })?;
     let first = start.saturating_sub(1);
     let count = (old.len() + 2).min(30);
-    Some(format!("lines in the file now are {}-{}:\n{}", first + 1, (first + count).min(lines.len()), numbered(&lines, first, count)))
+    Some((
+        start + 1,
+        format!("lines in the file now are {}-{}:\n{}", first + 1, (first + count).min(lines.len()), numbered(&lines, first, count)),
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn closest_lines(source: &str, old_text: &str) -> Option<String> {
+    closest_lines_with_start(source, old_text).map(|(_, msg)| msg)
 }
 
 pub(super) fn select_anchor(source: &str, anchor: &str, hint: Option<usize>) -> std::result::Result<usize, String> {

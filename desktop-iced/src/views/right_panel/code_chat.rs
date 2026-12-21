@@ -341,7 +341,7 @@ pub fn view_code_chat_dock<'a>(
         };
 
         let mut list = column![].spacing(4).width(Length::Fill);
-        let filtered: Vec<&crate::kernel::TaskItem> = app
+        let mut filtered: Vec<&crate::kernel::TaskItem> = app
             .tasks
             .iter()
             .filter(|t| !t.archived)
@@ -365,8 +365,14 @@ pub fn view_code_chat_dock<'a>(
                     .contains(&q)
                     || t.prompt.to_lowercase().contains(&q)
             })
-            .take(40)
             .collect();
+        filtered.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        filtered.truncate(40);
 
         if filtered.is_empty() {
             list = list.push(
@@ -410,34 +416,60 @@ pub fn view_code_chat_dock<'a>(
                         .unwrap_or_else(|| "代码".into())
                 };
                 list = list.push(
-                    button(
-                        column![
-                            row![
-                                leaf_dot(5.5, if is_cur { brand } else { ink4 }),
-                                text(short)
-                                    .size(12.0)
-                                    .font(if is_cur { bold_font() } else { ui_font() })
+                    row![
+                        button(
+                            column![
+                                row![
+                                    leaf_dot(5.5, if is_cur { brand } else { ink4 }),
+                                    text(short)
+                                        .size(12.0)
+                                        .font(if is_cur { bold_font() } else { ui_font() })
+                                        .shaping(text::Shaping::Advanced)
+                                        .color(if is_cur { ink1 } else { ink2 }),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                                text(format!("{rel} · {ws_tag}"))
+                                    .size(10.5)
                                     .shaping(text::Shaping::Advanced)
-                                    .color(if is_cur { ink1 } else { ink2 }),
+                                    .color(ink4),
                             ]
-                            .spacing(6)
+                            .spacing(2),
+                        )
+                        .width(Length::Fill)
+                        .padding([7, 10])
+                        .style(flat_button(
+                            if is_cur { p.brand_mist } else { p.bg_paper },
+                            p.bg_tint_hover,
+                            ink1,
+                            10.0.into(),
+                        ))
+                        .on_press(Message::CodeChatSelectTask(t.task_id.clone())),
+                        button(
+                            container(ui_icon(
+                                UiIcon::Pin,
+                                13.0,
+                                if t.pinned { brand } else { ink4 },
+                            ))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(Alignment::Center)
                             .align_y(Alignment::Center),
-                            text(format!("{rel} · {ws_tag}"))
-                                .size(10.5)
-                                .shaping(text::Shaping::Advanced)
-                                .color(ink4),
-                        ]
-                        .spacing(2),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 10])
-                    .style(flat_button(
-                        if is_cur { p.brand_mist } else { p.bg_paper },
-                        p.bg_tint_hover,
-                        ink1,
-                        10.0.into(),
-                    ))
-                    .on_press(Message::CodeChatSelectTask(t.task_id.clone())),
+                        )
+                        .width(Length::Fixed(28.0))
+                        .height(Length::Fixed(28.0))
+                        .padding(0)
+                        .style(flat_button(
+                            if t.pinned { p.brand_soft } else { Color::TRANSPARENT },
+                            p.bg_tint_hover,
+                            ink1,
+                            8.0.into(),
+                        ))
+                        .on_press(Message::PinTask(t.task_id.clone(), !t.pinned)),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
                 );
             }
         }

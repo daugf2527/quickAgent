@@ -2,7 +2,7 @@
 //! and 1:1 React-aligned `Sidebar` (zero TopBar, zero Notes/Memory leftovers).
 
 use crate::icons::{DockIcon, UiIcon, brand_mark, dock_icon, ui_icon};
-use crate::kernel::{compact_relative_time, filter_and_sort_tasks, group_projects};
+use crate::kernel::{compact_relative_time, filter_and_sort_tasks, group_projects, workspace_basename};
 use crate::state::*;
 use crate::text_cache::MacTextCache;
 use crate::theme::*;
@@ -185,9 +185,9 @@ pub fn view_dock<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
     );
 
     let pin_tip = if app.window_pinned {
-        "取消窗口置顶（当前已置顶 · Ctrl+Shift+P）"
+        "取消窗口置顶（当前已置顶 · Ctrl+Alt+P）"
     } else {
-        "置顶窗口（保持在最前 · Ctrl+Shift+P）"
+        "置顶窗口（保持在最前 · Ctrl+Alt+P）"
     };
     let pin_btn = paper_tooltip(
         button(
@@ -592,7 +592,7 @@ pub fn view_sidebar<'a>(
     let title_max_units = ((sidebar_layout_width - 96.0) / 7.6).clamp(11.0, 48.0) as usize;
     let title_wrap_w = (sidebar_layout_width - 78.0).max(106.0);
 
-    let render_session_row = |task: &crate::kernel::TaskItem, nested: bool| -> Element<'a, Message> {
+    let render_session_row = |task: &crate::kernel::TaskItem, nested: bool, show_ws_tag: bool| -> Element<'a, Message> {
         let active = app.active_task_id.as_deref() == Some(task.task_id.as_str())
             && !app.hero_mode;
         let running = matches!(
@@ -695,12 +695,26 @@ pub fn view_sidebar<'a>(
                 ));
             }
         } else {
-            let meta_line = match (rel_time.is_empty(), model_tag.is_empty()) {
-                (false, false) => format!("{rel_time} · {model_tag}"),
-                (false, true) => rel_time,
-                (true, false) => model_tag.to_string(),
-                (true, true) => String::new(),
+            let ws_tag = if show_ws_tag && !task.is_chat() {
+                task.workspace
+                    .as_deref()
+                    .filter(|w| !w.trim().is_empty())
+                    .map(workspace_basename)
+                    .unwrap_or_default()
+            } else {
+                String::new()
             };
+            let mut parts = Vec::new();
+            if !ws_tag.is_empty() {
+                parts.push(ws_tag);
+            }
+            if !rel_time.is_empty() {
+                parts.push(rel_time);
+            }
+            if !model_tag.is_empty() && parts.len() < 2 {
+                parts.push(model_tag.to_string());
+            }
+            let meta_line = parts.join(" · ");
             if !meta_line.is_empty() {
                 sub_row = sub_row.push(cache.render_text(
                     &meta_line,
@@ -712,9 +726,6 @@ pub fn view_sidebar<'a>(
                     false,
                 ));
             }
-        }
-        if task.pinned {
-            sub_row = sub_row.push(ui_icon(UiIcon::Pin, 11.0, brand));
         }
         text_col = text_col.push(sub_row);
 
@@ -819,6 +830,32 @@ pub fn view_sidebar<'a>(
             space().width(Length::Fixed(24.0)).into()
         };
 
+        let pin_badge: Element<'a, Message> = if task.pinned {
+            paper_tooltip(
+                button(
+                    container(ui_icon(UiIcon::Pin, 12.5, brand))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(22.0))
+                .padding(0)
+                .style(flat_button(
+                    Color::TRANSPARENT,
+                    p.brand_soft,
+                    brand,
+                    6.0.into(),
+                ))
+                .on_press(Message::PinTask(task.task_id.clone(), false)),
+                "取消置顶 (Alt+Shift+P)",
+                p,
+            )
+        } else {
+            space().width(Length::Fixed(0.0)).into()
+        };
+
         let row_bg = if active {
             p.brand_soft
         } else if row_hovered {
@@ -828,7 +865,7 @@ pub fn view_sidebar<'a>(
         };
         let row_line = mouse_area(
             container(
-                row![main_btn, dots_slot]
+                row![main_btn, pin_badge, dots_slot]
                     .spacing(2)
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
@@ -869,20 +906,41 @@ pub fn view_sidebar<'a>(
                         RenameTarget::Session(tid.clone()),
                         clean_title.clone(),
                     )),
-                    button(
-                        text(if task.pinned { "取消置顶" } else { "置顶" })
-                            .size(11.0)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                    )
-                    .padding([3, 7])
-                    .style(flat_button(
-                        Color::TRANSPARENT,
-                        p.bg_tint_hover,
-                        ink1,
-                        6.0.into(),
-                    ))
-                    .on_press(Message::PinTask(tid.clone(), !task.pinned)),
+                    paper_tooltip(
+                        button(
+                            row![
+                                ui_icon(
+                                    UiIcon::Pin,
+                                    11.5,
+                                    if task.pinned { brand } else { ink2 },
+                                ),
+                                text(if task.pinned { "取消置顶" } else { "置顶" })
+                                    .size(11.0)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if task.pinned { brand_deep } else { ink2 }),
+                            ]
+                            .spacing(3)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([3, 7])
+                        .style(flat_button(
+                            if task.pinned {
+                                p.brand_soft
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                            p.bg_tint_hover,
+                            ink1,
+                            6.0.into(),
+                        ))
+                        .on_press(Message::PinTask(tid.clone(), !task.pinned)),
+                        if task.pinned {
+                            "取消置顶此会话 (Alt+Shift+P)"
+                        } else {
+                            "置顶此会话 (Alt+Shift+P)"
+                        },
+                        p,
+                    ),
                     button(
                         text(if task.archived { "取消归档" } else { "归档" })
                             .size(11.0)
@@ -954,8 +1012,55 @@ pub fn view_sidebar<'a>(
             .padding([12, 6]),
         );
     } else if app.sidebar_mode == SidebarMode::Code {
+        let show_pinned_section = !app.show_archived && q_lower.is_empty();
+        let pinned_code: Vec<&crate::kernel::TaskItem> = if show_pinned_section {
+            filtered
+                .iter()
+                .filter(|t| !t.is_chat() && t.pinned)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let remaining_for_projects: Vec<crate::kernel::TaskItem> = if pinned_code.is_empty() {
+            filtered.clone()
+        } else {
+            filtered
+                .iter()
+                .filter(|t| t.is_chat() || !t.pinned)
+                .cloned()
+                .collect()
+        };
+
+        if !pinned_code.is_empty() {
+            list_col = list_col.push(
+                container(
+                    row![
+                        ui_icon(UiIcon::Pin, 11.5, brand),
+                        text(format!("已置顶 ({})", pinned_code.len()))
+                            .size(11.0)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding {
+                    top: 2.0,
+                    right: 4.0,
+                    bottom: 2.0,
+                    left: 6.0,
+                }),
+            );
+            let mut pinned_col = column![].spacing(2).width(Length::Fill);
+            for t in &pinned_code {
+                pinned_col = pinned_col.push(render_session_row(t, false, true));
+            }
+            list_col = list_col.push(pinned_col);
+        }
+
         let (groups, ungrouped) =
-            group_projects(&app.projects, &filtered, &app.active_workspace());
+            group_projects(&app.projects, &remaining_for_projects, &app.active_workspace());
         let visible_groups: Vec<_> = groups
             .into_iter()
             .filter(|g| {
@@ -1176,7 +1281,7 @@ pub fn view_sidebar<'a>(
             if !collapsed {
                 let mut sub = column![].spacing(2).width(Length::Fill);
                 for t in &group.tasks {
-                    sub = sub.push(render_session_row(t, true));
+                    sub = sub.push(render_session_row(t, true, false));
                 }
                 proj_col = proj_col.push(sub);
             }
@@ -1201,11 +1306,11 @@ pub fn view_sidebar<'a>(
                 }),
             );
             for t in &ungrouped {
-                list_col = list_col.push(render_session_row(t, false));
+                list_col = list_col.push(render_session_row(t, false, false));
             }
         }
 
-        if visible_groups.is_empty() && ungrouped.is_empty() {
+        if pinned_code.is_empty() && visible_groups.is_empty() && ungrouped.is_empty() {
             let empty_msg = if !q_lower.is_empty() {
                 "没有匹配的会话"
             } else if app.show_archived {
@@ -1247,8 +1352,56 @@ pub fn view_sidebar<'a>(
                 .padding([16, 8]),
             );
         } else {
-            for t in chats {
-                list_col = list_col.push(render_session_row(t, false));
+            let show_pinned_section = !app.show_archived && q_lower.is_empty();
+            let (pinned_chats, regular_chats): (Vec<_>, Vec<_>) = if show_pinned_section {
+                chats.into_iter().partition(|t| t.pinned)
+            } else {
+                (Vec::new(), chats)
+            };
+            if !pinned_chats.is_empty() {
+                list_col = list_col.push(
+                    container(
+                        row![
+                            ui_icon(UiIcon::Pin, 11.5, brand),
+                            text(format!("已置顶 ({})", pinned_chats.len()))
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding {
+                        top: 2.0,
+                        right: 4.0,
+                        bottom: 2.0,
+                        left: 6.0,
+                    }),
+                );
+                for t in pinned_chats {
+                    list_col = list_col.push(render_session_row(t, false, false));
+                }
+                if !regular_chats.is_empty() {
+                    list_col = list_col.push(
+                        container(
+                            text("最近聊天")
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(sidebar_icon_ink),
+                        )
+                        .padding(Padding {
+                            top: 8.0,
+                            right: 4.0,
+                            bottom: 2.0,
+                            left: 6.0,
+                        }),
+                    );
+                }
+            }
+            for t in regular_chats {
+                list_col = list_col.push(render_session_row(t, false, false));
             }
         }
     }

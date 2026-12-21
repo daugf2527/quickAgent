@@ -14,7 +14,8 @@ impl QuickAgentApp {
     pub(super) fn update_chat_stream(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::SelectTask(task_id) => {
-                if self.state.active_task_id.as_deref() != Some(&task_id) {
+                let switched_task = self.state.active_task_id.as_deref() != Some(&task_id);
+                if switched_task {
                     self.detach_new_send(PermissionTarget::Main);
                 }
                 let mode = self.state.tasks.iter().find(|task| task.task_id == task_id)
@@ -25,8 +26,14 @@ impl QuickAgentApp {
                 self.state.hero_mode = false;
                 self.state.open_row_menu = None;
                 self.state.workspace_menu_open = false;
-                if self.state.active_task_id.as_deref() != Some(&task_id) {
+                if switched_task {
                     self.state.expanded_process.clear();
+                    self.state.flow.selected_turn = None;
+                    self.state.flow.selected_frame_id = None;
+                    self.state.flow.frames.clear();
+                    self.state.flow.turn_statuses.clear();
+                    self.state.flow.turn_status_error = None;
+                    self.state.flow.task_id = Some(task_id.clone());
                 }
                 self.state.switch_main_draft(mode, Some(task_id.clone()));
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
@@ -60,19 +67,39 @@ impl QuickAgentApp {
                 let load_permission = self.load_permission_task(task_id.clone());
                 let obs_client = client.clone();
                 let obs_tid = task_id.clone();
-                let load_events = Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            let page = client
-                                .get_task_events_tail(&task_id, INITIAL_CHAT_EVENT_WINDOW)
-                                .unwrap_or_default();
-                            (task_id, page)
-                        })
-                        .await
-                        .unwrap_or_default()
-                    },
-                    |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
-                );
+                let load_full_for_flow = self.state.chat_sub_view == ChatSubView::Flow;
+                let load_events = if load_full_for_flow {
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let events = client.get_task_events(&task_id).unwrap_or_default();
+                                (task_id, events)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(task_id, events)| Message::TaskEventsLoaded { task_id, events },
+                    )
+                } else {
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let page = client
+                                    .get_task_events_tail(&task_id, INITIAL_CHAT_EVENT_WINDOW)
+                                    .unwrap_or_default();
+                                (task_id, page)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        |(task_id, page)| Message::TaskEventsPageLoaded { task_id, page },
+                    )
+                };
+                let load_frames = if load_full_for_flow {
+                    self.update(Message::LoadTaskFrames)
+                } else {
+                    Task::none()
+                };
                 let load_obs = Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
@@ -85,7 +112,7 @@ impl QuickAgentApp {
                     },
                     Message::ObserverStateLoaded,
                 );
-                Task::batch([load_events, load_obs, load_permission, load_files])
+                Task::batch([load_events, load_frames, load_obs, load_permission, load_files])
             }
             Message::TaskEventsLoaded { task_id, events } => {
                 self.finish_task_events_load(
@@ -595,5 +622,35 @@ impl QuickAgentApp {
                 },
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod flow_switch_tests {
+    use super::*;
+    use iced::Size;
+
+    #[test]
+    fn select_task_resets_stale_flow_turn_while_show_blueprint_turn_keeps_target() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.active_task_id = Some("task-a".into());
+        app.state.chat_sub_view = ChatSubView::Flow;
+        app.state.flow.selected_turn = Some(1);
+        app.state.flow.selected_frame_id = Some("frame-1".into());
+
+        // Switching to another conversation must clear stale selected_turn.
+        let _ = app.update(Message::SelectTask("task-b".into()));
+        assert_eq!(app.state.active_task_id.as_deref(), Some("task-b"));
+        assert_eq!(app.state.flow.selected_turn, None);
+        assert_eq!(app.state.flow.selected_frame_id, None);
+        assert_eq!(app.state.flow.task_id.as_deref(), Some("task-b"));
+
+        // Jumping from Blueprint to a specific turn sets selected_turn after SelectTask.
+        let _ = app.update(Message::ShowBlueprintTurn {
+            task_id: "task-c".into(),
+            turn: 2,
+        });
+        assert_eq!(app.state.active_task_id.as_deref(), Some("task-c"));
+        assert_eq!(app.state.flow.selected_turn, Some(2));
     }
 }

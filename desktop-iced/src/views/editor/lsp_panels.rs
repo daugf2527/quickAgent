@@ -3,16 +3,14 @@
 
 use crate::icons::{UiIcon, material_file_icon, ui_icon};
 use crate::kernel::workspace_basename;
-use crate::preview_syntax;
 use crate::state::*;
+use crate::terminal_widget::{TerminalWidget, TerminalWidgetEvent};
 use crate::theme::*;
-use crate::views::preview_editor::{self, INSET, LINE_HEIGHT, NumberedEditor, code_editor_style};
 use crate::views::{mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{button, column, container, row, scrollable, space, text, text_editor};
+use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
-use iced_highlighter::Highlighter;
-use qa_lsp::{LspServerKind, LspServerStatus, LspSeverity};
+use qa_lsp::LspSeverity;
 
 fn editor_chip<'a>(
     label: String,
@@ -38,187 +36,6 @@ fn editor_chip<'a>(
         6.0.into(),
     ))
     .on_press(msg)
-    .into()
-}
-
-/// Top strip for Classic Cursor Editor Mode (`workspace · LSP status | 分屏 · 问题 · 返回对话`).
-pub fn view_editor_mode_header<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    let (ink1, ink3, brand, brand_deep) = (
-        rgba(p.ink_1),
-        rgba(p.ink_3),
-        rgba(p.brand),
-        rgba(p.brand_deep),
-    );
-    let ws = app.active_session_workspace();
-    let ws_name = if ws.trim().is_empty() {
-        "编辑器".to_string()
-    } else {
-        workspace_basename(&ws)
-    };
-
-    let active_kind = app
-        .active_preview_tab()
-        .and_then(|t| LspServerKind::from_path(&t.path));
-    let (lsp_dot, lsp_label) = match active_kind.and_then(|k| app.editor.lsp_status.get(&k)) {
-        Some(LspServerStatus::Ready(bin)) => (brand, bin.clone()),
-        Some(LspServerStatus::Starting(bin)) => (rgba(p.ochre), format!("启动中 · {bin}")),
-        Some(LspServerStatus::Unavailable(bin)) => (ink3, format!("未安装 {bin}")),
-        Some(LspServerStatus::Error(_)) => (rgba(p.coral), "LSP 异常 · 重启".into()),
-        _ => match active_kind {
-            Some(k) => (ink3, k.display_name().to_owned()),
-            None => (ink3, "纯文本".into()),
-        },
-    };
-
-    let (err_count, warn_count) = app.editor.diagnostic_counts();
-    let diag_label = if err_count > 0 || warn_count > 0 {
-        format!("问题 {err_count}E/{warn_count}W")
-    } else {
-        "问题 0".into()
-    };
-    let diag_color = if err_count > 0 {
-        rgba(p.coral)
-    } else if warn_count > 0 {
-        rgba(p.ochre)
-    } else {
-        brand_deep
-    };
-
-    let has_tab = app
-        .active_preview_tab()
-        .is_some_and(|t| !t.is_image && t.doc.as_ref().is_some_and(|d| !d.binary));
-
-    let lsp_pill = button(
-        row![
-            leaf_dot(5.5, lsp_dot),
-            text(lsp_label)
-                .size(10.5)
-                .font(mono_font())
-                .wrapping(text::Wrapping::None)
-                .shaping(text::Shaping::Advanced)
-                .color(if active_kind.is_some() { ink1 } else { ink3 }),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center),
-    )
-    .padding([3, 8])
-    .style(flat_button(
-        p.bg_tint_solid,
-        p.bg_tint_hover,
-        ink1,
-        999.0.into(),
-    ))
-    .on_press(Message::Editor(EditorMessage::LspRestart));
-
-    let mut actions = row![].spacing(4).align_y(Alignment::Center);
-    if has_tab {
-        actions = actions.push(editor_chip(
-            if app.editor.split_open {
-                "单栏".into()
-            } else {
-                "分屏".into()
-            },
-            app.editor.split_open,
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::ToggleSplitView),
-        ));
-    }
-
-    actions = actions
-        .push(editor_chip(
-            diag_label,
-            app.editor.bottom_panel_open && app.editor.bottom_tab == EditorBottomTab::Problems,
-            diag_color,
-            p,
-            Message::Editor(EditorMessage::ToggleBottomPanel(Some(
-                EditorBottomTab::Problems,
-            ))),
-        ))
-        .push(editor_chip(
-            "返回对话".into(),
-            false,
-            brand_deep,
-            p,
-            Message::ToggleEditorOverview,
-        ));
-
-    row![
-        ui_icon(UiIcon::Code, 14.5, brand_deep),
-        text(ws_name)
-            .size(12.5)
-            .font(semibold_font())
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced)
-            .color(ink1),
-        lsp_pill,
-        space::horizontal(),
-        actions,
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .into()
-}
-
-/// Compact inline LSP semantic action strip mounted on the file toolbar in Editor Mode.
-pub fn view_lsp_inline_actions<'a>(app: &'a AppRuntime, p: Palette) -> Element<'a, Message> {
-    let brand_deep = rgba(p.brand_deep);
-    row![
-        editor_chip(
-            "悬停".into(),
-            app.editor.hover_card.is_some(),
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::LspHoverAtCursor),
-        ),
-        editor_chip(
-            "定义".into(),
-            false,
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::LspGotoDefinition),
-        ),
-        editor_chip(
-            "引用".into(),
-            app.editor.bottom_panel_open && app.editor.bottom_tab == EditorBottomTab::References,
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::LspFindReferences),
-        ),
-        editor_chip(
-            "补全".into(),
-            app.editor.completion_open,
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::LspTriggerCompletion),
-        ),
-        editor_chip(
-            "格式化".into(),
-            false,
-            brand_deep,
-            p,
-            Message::Editor(EditorMessage::LspFormatDocument),
-        ),
-        button(
-            row![
-                ui_icon(UiIcon::Bolt, 11.0, brand_deep),
-                text("引用到 AI")
-                    .size(10.5)
-                    .font(semibold_font())
-                    .wrapping(text::Wrapping::None)
-                    .shaping(text::Shaping::Advanced)
-                    .color(brand_deep),
-            ]
-            .spacing(3)
-            .align_y(Alignment::Center),
-        )
-        .padding([3, 7])
-        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 6.0.into()))
-        .on_press(Message::Editor(EditorMessage::AskAiAboutSelection)),
-    ]
-    .spacing(3)
-    .align_y(Alignment::Center)
     .into()
 }
 
@@ -415,9 +232,10 @@ fn completion_kind_tag(kind: Option<u32>) -> &'static str {
     }
 }
 
-/// Collapsible bottom drawer inside Editor Mode (`问题 Diagnostics` | `引用 References`).
+/// Collapsible bottom drawer inside Editor Mode (`终端 Terminal` | `问题 Problems` | `输出 Output` | `引用 References`).
 pub fn view_editor_bottom_panel<'a>(
     app: &'a AppRuntime,
+    terminal: &'a qa_terminal::TerminalManager,
     p: Palette,
 ) -> Option<Element<'a, Message>> {
     if !app.editor.bottom_panel_open {
@@ -430,17 +248,42 @@ pub fn view_editor_bottom_panel<'a>(
         rgba(p.brand_deep),
     );
     let (err_count, warn_count) = app.editor.diagnostic_counts();
+    let term_active = app.editor.bottom_tab == EditorBottomTab::Terminal;
     let probs_active = app.editor.bottom_tab == EditorBottomTab::Problems;
+    let out_active = app.editor.bottom_tab == EditorBottomTab::Output;
     let refs_active = app.editor.bottom_tab == EditorBottomTab::References;
+    let panel_h = if app.editor.bottom_panel_tall { 300.0 } else { 188.0 };
 
-    let tab_bar = row![
+    let mut tab_bar = row![
         editor_chip(
-            format!("问题 ({err_count} 错误 · {warn_count} 警告)"),
+            if app.editor.terminal_tabs.is_empty() {
+                "终端".into()
+            } else {
+                format!("终端 ({})", app.editor.terminal_tabs.len())
+            },
+            term_active,
+            brand_deep,
+            p,
+            Message::Editor(EditorMessage::ToggleBottomPanel(Some(
+                EditorBottomTab::Terminal,
+            ))),
+        ),
+        editor_chip(
+            format!("问题 ({err_count}E/{warn_count}W)"),
             probs_active,
             if err_count > 0 { rgba(p.coral) } else { brand_deep },
             p,
             Message::Editor(EditorMessage::ToggleBottomPanel(Some(
                 EditorBottomTab::Problems,
+            ))),
+        ),
+        editor_chip(
+            "输出".into(),
+            out_active,
+            brand_deep,
+            p,
+            Message::Editor(EditorMessage::ToggleBottomPanel(Some(
+                EditorBottomTab::Output,
             ))),
         ),
         editor_chip(
@@ -461,17 +304,167 @@ pub fn view_editor_bottom_panel<'a>(
             ))),
         ),
         space::horizontal(),
-        button(ui_icon(UiIcon::Close, 12.0, ink3))
-            .padding(4)
-            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
-            .on_press(Message::Editor(EditorMessage::ToggleBottomPanel(None))),
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Alignment::Center);
 
-    let mut rows = column![].spacing(3).width(Length::Fill);
-    match app.editor.bottom_tab {
+    if term_active {
+        for t in &app.editor.terminal_tabs {
+            let is_cur = app.editor.active_terminal_id == Some(t.id);
+            let tid = t.id;
+            tab_bar = tab_bar.push(
+                container(
+                    row![
+                        button(
+                            text(format!(">_ {}", t.title))
+                                .size(10.2)
+                                .font(if is_cur { semibold_font() } else { mono_font() })
+                                .wrapping(text::Wrapping::None)
+                                .color(if is_cur { brand_deep } else { ink2 }),
+                        )
+                        .padding([2, 6])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+                        .on_press(Message::Editor(EditorMessage::TerminalSelect(tid))),
+                        button(ui_icon(UiIcon::Close, 9.5, ink3))
+                            .padding([2, 4])
+                            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 4.0.into()))
+                            .on_press(Message::Editor(EditorMessage::TerminalClose(tid))),
+                    ]
+                    .spacing(1)
+                    .align_y(Alignment::Center),
+                )
+                .style(move |_| {
+                    flat_surface(
+                        if is_cur { p.brand_soft } else { p.bg_paper },
+                        5.0.into(),
+                    )
+                }),
+            );
+        }
+        tab_bar = tab_bar.push(
+            button(
+                text("+")
+                    .size(12.0)
+                    .font(semibold_font())
+                    .color(brand_deep),
+            )
+            .padding([2, 7])
+            .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 5.0.into()))
+            .on_press(Message::Editor(EditorMessage::TerminalSpawn)),
+        );
+        if let Some(tid) = app.editor.active_terminal_id {
+            tab_bar = tab_bar.push(editor_chip(
+                "清屏".into(),
+                false,
+                ink2,
+                p,
+                Message::Editor(EditorMessage::TerminalClear(tid)),
+            ));
+        }
+    }
+
+    tab_bar = tab_bar
+        .push(
+            button(
+                text(if app.editor.bottom_panel_tall { "▾" } else { "▴" })
+                    .size(11.5)
+                    .color(ink3),
+            )
+            .padding([3, 6])
+            .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+            .on_press(Message::Editor(EditorMessage::ToggleBottomPanelTall)),
+        )
+        .push(
+            button(ui_icon(UiIcon::Close, 12.0, ink3))
+                .padding(4)
+                .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
+                .on_press(Message::Editor(EditorMessage::ToggleBottomPanel(None))),
+        );
+
+    let panel_body: Element<'a, Message> = match app.editor.bottom_tab {
+        EditorBottomTab::Terminal => {
+            if let Some(tid) = app.editor.active_terminal_id
+                && let Some(sess) = terminal.get(tid)
+            {
+                let term_el = TerminalWidget::new(
+                    std::sync::Arc::clone(&sess.grid),
+                    app.editor.terminal_focused,
+                    app.tone.is_dark(),
+                    move |ev| match ev {
+                        TerminalWidgetEvent::Focus => Message::Editor(EditorMessage::TerminalFocus(true)),
+                        TerminalWidgetEvent::Blur => Message::Editor(EditorMessage::TerminalFocus(false)),
+                        TerminalWidgetEvent::Input(b) => Message::Editor(EditorMessage::TerminalInput(tid, b)),
+                        TerminalWidgetEvent::Scroll(d) => Message::Editor(EditorMessage::TerminalScroll(tid, d)),
+                        TerminalWidgetEvent::Resize { rows, cols } => {
+                            Message::Editor(EditorMessage::TerminalResize(tid, rows, cols))
+                        }
+                    },
+                )
+                .into_element();
+                container(term_el)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(panel_h))
+                    .clip(true)
+                    .style(move |_| flat_surface(p.bg_paper, 7.0.into()))
+                    .into()
+            } else {
+                container(
+                    row![
+                        text("点击 + 或按 Ctrl+` 启动本地工作区终端")
+                            .size(11.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                        button(
+                            text("＋ 新建终端")
+                                .size(11.0)
+                                .font(semibold_font())
+                                .shaping(text::Shaping::Advanced)
+                                .color(brand_deep),
+                        )
+                        .padding([4, 10])
+                        .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 6.0.into()))
+                        .on_press(Message::Editor(EditorMessage::TerminalSpawn)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(panel_h))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .into()
+            }
+        }
+        EditorBottomTab::Output => {
+            let mut out_col = column![].spacing(2).width(Length::Fill);
+            if app.editor.output_logs.is_empty() {
+                out_col = out_col.push(
+                    container(
+                        text("暂无编辑器 / LSP / 终端输出日志")
+                            .size(11.5)
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink3),
+                    )
+                    .padding([12, 8]),
+                );
+            } else {
+                for line in &app.editor.output_logs {
+                    out_col = out_col.push(
+                        text(line.clone())
+                            .size(11.0)
+                            .font(mono_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
+                    );
+                }
+            }
+            paper_scroll(out_col, p)
+                .width(Length::Fill)
+                .height(Length::Fixed(panel_h))
+                .into()
+        }
         EditorBottomTab::Problems => {
+            let mut rows = column![].spacing(3).width(Length::Fill);
             let mut all_diags: Vec<&qa_lsp::LspDiagnostic> = app
                 .editor
                 .diagnostics
@@ -550,12 +543,17 @@ pub fn view_editor_bottom_panel<'a>(
                     rows = rows.push(row_item);
                 }
             }
+            paper_scroll(rows, p)
+                .width(Length::Fill)
+                .height(Length::Fixed(panel_h))
+                .into()
         }
         EditorBottomTab::References => {
+            let mut rows = column![].spacing(3).width(Length::Fill);
             if app.editor.references.is_empty() {
                 rows = rows.push(
                     container(
-                        text("将光标放在符号上按 Shift+F12 或点击「引用」即可在此列出全部调用点")
+                        text("将光标放在符号上按 Shift+F12 即可在此列出全部调用点")
                             .size(11.5)
                             .shaping(text::Shaping::Advanced)
                             .color(ink3),
@@ -592,32 +590,28 @@ pub fn view_editor_bottom_panel<'a>(
                     );
                 }
             }
-        }
-    }
-
-    let drawer = container(
-        column![
-            tab_bar,
             paper_scroll(rows, p)
                 .width(Length::Fill)
-                .height(Length::Fixed(148.0)),
-        ]
-        .spacing(6),
-    )
-    .padding(Padding {
-        top: 8.0,
-        right: 8.0,
-        bottom: 4.0,
-        left: 8.0,
-    })
-    .width(Length::Fill)
-    .style(move |_| {
-        flat_surface(p.bg_tint_solid, 10.0.into()).border(Border {
-            color: rgba(p.ink_4).scale_alpha(0.18),
-            width: 1.0,
-            radius: 10.0.into(),
+                .height(Length::Fixed(panel_h))
+                .into()
+        }
+    };
+
+    let drawer = container(column![tab_bar, panel_body].spacing(6))
+        .padding(Padding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 4.0,
+            left: 8.0,
         })
-    });
+        .width(Length::Fill)
+        .style(move |_| {
+            flat_surface(p.bg_tint_solid, 10.0.into()).border(Border {
+                color: rgba(p.ink_4).scale_alpha(0.18),
+                width: 1.0,
+                radius: 10.0.into(),
+            })
+        });
     Some(drawer.into())
 }
 
@@ -701,61 +695,12 @@ pub fn view_split_secondary_pane<'a>(
         .align_y(Alignment::Center)
         .into()
     } else {
-        let count = tab.editor.line_count().max(1);
-        let gutter = preview_editor::gutter_width(count);
-        let font_sz = app.editor.font_size.clamp(10.0, 20.0);
-        let wrap = app.editor.word_wrap;
-        let char_w = font_sz * 0.64;
-        let width = if wrap {
-            (pane_width - 28.0).max(180.0)
-        } else {
-            (tab.editor_columns as f32 * char_w + gutter + 2.0 * INSET)
-                .max(pane_width - 28.0)
-        };
-        let diags: Vec<(usize, u8)> = app
-            .editor
-            .diagnostics_for_file(&tab.path)
-            .iter()
-            .map(|d| (d.line, d.severity as u8))
-            .collect();
-        let ed = text_editor(&tab.editor)
-            .font(mono_font())
-            .size(font_sz)
-            .line_height(text::LineHeight::Absolute(iced::Pixels(LINE_HEIGHT)))
-            .wrapping(if wrap {
-                text::Wrapping::WordOrGlyph
-            } else {
-                text::Wrapping::None
-            })
-            .width(width)
-            .height(Length::Fixed(count as f32 * LINE_HEIGHT + 2.0 * INSET))
-            .padding(Padding {
-                left: gutter + INSET,
-                ..Padding::new(INSET)
-            })
-            .style(code_editor_style(p))
-            .highlight_with::<Highlighter>(
-                preview_syntax::settings(&tab.path, app.tone.is_dark()),
-                preview_syntax::editor_format,
-            );
-        let numbered = NumberedEditor {
-            editor: ed.into(),
-            count,
-            marked: tab.highlight_lines,
-            active_line: None,
-            diagnostics: diags,
-            viewport: &tab.editor_viewport,
-            palette: p,
-        };
-        scrollable(numbered.into_element())
-            .direction(scrollable::Direction::Both {
-                vertical: scrollable::Scrollbar::new().width(6).scroller_width(5),
-                horizontal: scrollable::Scrollbar::new().width(6).scroller_width(5),
-            })
-            .style(paper_scrollbar_style(p))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        let editable = tab
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.editable && !d.binary && !d.truncated);
+        let _ = pane_width;
+        super::view_code_editor_pane(tab, EditorPaneFocus::Secondary, app, p, editable)
     };
 
     Some(

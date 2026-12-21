@@ -522,6 +522,9 @@ pub(super) fn match_app_shortcut(key: &Key, mods: Modifiers) -> Option<ShortcutK
         Key::Character(c) if mods.command() && c.eq_ignore_ascii_case("f") => {
             Some(ShortcutKey::OpenHistory)
         }
+        Key::Character(c) if !mods.command() && mods.alt() && mods.shift() && c.eq_ignore_ascii_case("p") => {
+            Some(ShortcutKey::TogglePinActiveConversation)
+        }
         _ => None,
     }
 }

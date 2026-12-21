@@ -5,7 +5,6 @@ use crate::QuickAgentApp;
 use crate::kernel::workspace_basename;
 use crate::state::*;
 use iced::Task;
-use iced::widget::text_editor;
 use qa_lsp::{LspEvent, LspServerKind, LspServerStatus, apply_text_edits};
 use std::sync::Arc;
 
@@ -23,7 +22,7 @@ impl QuickAgentApp {
             return Task::none();
         };
         let path = tab.path.clone();
-        let text = tab.editor.text();
+        let text = tab.code.text();
         let lsp = Arc::clone(&self.lsp);
         Task::perform(
             async move {
@@ -94,13 +93,28 @@ impl QuickAgentApp {
                     Some(target) => {
                         if self.state.editor.bottom_panel_open && self.state.editor.bottom_tab == target {
                             self.state.editor.bottom_panel_open = false;
+                            self.state.editor.terminal_focused = false;
                         } else {
                             self.state.editor.bottom_panel_open = true;
                             self.state.editor.bottom_tab = target;
+                            if target == EditorBottomTab::Terminal {
+                                if self.state.editor.terminal_tabs.is_empty() {
+                                    return Ok(self.spawn_local_terminal());
+                                }
+                                self.state.editor.terminal_focused = true;
+                                self.state.editor.focused_pane = EditorPaneFocus::None;
+                            }
                         }
                     }
                     None => {
                         self.state.editor.bottom_panel_open = !self.state.editor.bottom_panel_open;
+                        if !self.state.editor.bottom_panel_open {
+                            self.state.editor.terminal_focused = false;
+                        } else if self.state.editor.bottom_tab == EditorBottomTab::Terminal
+                            && self.state.editor.terminal_tabs.is_empty()
+                        {
+                            return Ok(self.spawn_local_terminal());
+                        }
                     }
                 }
                 Ok(Task::none())
@@ -118,9 +132,10 @@ impl QuickAgentApp {
                     if let Some(tab) = self.state.open_preview_tabs.get_mut(idx) {
                         tab.highlight_lines = Some((line, line));
                         tab.markdown_source = true;
-                        move_editor_cursor_to_line(&mut tab.editor, line.saturating_sub(1));
+                        tab.code.set_cursor(qa_editor_core::Pos::new(line.saturating_sub(1), 0));
+                        Self::scroll_tab_to_doc_line(tab, line);
                     }
-                    return Ok(self.scroll_preview_to_line(line));
+                    return Ok(Task::none());
                 }
                 let open_task = self.update(Message::PreviewFile(path.clone()));
                 if let Some(tab) = self
@@ -139,12 +154,12 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 let path = tab.path.clone();
-                let cursor_line_1 = tab.editor.cursor().position.line + 1;
-                let selected_text = tab.editor.selection().unwrap_or_default();
+                let cursor_line_1 = tab.code.cursor_pos().line + 1;
+                let selected_text = tab.code.primary_selection_text().unwrap_or_default();
                 let (mention, snippet_block) = if !selected_text.trim().is_empty() {
-                    let sel_lines = selected_text.lines().count().max(1);
-                    let full_text = tab.editor.text();
-                    let (start_l, end_l) = locate_selection_lines(&full_text, &selected_text, cursor_line_1, sel_lines);
+                    let sel = tab.code.selections().primary();
+                    let start_l = sel.start().line + 1;
+                    let end_l = sel.end().line + 1;
                     let m = if start_l == end_l {
                         format!("@{path}#L{start_l}")
                     } else {
@@ -282,10 +297,22 @@ impl QuickAgentApp {
                     self.notify_toast(format!("已将第 {} 行诊断交给右侧 AI", diag.line), false),
                 ]))
             }
-            ToggleLineComment => Ok(self.edit_active_lines_transform(LineEditKind::ToggleComment)),
-            MoveLine(delta) => Ok(self.edit_active_lines_transform(LineEditKind::Move(delta))),
-            DuplicateLine => Ok(self.edit_active_lines_transform(LineEditKind::Duplicate)),
-            DeleteLine => Ok(self.edit_active_lines_transform(LineEditKind::Delete)),
+            ToggleLineComment => Ok(self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::ToggleLineComment,
+            )),
+            MoveLine(delta) => Ok(self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::MoveLines(delta),
+            )),
+            DuplicateLine => Ok(self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::DuplicateLines { down: true },
+            )),
+            DeleteLine => Ok(self.handle_code_editor_action(
+                self.state.editor.focused_pane,
+                qa_editor_core::CodeEditorAction::DeleteLines,
+            )),
 
             LspPollEvents => {
                 let events = self.lsp.drain_events();
@@ -296,6 +323,17 @@ impl QuickAgentApp {
                     match ev {
                         LspEvent::Status { workspace, kind, status } => {
                             if cur_ws.is_empty() || workspace.eq_ignore_ascii_case(&cur_ws) {
+                                let changed = self.state.editor.lsp_status.get(&kind) != Some(&status);
+                                if changed {
+                                    let log_line = match &status {
+                                        LspServerStatus::Starting(s) => format!("[LSP:{}] 正在启动：{s}", kind.display_name()),
+                                        LspServerStatus::Ready(s) => format!("[LSP:{}] 已就绪：{s}", kind.display_name()),
+                                        LspServerStatus::Unavailable(s) => format!("[LSP:{}] 未安装/不可用：{s}", kind.display_name()),
+                                        LspServerStatus::Error(s) => format!("[LSP:{}] 异常：{s}", kind.display_name()),
+                                        LspServerStatus::Idle => format!("[LSP:{}] 空闲", kind.display_name()),
+                                    };
+                                    self.append_editor_output(log_line);
+                                }
                                 self.state.editor.lsp_status.insert(kind, status);
                             }
                         }
@@ -324,7 +362,7 @@ impl QuickAgentApp {
                 let text = self
                     .state
                     .active_preview_tab()
-                    .map(|t| t.editor.text())
+                    .map(|t| t.code.text())
                     .unwrap_or_default();
                 self.state
                     .editor
@@ -346,14 +384,14 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 let path = tab.path.clone();
-                let text = tab.editor.text();
-                let pos = tab.editor.cursor().position;
+                let text = tab.code.text();
+                let pos = tab.code.cursor_pos();
                 self.state.editor.hover_loading = true;
                 let lsp = Arc::clone(&self.lsp);
                 Ok(Task::perform(
                     async move {
                         let res = lsp
-                            .hover(&ws, &path, &text, pos.line, pos.column)
+                            .hover(&ws, &path, &text, pos.line, pos.col)
                             .await
                             .map_err(|e| format!("{e:#}"));
                         Message::Editor(EditorMessage::LspHoverLoaded(res))
@@ -388,13 +426,13 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 let path = tab.path.clone();
-                let text = tab.editor.text();
-                let pos = tab.editor.cursor().position;
+                let text = tab.code.text();
+                let pos = tab.code.cursor_pos();
                 let lsp = Arc::clone(&self.lsp);
                 Ok(Task::perform(
                     async move {
                         let res = lsp
-                            .goto_definition(&ws, &path, &text, pos.line, pos.column)
+                            .goto_definition(&ws, &path, &text, pos.line, pos.col)
                             .await
                             .map_err(|e| format!("{e:#}"));
                         Message::Editor(EditorMessage::LspDefinitionLoaded(res))
@@ -430,15 +468,15 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 let path = tab.path.clone();
-                let text = tab.editor.text();
-                let pos = tab.editor.cursor().position;
-                let symbol = word_at_cursor(&text, pos.line, pos.column)
+                let text = tab.code.text();
+                let pos = tab.code.cursor_pos();
+                let symbol = word_at_cursor(&text, pos.line, pos.col)
                     .unwrap_or_else(|| format!("{}:{}", workspace_basename(&path), pos.line + 1));
                 let lsp = Arc::clone(&self.lsp);
                 Ok(Task::perform(
                     async move {
                         let res = lsp
-                            .find_references(&ws, &path, &text, pos.line, pos.column)
+                            .find_references(&ws, &path, &text, pos.line, pos.col)
                             .await
                             .map_err(|e| format!("{e:#}"));
                         Message::Editor(EditorMessage::LspReferencesLoaded { symbol, result: res })
@@ -463,16 +501,35 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 let path = tab.path.clone();
-                let text = tab.editor.text();
-                let pos = tab.editor.cursor().position;
+                let text = tab.code.text();
+                let pos = tab.code.cursor_pos();
+                let word_fallback: Vec<qa_lsp::LspCompletionItem> = tab
+                    .code
+                    .word_completions(24)
+                    .into_iter()
+                    .map(|w| qa_lsp::LspCompletionItem {
+                        label: w.clone(),
+                        detail: Some("文档词法补全".into()),
+                        insert_text: w,
+                        kind: Some(1),
+                    })
+                    .collect();
                 let lsp = Arc::clone(&self.lsp);
                 Ok(Task::perform(
                     async move {
                         let res = lsp
-                            .completion(&ws, &path, &text, pos.line, pos.column)
+                            .completion(&ws, &path, &text, pos.line, pos.col)
                             .await
                             .map_err(|e| format!("{e:#}"));
-                        Message::Editor(EditorMessage::LspCompletionLoaded(res))
+                        match res {
+                            Ok(items) if !items.is_empty() => {
+                                Message::Editor(EditorMessage::LspCompletionLoaded(Ok(items)))
+                            }
+                            _ if !word_fallback.is_empty() => {
+                                Message::Editor(EditorMessage::LspCompletionLoaded(Ok(word_fallback)))
+                            }
+                            other => Message::Editor(EditorMessage::LspCompletionLoaded(other)),
+                        }
                     },
                     |m| m,
                 ))
@@ -509,32 +566,13 @@ impl QuickAgentApp {
                     return Ok(Task::none());
                 };
                 self.state.editor.completion_open = false;
-                self.push_active_tab_undo();
                 let Some(tab) = self.state.active_preview_tab_mut() else {
                     return Ok(Task::none());
                 };
-                let pos = tab.editor.cursor().position;
-                let line_str = tab
-                    .editor
-                    .line(pos.line)
-                    .map(|l| l.text.to_string())
-                    .unwrap_or_default();
-                let prefix_chars = trailing_ident_len(&line_str, pos.column);
-                for _ in 0..prefix_chars {
-                    tab.editor.perform(text_editor::Action::Edit(
-                        text_editor::Edit::Backspace,
-                    ));
-                }
-                tab.editor.perform(text_editor::Action::Edit(
-                    text_editor::Edit::Paste(Arc::new(item.insert_text)),
-                ));
-                let txt = tab.editor.text();
+                tab.code.apply_completion(&item.insert_text);
+                let txt = tab.code.text();
                 tab.dirty = tab.doc.as_ref().is_some_and(|d| txt != d.text);
-                tab.editor_columns = Self::preview_columns(&txt);
-                Ok(Task::batch([
-                    self.reveal_preview_cursor(),
-                    self.lsp_sync_active_tab(),
-                ]))
+                Ok(self.lsp_sync_active_tab())
             }
             DismissCompletion => {
                 self.state.editor.completion_open = false;
@@ -550,12 +588,13 @@ impl QuickAgentApp {
                 }
                 let tab_id = tab.id.clone();
                 let path = tab.path.clone();
-                let text = tab.editor.text();
+                let text = tab.code.text();
+                let tab_size = tab.code.indent().size as u32;
                 let lsp = Arc::clone(&self.lsp);
                 Ok(Task::perform(
                     async move {
                         let res = lsp
-                            .formatting(&ws, &path, &text, 4)
+                            .formatting(&ws, &path, &text, tab_size)
                             .await
                             .map_err(|e| format!("{e:#}"));
                         Message::Editor(EditorMessage::LspFormatLoaded { tab_id, result: res })
@@ -565,17 +604,11 @@ impl QuickAgentApp {
             }
             LspFormatLoaded { tab_id, result } => match result {
                 Ok(edits) if !edits.is_empty() => {
-                    self.push_active_tab_undo();
                     if let Some(tab) = self.state.preview_by_id_mut(&tab_id) {
-                        let old = tab.editor.text();
-                        let line = tab.editor.cursor().position.line;
+                        let old = tab.code.text();
                         let formatted = apply_text_edits(&old, &edits);
-                        if formatted != old {
-                            tab.editor = text_editor::Content::with_text(&formatted);
-                            move_editor_cursor_to_line(&mut tab.editor, line);
+                        if tab.code.apply_formatted_text(&formatted) {
                             tab.dirty = tab.doc.as_ref().is_some_and(|d| formatted != d.text);
-                            tab.editor_columns = Self::preview_columns(&formatted);
-                            tab.editor_viewport.set(None);
                             return Ok(Task::batch([
                                 self.lsp_sync_active_tab(),
                                 self.notify_toast("已完成 LSP 代码格式化", false),
@@ -590,127 +623,6 @@ impl QuickAgentApp {
             other => Err(other),
         }
     }
-
-    fn edit_active_lines_transform(&mut self, kind: LineEditKind) -> Task<Message> {
-        let can_edit = self
-            .state
-            .active_preview_tab()
-            .and_then(|t| t.doc.as_ref())
-            .is_some_and(|d| d.editable && !d.binary && !d.truncated);
-        if !can_edit {
-            return Task::none();
-        }
-        self.push_active_tab_undo();
-        let Some(tab) = self.state.active_preview_tab_mut() else {
-            return Task::none();
-        };
-        let path = tab.path.clone();
-        let cur_line = tab.editor.cursor().position.line;
-        let old = tab.editor.text();
-        let had_trailing_nl = old.ends_with('\n');
-        let mut lines: Vec<String> = old.lines().map(ToOwned::to_owned).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
-        }
-        let idx = cur_line.min(lines.len().saturating_sub(1));
-        let next_line = match kind {
-            LineEditKind::ToggleComment => {
-                let prefix = line_comment_prefix(&path);
-                let line = &mut lines[idx];
-                let indent_len = line.len() - line.trim_start().len();
-                let trimmed = &line[indent_len..];
-                if let Some(rest) = trimmed
-                    .strip_prefix(&format!("{prefix} "))
-                    .or_else(|| trimmed.strip_prefix(prefix))
-                {
-                    let indent = line[..indent_len].to_owned();
-                    *line = format!("{indent}{rest}");
-                } else {
-                    let indent = line[..indent_len].to_owned();
-                    let body = line[indent_len..].to_owned();
-                    *line = format!("{indent}{prefix} {body}");
-                }
-                idx
-            }
-            LineEditKind::Move(delta) => {
-                if delta < 0 && idx > 0 {
-                    lines.swap(idx, idx - 1);
-                    idx - 1
-                } else if delta > 0 && idx + 1 < lines.len() {
-                    lines.swap(idx, idx + 1);
-                    idx + 1
-                } else {
-                    return Task::none();
-                }
-            }
-            LineEditKind::Duplicate => {
-                let dup = lines[idx].clone();
-                lines.insert(idx + 1, dup);
-                idx + 1
-            }
-            LineEditKind::Delete => {
-                if lines.len() == 1 {
-                    lines[0].clear();
-                    0
-                } else {
-                    lines.remove(idx);
-                    idx.min(lines.len().saturating_sub(1))
-                }
-            }
-        };
-        let mut rebuilt = lines.join("\n");
-        if had_trailing_nl {
-            rebuilt.push('\n');
-        }
-        tab.editor = text_editor::Content::with_text(&rebuilt);
-        move_editor_cursor_to_line(&mut tab.editor, next_line);
-        tab.dirty = tab.doc.as_ref().is_some_and(|d| rebuilt != d.text);
-        tab.editor_columns = Self::preview_columns(&rebuilt);
-        tab.editor_viewport.set(None);
-        Task::batch([self.reveal_preview_cursor(), self.lsp_sync_active_tab()])
-    }
-}
-
-enum LineEditKind {
-    ToggleComment,
-    Move(i32),
-    Duplicate,
-    Delete,
-}
-
-fn line_comment_prefix(path: &str) -> &'static str {
-    let ext = path
-        .rsplit('.')
-        .next()
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "py" | "pyi" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" | "ps1" => "#",
-        "sql" | "lua" | "hs" => "--",
-        _ => "//",
-    }
-}
-
-fn move_editor_cursor_to_line(editor: &mut text_editor::Content, line_0based: usize) {
-    editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentStart));
-    for _ in 0..line_0based {
-        editor.perform(text_editor::Action::Move(text_editor::Motion::Down));
-    }
-}
-
-fn locate_selection_lines(
-    full_text: &str,
-    selected: &str,
-    cursor_line_1: usize,
-    sel_lines: usize,
-) -> (usize, usize) {
-    if let Some(pos) = full_text.find(selected) {
-        let start = full_text[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
-        let end = start + sel_lines.saturating_sub(1);
-        return (start, end);
-    }
-    let start = cursor_line_1.saturating_sub(sel_lines.saturating_sub(1)).max(1);
-    (start, cursor_line_1.max(start))
 }
 
 fn word_at_cursor(text: &str, line_0based: usize, col_char: usize) -> Option<String> {
@@ -738,6 +650,7 @@ fn word_at_cursor(text: &str, line_0based: usize, col_char: usize) -> Option<Str
     Some(chars[s..e].iter().collect())
 }
 
+#[cfg(test)]
 fn trailing_ident_len(line: &str, col_char: usize) -> usize {
     let chars: Vec<char> = line.chars().take(col_char).collect();
     let mut n = 0usize;
@@ -762,9 +675,9 @@ mod tests {
             Some("total_count")
         );
         assert_eq!(trailing_ident_len("self.state.edi", 14), 3);
-        assert_eq!(line_comment_prefix("script.py"), "#");
-        assert_eq!(line_comment_prefix("main.rs"), "//");
-        assert_eq!(line_comment_prefix("query.sql"), "--");
+        assert_eq!(qa_editor_core::line_comment_prefix("script.py"), "#");
+        assert_eq!(qa_editor_core::line_comment_prefix("main.rs"), "//");
+        assert_eq!(qa_editor_core::line_comment_prefix("query.sql"), "--");
     }
 
     #[test]
@@ -779,11 +692,10 @@ mod tests {
             is_svg: false,
             image_path: None,
             markdown_source: false,
-            editor: text_editor::Content::with_text("fn main() {}\n"),
-            editor_columns: 12,
-            editor_viewport: Default::default(),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            code: qa_editor_core::CodeDocument::new(path, "fn main() {}\n"),
+            is_preview: false,
+            disk_fingerprint: None,
+            disk_conflict: None,
             dirty: false,
             saving: false,
             loading: false,

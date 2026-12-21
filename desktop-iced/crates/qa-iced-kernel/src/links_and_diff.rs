@@ -1272,3 +1272,76 @@ pub fn compute_diff_render_lines(old_text: &str, new_text: &str) -> Vec<DiffRend
     }
     out
 }
+
+/// Parse standard unified diff text (e.g. `git diff`) into structured `DiffRenderLine` rows.
+pub fn parse_unified_diff_lines(raw: &str) -> Vec<DiffRenderLine> {
+    let mut out = Vec::new();
+    let mut old_ln = 0usize;
+    let mut new_ln = 0usize;
+    for line in raw.lines() {
+        if line.starts_with("diff ")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+        {
+            continue;
+        }
+        if line.starts_with("@@") {
+            if let Some(rest) = line.strip_prefix("@@ -")
+                && let Some((old_part, tail)) = rest.split_once(" +")
+            {
+                old_ln = old_part
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+                new_ln = tail
+                    .split([',', ' '])
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+            }
+            out.push(DiffRenderLine {
+                kind: DiffLineKind::HunkHeader,
+                old_no: None,
+                new_no: None,
+                text: line.to_owned(),
+            });
+        } else if let Some(body) = line.strip_prefix('+') {
+            out.push(DiffRenderLine {
+                kind: DiffLineKind::Added,
+                old_no: None,
+                new_no: Some(new_ln.max(1)),
+                text: body.to_owned(),
+            });
+            new_ln += 1;
+        } else if let Some(body) = line.strip_prefix('-') {
+            out.push(DiffRenderLine {
+                kind: DiffLineKind::Deleted,
+                old_no: Some(old_ln.max(1)),
+                new_no: None,
+                text: body.to_owned(),
+            });
+            old_ln += 1;
+        } else {
+            let body = line.strip_prefix(' ').unwrap_or(line);
+            out.push(DiffRenderLine {
+                kind: DiffLineKind::Context,
+                old_no: Some(old_ln.max(1)),
+                new_no: Some(new_ln.max(1)),
+                text: body.to_owned(),
+            });
+            old_ln += 1;
+            new_ln += 1;
+        }
+    }
+    if out.is_empty() && !raw.trim().is_empty() {
+        out.push(DiffRenderLine {
+            kind: DiffLineKind::HunkHeader,
+            old_no: None,
+            new_no: None,
+            text: raw.trim().to_owned(),
+        });
+    }
+    out
+}

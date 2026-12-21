@@ -171,8 +171,14 @@ fn prepare(path: &Path, request: &FileEdit) -> Result<Prepared> {
     let original = fs::read(path)?;
     ensure!(original.len() <= MAX_BYTES_PER_FILE, "file exceeds 2 MiB");
     file_edit::check_hash(Some(&original), request.expected_code_hash.as_deref())?;
-    let updated =
-        file_edit::text_edits(std::str::from_utf8(&original)?, &request.edits)?.into_bytes();
+    let updated = file_edit::text_edits_for_path(
+        Some(path),
+        std::str::from_utf8(&original)?,
+        &request.edits,
+        request.replace_all,
+    )?
+    .0
+    .into_bytes();
     ensure!(
         updated.len() <= MAX_BYTES_PER_FILE,
         "updated file exceeds 2 MiB"

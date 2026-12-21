@@ -1451,15 +1451,17 @@ pub async fn list_tasks(
     }
 }
 
+fn read_tasks_sync(root: &std::path::Path, limit: i64) -> anyhow::Result<Vec<Value>> {
+    let conn = open_db(root)?;
+    let mut stmt = conn.prepare("SELECT t.id,t.prompt,t.model,t.status,t.created_at,t.updated_at,t.parent_task_id,t.provider_name,t.reasoning_effort,t.fast_mode,p.plugin_id FROM agent_tasks t LEFT JOIN plugin_sessions p ON p.task_id=t.id LEFT JOIN agent_session_meta m ON m.task_id=t.id WHERE trim(t.prompt)<>'' OR t.status IN ('running','cancelling') OR EXISTS(SELECT 1 FROM agent_task_events e WHERE e.task_id=t.id AND e.kind='user/message') ORDER BY COALESCE(m.pinned,0) DESC,t.updated_at DESC,t.id LIMIT ?1")?;
+    let rows = stmt.query_map([limit], |r| Ok(json!({"task_id":r.get::<_,String>(0)?,"prompt":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"created_at":r.get::<_,i64>(4)?,"updated_at":r.get::<_,i64>(5)?,"parent_task_id":r.get::<_,Option<String>>(6)?,"provider_name":r.get::<_,Option<String>>(7)?,"reasoning_effort":r.get::<_,Option<String>>(8)?,"fast_mode":r.get::<_,i64>(9)? != 0,"plugin_id":r.get::<_,Option<String>>(10)?})))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(|task|crate::context::session_browser::decorate(&conn,root,task)).collect()
+}
+
 pub(crate) async fn read_tasks(state: &AgentServiceState, limit: Option<usize>) -> anyhow::Result<Vec<Value>> {
     let root = state.workspace.root().to_path_buf();
     let limit = limit.unwrap_or(50).clamp(1, 10000) as i64;
-    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
-        let conn = open_db(&root)?;
-        let mut stmt = conn.prepare("SELECT t.id,t.prompt,t.model,t.status,t.created_at,t.updated_at,t.parent_task_id,t.provider_name,t.reasoning_effort,t.fast_mode,p.plugin_id FROM agent_tasks t LEFT JOIN plugin_sessions p ON p.task_id=t.id WHERE trim(t.prompt)<>'' OR t.status IN ('running','cancelling') OR EXISTS(SELECT 1 FROM agent_task_events e WHERE e.task_id=t.id AND e.kind='user/message') ORDER BY t.updated_at DESC,t.id LIMIT ?1")?;
-        let rows = stmt.query_map([limit], |r| Ok(json!({"task_id":r.get::<_,String>(0)?,"prompt":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"created_at":r.get::<_,i64>(4)?,"updated_at":r.get::<_,i64>(5)?,"parent_task_id":r.get::<_,Option<String>>(6)?,"provider_name":r.get::<_,Option<String>>(7)?,"reasoning_effort":r.get::<_,Option<String>>(8)?,"fast_mode":r.get::<_,i64>(9)? != 0,"plugin_id":r.get::<_,Option<String>>(10)?})))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(|task|crate::context::session_browser::decorate(&conn,&root,task)).collect()
-    }).await?
+    tokio::task::spawn_blocking(move || read_tasks_sync(&root, limit)).await?
 }
 
 pub async fn cancel_task(
@@ -1903,5 +1905,25 @@ mod archivist_session_meta_tests {
         let expected_workspace = crate::tools::file_edit::display_path(project_dir.path()).replace('\\', "/");
         assert_eq!(metadata, (1, expected_workspace, "archivist".into(), "parent".into()));
         assert!(!project_dir.path().join(".codex-workspace-mcp").exists());
+    }
+
+    #[test]
+    fn read_tasks_prioritizes_pinned_older_sessions_ahead_of_limit() {
+        let state_dir = tempfile::TempDir::new().unwrap();
+        let conn = open_db(state_dir.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES
+                ('old_pinned','older pinned','m','completed',10,10),
+                ('mid_unpinned','mid chat','m','completed',20,20),
+                ('new_unpinned','newest chat','m','completed',30,30);
+             INSERT INTO agent_session_meta(task_id,pinned,archived) VALUES ('old_pinned',1,0);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let tasks = read_tasks_sync(state_dir.path(), 2).unwrap();
+        let ids: Vec<&str> = tasks.iter().filter_map(|t| t["task_id"].as_str()).collect();
+        assert_eq!(ids, vec!["old_pinned", "new_unpinned"]);
+        assert_eq!(tasks[0]["pinned"], json!(true));
     }
 }
