@@ -11,7 +11,7 @@ use crate::state::{AppRuntime, Message, ModelPickerTarget, PermissionTarget};
 use crate::theme::{
     Palette, capsule_cut_radius, flat_button, flat_surface, ghost_button, leaf_stamp_radius, rgba,
 };
-use crate::views::{bold_font, semibold_font};
+use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use iced::widget::{button, checkbox, column, container, overlay::menu, pick_list, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Shadow, Vector};
@@ -86,6 +86,133 @@ pub fn view_studio_context_chip_label<'a>(label: String, p: Palette) -> Element<
     .padding([2, 8])
     .style(move |_| flat_surface(p.bg_tint_solid, capsule_cut_radius()))
     .into()
+}
+
+/// Cursor / VS Code Copilot-style compact active-file card mounted at the top of the composer.
+/// Attached by default whenever a file is open; clicking `×` dismisses it and leaves a subtle
+/// one-click re-attach chip so the user stays in full control.
+pub fn view_active_file_context_chip<'a>(
+    path: &str,
+    name: &str,
+    line_badge: Option<&str>,
+    attached: bool,
+    on_toggle: Message,
+    p: Palette,
+) -> Element<'a, Message> {
+    let ink1 = rgba(p.ink_1);
+    let ink3 = rgba(p.ink_3);
+    let brand_deep = rgba(p.brand_deep);
+    let border_c = rgba(p.ink_4).scale_alpha(0.24);
+
+    let short_name = truncate_chip_text(name, 26);
+
+    if !attached {
+        return button(
+            row![
+                text("+")
+                    .size(11.0)
+                    .font(semibold_font())
+                    .color(ink3),
+                crate::icons::material_file_icon(path, 12.5),
+                text(format!("附带当前文件 {short_name}"))
+                    .size(10.8)
+                    .font(ui_font())
+                    .wrapping(text::Wrapping::None)
+                    .shaping(text::Shaping::Advanced)
+                    .color(ink3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(flat_button(
+            Color::TRANSPARENT,
+            p.bg_tint_hover,
+            ink1,
+            8.0.into(),
+        ))
+        .on_press(on_toggle)
+        .into();
+    }
+
+    let mut content = row![
+        crate::icons::material_file_icon(path, 13.5),
+        text(short_name)
+            .size(11.2)
+            .font(semibold_font())
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced)
+            .color(ink1),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+
+    if let Some(loc) = line_badge {
+        content = content.push(
+            container(
+                text(loc.to_owned())
+                    .size(9.8)
+                    .font(mono_font())
+                    .wrapping(text::Wrapping::None)
+                    .color(brand_deep),
+            )
+            .padding([1, 5])
+            .style(move |_| flat_surface(p.brand_soft, 5.0.into())),
+        );
+    }
+
+    content = content
+        .push(
+            text("当前文件")
+                .size(10.0)
+                .font(ui_font())
+                .wrapping(text::Wrapping::None)
+                .shaping(text::Shaping::Advanced)
+                .color(ink3),
+        )
+        .push(
+            button(
+                text("×")
+                    .size(11.5)
+                    .font(semibold_font())
+                    .color(ink3),
+            )
+            .padding([0, 4])
+            .style(flat_button(
+                Color::TRANSPARENT,
+                p.bg_tint_hover,
+                ink1,
+                5.0.into(),
+            ))
+            .on_press(on_toggle),
+        );
+
+    container(content)
+        .padding([3, 7])
+        .style(move |_| {
+            flat_surface(p.bg_paper, 8.0.into())
+                .border(Border {
+                    color: border_c,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                })
+                .shadow(iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.05),
+                    offset: iced::Vector::new(0.0, 1.0),
+                    blur_radius: 4.0,
+                })
+        })
+        .into()
+}
+
+fn truncate_chip_text(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_owned()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 /// Shared permission pill button (`执行前询问` / `自动审批` / `完全权限`).

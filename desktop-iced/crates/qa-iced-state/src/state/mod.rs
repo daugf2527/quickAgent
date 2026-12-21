@@ -668,20 +668,99 @@ impl AppRuntime {
         }
     }
 
+    /// Cursor / VS Code Copilot-style active file card metadata for the Main composer.
+    /// Returns `(rel_path, basename, optional_line_badge, attached)` when an editor file is visible.
+    pub fn active_editor_file_chip(&self) -> Option<(String, String, Option<String>, bool)> {
+        if self.active_dock != ActiveDock::Home || !(self.editor_overview || self.right_open) {
+            return None;
+        }
+        let tab = self.active_preview_tab()?;
+        let path = tab.path.clone();
+        let name = crate::kernel::workspace_basename(&path);
+        let line_badge = if tab.is_image {
+            None
+        } else if let Some(sel) = tab.editor.selection().filter(|s| !s.trim().is_empty()) {
+            let sel_lines = sel.lines().count().max(1);
+            let cur_1 = tab.editor.cursor().position.line + 1;
+            let full = tab.editor.text();
+            let (s, e) = if let Some(pos) = full.find(&sel) {
+                let start = full[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+                (start, start + sel_lines.saturating_sub(1))
+            } else {
+                let start = cur_1.saturating_sub(sel_lines.saturating_sub(1)).max(1);
+                (start, cur_1.max(start))
+            };
+            Some(if s == e { format!("L{s}") } else { format!("L{s}-{e}") })
+        } else if let Some((s, e)) = tab.highlight_lines {
+            Some(if s == e { format!("L{s}") } else { format!("L{s}-{e}") })
+        } else {
+            let cur_1 = tab.editor.cursor().position.line + 1;
+            (cur_1 > 1).then(|| format!("L{cur_1}"))
+        };
+        let attached = self.editor.dismissed_context_file.as_deref() != Some(path.as_str());
+        Some((path, name, line_badge, attached))
+    }
+
+    fn active_editor_context_wire(&self) -> Option<String> {
+        let (path, name, line_badge, attached) = self.active_editor_file_chip()?;
+        if !attached {
+            return None;
+        }
+        let tab = self.active_preview_tab()?;
+        let badge = match &line_badge {
+            Some(loc) => format!("{name}:{loc}"),
+            None => name,
+        };
+        let mut prompt = format!("当前编辑器打开文件：{path}");
+        if let Some(loc) = &line_badge {
+            prompt.push_str(&format!("（聚焦位置：{loc}）"));
+        }
+        if !tab.is_image
+            && let Some(sel) = tab.editor.selection().filter(|s| !s.trim().is_empty())
+        {
+            let excerpt: String = sel.chars().take(1200).collect();
+            prompt.push_str(&format!("\n用户当前选中代码：\n```\n{excerpt}\n```"));
+        }
+        let diags = self.editor.diagnostics_for_file(&path);
+        if !diags.is_empty() {
+            let summary: Vec<String> = diags
+                .iter()
+                .take(4)
+                .map(|d| format!("L{} [{}] {}", d.line, d.severity.label(), d.message.lines().next().unwrap_or("")))
+                .collect();
+            prompt.push_str(&format!("\n当前文件 LSP 诊断：{}", summary.join("；")));
+        }
+        Some(crate::kernel::format_studio_view_context(
+            &crate::kernel::StudioViewContext {
+                plugin: "editor".into(),
+                id: format!("editor:{path}"),
+                badge,
+                detail: path,
+                text: prompt,
+            },
+        ))
+    }
+
     pub fn take_composer(&mut self, target: PermissionTarget) -> QueuedPrompt {
         let context = match target {
-            PermissionTarget::Main => self
-                .visible_external_studio_context()
-                .map(|ctx| {
-                    let wire = crate::kernel::format_studio_view_context(&crate::kernel::StudioViewContext {
-                        plugin: ctx.plugin_id.clone(),
-                        id: ctx.plugin_id.clone(),
-                        badge: ctx.badge.clone(),
-                        detail: ctx.detail.clone(),
-                        text: ctx.prompt_text.clone(),
-                    });
-                    format!("{wire}\n\n")
-                }),
+            PermissionTarget::Main => {
+                let mut blocks = Vec::new();
+                if let Some(editor_wire) = self.active_editor_context_wire() {
+                    blocks.push(editor_wire);
+                }
+                if let Some(ctx) = self.visible_external_studio_context() {
+                    blocks.push(crate::kernel::format_studio_view_context(
+                        &crate::kernel::StudioViewContext {
+                            plugin: ctx.plugin_id.clone(),
+                            id: ctx.plugin_id.clone(),
+                            badge: ctx.badge.clone(),
+                            detail: ctx.detail.clone(),
+                            text: ctx.prompt_text.clone(),
+                        },
+                    ));
+                }
+                (!blocks.is_empty()).then(|| format!("{}\n\n", blocks.join("\n\n")))
+            }
             PermissionTarget::CodeChat => self
                 .active_studio_context()
                 .map(|ctx| {

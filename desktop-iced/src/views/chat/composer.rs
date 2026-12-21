@@ -377,6 +377,20 @@ pub(in crate::views) fn view_target_composer<'a>(
 
     let mut card_inner = column![].spacing(if compact { 7 } else { 10 });
 
+    if target == PermissionTarget::Main
+        && let Some((path, name, line_badge, attached)) = app.active_editor_file_chip()
+    {
+        let chip = crate::views::ui::view_active_file_context_chip(
+            &path,
+            &name,
+            line_badge.as_deref(),
+            attached,
+            Message::Editor(crate::state::EditorMessage::ToggleActiveFileContext),
+            p,
+        );
+        card_inner = card_inner.push(row![chip].align_y(Alignment::Center));
+    }
+
     if !attachments.is_empty() {
         let workspace = app
             .composer_task(target)

@@ -87,6 +87,9 @@ pub struct EditorUiState {
     pub completion_selected: usize,
     pub references: Vec<qa_lsp::LspLocation>,
     pub references_symbol: String,
+    /// When the user clicks `×` on the composer's active-file card, remember that file path
+    /// so we don't re-attach it until they switch files or click to re-enable.
+    pub dismissed_context_file: Option<String>,
 }
 
 impl Default for EditorUiState {
@@ -138,6 +141,7 @@ impl Default for EditorUiState {
             completion_selected: 0,
             references: Vec::new(),
             references_symbol: String::new(),
+            dismissed_context_file: None,
         }
     }
 }
@@ -166,6 +170,7 @@ impl EditorUiState {
         self.completion_selected = 0;
         self.references.clear();
         self.references_symbol.clear();
+        self.dismissed_context_file = None;
     }
 
     pub fn diagnostic_counts(&self) -> (usize, usize) {
@@ -334,6 +339,7 @@ pub enum EditorMessage {
     CloseAllTabs,
     AskAiAboutActiveFile,
     AskAiAboutSelection,
+    ToggleActiveFileContext,
 
     // Cursor Editor mode, Split view & Advanced line editing
     EnterEditorMode,

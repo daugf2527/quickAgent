@@ -174,6 +174,16 @@ impl QuickAgentApp {
                     false,
                 ))
             }
+            ToggleActiveFileContext => {
+                if let Some(path) = self.state.active_preview_tab().map(|t| t.path.clone()) {
+                    if self.state.editor.dismissed_context_file.as_deref() == Some(path.as_str()) {
+                        self.state.editor.dismissed_context_file = None;
+                    } else {
+                        self.state.editor.dismissed_context_file = Some(path);
+                    }
+                }
+                Ok(Task::none())
+            }
             AskAiFixDiagnostic(diag) => {
                 let sev = diag.severity.label();
                 let code_tag = diag
@@ -679,5 +689,65 @@ mod tests {
         assert_eq!(line_comment_prefix("script.py"), "#");
         assert_eq!(line_comment_prefix("main.rs"), "//");
         assert_eq!(line_comment_prefix("query.sql"), "--");
+    }
+
+    #[test]
+    fn active_editor_file_chip_attaches_and_toggles_cleanly() {
+        let mk_tab = |path: &str, lines: Option<(usize, usize)>| OpenPreviewTab {
+            id: iced::widget::Id::unique(),
+            path: path.into(),
+            doc: None,
+            diff: None,
+            highlight_lines: lines,
+            is_image: false,
+            is_svg: false,
+            image_path: None,
+            markdown_source: false,
+            editor: text_editor::Content::with_text("fn main() {}\n"),
+            editor_columns: 12,
+            editor_viewport: Default::default(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            dirty: false,
+            saving: false,
+            loading: false,
+            error: None,
+        };
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1420.0, 880.0), 1.0);
+        app.state.active_dock = ActiveDock::Home;
+        app.state.editor_overview = true;
+        app.state.open_preview_tabs = vec![mk_tab("src/demo.rs", Some((10, 18)))];
+        app.state.active_preview_idx = 0;
+
+        let chip = app.state.active_editor_file_chip().expect("chip visible");
+        assert_eq!(chip.0, "src/demo.rs");
+        assert_eq!(chip.1, "demo.rs");
+        assert_eq!(chip.2.as_deref(), Some("L10-18"));
+        assert!(chip.3);
+
+        app.state.set_draft("帮我重构一下");
+        let sent = app.state.take_composer(PermissionTarget::Main);
+        assert!(
+            sent.context
+                .as_deref()
+                .is_some_and(|c| c.contains("src/demo.rs") && c.contains("L10-18"))
+        );
+
+        let _ = app.update_editor(EditorMessage::ToggleActiveFileContext);
+        let chip_off = app.state.active_editor_file_chip().expect("re-attach chip visible");
+        assert!(!chip_off.3);
+
+        app.state.set_draft("普通提问");
+        let sent_without = app.state.take_composer(PermissionTarget::Main);
+        assert!(sent_without.context.is_none());
+
+        // Switching to a different file automatically re-attaches context for the new file.
+        app.state
+            .open_preview_tabs
+            .push(mk_tab("src/other.rs", None));
+        app.state.active_preview_idx = 1;
+        let chip_other = app.state.active_editor_file_chip().expect("new file chip");
+        assert_eq!(chip_other.1, "other.rs");
+        assert!(chip_other.3);
     }
 }
