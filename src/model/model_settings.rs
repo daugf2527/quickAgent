@@ -426,6 +426,7 @@ mod tests {
             crate::server::agent_service::AgentProviderRoute {
                 responses: false,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "http://alternate.example/v1".into(),
                 api_key: "fixture-key".into(),
@@ -538,6 +539,7 @@ mod tests {
             crate::server::agent_service::AgentProviderRoute {
                 responses: false,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "https://api.deepseek.com/v1".into(),
                 api_key: "fixture-key".into(),

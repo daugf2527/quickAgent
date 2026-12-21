@@ -423,7 +423,7 @@ pub(super) fn save_settings(
         anyhow::ensure!(
             matches!(
                 draft.api_type.as_str(),
-                "openai-completions" | "openai-responses" | "anthropic-messages"
+                "openai-completions" | "openai-responses" | "anthropic-messages" | "google-gemini"
             ),
             "provider {id} has unsupported protocol"
         );
@@ -472,10 +472,27 @@ pub(super) fn save_settings(
         let mut capabilities = HashMap::new();
         for model in &draft.models {
             let builtin = built_in_capabilities_for_vendor(effective_vendor_hint, model);
+            let shared = effective_vendor_hint
+                .and_then(|vid| config.shared_vendor_model_capabilities(&id, vid, model));
             let mut capability = configured
                 .get(model)
                 .cloned()
+                .or_else(|| shared.clone())
                 .unwrap_or_else(|| builtin.clone());
+            if let Some(sh) = shared.as_ref() {
+                if capability.reasoning_efforts.is_empty() && !sh.reasoning_efforts.is_empty() {
+                    capability.reasoning_efforts = sh.reasoning_efforts.clone();
+                    if capability.default_effort.is_none() {
+                        capability.default_effort = sh.default_effort.clone();
+                    }
+                }
+                if capability.context_window.is_none() {
+                    capability.context_window = sh.context_window;
+                }
+                if capability.max_output_tokens.is_none() {
+                    capability.max_output_tokens = sh.max_output_tokens;
+                }
+            }
             if capability.reasoning_efforts.is_empty() && !builtin.reasoning_efforts.is_empty() {
                 capability.reasoning_efforts = builtin.reasoning_efforts.clone();
                 if capability.default_effort.is_none() {
@@ -1065,6 +1082,8 @@ pub(super) struct DiscoverModelsRequest {
     id: String,
     url: String,
     #[serde(default)]
+    api_type: Option<String>,
+    #[serde(default)]
     api_key: Option<String>,
 }
 
@@ -1105,10 +1124,32 @@ pub(super) async fn discover_agent_models(
         .api_key
         .filter(|key| !key.is_empty())
         .unwrap_or(saved_key);
-    let endpoint = format!("{}/models", url.as_str().trim_end_matches('/'));
+    let is_gemini_native = request
+        .api_type
+        .as_deref()
+        .is_some_and(|t| t == "google-gemini")
+        || (crate::model::google_gemini::is_google_official_host(url.as_str())
+            && !url.path().trim_end_matches('/').ends_with("/openai"));
+    let is_anthropic = request
+        .api_type
+        .as_deref()
+        .is_some_and(|t| t == "anthropic-messages");
+    let endpoint = if is_gemini_native {
+        crate::model::google_gemini::models_endpoint(url.as_str())
+    } else {
+        format!("{}/models", url.as_str().trim_end_matches('/'))
+    };
     let mut call = state.client.get(endpoint);
     if !key.is_empty() {
-        call = call.bearer_auth(key);
+        if is_gemini_native {
+            call = call.header("x-goog-api-key", key);
+        } else if is_anthropic {
+            call = call
+                .header("x-api-key", key)
+                .header("anthropic-version", crate::model::anthropic_messages::VERSION);
+        } else {
+            call = call.bearer_auth(key);
+        }
     }
     let response = match tokio::time::timeout(std::time::Duration::from_secs(20), call.send()).await
     {
@@ -1169,6 +1210,11 @@ pub(super) async fn discover_agent_models(
         .filter_map(|item| {
             item.get("id")
                 .and_then(Value::as_str)
+                .or_else(|| {
+                    item.get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| n.strip_prefix("models/").unwrap_or(n))
+                })
                 .or_else(|| item.as_str())
         })
         .map(str::to_owned)

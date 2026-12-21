@@ -216,11 +216,11 @@ pub(super) fn declared_reasoning_efforts(metadata: &Value) -> Vec<String> {
     crate::model::model_settings::canonical_efforts(&levels.keys().cloned().collect::<Vec<_>>())
 }
 /// The provider APIs the agent speaks: Chat Completions, Responses as Codex
-/// uses it, and the native Anthropic Messages protocol.
+/// uses it, native Anthropic Messages, and native Google Gemini.
 pub(crate) fn agent_api(api_type: &str) -> bool {
     matches!(
         api_type,
-        "openai-completions" | "openai-responses" | "anthropic-messages"
+        "openai-completions" | "openai-responses" | "anthropic-messages" | "google-gemini"
     )
 }
 
@@ -298,6 +298,164 @@ pub(crate) struct AiProxyConfig {
     pub(super) extra: HashMap<String, Value>,
 }
 
+impl AiProxyConfig {
+    /// Look up pricing already saved (e.g. by the agent via `pricing.update`) on
+    /// another provider bound to the same official vendor, preferring non-relay
+    /// official endpoints first. Ensures newly added relays immediately inherit
+    /// official pricing configured anywhere in this workspace.
+    pub(super) fn shared_vendor_model_cost(
+        &self,
+        provider_id: &str,
+        vendor_id: &str,
+        model_id: &str,
+    ) -> Option<(crate::model::model_settings::ModelCost, String)> {
+        let target_norm = crate::model::model_presets::normalize_model_id(model_id);
+        let mut peers: Vec<(&String, &ProviderConfig, bool)> = self
+            .providers
+            .iter()
+            .filter(|(pid, p)| {
+                pid.as_str() != provider_id && p.preset_vendor(pid) == Some(vendor_id)
+            })
+            .map(|(pid, p)| {
+                let is_relay = crate::model::model_presets::is_relay_url(vendor_id, &p.url);
+                (pid, p, is_relay)
+            })
+            .collect();
+        peers.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(b.0)));
+
+        for (pid, peer, _) in peers {
+            let found_meta = peer.model_metadata.get(model_id).or_else(|| {
+                peer.model_metadata.iter().find_map(|(k, v)| {
+                    (crate::model::model_presets::normalize_model_id(k) == target_norm)
+                        .then_some(v)
+                })
+            });
+            if let Some(cost) = found_meta
+                .and_then(|m| m.get("cost"))
+                .and_then(|c| {
+                    serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone())
+                        .ok()
+                })
+            {
+                return Some((cost, pid.clone()));
+            }
+        }
+        None
+    }
+
+    /// Look up capability metadata (reasoning efforts, context window, max output)
+    /// already saved on another provider of the same official vendor.
+    pub(super) fn shared_vendor_model_capabilities(
+        &self,
+        exclude_provider_id: &str,
+        vendor_id: &str,
+        model_id: &str,
+    ) -> Option<ModelCapabilities> {
+        let target_norm = crate::model::model_presets::normalize_model_id(model_id);
+        let mut peers: Vec<(&String, &ProviderConfig, bool)> = self
+            .providers
+            .iter()
+            .filter(|(pid, p)| {
+                pid.as_str() != exclude_provider_id && p.preset_vendor(pid) == Some(vendor_id)
+            })
+            .map(|(pid, p)| {
+                let is_relay = crate::model::model_presets::is_relay_url(vendor_id, &p.url);
+                (pid, p, is_relay)
+            })
+            .collect();
+        peers.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(b.0)));
+
+        for (pid, peer, _) in peers {
+            if let Some(caps_map) = self.model_capabilities.get(pid) {
+                let found_cap = caps_map.get(model_id).or_else(|| {
+                    caps_map.iter().find_map(|(k, v)| {
+                        (crate::model::model_presets::normalize_model_id(k) == target_norm)
+                            .then_some(v)
+                    })
+                });
+                if let Some(cap) = found_cap
+                    && (!cap.reasoning_efforts.is_empty()
+                        || cap.context_window.is_some()
+                        || cap.max_output_tokens.is_some())
+                {
+                    let mut out = cap.clone();
+                    out.image_input = Default::default();
+                    out.image_probe = None;
+                    return Some(out);
+                }
+            }
+            let found_meta = peer.model_metadata.get(model_id).or_else(|| {
+                peer.model_metadata.iter().find_map(|(k, v)| {
+                    (crate::model::model_presets::normalize_model_id(k) == target_norm)
+                        .then_some(v)
+                })
+            });
+            if let Some(meta) = found_meta {
+                let cw = meta
+                    .get("contextWindow")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0);
+                let mt = meta
+                    .get("maxTokens")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0);
+                let efforts = declared_reasoning_efforts(meta);
+                if cw.is_some() || mt.is_some() || !efforts.is_empty() {
+                    return Some(ModelCapabilities {
+                        reasoning_efforts: efforts,
+                        default_effort: meta
+                            .get("defaultReasoningEffort")
+                            .and_then(Value::as_str)
+                            .and_then(crate::model::model_settings::canonical_effort)
+                            .map(str::to_owned),
+                        context_window: cw,
+                        max_output_tokens: mt,
+                        ..ModelCapabilities::default()
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve effective model cost with 3-tier priority:
+    /// 1. Explicit per-model override on this provider (`custom`).
+    /// 2. Official pricing saved by agent/user on another provider of the same vendor (`vendor-shared`).
+    /// 3. Compiled-in official vendor presets (`official` / `official-family`).
+    pub(super) fn effective_model_cost(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<(crate::model::model_settings::ModelCost, &'static str)> {
+        let provider = self.providers.get(provider_id)?;
+        if let Some(cost) = provider
+            .model_metadata
+            .get(model_id)
+            .and_then(|m| m.get("cost"))
+            .and_then(|c| {
+                serde_json::from_value::<crate::model::model_settings::ModelCost>(c.clone()).ok()
+            })
+        {
+            return Some((cost, "custom"));
+        }
+        if let Some(vid) = provider.preset_vendor(provider_id)
+            && let Some((shared, _peer_id)) = self.shared_vendor_model_cost(provider_id, vid, model_id)
+        {
+            let mut cost = shared.scaled(provider.cost_multiplier());
+            if cost.source.is_none() {
+                let vendor_name = crate::model::model_presets::vendor_preset(vid)
+                    .map(|v| v.name.as_str())
+                    .unwrap_or(vid);
+                cost.source = Some(format!("复用 {vendor_name} 已配置官方单价"));
+            }
+            return Some((cost, "vendor-shared"));
+        }
+        provider.effective_model_cost(provider_id, model_id)
+    }
+}
+
 pub(crate) fn apply_agent_config(
     state: &mut crate::server::agent_service::AgentServiceState,
     config: &AiProxyConfig,
@@ -328,6 +486,7 @@ pub(crate) fn apply_agent_config(
                 crate::server::agent_service::AgentProviderRoute {
                     responses: provider.api_type == "openai-responses",
                     messages: provider.api_type == "anthropic-messages",
+                    gemini: provider.api_type == "google-gemini",
                     messages_capabilities: provider
                         .model_metadata
                         .iter()
@@ -398,7 +557,7 @@ pub(crate) fn apply_agent_config(
                                 .collect();
                         for (id, upstream) in &provider.model_map {
                             if !costs.contains_key(id) && !costs.contains_key(upstream) {
-                                if let Some((cost, _)) = provider.effective_model_cost(name, id) {
+                                if let Some((cost, _)) = config.effective_model_cost(name, id) {
                                     costs.insert(id.clone(), cost);
                                 }
                             }
@@ -1002,7 +1161,7 @@ pub(super) fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
             let mut model_costs = serde_json::Map::new();
             let mut model_spec_sources = serde_json::Map::new();
             for model_id in provider.model_map.keys() {
-                if let Some((cost, source_tag)) = provider.effective_model_cost(id, model_id) {
+                if let Some((cost, source_tag)) = config.effective_model_cost(id, model_id) {
                     if let Ok(val) = serde_json::to_value(cost) {
                         model_costs.insert(model_id.clone(), val);
                     }
@@ -1100,7 +1259,7 @@ pub(crate) fn list_provider_pricing(
         let models: Vec<Value> = model_ids
             .into_iter()
             .map(|mid| {
-                let effective_cost = provider.effective_model_cost(id, mid);
+                let effective_cost = config.effective_model_cost(id, mid);
                 let spec_source = effective_cost
                     .as_ref()
                     .map(|(_, tag)| *tag)

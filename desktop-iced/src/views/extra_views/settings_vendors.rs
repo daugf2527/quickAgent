@@ -30,13 +30,13 @@ const FIXED_VENDORS: [FixedVendorMeta; 6] = [
         id: "deepseek",
         label: "DeepSeek",
         short: "DeepSeek",
-        default_url: "https://api.deepseek.com/v1",
+        default_url: "https://api.deepseek.com/anthropic",
     },
     FixedVendorMeta {
         id: "google",
         label: "Google Gemini",
         short: "Gemini",
-        default_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        default_url: "https://generativelanguage.googleapis.com/v1beta",
     },
     FixedVendorMeta {
         id: "anthropic",
@@ -72,6 +72,16 @@ fn official_url_for<'a>(fs: &'a FullSettingsData, vendor_id: &str) -> Option<&'a
         .or_else(|| vendor_meta(vendor_id).map(|v| v.default_url))
 }
 
+fn url_host_key(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let host_port = rest.split('/').next()?.trim();
+    if host_port.is_empty() {
+        return None;
+    }
+    Some((scheme.to_owned(), host_port.to_owned()))
+}
+
 fn is_url_relay(official_url: &str, actual_url: &str, vendor_id: &str) -> bool {
     let actual = actual_url.trim().trim_end_matches('/').to_ascii_lowercase();
     let official = official_url
@@ -86,7 +96,10 @@ fn is_url_relay(official_url: &str, actual_url: &str, vendor_id: &str) -> bool {
     {
         return false;
     }
-    actual != official
+    match (url_host_key(&actual), url_host_key(&official)) {
+        (Some(a), Some(o)) => a != o,
+        _ => actual != official,
+    }
 }
 
 fn effective_vendor_id<'a>(pr: &'a EditableProvider, saved: Option<&'a ProviderEntry>) -> Option<&'a str> {
@@ -412,6 +425,7 @@ fn provider_card<'a>(
     let proto = match pr.api_type.as_str() {
         "anthropic-messages" => "Anthropic",
         "openai-responses" => "Responses",
+        "google-gemini" => "Gemini 原生",
         _ => "Chat",
     };
 
@@ -579,6 +593,7 @@ fn provider_card<'a>(
                         let src_badge = match sp.model_spec_sources.get(mid.as_str()).map(String::as_str) {
                             Some("official") => "官方",
                             Some("official-family") => "同系列继承",
+                            Some("vendor-shared") => "复用厂商价",
                             Some("custom") => "自定义",
                             _ => "",
                         };
@@ -627,7 +642,7 @@ fn provider_card<'a>(
                     if let Some(m) = mult_val {
                         format!("规格与计费参考（对齐 {vlabel} 官方 · 已按 {m}× 倍率换算）")
                     } else {
-                        format!("规格与计费参考（自动对齐 {vlabel} 官方规格）")
+                        format!("规格与计费参考（统一按 {vlabel} 官方计费，自动复用已存价格）")
                     }
                 } else {
                     "规格与计费参考".to_owned()
@@ -869,14 +884,18 @@ fn provider_editor<'a>(
                 .width(Length::Fill),
             ]
             .spacing(14),
-            row![
-                typo::field_label("接口协议", p),
-                proto_pill("OpenAI Chat", "openai-completions"),
-                proto_pill("OpenAI Responses", "openai-responses"),
-                proto_pill("Anthropic Messages", "anthropic-messages"),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            paper_scroll_x(
+                row![
+                    typo::field_label("接口协议", p),
+                    proto_pill("OpenAI Chat", "openai-completions"),
+                    proto_pill("OpenAI Responses", "openai-responses"),
+                    proto_pill("Anthropic Messages", "anthropic-messages"),
+                    proto_pill("Gemini 原生", "google-gemini"),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+                p,
+            ),
             column![
                 url_label_row,
                 container(

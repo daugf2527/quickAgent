@@ -1,6 +1,7 @@
 //! Model configuration, transports, and streaming protocols.
 
 pub(crate) mod anthropic_messages;
+pub(crate) mod google_gemini;
 pub(crate) mod model_catalog;
 pub(crate) mod model_presets;
 pub(crate) mod model_settings;

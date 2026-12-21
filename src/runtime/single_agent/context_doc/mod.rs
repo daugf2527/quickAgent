@@ -1246,6 +1246,7 @@ mod tests {
         state.provider_routes.insert(state.provider_name.clone(), crate::server::agent_service::AgentProviderRoute {
             responses: false,
             messages: true,
+            gemini: false,
             messages_capabilities: [("deepseek-flash".into(), crate::model::anthropic_messages::Capabilities {
                 tool_update: true, system_prompt_update: true,
             })].into_iter().collect(),

@@ -17,6 +17,10 @@ pub const REASONING_ITEMS: &str = "_reasoning_items";
 /// transport replay data, never part of the conversation the model reads.
 pub const THINKING_BLOCKS: &str = "_thinking_blocks";
 
+/// Raw Gemini `model` parts (including `thoughtSignature`) replayed verbatim on
+/// the next native `google-gemini` request so multi-turn tool calls keep valid signatures.
+pub const GEMINI_PARTS: &str = "_gemini_parts";
+
 /// Parsed response submission under the single-shell `run_js` protocol.
 ///
 /// - `Run`: executable JavaScript statements extracted from a `run_js({ code })` tool call.
@@ -387,6 +391,8 @@ pub struct ChatStream {
     blocks: BTreeMap<usize, BlockKind>,
     /// Thinking text and signature per Messages block, replayed on the next request.
     thinking: BTreeMap<usize, (String, String)>,
+    /// Raw native Gemini parts (with `thoughtSignature`), replayed on the next request.
+    gemini_parts: Vec<Value>,
     /// Tool blocks whose input arrives as `input_json_delta` fragments.
     streamed_input: BTreeSet<usize>,
     /// Cumulative Messages usage, including the cached input it reports.
@@ -423,6 +429,7 @@ impl ChatStream {
             item_text: String::new(),
             blocks: BTreeMap::new(),
             thinking: BTreeMap::new(),
+            gemini_parts: Vec::new(),
             streamed_input: BTreeSet::new(),
             cache: CacheUsage::default(),
             usage: Value::Null,
@@ -592,6 +599,13 @@ impl ChatStream {
             if kind.starts_with("response.") {
                 return self.response_event(kind, &event, delta);
             }
+        }
+        // Native Google Gemini `streamGenerateContent?alt=sse` chunks carry `candidates`
+        // and/or `usageMetadata` without OpenAI `choices`.
+        if event.get("choices").is_none()
+            && (event.get("candidates").is_some() || event.get("usageMetadata").is_some())
+        {
+            return self.gemini_event(&event, delta);
         }
         if let Some(usage) = event.get("usage").filter(|usage| !usage.is_null()) {
             self.usage = usage.clone();
@@ -922,6 +936,125 @@ impl ChatStream {
         Ok(())
     }
 
+    /// One chunk of a native Google Gemini `streamGenerateContent` stream (or full JSON body).
+    fn gemini_event(&mut self, event: &Value, delta: &mut Delta) -> anyhow::Result<()> {
+        let mut model_delta = false;
+        if let Some(meta) = event.get("usageMetadata").filter(|v| !v.is_null()) {
+            let prompt = meta.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+            let candidates = meta.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0);
+            let thoughts = meta.get("thoughtsTokenCount").and_then(Value::as_u64).unwrap_or(0);
+            let cached = meta
+                .get("cachedContentTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let completion = candidates.saturating_add(thoughts);
+            let total = meta
+                .get("totalTokenCount")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| prompt.saturating_add(completion));
+            self.usage = json!({
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": total,
+                "prompt_tokens_details": {"cached_tokens": cached},
+                "completion_tokens_details": {"reasoning_tokens": thoughts},
+            });
+        }
+        if let Some(candidate) = event.pointer("/candidates/0") {
+            for part in candidate
+                .pointer("/content/parts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let is_thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
+                let has_sig = part.get("thoughtSignature").is_some()
+                    || part.get("thought_signature").is_some();
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    // Merge adjacent plain text/thought chunks without signatures to keep
+                    // `_gemini_parts` compact while preserving every signature verbatim.
+                    let merged = if !has_sig
+                        && part.get("functionCall").is_none()
+                        && let Some(last) = self.gemini_parts.last_mut()
+                        && last.get("thought").and_then(Value::as_bool).unwrap_or(false) == is_thought
+                        && last.get("thoughtSignature").is_none()
+                        && last.get("thought_signature").is_none()
+                        && last.get("functionCall").is_none()
+                        && let Some(prev) = last.get("text").and_then(Value::as_str)
+                    {
+                        let mut combined = String::with_capacity(prev.len() + text.len());
+                        combined.push_str(prev);
+                        combined.push_str(text);
+                        last["text"] = json!(combined);
+                        true
+                    } else {
+                        false
+                    };
+                    if !merged {
+                        self.gemini_parts.push(part.clone());
+                    }
+                    if !text.is_empty() {
+                        if is_thought {
+                            self.reasoning_chars += text.chars().count();
+                            if self.limits.retain_reasoning {
+                                self.reasoning.push_str(text);
+                            }
+                            delta.reasoning.push_str(text);
+                        } else {
+                            self.push_text(text, delta)?;
+                        }
+                        model_delta = true;
+                    }
+                } else if let Some(fc) = part.get("functionCall") {
+                    self.gemini_parts.push(part.clone());
+                    let next_idx = self.tools.len();
+                    let limit = self.limits.max_tool_argument_bytes;
+                    let entry = self.tools.entry(next_idx).or_default();
+                    entry.id = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("gemini_call_{next_idx}"));
+                    entry.name = fc
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    entry.arguments = fc
+                        .get("args")
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "{}".to_owned());
+                    check_tool_arguments(entry, limit)?;
+                    self.tool_delta(delta);
+                    model_delta = true;
+                } else if has_sig {
+                    self.gemini_parts.push(part.clone());
+                }
+            }
+            if let Some(reason) = candidate
+                .get("finishReason")
+                .and_then(Value::as_str)
+                .filter(|r| !r.is_empty())
+            {
+                let mapped = match reason {
+                    "MAX_TOKENS" => "length",
+                    "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" => {
+                        "content_filter"
+                    }
+                    _ if !self.tools.is_empty() => "tool_calls",
+                    _ => "stop",
+                };
+                self.finish_reason = json!(mapped);
+                self.received_done = true;
+            }
+        }
+        if model_delta && self.first_delta_ms.is_none() {
+            self.first_delta_ms = Some(self.elapsed_ms());
+        }
+        Ok(())
+    }
+
     /// The assistant message assembled so far, in Chat Completions form; a
     /// Responses provider's reasoning items ride along under REASONING_ITEMS.
     fn message(&self) -> Value {
@@ -979,6 +1112,9 @@ impl ChatStream {
             .collect::<Vec<_>>();
         if !thinking.is_empty() {
             message[THINKING_BLOCKS] = json!(thinking);
+        }
+        if !self.gemini_parts.is_empty() {
+            message[GEMINI_PARTS] = json!(self.gemini_parts);
         }
         message
     }
@@ -1066,6 +1202,22 @@ impl ChatStream {
                     stats["first_tool_delta_ms"] = Value::Null;
                     stats["response_complete_ms"] = json!(complete_ms);
                     return Ok(Completed { message: self.message(), stats, terminated: true });
+                }
+                // A complete Gemini generateContent JSON body carries `candidates`.
+                if value.get("choices").is_none()
+                    && (value.get("candidates").is_some() || value.get("usageMetadata").is_some())
+                {
+                    let mut delta = Delta::default();
+                    self.gemini_event(&value, &mut delta)?;
+                    let mut stats = self.stats();
+                    stats["first_delta_ms"] = Value::Null;
+                    stats["first_tool_delta_ms"] = Value::Null;
+                    stats["response_complete_ms"] = json!(complete_ms);
+                    return Ok(Completed {
+                        message: self.message(),
+                        stats,
+                        terminated: true,
+                    });
                 }
                 let Some(message) = value.pointer("/choices/0/message").cloned() else {
                     return fail("NO_MESSAGE", "model response has no choices[0].message");

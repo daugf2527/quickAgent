@@ -634,6 +634,7 @@ async fn step4_multiturn_folding_snapshot_handle_refresh_baselines_and_level2_tr
         agent_service::AgentProviderRoute {
             responses: false,
             messages: false,
+            gemini: false,
             messages_capabilities: Default::default(),
             url: state.provider_url.clone(),
             api_key: String::new(),

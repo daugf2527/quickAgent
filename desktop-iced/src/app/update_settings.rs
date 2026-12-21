@@ -848,8 +848,20 @@ impl QuickAgentApp {
                 Task::none()
             }
             Message::SettingsProviderField(idx, field, val) => {
+                let vendor_defaults = if matches!(field, ProviderField::PresetVendor) {
+                    let trimmed = val.trim().to_ascii_lowercase();
+                    if !trimmed.is_empty() && trimmed != "custom" && trimmed != "none" {
+                        let (_, default_url, default_api_type, _) =
+                            official_vendor_defaults(self.state.full_settings.as_ref(), &trimmed);
+                        Some((default_url, default_api_type))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
-                    let request_changed = match field {
+                    let mut request_changed = match field {
                         ProviderField::Id => pr.id != val,
                         ProviderField::Url => pr.url != val,
                         ProviderField::ApiType => pr.api_type != val,
@@ -864,7 +876,22 @@ impl QuickAgentApp {
                         ProviderField::Url => pr.url = val,
                         ProviderField::ApiType => pr.api_type = val,
                         ProviderField::ApiKey => pr.api_key_input = val,
-                        ProviderField::PresetVendor => pr.preset_vendor = val,
+                        ProviderField::PresetVendor => {
+                            pr.preset_vendor = val;
+                            if let Some((default_url, default_api_type)) = vendor_defaults {
+                                if pr.api_type != default_api_type {
+                                    pr.api_type = default_api_type;
+                                    request_changed = true;
+                                }
+                                let cur_url = pr.url.trim().trim_end_matches('/');
+                                if cur_url.is_empty() || is_known_official_default_url(cur_url) {
+                                    if pr.url != default_url {
+                                        pr.url = default_url;
+                                        request_changed = true;
+                                    }
+                                }
+                            }
+                        }
                         ProviderField::CostMultiplier => pr.cost_multiplier_input = val,
                     }
                     if request_changed {
@@ -1329,16 +1356,17 @@ impl QuickAgentApp {
         draft.model_request_id += 1;
         let request = draft.model_request_id;
         pr.model_discovery = ModelDiscovery::Loading(request);
-        let (id, url, key) = (
+        let (id, url, api_type, key) = (
             pr.id.trim().to_owned(),
             pr.url.trim().to_owned(),
+            pr.api_type.trim().to_owned(),
             pr.api_key_input.trim().to_owned(),
         );
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     client
-                        .discover_provider_models(&id, &url, Some(&key))
+                        .discover_provider_models(&id, &url, Some(&api_type), Some(&key))
                         .map_err(|e| format!("{e:#}"))
                 })
                 .await
@@ -1352,7 +1380,7 @@ impl QuickAgentApp {
 pub(super) fn is_agent_api_type(api_type: &str) -> bool {
     matches!(
         api_type.trim(),
-        "openai-completions" | "openai-responses" | "anthropic-messages"
+        "openai-completions" | "openai-responses" | "anthropic-messages" | "google-gemini"
     )
 }
 
@@ -1509,14 +1537,14 @@ pub(super) fn official_vendor_defaults(
         ),
         "deepseek" => (
             "DeepSeek".into(),
-            "https://api.deepseek.com/v1".into(),
-            "openai-completions".into(),
+            "https://api.deepseek.com/anthropic".into(),
+            "anthropic-messages".into(),
             Some("deepseek-flash".into()),
         ),
         "google" => (
             "Google Gemini".into(),
-            "https://generativelanguage.googleapis.com/v1beta/openai".into(),
-            "openai-completions".into(),
+            "https://generativelanguage.googleapis.com/v1beta".into(),
+            "google-gemini".into(),
             Some("gemini-3.1-pro".into()),
         ),
         "anthropic" => (
@@ -1562,4 +1590,88 @@ fn preferred_starter_model(vendor_id: &str, models: &[String]) -> Option<String>
         }
     }
     models.first().cloned()
+}
+
+fn is_known_official_default_url(url: &str) -> bool {
+    let norm = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "https://api.openai.com/v1"
+            | "https://api.deepseek.com/v1"
+            | "https://api.deepseek.com/anthropic"
+            | "https://generativelanguage.googleapis.com/v1beta"
+            | "https://generativelanguage.googleapis.com/v1beta/openai"
+            | "https://api.anthropic.com/v1"
+            | "https://api.moonshot.cn/v1"
+            | "https://api.moonshot.ai/v1"
+            | "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+}
+
+#[cfg(test)]
+mod vendor_protocol_tests {
+    use super::*;
+    use iced::Size;
+
+    #[test]
+    fn vendor_selection_auto_aligns_protocols_while_preserving_relay_url() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+
+        // Activating DeepSeek defaults to Anthropic Messages + /anthropic.
+        let _ = app.update(Message::SettingsActivateVendor("deepseek".into()));
+        assert_eq!(app.state.settings_draft.providers[0].api_type, "anthropic-messages");
+        assert_eq!(
+            app.state.settings_draft.providers[0].url,
+            "https://api.deepseek.com/anthropic"
+        );
+
+        // Activating Google Gemini defaults to native google-gemini + /v1beta.
+        let _ = app.update(Message::SettingsActivateVendor("google".into()));
+        assert_eq!(app.state.settings_draft.providers[1].api_type, "google-gemini");
+        assert_eq!(
+            app.state.settings_draft.providers[1].url,
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+
+        // Custom relay keeps its relay URL while auto-aligning protocol on vendor switch.
+        let _ = app.update(Message::SettingsAddProvider);
+        let idx = app.state.settings_draft.providers.len() - 1;
+        let _ = app.update(Message::SettingsProviderField(
+            idx,
+            ProviderField::Url,
+            "https://my-relay.example.com/api".into(),
+        ));
+        let _ = app.update(Message::SettingsProviderField(
+            idx,
+            ProviderField::PresetVendor,
+            "openai".into(),
+        ));
+        assert_eq!(app.state.settings_draft.providers[idx].api_type, "openai-responses");
+        assert_eq!(
+            app.state.settings_draft.providers[idx].url,
+            "https://my-relay.example.com/api"
+        );
+
+        let _ = app.update(Message::SettingsProviderField(
+            idx,
+            ProviderField::PresetVendor,
+            "deepseek".into(),
+        ));
+        assert_eq!(app.state.settings_draft.providers[idx].api_type, "anthropic-messages");
+        assert_eq!(
+            app.state.settings_draft.providers[idx].url,
+            "https://my-relay.example.com/api"
+        );
+
+        let _ = app.update(Message::SettingsProviderField(
+            idx,
+            ProviderField::PresetVendor,
+            "google".into(),
+        ));
+        assert_eq!(app.state.settings_draft.providers[idx].api_type, "google-gemini");
+        assert_eq!(
+            app.state.settings_draft.providers[idx].url,
+            "https://my-relay.example.com/api"
+        );
+    }
 }

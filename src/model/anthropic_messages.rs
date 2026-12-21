@@ -115,14 +115,16 @@ pub fn tool_changes(body: &Value) -> bool {
 /// The route's wire body for one Chat Completions shaped request. Other routes
 /// get their own body back unchanged.
 pub fn wire_body(state: &AgentServiceState, model: &str, chat: &Value) -> Value {
-    let Some(route) = state
-        .provider_routes
-        .get(&state.provider_name)
-        .filter(|route| route.messages)
-    else {
+    let Some(route) = state.provider_routes.get(&state.provider_name) else {
         return chat.clone();
     };
-    with_cache_breakpoints(body(chat, route.messages_capabilities(model)))
+    if route.gemini {
+        return crate::model::google_gemini::wire_body(chat);
+    }
+    if route.messages {
+        return with_cache_breakpoints(body(chat, route.messages_capabilities(model)));
+    }
+    chat.clone()
 }
 
 fn with_cache_breakpoints(mut body: Value) -> Value {
@@ -164,14 +166,30 @@ fn cacheable_tail(message: &Value) -> Option<usize> {
 
 /// A request for a body already in the route's wire form. Responses and Chat
 /// Completions authenticate with a bearer token; Messages with `x-api-key`
-/// and a version, and only a Messages route receives the extensions.
+/// and a version; Gemini with `x-goog-api-key` and its per-model SSE URL.
 pub fn send(
     state: &AgentServiceState,
     task: &str,
     scope: &str,
     body: &Value,
 ) -> reqwest::RequestBuilder {
+    send_for_model(state, &state.default_model, task, scope, body)
+}
+
+pub fn send_for_model(
+    state: &AgentServiceState,
+    model: &str,
+    task: &str,
+    scope: &str,
+    body: &Value,
+) -> reqwest::RequestBuilder {
     let route = state.provider_routes.get(&state.provider_name);
+    if route.is_some_and(|route| route.gemini) {
+        let upstream = route
+            .and_then(|r| r.models.get(model).map(String::as_str))
+            .unwrap_or(model);
+        return crate::model::google_gemini::send(state, upstream, body);
+    }
     if route.is_some_and(|route| route.responses) {
         let affinity = crate::model::model_transport::affinity(task, scope);
         return crate::model::model_transport::with_bearer(
@@ -915,6 +933,7 @@ mod tests {
         state.provider_routes.insert("deepseek".into(), crate::server::agent_service::AgentProviderRoute {
             responses: false,
             messages: true,
+            gemini: false,
             messages_capabilities: Default::default(),
             url: state.provider_url.clone(),
             api_key: "fixture-key".into(),
@@ -960,6 +979,7 @@ mod tests {
         completions.provider_routes.insert("plain".into(), crate::server::agent_service::AgentProviderRoute {
             responses: false,
             messages: false,
+            gemini: false,
             messages_capabilities: Default::default(),
             url: "http://127.0.0.1:1/v1".into(),
             api_key: "fixture-key".into(),
@@ -1048,6 +1068,7 @@ mod tests {
         state.provider_routes.insert("deepseek".into(), crate::server::agent_service::AgentProviderRoute {
             responses: false,
             messages: true,
+            gemini: false,
             messages_capabilities: [(
                 "deepseek-flash".to_owned(),
                 Capabilities { tool_update: true, system_prompt_update: true },

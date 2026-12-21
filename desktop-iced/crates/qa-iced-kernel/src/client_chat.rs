@@ -708,9 +708,13 @@ impl KernelClient {
         &self,
         id: &str,
         url: &str,
+        api_type: Option<&str>,
         api_key: Option<&str>,
     ) -> Result<Vec<String>> {
         let mut body = json!({ "id": id, "url": url });
+        if let Some(proto) = api_type.filter(|s| !s.trim().is_empty()) {
+            body["api_type"] = json!(proto.trim());
+        }
         if let Some(key) = api_key.filter(|s| !s.trim().is_empty()) {
             body["api_key"] = json!(key.trim());
         }

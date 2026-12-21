@@ -847,13 +847,18 @@ fn build_request_body_for_doc_with_plan_and_visuals(
         body["reasoning_effort"] = json!(mapped);
     }
 
-    if !is_messages {
+    let is_gemini = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.gemini);
+    if !is_messages && !is_gemini {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
     let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
-    } else if is_messages {
+    } else if is_messages || is_gemini {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
     } else {
         strip_non_completions_reasoning_fields(&mut body, thinking_active);
@@ -1041,13 +1046,18 @@ fn build_pure_json_virtual_request_body(
         };
         body["reasoning_effort"] = json!(mapped);
     }
-    if !is_messages {
+    let is_gemini = s
+        .state
+        .provider_routes
+        .get(&s.state.provider_name)
+        .is_some_and(|route| route.gemini);
+    if !is_messages && !is_gemini {
         body["prompt_cache_key"] = json!(crate::model::model_transport::affinity(s.task, &s.scope));
     }
     let thinking_active = thinking_mode_active(s.state.reasoning_effort.as_deref());
     if is_responses {
         body = crate::model::model_stream::responses_request(&body);
-    } else if is_messages {
+    } else if is_messages || is_gemini {
         body = crate::model::anthropic_messages::wire_body(s.state, s.model, &body);
     } else {
         strip_non_completions_reasoning_fields(&mut body, thinking_active);
@@ -1137,7 +1147,7 @@ async fn send_model_request(
             None
         };
         let pending = async {
-            let mut request = crate::model::anthropic_messages::send(s.state, s.task, &s.scope, &body)
+            let mut request = crate::model::anthropic_messages::send_for_model(s.state, s.model, s.task, &s.scope, &body)
                 .header("x-client-request-id", node)
                 .header(
                     "x-agent-affinity",
@@ -1501,6 +1511,7 @@ mod tests {
             crate::server::agent_service::AgentProviderRoute {
                 responses: true,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: state.provider_url.clone(),
                 api_key: String::new(),
@@ -1949,6 +1960,7 @@ mod tests {
             crate::server::agent_service::AgentProviderRoute {
                 responses: true,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "http://subapi.example/v1".into(),
                 api_key: "k".into(),
@@ -2042,6 +2054,7 @@ mod tests {
             crate::server::agent_service::AgentProviderRoute {
                 responses: true,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "http://subapi.example/v1".into(),
                 api_key: "k".into(),

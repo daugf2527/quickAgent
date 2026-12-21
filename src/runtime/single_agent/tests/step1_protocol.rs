@@ -559,6 +559,7 @@ async fn step1_responses_api_replays_encrypted_reasoning_items() {
         AgentProviderRoute {
             responses: true,
             messages: false,
+            gemini: false,
             messages_capabilities: Default::default(),
             url: state.provider_url.clone(),
             api_key: String::new(),
@@ -691,6 +692,7 @@ async fn step1_deepseek_messages_records_real_cache_and_cost_in_event_and_log() 
     state.provider_routes.insert(state.provider_name.clone(), AgentProviderRoute {
         responses: false,
         messages: true,
+        gemini: false,
         messages_capabilities: [("deepseek-flash".into(), crate::model::anthropic_messages::Capabilities {
             tool_update: true, system_prompt_update: true,
         })].into_iter().collect(),

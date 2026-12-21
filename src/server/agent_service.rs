@@ -108,6 +108,9 @@ pub struct AgentProviderRoute {
     /// The provider speaks the Messages API (`api: anthropic-messages`);
     /// requests are projected onto that wire and its cache extensions.
     pub messages: bool,
+    /// The provider speaks the native Google Gemini API (`api: google-gemini`);
+    /// requests target `models/{model}:streamGenerateContent?alt=sse`.
+    pub gemini: bool,
     /// The Messages extensions each upstream model declares in its catalog
     /// entry (`api_capabilities.anthropic_messages`).
     pub messages_capabilities: HashMap<String, crate::model::anthropic_messages::Capabilities>,
