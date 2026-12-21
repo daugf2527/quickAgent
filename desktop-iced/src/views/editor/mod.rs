@@ -2,6 +2,7 @@
 
 mod chrome;
 mod explorer;
+mod explorer_menu;
 mod lsp_panels;
 
 pub use chrome::{
@@ -9,6 +10,7 @@ pub use chrome::{
     view_status_bar,
 };
 pub use explorer::view_explorer_panel;
+pub use explorer_menu::view_tree_context_menu;
 pub use lsp_panels::{
     view_editor_bottom_panel, view_editor_mode_header, view_lsp_completion_card,
     view_lsp_hover_card, view_lsp_inline_actions, view_split_secondary_pane,

@@ -7,7 +7,7 @@ use crate::state::{AppRuntime, EditorMessage, EditorSidebarTab, InlineFsOp, Mess
 use crate::theme::{Palette, borderless_input, flat_button, flat_surface, paper_scroll, rgba};
 use crate::views::{mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
-use iced::widget::{Id, button, column, container, row, space, text, text_input};
+use iced::widget::{Id, button, column, container, mouse_area, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
 fn tiny_action_btn<'a>(
@@ -155,18 +155,24 @@ fn render_dir_rows<'a>(
             }
 
             rows = rows.push(
-                button(r)
-                    .width(Length::Fill)
-                    .padding(Padding {
-                        top: 4.0,
-                        right: 8.0,
-                        bottom: 4.0,
-                        left: indent,
-                    })
-                    .style(flat_button(row_bg, p.bg_tint_hover, ink1, 6.0.into()))
-                    .on_press(Message::Editor(EditorMessage::ToggleDir(
-                        entry.rel_path.clone(),
-                    ))),
+                mouse_area(
+                    button(r)
+                        .width(Length::Fill)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: 8.0,
+                            bottom: 4.0,
+                            left: indent,
+                        })
+                        .style(flat_button(row_bg, p.bg_tint_hover, ink1, 6.0.into()))
+                        .on_press(Message::Editor(EditorMessage::ToggleDir(
+                            entry.rel_path.clone(),
+                        ))),
+                )
+                .on_right_press(Message::Editor(EditorMessage::OpenTreeContextMenu {
+                    path: entry.rel_path.clone(),
+                    is_dir: true,
+                })),
             );
 
             if expanded {
@@ -212,16 +218,22 @@ fn render_dir_rows<'a>(
             }
 
             rows = rows.push(
-                button(r)
-                    .width(Length::Fill)
-                    .padding(Padding {
-                        top: 4.0,
-                        right: 8.0,
-                        bottom: 4.0,
-                        left: indent,
-                    })
-                    .style(flat_button(row_bg, p.bg_tint_hover, ink1, 6.0.into()))
-                    .on_press(Message::PreviewFile(entry.rel_path.clone())),
+                mouse_area(
+                    button(r)
+                        .width(Length::Fill)
+                        .padding(Padding {
+                            top: 4.0,
+                            right: 8.0,
+                            bottom: 4.0,
+                            left: indent,
+                        })
+                        .style(flat_button(row_bg, p.bg_tint_hover, ink1, 6.0.into()))
+                        .on_press(Message::PreviewFile(entry.rel_path.clone())),
+                )
+                .on_right_press(Message::Editor(EditorMessage::OpenTreeContextMenu {
+                    path: entry.rel_path.clone(),
+                    is_dir: false,
+                })),
             );
         }
     }
@@ -443,7 +455,7 @@ pub fn view_explorer_panel<'a>(
     p: Palette,
     show_search_tab: bool,
 ) -> Element<'a, Message> {
-    let (ink1, ink2, ink3, coral) = (rgba(p.ink_1), rgba(p.ink_2), rgba(p.ink_3), rgba(p.coral));
+    let (ink1, ink3) = (rgba(p.ink_1), rgba(p.ink_3));
     let ed = &app.editor;
 
     let tab_btn = |tab: EditorSidebarTab, label: &'static str| {
@@ -556,73 +568,6 @@ pub fn view_explorer_panel<'a>(
         body = body.push(view_inline_fs_bar(op, p));
     }
 
-    // Selected entry contextual micro-actions (Rename / Reveal in Explorer / Delete)
-    let action_target = ed
-        .selected_tree_path
-        .as_deref()
-        .map(|s| (s, ed.selected_tree_is_dir))
-        .or_else(|| app.active_preview_tab().map(|t| (t.path.as_str(), false)));
-    if let Some((sel_path, is_dir)) = action_target {
-        let sel_owned = sel_path.to_owned();
-        let short_name = workspace_basename(sel_path);
-        body = body.push(
-            container(
-                row![
-                    container(
-                        text(short_name)
-                            .size(10.5)
-                            .font(mono_font())
-                            .wrapping(text::Wrapping::None)
-                            .color(ink2),
-                    )
-                    .width(Length::Fill)
-                    .clip(true),
-                    button(
-                        text("重命名")
-                            .size(10.0)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                    )
-                    .padding([2, 5])
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
-                    .on_press(Message::Editor(EditorMessage::StartRename(sel_owned.clone()))),
-                    button(
-                        text("定位")
-                            .size(10.0)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(ink2),
-                    )
-                    .padding([2, 5])
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 5.0.into()))
-                    .on_press(Message::Editor(EditorMessage::RevealInSystemExplorer(
-                        sel_owned.clone(),
-                    ))),
-                    button(
-                        text("删除")
-                            .size(10.0)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced)
-                            .color(coral),
-                    )
-                    .padding([2, 5])
-                    .style(flat_button(Color::TRANSPARENT, p.coral_soft, coral, 5.0.into()))
-                    .on_press(Message::Editor(EditorMessage::RequestDeleteEntry(
-                        sel_owned,
-                        is_dir,
-                    ))),
-                ]
-                .spacing(2)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .padding([3, 6])
-            .width(Length::Fill)
-            .style(move |_| flat_surface(p.bg_tint_solid, 6.0.into())),
-        );
-    }
-
     let tree_rows: iced::widget::Column<'a, Message> = if !ed.tree_filter.trim().is_empty() {
         let mut col = column![].spacing(1).width(Length::Fill);
         if ed.tree_filter_hits.is_empty() {
@@ -640,28 +585,34 @@ pub fn view_explorer_panel<'a>(
                 let base = workspace_basename(hit);
                 let parent = hit.rsplit_once('/').map_or("", |(d, _)| d);
                 col = col.push(
-                    button(
-                        row![
-                            material_file_icon(hit, 15.0),
-                            text(base)
-                                .size(11.5)
-                                .font(semibold_font())
-                                .wrapping(text::Wrapping::None)
-                                .color(ink1),
-                            text(parent)
-                                .size(10.0)
-                                .font(mono_font())
-                                .wrapping(text::Wrapping::None)
-                                .color(ink3),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill),
+                    mouse_area(
+                        button(
+                            row![
+                                material_file_icon(hit, 15.0),
+                                text(base)
+                                    .size(11.5)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(ink1),
+                                text(parent)
+                                    .size(10.0)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .color(ink3),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([4, 8])
+                        .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
+                        .on_press(Message::PreviewFile(hit.clone())),
                     )
-                    .width(Length::Fill)
-                    .padding([4, 8])
-                    .style(flat_button(Color::TRANSPARENT, p.bg_tint_hover, ink1, 6.0.into()))
-                    .on_press(Message::PreviewFile(hit.clone())),
+                    .on_right_press(Message::Editor(EditorMessage::OpenTreeContextMenu {
+                        path: hit.clone(),
+                        is_dir: false,
+                    })),
                 );
             }
         }

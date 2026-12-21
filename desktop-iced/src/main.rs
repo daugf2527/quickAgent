@@ -844,6 +844,9 @@ impl QuickAgentApp {
         if self.state.image_menu.is_some() {
             layers.push(views::ui::image_menu::popup(&self.state, p));
         }
+        if let Some(tree_menu) = views::editor::view_tree_context_menu(&self.state, p) {
+            layers.push(tree_menu);
+        }
         stack(layers).into()
     }
 

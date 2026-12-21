@@ -83,6 +83,12 @@ impl QuickAgentApp {
     }
 
     pub(super) fn update_editor(&mut self, msg: EditorMessage) -> Task<Message> {
+        if !matches!(
+            msg,
+            EditorMessage::OpenTreeContextMenu { .. } | EditorMessage::LspPollEvents
+        ) {
+            self.state.editor.tree_context_menu = None;
+        }
         let msg = match self.update_editor_lsp_and_advanced(msg) {
             Ok(task) => return task,
             Err(remaining) => remaining,

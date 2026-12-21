@@ -1295,6 +1295,9 @@ impl QuickAgentApp {
                     if self.state.editor.inline_fs_op.is_some() {
                         return self.update_editor(EditorMessage::CancelInlineFs);
                     }
+                    if self.state.editor.tree_context_menu.is_some() {
+                        return self.update_editor(EditorMessage::CloseTreeContextMenu);
+                    }
                     if self.state.editor.completion_open {
                         return self.update_editor(EditorMessage::DismissCompletion);
                     }

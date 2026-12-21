@@ -917,11 +917,13 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                         | "right_preview_editor"
                         | "right_workspace_tree"
                         | "editor_ide_overview"
-                        | "cursor_editor_lsp",
+                        | "cursor_editor_lsp"
+                        | "cursor_editor_menu",
                     ) => {
                         let show_image = shot_state.as_deref() == Some("right_preview_image");
                         let show_tree_right = shot_state.as_deref() == Some("right_workspace_tree");
-                        let show_lsp = shot_state.as_deref() == Some("cursor_editor_lsp");
+                        let show_menu = shot_state.as_deref() == Some("cursor_editor_menu");
+                        let show_lsp = shot_state.as_deref() == Some("cursor_editor_lsp") || show_menu;
                         let show_ide = shot_state.as_deref() == Some("editor_ide_overview") || show_lsp;
                         if let Some(first) = self.state.tasks.iter().find(|t| !t.archived) {
                             let id = first.task_id.clone();
@@ -1188,6 +1190,13 @@ H_{ee}-H_{ei}H_{ii}^{-1}H_{ie}
                             });
                             self.state.editor.bottom_panel_open = true;
                             self.state.editor.bottom_tab = EditorBottomTab::Problems;
+                            if show_menu {
+                                self.state.image_menu_anchor = iced::Point::new(165.0, 445.0);
+                                self.state.editor.tree_context_menu = Some(TreeContextMenuTarget {
+                                    path: "desktop-iced/src/views/right_panel.rs".into(),
+                                    is_dir: false,
+                                });
+                            }
                         } else if show_ide {
                             self.state.editor.find_open = true;
                             self.state.editor.find_query = "parse".into();

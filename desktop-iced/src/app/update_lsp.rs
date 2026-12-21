@@ -184,6 +184,82 @@ impl QuickAgentApp {
                 }
                 Ok(Task::none())
             }
+            OpenTreeContextMenu { path, is_dir } => {
+                self.state.editor.selected_tree_path = Some(path.clone());
+                self.state.editor.selected_tree_is_dir = is_dir;
+                self.state.editor.tree_context_menu =
+                    Some(TreeContextMenuTarget { path, is_dir });
+                Ok(Task::none())
+            }
+            CloseTreeContextMenu => {
+                self.state.editor.tree_context_menu = None;
+                Ok(Task::none())
+            }
+            OpenFileToSide(path) => {
+                self.state.editor.tree_context_menu = None;
+                if let Some(idx) = self
+                    .state
+                    .open_preview_tabs
+                    .iter()
+                    .position(|t| t.path == path)
+                {
+                    self.state.editor.split_open = true;
+                    self.state.editor.split_tab_idx = Some(idx);
+                    return Ok(Task::none());
+                }
+                let prev_idx = self.state.active_preview_idx;
+                let open_task = self.update(Message::PreviewFile(path.clone()));
+                if let Some(new_idx) = self
+                    .state
+                    .open_preview_tabs
+                    .iter()
+                    .position(|t| t.path == path)
+                {
+                    self.state.editor.split_open = true;
+                    self.state.editor.split_tab_idx = Some(new_idx);
+                    if prev_idx < self.state.open_preview_tabs.len() && prev_idx != new_idx {
+                        self.state.active_preview_idx = prev_idx;
+                    }
+                }
+                Ok(open_task)
+            }
+            AddFileToAiChat(path) => {
+                self.state.editor.tree_context_menu = None;
+                let mention = format!("@{path} ");
+                let next_draft = if self.state.draft.trim().is_empty() {
+                    format!("请查看 {mention}")
+                } else {
+                    format!("{} {mention}", self.state.draft.trim_end())
+                };
+                self.state.set_draft(next_draft);
+                Ok(self.notify_toast(
+                    format!("已将 {} 添加到右侧 AI 对话", workspace_basename(&path)),
+                    false,
+                ))
+            }
+            CopyTreePath { path, relative } => {
+                self.state.editor.tree_context_menu = None;
+                let value = if relative {
+                    path.clone()
+                } else {
+                    let ws = crate::kernel::strip_verbatim_prefix(
+                        &self.state.active_session_workspace(),
+                    )
+                    .replace('\\', "/");
+                    let ws = ws.trim_end_matches('/');
+                    if ws.is_empty() {
+                        path.clone()
+                    } else {
+                        format!("{ws}/{}", path.trim_start_matches('/'))
+                    }
+                };
+                let toast = if relative {
+                    "已复制相对路径".to_owned()
+                } else {
+                    format!("已复制 {} 完整路径", workspace_basename(&path))
+                };
+                Ok(self.update(Message::CopyToClipboard(value, toast)))
+            }
             AskAiFixDiagnostic(diag) => {
                 let sev = diag.severity.label();
                 let code_tag = diag
@@ -749,5 +825,24 @@ mod tests {
         let chip_other = app.state.active_editor_file_chip().expect("new file chip");
         assert_eq!(chip_other.1, "other.rs");
         assert!(chip_other.3);
+    }
+
+    #[test]
+    fn tree_context_menu_opens_acts_and_closes_cleanly() {
+        let mut app = QuickAgentApp::boot_headless(iced::Size::new(1420.0, 880.0), 1.0);
+        let _ = app.update_editor(EditorMessage::OpenTreeContextMenu {
+            path: "src/main.rs".into(),
+            is_dir: false,
+        });
+        assert_eq!(
+            app.state.editor.tree_context_menu,
+            Some(TreeContextMenuTarget {
+                path: "src/main.rs".into(),
+                is_dir: false,
+            })
+        );
+        let _ = app.update_editor(EditorMessage::AddFileToAiChat("src/main.rs".into()));
+        assert!(app.state.editor.tree_context_menu.is_none());
+        assert!(app.state.draft.contains("@src/main.rs"));
     }
 }

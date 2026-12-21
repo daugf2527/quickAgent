@@ -24,6 +24,12 @@ pub enum InlineFsOp {
     Rename { old_path: String, draft: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeContextMenuTarget {
+    pub path: String,
+    pub is_dir: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct EditorUiState {
     // True multi-level lazy directory tree
@@ -90,6 +96,8 @@ pub struct EditorUiState {
     /// When the user clicks `×` on the composer's active-file card, remember that file path
     /// so we don't re-attach it until they switch files or click to re-enable.
     pub dismissed_context_file: Option<String>,
+    /// Active floating right-click context menu for an Explorer tree entry.
+    pub tree_context_menu: Option<TreeContextMenuTarget>,
 }
 
 impl Default for EditorUiState {
@@ -142,6 +150,7 @@ impl Default for EditorUiState {
             references: Vec::new(),
             references_symbol: String::new(),
             dismissed_context_file: None,
+            tree_context_menu: None,
         }
     }
 }
@@ -171,6 +180,7 @@ impl EditorUiState {
         self.references.clear();
         self.references_symbol.clear();
         self.dismissed_context_file = None;
+        self.tree_context_menu = None;
     }
 
     pub fn diagnostic_counts(&self) -> (usize, usize) {
@@ -340,6 +350,11 @@ pub enum EditorMessage {
     AskAiAboutActiveFile,
     AskAiAboutSelection,
     ToggleActiveFileContext,
+    OpenTreeContextMenu { path: String, is_dir: bool },
+    CloseTreeContextMenu,
+    OpenFileToSide(String),
+    AddFileToAiChat(String),
+    CopyTreePath { path: String, relative: bool },
 
     // Cursor Editor mode, Split view & Advanced line editing
     EnterEditorMode,
