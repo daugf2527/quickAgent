@@ -157,15 +157,15 @@ jobs:
           python scripts/sync-release-version.py $env:VERSION
           $workRoot = Join-Path $env:GITHUB_WORKSPACE ".win-work"
           $outDir   = Join-Path $env:GITHUB_WORKSPACE "dist"
-          $args = @(
-            "-Version", $env:VERSION,
-            "-WorkRoot", $workRoot,
-            "-OutDir", $outDir
-          )
-          if ("${{ github.event_name == 'push' || inputs.internal_daily_report }}" -eq "true") {
-            $args += "-InternalDailyReport"
+          $pkgParams = @{
+            Version  = $env:VERSION
+            WorkRoot = $workRoot
+            OutDir   = $outDir
           }
-          & .\scripts\package-windows-iced.ps1 @args
+          if ("${{ github.event_name == 'push' || inputs.internal_daily_report }}" -eq "true") {
+            $pkgParams.InternalDailyReport = $true
+          }
+          & .\scripts\package-windows-iced.ps1 @pkgParams
           Get-ChildItem -LiteralPath $outDir
 
       - name: Upload Windows artifacts
@@ -227,7 +227,7 @@ jobs:
     needs: prepare
     if: ${{ github.event_name == 'push' || inputs.include_macos_x86_64 }}
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
