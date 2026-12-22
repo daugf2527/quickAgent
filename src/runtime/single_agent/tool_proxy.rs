@@ -694,6 +694,35 @@ fn handle_read_tool_contracts_with_defs(
             selection["libraries"] = Value::Array(libraries);
         }
     }
+    let scope_libs: Vec<String> = selection
+        .get("libraries")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !scope_libs.is_empty()
+        && let Some(methods) = selection.get_mut("methods").and_then(Value::as_array_mut)
+    {
+        for item in methods.iter_mut() {
+            if let Some(name) = item.as_str() {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && !trimmed.contains('.') {
+                    let mut matches = scope_libs
+                        .iter()
+                        .filter(|lib| libs.get(lib.as_str()).is_some_and(|m| m.contains_key(trimmed)));
+                    if let (Some(only_lib), None) = (matches.next(), matches.next()) {
+                        *item = Value::String(format!("{only_lib}.{trimmed}"));
+                    }
+                }
+            }
+        }
+    }
     let has_selection = selection.get("libraries").and_then(Value::as_array).is_some_and(|v| !v.is_empty())
         || selection.get("methods").and_then(Value::as_array).is_some_and(|v| !v.is_empty());
     let selected = if has_selection {
@@ -1023,9 +1052,42 @@ mod tests {
         let (whole, whole_failed) = super::handle_read_tool_contracts_with_defs(
             &libs,
             &json!({"library": "ssh"}),
-            || defs,
+            || defs.clone(),
         );
         assert!(!whole_failed, "{whole}");
         assert_eq!(whole["schemas"].as_array().unwrap().len(), 3);
+
+        // Plural `libraries` auto-qualifies a bare method when it matches uniquely inside `libraries`.
+        let mut multi_libs = libs;
+        multi_libs.insert(
+            "十四局工程".into(),
+            [
+                ("检索知识库".into(), "eng_14ju__rag_v2_search".into()),
+                ("exec".into(), "eng_14ju__exec".into()),
+            ]
+            .into(),
+        );
+        let mut multi_defs = defs;
+        multi_defs.push(json!({"function": {"name": "eng_14ju__rag_v2_search", "parameters": {"type": "object", "properties": {"message": {"type": "string"}}}}}));
+        multi_defs.push(json!({"function": {"name": "eng_14ju__exec", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}}));
+        let (qual, qual_failed) = super::handle_read_tool_contracts_with_defs(
+            &multi_libs,
+            &json!({"libraries": ["十四局工程"], "methods": ["检索知识库"]}),
+            || multi_defs.clone(),
+        );
+        assert!(!qual_failed, "{qual}");
+        assert!(
+            qual["declarations"].as_str().unwrap().contains("function 检索知识库("),
+            "{qual}"
+        );
+
+        // Ambiguous bare method across multiple libraries in `libraries` must remain an error.
+        let (amb, amb_failed) = super::handle_read_tool_contracts_with_defs(
+            &multi_libs,
+            &json!({"libraries": ["ssh", "十四局工程"], "methods": ["exec"]}),
+            || multi_defs,
+        );
+        assert!(amb_failed, "{amb}");
+        assert_eq!(amb["code"], "INVALID_CONTRACT_SELECTION");
     }
 }

@@ -462,7 +462,246 @@ async fn execute_docx_inspect(
     Ok(report)
 }
 
-async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> Result<Value> {
+fn extract_lifecycle_violations(ledger: &Value) -> Vec<(String, Value)> {
+    use standard_retrieval::standard_edition::key as std_key;
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    if let Some(alerts) = ledger["abolished_alerts"].as_array() {
+        for item in alerts {
+            let status = item["status"]
+                .as_str()
+                .unwrap_or("abolished")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(
+                status.as_str(),
+                "pending_abolish" | "transition_active" | "active"
+            ) {
+                continue;
+            }
+            let code = item["standard_code"].as_str().unwrap_or("").trim();
+            if code.is_empty() {
+                continue;
+            }
+            let dedup = format!("abolished|{}", std_key(code));
+            if seen.insert(dedup.clone()) {
+                out.push((
+                    dedup,
+                    json!({
+                        "kind": "abolished",
+                        "standard_code": code,
+                        "status": status,
+                        "replaced_by": item.get("replaced_by").cloned().unwrap_or(Value::Null),
+                        "alert": item.get("alert").cloned().unwrap_or(Value::Null),
+                    }),
+                ));
+            }
+        }
+    }
+
+    if let Some(notices) = ledger["upcoming_notices"].as_array() {
+        for item in notices {
+            let status = item["status"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if status != "upcoming" {
+                continue;
+            }
+            let code = item["upcoming_standard_code"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| item["standard_code"].as_str())
+                .unwrap_or("")
+                .trim();
+            if code.is_empty() {
+                continue;
+            }
+            let dedup = format!("upcoming|{}", std_key(code));
+            if seen.insert(dedup.clone()) {
+                out.push((
+                    dedup,
+                    json!({
+                        "kind": "upcoming",
+                        "standard_code": code,
+                        "status": "upcoming",
+                        "effective_date": item.get("effective_date").cloned().unwrap_or(Value::Null),
+                        "notice": item.get("notice").cloned().unwrap_or(Value::Null),
+                    }),
+                ));
+            }
+        }
+    }
+
+    if let Some(records) = ledger["lifecycle_records"].as_array() {
+        for item in records {
+            if item["match_kind"].as_str() != Some("exact") {
+                continue;
+            }
+            let status = item["norm_status"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let bucket = match status.as_str() {
+                "upcoming" => "upcoming",
+                "abolished" | "superseded" => "abolished",
+                _ => continue,
+            };
+            let code = item["standard_code"].as_str().unwrap_or("").trim();
+            if code.is_empty() {
+                continue;
+            }
+            let dedup = format!("{bucket}|{}", std_key(code));
+            if seen.insert(dedup.clone()) {
+                out.push((
+                    dedup,
+                    json!({
+                        "kind": bucket,
+                        "standard_code": code,
+                        "status": status,
+                        "standard_name": item.get("standard_name").cloned().unwrap_or(Value::Null),
+                        "effective_date": item.get("effective_date").cloned().unwrap_or(Value::Null),
+                        "abolish_date": item.get("abolish_date").cloned().unwrap_or(Value::Null),
+                        "superseded_by": item.get("superseded_by").cloned().unwrap_or(Value::Null),
+                    }),
+                ));
+            }
+        }
+    }
+
+    if let Some(titles) = ledger["old_title_alerts"].as_array() {
+        for item in titles {
+            let code = item["standard_code"].as_str().unwrap_or("").trim();
+            let title = item["old_title"]
+                .as_str()
+                .or_else(|| item["matched_title"].as_str())
+                .or_else(|| item["title"].as_str())
+                .unwrap_or("")
+                .trim();
+            if code.is_empty() && title.is_empty() {
+                continue;
+            }
+            let dedup = format!("old_title|{}|{}", std_key(code), std_key(title));
+            if seen.insert(dedup.clone()) {
+                out.push((
+                    dedup,
+                    json!({
+                        "kind": "old_title",
+                        "standard_code": code,
+                        "old_title": title,
+                        "detail": item.clone(),
+                    }),
+                ));
+            }
+        }
+    }
+
+    out
+}
+
+async fn check_batch_texts(
+    http: &reqwest::Client,
+    base_url: &str,
+    texts: &[String],
+    as_of_date: Option<&str>,
+) -> Result<Value> {
+    let mut payload = json!({ "texts": texts });
+    if let Some(day) = as_of_date {
+        payload["as_of_date"] = json!(day);
+    }
+    let url = format!("{base_url}/api/v1/standards/check-batch");
+    read_rag(rag_auth_header(http.post(&url).json(&payload))).await
+}
+
+enum LifecycleGateOutcome {
+    Clean,
+    Skipped(String),
+    Violations(Vec<Value>),
+}
+
+async fn check_revisions_lifecycle(
+    http: &reqwest::Client,
+    args: &Value,
+    revisions: &[Value],
+) -> LifecycleGateOutcome {
+    let edits: Vec<(usize, String, String)> = revisions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let new_text = item["new"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
+            let old_text = item["old"].as_str().map(str::trim).unwrap_or("");
+            Some((idx, old_text.to_owned(), new_text.to_owned()))
+        })
+        .collect();
+    if edits.is_empty() {
+        return LifecycleGateOutcome::Clean;
+    }
+    let base_url = match rag_base_url(args) {
+        Ok(u) => u,
+        Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
+    };
+    let as_of_date = args["as_of_date"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let all_new: Vec<String> = edits.iter().map(|(_, _, n)| n.clone()).collect();
+    let batch_ledger = match check_batch_texts(http, &base_url, &all_new, as_of_date).await {
+        Ok(v) => v,
+        Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
+    };
+    if extract_lifecycle_violations(&batch_ledger).is_empty() {
+        return LifecycleGateOutcome::Clean;
+    }
+
+    // Per-revision diff prevents an already-present legacy code in revision A
+    // from masking a newly introduced violation in revision B.
+    let mut introduced = Vec::new();
+    for (idx, old_text, new_text) in edits {
+        let rev_new_ledger =
+            match check_batch_texts(http, &base_url, &[new_text], as_of_date).await {
+                Ok(v) => v,
+                Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
+            };
+        let rev_new_violations = extract_lifecycle_violations(&rev_new_ledger);
+        if rev_new_violations.is_empty() {
+            continue;
+        }
+        let old_keys: BTreeSet<String> = if old_text.is_empty() {
+            BTreeSet::new()
+        } else {
+            let rev_old_ledger =
+                match check_batch_texts(http, &base_url, &[old_text], as_of_date).await {
+                    Ok(v) => v,
+                    Err(err) => return LifecycleGateOutcome::Skipped(err.to_string()),
+                };
+            extract_lifecycle_violations(&rev_old_ledger)
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        };
+        for (key, mut alert) in rev_new_violations {
+            if !old_keys.contains(&key) {
+                alert["revision_index"] = json!(idx);
+                introduced.push(alert);
+            }
+        }
+    }
+    if introduced.is_empty() {
+        LifecycleGateOutcome::Clean
+    } else {
+        LifecycleGateOutcome::Violations(introduced)
+    }
+}
+
+async fn execute_docx_track_changes(
+    workspace: Arc<Workspace>,
+    http: reqwest::Client,
+    args: Value,
+) -> Result<Value> {
     let raw_input = args["input_docx"]
         .as_str()
         .context("修订Word文档 requires `input_docx`")?;
@@ -492,6 +731,38 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
             !old.is_empty() && !comment.is_empty(),
             "revisions[{idx}] requires non-empty `old` and `comment`"
         );
+    }
+
+    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
+    let allow_legacy_citation = args["allow_legacy_citation"].as_bool().unwrap_or(false);
+    let lifecycle_outcome = check_revisions_lifecycle(&http, &args, revisions).await;
+    match &lifecycle_outcome {
+        LifecycleGateOutcome::Violations(alerts) if !dry_run && !allow_legacy_citation => {
+            tracing::warn!(
+                tool = "修订Word文档",
+                input = %raw_input,
+                violations = alerts.len(),
+                "blocked docx_track_changes due to STANDARD_LIFECYCLE_VIOLATION"
+            );
+            bail!(
+                "{}",
+                json!({
+                    "ok": false,
+                    "code": "STANDARD_LIFECYCLE_VIOLATION",
+                    "message": "修订内容新增引用了已废止、已替代、尚未生效的标准或旧书名，已拒绝落盘。如需法规新旧对照说明，请显式传入 allow_legacy_citation: true。",
+                    "alerts": alerts,
+                })
+            );
+        }
+        LifecycleGateOutcome::Skipped(err) => {
+            tracing::warn!(
+                tool = "修订Word文档",
+                input = %raw_input,
+                error = %err,
+                "lifecycle pre-write check skipped (rag-go check-batch unavailable)"
+            );
+        }
+        _ => {}
     }
 
     let ws_root = workspace
@@ -528,7 +799,6 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
         }
     };
     let output_docx = out_dir.join(&canonical_name);
-    let dry_run = args["dry_run"].as_bool().unwrap_or(false);
     let output_norm = if output_docx.exists() {
         output_docx
             .canonicalize()
@@ -604,8 +874,11 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
         input = %raw_input,
         dry_run,
         elapsed_ms,
+        engine = report["engine"].as_str().unwrap_or("unknown"),
         applied = report["applied_count"].as_u64().unwrap_or(0),
         skipped = report["skipped_count"].as_u64().unwrap_or(0),
+        warnings = report["warnings"].as_array().map_or(0, Vec::len),
+        dropped_comments = report["dropped_comments"].as_array().map_or(0, Vec::len),
         accept_ok = report["all_accept_ok"].as_bool().unwrap_or(false),
         reject_ok = report["all_reject_ok"].as_bool().unwrap_or(false),
         "docx_track_changes completed"
@@ -624,7 +897,7 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
             .ok()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
     };
-    let summary = json!({
+    let mut summary = json!({
         "ok": true,
         "dry_run": dry_run,
         "applied_count": report["applied_count"],
@@ -639,6 +912,40 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
         "all_accept_ok": report["all_accept_ok"],
         "all_reject_ok": report["all_reject_ok"],
     });
+    if let Some(obj) = summary.as_object_mut() {
+        for field in [
+            "engine",
+            "warnings",
+            "dropped_comments",
+            "adeu_skipped_details",
+            "dup_ids_fixed",
+            "comment_collisions_fixed",
+            "strict_reject_mismatches",
+            "verification_ok",
+        ] {
+            if let Some(val) = report.get(field) {
+                obj.insert(field.into(), val.clone());
+            }
+        }
+        match lifecycle_outcome {
+            LifecycleGateOutcome::Clean => {
+                obj.insert("lifecycle_ok".into(), json!(true));
+            }
+            LifecycleGateOutcome::Skipped(err) => {
+                obj.insert("lifecycle_check_skipped".into(), json!(true));
+                obj.insert("lifecycle_check_warning".into(), json!(err));
+            }
+            LifecycleGateOutcome::Violations(alerts) => {
+                obj.insert("lifecycle_ok".into(), json!(false));
+                if allow_legacy_citation {
+                    obj.insert("allow_legacy_citation".into(), json!(true));
+                    obj.insert("lifecycle_warnings".into(), json!(alerts));
+                } else {
+                    obj.insert("lifecycle_blockers".into(), json!(alerts));
+                }
+            }
+        }
+    }
     Ok(summary)
 }
 
@@ -1637,8 +1944,13 @@ async fn execute_rag_v2_search(
         }
         "standard" | "catalog" | "explore" => standard_retrieval::run(&client, &base_url, &args).await,
         "search" => {
-            let message = args["message"].as_str().map(str::trim).filter(|s| !s.is_empty())
-                .or_else(|| args["query"].as_str().map(str::trim)).unwrap_or("");
+            let message = args["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| args["query"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .or_else(|| args["question"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .unwrap_or("");
             let mut image_b64 = args["image_base64"]
                 .as_str()
                 .map(str::trim)
@@ -2462,12 +2774,18 @@ pub fn package() -> Result<Package> {
                         ToolPermission::ReadOnly,
                     )
                 }
-                "修订Word文档" | "docx_track_changes" => (
-                    Arc::new(|workspace, _, args| {
-                        Box::pin(async move { execute_docx_track_changes(workspace, args).await })
-                    }),
-                    ToolPermission::WorkspaceWrite,
-                ),
+                "修订Word文档" | "docx_track_changes" => {
+                    let client = http.clone();
+                    (
+                        Arc::new(move |workspace, _, args| {
+                            let client = client.clone();
+                            Box::pin(async move {
+                                execute_docx_track_changes(workspace, client, args).await
+                            })
+                        }),
+                        ToolPermission::WorkspaceWrite,
+                    )
+                }
                 "检索知识库" | "rag_v2_search" => {
                     let client = http.clone();
                     (
@@ -3741,6 +4059,233 @@ with zipfile.ZipFile(p, 'w') as zf:
         assert_eq!(offline_res["standard_ledger_ok"], false);
         assert!(offline_res["standard_ledger_error"].as_str().is_some_and(|s| !s.is_empty()));
 
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&ws_root);
+    }
+
+    #[tokio::test]
+    async fn docx_track_changes_gates_new_lifecycle_violations_and_forwards_adeu_fields() {
+        let mock_rag = Router::new().route(
+            "/api/v1/standards/check-batch",
+            post(|Json(body): Json<Value>| async move {
+                let joined = body["texts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut abolished = vec![];
+                let mut upcoming = vec![];
+                let mut lifecycle = vec![];
+                let mut old_titles = vec![];
+                if joined.contains("JGJ 46-2005") {
+                    abolished.push(json!({
+                        "standard_code": "JGJ 46-2005",
+                        "status": "superseded",
+                        "replaced_by": ["JGJ/T 46-2024"],
+                    }));
+                    lifecycle.push(json!({
+                        "standard_code": "JGJ 46-2005",
+                        "norm_status": "superseded",
+                        "match_kind": "exact",
+                    }));
+                }
+                if joined.contains("DL/T 5099-2026") {
+                    upcoming.push(json!({
+                        "upcoming_standard_code": "DL/T 5099-2026",
+                        "effective_date": "2026-12-26",
+                        "status": "upcoming",
+                    }));
+                }
+                if joined.contains("DL/T 5099-2011") {
+                    upcoming.push(json!({
+                        "standard_code": "DL/T 5099-2011",
+                        "upcoming_standard_code": "DL/T 5099-2026",
+                        "status": "transition_active",
+                    }));
+                    lifecycle.push(json!({
+                        "standard_code": "DL/T 5099-2011",
+                        "norm_status": "active",
+                        "match_kind": "exact",
+                    }));
+                }
+                if joined.contains("建筑施工场界环境噪声排放标准") {
+                    old_titles.push(json!({
+                        "standard_code": "GB 12523-2011",
+                        "old_title": "建筑施工场界环境噪声排放标准",
+                    }));
+                }
+                Json(json!({
+                    "ok": true,
+                    "abolished_alerts": abolished,
+                    "upcoming_notices": upcoming,
+                    "lifecycle_records": lifecycle,
+                    "old_title_alerts": old_titles,
+                }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_rag).await;
+        });
+
+        let ws_root = env::temp_dir().join(format!(
+            "eng14ju_docx_tc_gate_{}",
+            crate::server::agent_service::uuid_like()
+        ));
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let sample_docx = ws_root.join("plan.docx");
+        std::fs::write(&sample_docx, b"placeholder").unwrap();
+
+        // Point DOCX_TRACK_CHANGES_SCRIPT at a tiny stub emitter so we test Rust passthrough
+        // deterministically without touching docx_track_changes.py or requiring adeu in unit tests.
+        let stub_py = ws_root.join("stub_tc.py");
+        std::fs::write(
+            &stub_py,
+            r#"import json, sys
+print(json.dumps({
+  "applied_count": 1,
+  "skipped_count": 0,
+  "skipped": [],
+  "bytes": 123,
+  "xml_del_count": 1,
+  "xml_ins_count": 1,
+  "xml_comment_count": 1,
+  "track_revisions_enabled": True,
+  "all_accept_ok": True,
+  "all_reject_ok": True,
+  "engine": "adeu-4.2.2",
+  "warnings": ["para_hint ambiguous"],
+  "dropped_comments": [{"story": "header"}],
+  "adeu_skipped_details": [{"index": 0, "reason": "header_comment_dropped"}],
+  "dup_ids_fixed": 2,
+  "comment_collisions_fixed": 1,
+  "strict_reject_mismatches": [],
+  "verification_ok": False
+}))
+"#,
+        )
+        .unwrap();
+        unsafe {
+            env::set_var("DOCX_TRACK_CHANGES_SCRIPT", &stub_py);
+        }
+        let ws = Arc::new(Workspace::new(ws_root.clone()).unwrap());
+        let client = reqwest::Client::new();
+        let base_url = format!("http://{addr}");
+
+        // 1. Newly introducing superseded JGJ 46-2005 with dry_run=false is blocked before invoking Python.
+        let err = execute_docx_track_changes(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "input_docx": "plan.docx",
+                "base_url": base_url,
+                "dry_run": false,
+                "revisions": [
+                    {"old": "DL/T 5099-2011", "new": "DL/T 5099-2011（现行）", "comment": "保留过渡期现行标"},
+                    {"old": "按国家标准执行", "new": "按 JGJ 46-2005 执行", "comment": "错误写入废止号"}
+                ]
+            }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        let err_json: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(err_json["code"], "STANDARD_LIFECYCLE_VIOLATION");
+        assert_eq!(err_json["alerts"][0]["standard_code"], "JGJ 46-2005");
+        assert_eq!(err_json["alerts"][0]["revision_index"], 1);
+
+        // 2. Old-title alert and upcoming edition are blocked too.
+        let err_up = execute_docx_track_changes(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "input_docx": "plan.docx",
+                "base_url": base_url,
+                "dry_run": false,
+                "revisions": [
+                    {"old": "依据 DL/T 5099-2011", "new": "依据 DL/T 5099-2026 与《建筑施工场界环境噪声排放标准》", "comment": "提前切新标+旧书名"}
+                ]
+            }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        let err_up_json: Value = serde_json::from_str(&err_up).unwrap();
+        assert_eq!(err_up_json["code"], "STANDARD_LIFECYCLE_VIOLATION");
+        let kinds: BTreeSet<&str> = err_up_json["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["kind"].as_str())
+            .collect();
+        assert!(kinds.contains("upcoming") && kinds.contains("old_title"), "{err_up_json}");
+
+        // 3. dry_run=true returns lifecycle_blockers AND forwards all adeu diagnostic fields.
+        let dry = execute_docx_track_changes(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "input_docx": "plan.docx",
+                "base_url": base_url,
+                "dry_run": true,
+                "revisions": [{"old": "按国家标准", "new": "按 JGJ 46-2005", "comment": "precheck"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry["ok"], true);
+        assert_eq!(dry["lifecycle_ok"], false);
+        assert_eq!(dry["lifecycle_blockers"][0]["standard_code"], "JGJ 46-2005");
+        assert_eq!(dry["engine"], "adeu-4.2.2");
+        assert_eq!(dry["warnings"], json!(["para_hint ambiguous"]));
+        assert_eq!(dry["dropped_comments"], json!([{"story": "header"}]));
+        assert_eq!(dry["adeu_skipped_details"][0]["reason"], "header_comment_dropped");
+        assert_eq!(dry["dup_ids_fixed"], 2);
+        assert_eq!(dry["comment_collisions_fixed"], 1);
+        assert_eq!(dry["strict_reject_mismatches"], json!([]));
+        assert_eq!(dry["verification_ok"], false);
+
+        // 4. allow_legacy_citation=true permits write with lifecycle_warnings.
+        let legacy = execute_docx_track_changes(
+            ws.clone(),
+            client.clone(),
+            json!({
+                "input_docx": "plan.docx",
+                "base_url": base_url,
+                "dry_run": false,
+                "allow_legacy_citation": true,
+                "revisions": [{"old": "按国家标准", "new": "按 JGJ 46-2005 对照", "comment": "法规对照"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(legacy["ok"], true);
+        assert_eq!(legacy["allow_legacy_citation"], true);
+        assert_eq!(legacy["lifecycle_warnings"][0]["standard_code"], "JGJ 46-2005");
+
+        // 5. Transition-active DL/T 5099-2011 passes cleanly (NOT falsely blocked).
+        let clean = execute_docx_track_changes(
+            ws,
+            client,
+            json!({
+                "input_docx": "plan.docx",
+                "base_url": base_url,
+                "dry_run": false,
+                "revisions": [{"old": "DL/T 5099-2011", "new": "DL/T 5099-2011（现行过渡期）", "comment": "补充说明"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(clean["ok"], true);
+        assert_eq!(clean["lifecycle_ok"], true);
+        assert!(clean.get("lifecycle_blockers").is_none());
+
+        unsafe {
+            env::remove_var("DOCX_TRACK_CHANGES_SCRIPT");
+        }
         srv.abort();
         let _ = std::fs::remove_dir_all(&ws_root);
     }

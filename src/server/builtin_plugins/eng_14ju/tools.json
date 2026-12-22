@@ -15,7 +15,7 @@
   },
   {
     "name": "检索知识库",
-    "description": "面向中水十四局工程知识库（rag-go v2）执行三维标签、规范生命周期检索、文搜图及图搜图/以图搜文（POST /api/v1/retriever）及文档大纲查询（GET /api/v1/documents/{id}/outline）。返回的每条文本命中均自动附带前后相邻段落（prev_snippet/next_snippet）、章节路径（section_path）及原页高亮裁图链接（evidence_image_url），图像命中返回于 image_matches。推荐显式指定目标库，例如 [\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。",
+    "description": "面向中水十四局工程知识库（rag-go v2）执行三维标签、规范生命周期检索、文搜图及图搜图/以图搜文（POST /api/v1/retriever）及文档大纲查询（GET /api/v1/documents/{id}/outline）。返回的每条文本命中均自动附带前后相邻段落（prev_snippet/next_snippet）、章节路径（section_path）及原页高亮裁图链接（evidence_image_url），图像命中返回于 image_matches。action=standard/catalog/explore 省略 selected_libraries 时默认展开全部授权库（显式传 [] 仍拒绝）；action=search 须显式指定 selected_libraries 或 doc_ids。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -23,7 +23,7 @@
         "action": {
           "type": "string",
           "enum": ["search", "standard", "catalog", "explore", "outline", "libraries"],
-          "description": "catalog 查授权台账，按书名片段、企业代号或编号查找，可传 year 和 offset，唯一候选可加 cover 核对封面。explore 必须选 engine，只提供检索线索，需回查原文。standard 查指定版本原文，先 libraries 确认范围。message 填完整编号含年份或《完整书名》及版年，terms 拆条号和条件，aliases 填备选用词。读取 standard_check、reference_edges 和 text_matches。search（默认，含日期适用性及图文检索）、outline（获取文档大纲）、libraries（列出可用知识库）。"
+          "description": "各 action 合法参数分组：libraries（无参数，列出可用库）；outline（doc_id）；catalog（message/query、year、offset、limit/text_top_k、cover、selected_libraries、doc_ids、standard_categories）；standard（查指定单版原文：message、terms、aliases、selected_libraries、doc_ids、standard_categories、text_top_k/top_k；omit selected_libraries 默认授权库；include_superseded 可忽略；无匹配或歧义返回 ok:true, matched:0, candidates, hint）；explore（engine 必填，仅作线索；engine=rag/image 支持 doc_ids/as_of_date/norm_status/standard_categories/project_id/domain/chapter_tags/domain_tags/tag_value_ids/tag_match/search_mode/purpose/text_top_k/image_top_k/enable_rerank/include_superseded）；search（默认，含日期适用性与图文检索：message 或图片、selected_libraries 或 doc_ids 及全部过滤项）。"
         },
         "base_url": {
           "type": "string",
@@ -59,7 +59,7 @@
         "selected_libraries": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "显式指定的目标知识库列表（action=search 时与 doc_ids 二选一必填，禁止全局兜底）；常用库名示例：[\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。"
+          "description": "目标知识库列表。action=search 时与 doc_ids 二选一必填（禁止全局兜底）；action=standard/catalog/explore 省略时默认展开全部授权库，但显式传 [] 或越权库会被拒绝。常用库名示例：[\"现行规范库\", \"红线安全库\", \"企业工法库\", \"计算模板库\", \"项目私有库\"]。"
         },
         "doc_id": {
           "type": "string",
@@ -96,7 +96,7 @@
         },
         "include_superseded": {
           "type": "boolean",
-          "description": "是否包含已替代或废止规范（当 norm_status 包含 superseded 或 abolished 时自动开启）。"
+          "description": "是否包含已替代或废止规范（适用于 search 与 explore[engine=rag/image]；action=standard 按单版查原文且本就涵盖废止/替代版，传入时安全忽略）。"
         },
         "project_id": {
           "type": "string",
@@ -116,13 +116,19 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 20,
-          "description": "返回文本切片数量上限（1~20，默认 8）。"
+          "description": "返回文本切片数量上限（1~20，默认 8；适用于 search、explore[engine=rag/image]、standard 段落上限，亦兼容作 catalog 单页上限）。"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "action=catalog 单页返回条数上限（1~100，与 text_top_k 等价兼容）。"
         },
         "image_top_k": {
           "type": "integer",
           "minimum": 1,
           "maximum": 5,
-          "description": "返回图像切片数量上限（1~5，默认 2）。"
+          "description": "返回图像切片数量上限（1~5，默认 2；适用于 search 与 explore[engine=rag/image]）。"
         },
         "search_mode": {
           "type": "string",
@@ -479,7 +485,15 @@
         },
         "dry_run": {
           "type": "boolean",
-          "description": "可选。设为 true 时仅在内存中预检锚点命中与 Accept/Reject 校验，不写入磁盘；用于一次性落盘前确认 skipped_count == 0。"
+          "description": "可选。设为 true 时仅在内存中预检锚点命中、生命周期告警（lifecycle_blockers）与 Accept/Reject 校验，不写入磁盘；用于一次性落盘前确认 skipped_count == 0。"
+        },
+        "allow_legacy_citation": {
+          "type": "boolean",
+          "description": "可选（默认 false）。仅用于法规新旧对照说明时显式设为 true，允许 revisions[*].new 新增引用已废止/已替代/未生效标准或旧书名；默认 false 时落盘前经 rag-go check-batch 强制拦截并返回 STANDARD_LIFECYCLE_VIOLATION。"
+        },
+        "as_of_date": {
+          "type": "string",
+          "description": "可选标准适用基准日 YYYY-MM-DD（用于落盘前生命周期守门）。"
         },
         "revisions": {
           "type": "array",
