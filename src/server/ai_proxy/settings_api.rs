@@ -69,10 +69,28 @@ pub(super) async fn desktop_origin_guard(
     next.run(request).await
 }
 
+#[derive(Debug)]
+struct SettingsRevisionConflict(&'static str);
+
+impl std::fmt::Display for SettingsRevisionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for SettingsRevisionConflict {}
+
 pub(super) fn shell_response(result: anyhow::Result<Value>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
-        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({"error":format!("{error:#}")}))).into_response(),
+        Err(error) => {
+            let status = if error.downcast_ref::<SettingsRevisionConflict>().is_some() {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({"error":format!("{error:#}")}))).into_response()
+        }
     }
 }
 
@@ -101,7 +119,9 @@ pub(super) async fn detect_shell_environment(State(state): State<AiProxyState>, 
             let mut generation = read_yaml(&generation_path, json!({}))?;
             generation.as_object_mut().context("generation settings must be an object")?
                 .insert(if cfg!(windows) { "pwsh_path" } else { "bash_path" }.into(), json!(selected));
-            anyhow::ensure!(disk_revision(&config_path)? == revision, "settings changed while saving the shell path; retry");
+            if disk_revision(&config_path)? != revision {
+                return Err(SettingsRevisionConflict("settings changed while saving the shell path; retry").into());
+            }
             write_yaml_atomic(&generation_path, &generation)?;
         }
         let config = load_config(&config_path)?;
@@ -267,10 +287,9 @@ pub(super) fn persist_image_probe(
     model: &str,
     report: &Value,
 ) -> anyhow::Result<(AiProxyConfig, String)> {
-    anyhow::ensure!(
-        disk_revision(path)? == revision,
-        "settings changed during image verification; run it again on the saved route"
-    );
+    if disk_revision(path)? != revision {
+        return Err(SettingsRevisionConflict("settings changed during image verification; run it again on the saved route").into());
+    }
     let mut config = load_config(path)?;
     let route = image_probe_route(&config, provider, model)?;
     anyhow::ensure!(
@@ -314,10 +333,9 @@ pub(super) async fn probe_agent_image_input(
     }
     let result = async {
         let config = load_config(&state.config_path)?;
-        anyhow::ensure!(
-            disk_revision(&state.config_path)? == input.revision,
-            "settings changed; reload before image verification"
-        );
+        if disk_revision(&state.config_path)? != input.revision {
+            return Err(SettingsRevisionConflict("settings changed; reload before image verification").into());
+        }
         let route = image_probe_route(&config, &input.provider, &input.model)?;
         let report = crate::media::visual_probe::probe(&state.client, &route).await?;
         let _guard = state.settings_write.lock().await;
@@ -335,11 +353,7 @@ pub(super) async fn probe_agent_image_input(
     .await;
     match result {
         Ok(value) => Json(value).into_response(),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":format!("{error:#}")})),
-        )
-            .into_response(),
+        Err(error) => shell_response(Err(error)),
     }
 }
 

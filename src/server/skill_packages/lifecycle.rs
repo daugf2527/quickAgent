@@ -144,6 +144,9 @@ pub(super) fn spawn_local_service(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        command.env("TOKIO_WORKER_THREADS", "2");
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;

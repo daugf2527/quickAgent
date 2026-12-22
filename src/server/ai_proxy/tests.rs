@@ -178,9 +178,12 @@ use super::*;
             crate::media::visual_artifacts::ImageCapability::Supported
         );
         assert_eq!(capability.image_probe.as_ref().unwrap(), &report);
-        assert!(
-            persist_image_probe(&path, &original, "test", "m", &report).is_err(),
-            "stale revisions cannot overwrite settings"
+        let stale_err = persist_image_probe(&path, &original, "test", "m", &report)
+            .expect_err("stale revisions cannot overwrite settings");
+        assert_eq!(
+            shell_response(Err(stale_err)).status(),
+            StatusCode::CONFLICT,
+            "stale settings revision must return HTTP 409 Conflict"
         );
         patch[0]["config"]["providers"]["test"]["api"] = json!("anthropic-messages");
         write_yaml_atomic(&path, &patch).unwrap();
