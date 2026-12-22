@@ -1,0 +1,606 @@
+//! Update handlers for the pure-Rust Medical Workbench (医学工作台).
+
+use crate::QuickAgentApp;
+use crate::kernel::{
+    MedicalSnapshot, pick_local_file_dialog_with_filter, pick_local_folder_dialog_with_title,
+    strip_verbatim_prefix,
+};
+use crate::state::{ActiveDock, MedicalMessage, MedicalToolMode, Message};
+use iced::Task;
+use serde_json::{Value, json};
+
+impl QuickAgentApp {
+    pub(super) fn update_medical(&mut self, msg: MedicalMessage) -> Task<Message> {
+        match msg {
+            MedicalMessage::Enter(opt_path) => {
+                self.state.active_dock = ActiveDock::Medical;
+                self.state.medical_studio.error = None;
+                if let Some(path) = opt_path.filter(|s| !s.trim().is_empty()) {
+                    self.state.medical_studio.path_input = path;
+                    return self.update_medical(MedicalMessage::OpenPath);
+                }
+                self.update_medical(MedicalMessage::RefreshState)
+            }
+            MedicalMessage::Exit => {
+                self.state.medical_studio.cine_playing = false;
+                self.state.active_dock = ActiveDock::Office;
+                Task::none()
+            }
+            MedicalMessage::RefreshState => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                self.state.medical_studio.loading = true;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            client.medical_state().map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |res| Message::Medical(MedicalMessage::StateLoaded(res)),
+                )
+            }
+            MedicalMessage::StateLoaded(res) => {
+                self.state.medical_studio.loading = false;
+                match res {
+                    Ok(snap) => {
+                        let rev = snap.revision;
+                        let visible = snap.visible_viewport_count();
+                        let loaded_indices: Vec<usize> = (0..visible)
+                            .filter(|&i| {
+                                snap.viewports
+                                    .get(i)
+                                    .and_then(|v| v.series_id.as_ref())
+                                    .is_some()
+                            })
+                            .collect();
+                        let show_tags = self.state.medical_studio.show_tags_drawer;
+                        self.state.medical_studio.snapshot = Some(snap);
+                        self.state.medical_studio.error = None;
+
+                        let mut tasks = Vec::new();
+                        if let Some(client) = self.state.client.clone() {
+                            for idx in loaded_indices {
+                                if self.state.medical_studio.viewport_revs[idx] != rev
+                                    || self.state.medical_studio.viewport_images[idx].is_none()
+                                {
+                                    let c = client.clone();
+                                    tasks.push(Task::perform(
+                                        async move {
+                                            tokio::task::spawn_blocking(move || {
+                                                c.medical_viewport_image(idx, 512, 512)
+                                                    .map_err(|e| e.to_string())
+                                            })
+                                            .await
+                                            .unwrap_or_else(|e| Err(e.to_string()))
+                                        },
+                                        move |img_res| {
+                                            Message::Medical(MedicalMessage::ViewportImageLoaded(
+                                                idx, rev, img_res,
+                                            ))
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                        if show_tags {
+                            tasks.push(self.fetch_medical_tags());
+                        }
+                        Task::batch(tasks)
+                    }
+                    Err(err) => {
+                        self.state.medical_studio.error = Some(err);
+                        Task::none()
+                    }
+                }
+            }
+            MedicalMessage::ViewportImageLoaded(idx, rev, res) => {
+                if idx < 4 {
+                    if let Ok(png_bytes) = res {
+                        self.state.medical_studio.viewport_images[idx] =
+                            Some(iced::widget::image::Handle::from_bytes(png_bytes));
+                        self.state.medical_studio.viewport_revs[idx] = rev;
+                    }
+                }
+                Task::none()
+            }
+            MedicalMessage::LoadDemo => {
+                self.state.medical_studio.pending_points.clear();
+                self.state.medical_studio.status = Some("正在生成并载入双期胸部 CT 示例…".into());
+                self.run_medical_action(json!({ "action": "load_demo" }))
+            }
+            MedicalMessage::PathInputChanged(val) => {
+                self.state.medical_studio.path_input = val;
+                Task::none()
+            }
+            MedicalMessage::OpenPath => {
+                let raw = self.state.medical_studio.path_input.trim().to_string();
+                if raw.is_empty() {
+                    self.state.medical_studio.error = Some("请先输入或选择 DICOM 文件/目录路径".into());
+                    return Task::none();
+                }
+                let cleaned = strip_verbatim_prefix(&raw);
+                self.state.medical_studio.pending_points.clear();
+                self.state.medical_studio.status = Some("正在解析 DICOM 影像…".into());
+                self.run_medical_action(json!({ "action": "open_study", "path": cleaned }))
+            }
+            MedicalMessage::PickFolder => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_folder_dialog_with_title("选择 DICOM 病例目录")
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |path| Message::Medical(MedicalMessage::PickedPath(path)),
+            ),
+            MedicalMessage::PickFile => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(|| {
+                        pick_local_file_dialog_with_filter(
+                            "选择 DICOM / ZIP 影像文件",
+                            "DICOM / ZIP Files",
+                            &["dcm", "dicom", "ima", "zip"],
+                        )
+                        .map(|p| strip_verbatim_prefix(&p.to_string_lossy()))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |path| Message::Medical(MedicalMessage::PickedPath(path)),
+            ),
+            MedicalMessage::PickedPath(opt) => {
+                if let Some(p) = opt {
+                    self.state.medical_studio.path_input = p;
+                    return self.update_medical(MedicalMessage::OpenPath);
+                }
+                Task::none()
+            }
+            MedicalMessage::SetLayout(layout) => {
+                self.state.medical_studio.pending_points.clear();
+                self.run_medical_action(json!({ "action": "set_layout", "layout": layout }))
+            }
+            MedicalMessage::SelectViewport(idx) => {
+                self.state.medical_studio.pending_points.clear();
+                self.run_medical_action(json!({ "action": "select_viewport", "viewport": idx }))
+            }
+            MedicalMessage::LoadSeries { viewport, series_id } => {
+                self.state.medical_studio.pending_points.clear();
+                self.run_medical_action(json!({
+                    "action": "load_series",
+                    "viewport": viewport,
+                    "series_id": series_id
+                }))
+            }
+            MedicalMessage::GotoSlice { viewport, slice } => self.run_medical_action(json!({
+                "action": "goto_slice",
+                "viewport": viewport,
+                "slice": slice
+            })),
+            MedicalMessage::StepSlice { viewport, delta } => self.run_medical_action(json!({
+                "action": "goto_slice",
+                "viewport": viewport,
+                "delta": delta
+            })),
+            MedicalMessage::SetWindowPreset { preset, apply_all } => {
+                self.run_medical_action(json!({
+                    "action": "set_window",
+                    "preset": preset,
+                    "apply_all": apply_all
+                }))
+            }
+            MedicalMessage::AdjustWindow {
+                delta_center,
+                delta_width,
+            } => self.run_medical_action(json!({
+                "action": "set_window",
+                "delta_center": delta_center,
+                "delta_width": delta_width
+            })),
+            MedicalMessage::SetLut(lut) => {
+                self.run_medical_action(json!({ "action": "set_lut", "lut": lut }))
+            }
+            MedicalMessage::TransformAction(mut payload) => {
+                payload["action"] = json!("set_transform");
+                self.run_medical_action(payload)
+            }
+            MedicalMessage::QuadMpr3d => {
+                self.state.medical_studio.pending_points.clear();
+                self.state.medical_studio.status = Some("正在重建三维 MPR + 3D 容积视图…".into());
+                self.run_medical_action(json!({ "action": "set_mpr", "quad_mpr_3d": true }))
+            }
+            MedicalMessage::SetViewMode { viewport, mode } => {
+                self.state.medical_studio.pending_points.clear();
+                self.run_medical_action(json!({
+                    "action": "set_mpr",
+                    "viewport": viewport,
+                    "view_mode": mode
+                }))
+            }
+            MedicalMessage::ToggleCrosshair => {
+                let next = !self
+                    .state
+                    .medical_studio
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.viewports.iter().any(|v| v.show_crosshair))
+                    .unwrap_or(false);
+                self.run_medical_action(json!({
+                    "action": "set_mpr",
+                    "show_crosshair": next,
+                    "apply_all": true
+                }))
+            }
+            MedicalMessage::SetSlab { mode, thickness_mm } => {
+                let mut payload = json!({ "action": "set_slab", "slab_mode": mode });
+                if let Some(mm) = thickness_mm {
+                    payload["slab_thickness_mm"] = json!(mm);
+                }
+                self.run_medical_action(payload)
+            }
+            MedicalMessage::Set3dAction(mut payload) => {
+                payload["action"] = json!("set_3d");
+                self.run_medical_action(payload)
+            }
+            MedicalMessage::ViewportOrbit3d {
+                viewport,
+                delta_yaw,
+                delta_pitch,
+            } => self.run_medical_action(json!({
+                "action": "set_3d",
+                "viewport": viewport,
+                "delta_yaw": delta_yaw,
+                "delta_pitch": delta_pitch
+            })),
+            MedicalMessage::ToggleSyncScroll => {
+                let next = !self
+                    .state
+                    .medical_studio
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.sync_scroll)
+                    .unwrap_or(true);
+                self.run_medical_action(json!({ "action": "set_options", "sync_scroll": next }))
+            }
+            MedicalMessage::ToggleMaskIdentity => {
+                let next = !self
+                    .state
+                    .medical_studio
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.mask_identity)
+                    .unwrap_or(false);
+                self.run_medical_action(json!({ "action": "set_options", "mask_identity": next }))
+            }
+            MedicalMessage::ToggleOverlay => {
+                let next = !self
+                    .state
+                    .medical_studio
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.viewports.get(s.active_viewport))
+                    .map(|v| v.show_overlay)
+                    .unwrap_or(true);
+                self.run_medical_action(json!({ "action": "set_options", "show_overlay": next }))
+            }
+            MedicalMessage::ToggleAnnotations => {
+                let next = !self
+                    .state
+                    .medical_studio
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.viewports.get(s.active_viewport))
+                    .map(|v| v.show_annotations)
+                    .unwrap_or(true);
+                self.run_medical_action(json!({ "action": "set_options", "show_annotations": next }))
+            }
+            MedicalMessage::ToggleCine => {
+                self.state.medical_studio.cine_playing = !self.state.medical_studio.cine_playing;
+                Task::none()
+            }
+            MedicalMessage::CineTick => {
+                if !self.state.medical_studio.cine_playing
+                    || self.state.active_dock != ActiveDock::Medical
+                {
+                    return Task::none();
+                }
+                let Some(snap) = self.state.medical_studio.snapshot.as_ref() else {
+                    return Task::none();
+                };
+                let vp_idx = snap.active_viewport;
+                let Some(vp) = snap.viewports.get(vp_idx) else {
+                    return Task::none();
+                };
+                if vp.slice_count <= 1 {
+                    return Task::none();
+                }
+                let next_one_based = ((vp.slice_index + 1) % vp.slice_count) + 1;
+                self.run_medical_action(json!({
+                    "action": "goto_slice",
+                    "viewport": vp_idx,
+                    "slice": next_one_based
+                }))
+            }
+            MedicalMessage::SetTool(tool) => {
+                self.state.medical_studio.active_tool = tool;
+                self.state.medical_studio.pending_points.clear();
+                self.state.medical_studio.pending_viewport = None;
+                Task::none()
+            }
+            MedicalMessage::ViewportClick {
+                viewport,
+                norm_x,
+                norm_y,
+            } => {
+                let Some(snap) = self.state.medical_studio.snapshot.as_ref() else {
+                    return Task::none();
+                };
+                let Some(vp) = snap.viewports.get(viewport) else {
+                    return Task::none();
+                };
+                if vp.series_id.is_none() || vp.cols == 0 || vp.rows == 0 {
+                    return self.run_medical_action(json!({
+                        "action": "select_viewport",
+                        "viewport": viewport
+                    }));
+                }
+
+                if vp.view_mode == "volume3d" {
+                    return self.run_medical_action(json!({
+                        "action": "select_viewport",
+                        "viewport": viewport
+                    }));
+                }
+
+                let tool = self.state.medical_studio.active_tool;
+                if tool == MedicalToolMode::Crosshair || vp.view_mode != "axial" {
+                    return self.run_medical_action(json!({
+                        "action": "set_mpr",
+                        "viewport": viewport,
+                        "click_norm_x": norm_x,
+                        "click_norm_y": norm_y
+                    }));
+                }
+
+                // Inverse-map normalized square canvas coordinates to DICOM image pixel (ix, iy).
+                let (ix, iy) = map_norm_to_image_px(norm_x, norm_y, vp);
+
+                if tool == MedicalToolMode::WindowLevel {
+                    return self.run_medical_action(json!({
+                        "action": "select_viewport",
+                        "viewport": viewport
+                    }));
+                }
+                if tool == MedicalToolMode::Probe {
+                    self.state.medical_studio.pending_points.clear();
+                    return self.run_medical_action(json!({
+                        "action": "probe_hu",
+                        "viewport": viewport,
+                        "x": ix,
+                        "y": iy
+                    }));
+                }
+
+                if self.state.medical_studio.pending_viewport != Some(viewport) {
+                    self.state.medical_studio.pending_points.clear();
+                    self.state.medical_studio.pending_viewport = Some(viewport);
+                }
+                self.state.medical_studio.pending_points.push([ix, iy]);
+
+                let needed = tool.required_points();
+                if self.state.medical_studio.pending_points.len() >= needed {
+                    let pts = std::mem::take(&mut self.state.medical_studio.pending_points);
+                    self.state.medical_studio.pending_viewport = None;
+                    if let Some(kind) = tool.api_kind() {
+                        return self.run_medical_action(json!({
+                            "action": "measure",
+                            "viewport": viewport,
+                            "kind": kind,
+                            "points": pts,
+                            "created_by": "user"
+                        }));
+                    }
+                } else if snap.active_viewport != viewport {
+                    return self.run_medical_action(json!({
+                        "action": "select_viewport",
+                        "viewport": viewport
+                    }));
+                }
+                Task::none()
+            }
+            MedicalMessage::RemoveAnnotation(id) => self.run_medical_action(json!({
+                "action": "remove_annotation",
+                "id": id
+            })),
+            MedicalMessage::ClearAnnotations => self.run_medical_action(json!({
+                "action": "remove_annotation",
+                "clear_all": true
+            })),
+            MedicalMessage::Undo => self.run_medical_action(json!({ "action": "undo" })),
+            MedicalMessage::Redo => self.run_medical_action(json!({ "action": "redo" })),
+            MedicalMessage::ToggleTagsDrawer => {
+                self.state.medical_studio.show_tags_drawer =
+                    !self.state.medical_studio.show_tags_drawer;
+                if self.state.medical_studio.show_tags_drawer {
+                    self.fetch_medical_tags()
+                } else {
+                    Task::none()
+                }
+            }
+            MedicalMessage::TagFilterChanged(val) => {
+                self.state.medical_studio.tag_filter = val;
+                if self.state.medical_studio.show_tags_drawer {
+                    self.fetch_medical_tags()
+                } else {
+                    Task::none()
+                }
+            }
+            MedicalMessage::TagsLoaded(res) => {
+                match res {
+                    Ok(tags) => self.state.medical_studio.tags = tags,
+                    Err(err) => self.state.medical_studio.error = Some(err),
+                }
+                Task::none()
+            }
+            MedicalMessage::ExportAliasChanged(val) => {
+                self.state.medical_studio.export_alias = val;
+                Task::none()
+            }
+            MedicalMessage::AnonymizeExport(format) => {
+                let Some(client) = self.state.client.clone() else {
+                    return Task::none();
+                };
+                let alias = {
+                    let s = self.state.medical_studio.export_alias.trim();
+                    if s.is_empty() {
+                        "ANON-CASE".to_string()
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let raw_ws = self.state.active_workspace();
+                let ws_root = if raw_ws.trim().is_empty() {
+                    std::env::temp_dir().to_string_lossy().into_owned()
+                } else {
+                    raw_ws
+                };
+                let out_dir = std::path::PathBuf::from(ws_root)
+                    .join("medical_anonymized")
+                    .join(&alias);
+                let out_str = strip_verbatim_prefix(&out_dir.to_string_lossy());
+                let payload = json!({
+                    "action": "anonymize_export",
+                    "output_dir": out_str,
+                    "patient_alias": alias,
+                    "format": format
+                });
+                self.state.medical_studio.status = Some("正在脱敏导出…".into());
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let res = client.medical_action(&payload).map_err(|e| e.to_string())?;
+                            let count = res["exported_files"]
+                                .as_array()
+                                .map(|a| a.len())
+                                .unwrap_or(0);
+                            Ok(format!("已脱敏导出 {count} 个文件到 {out_str}"))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    |r| Message::Medical(MedicalMessage::ExportFinished(r)),
+                )
+            }
+            MedicalMessage::ExportFinished(res) => {
+                match res {
+                    Ok(msg) => {
+                        self.state.medical_studio.status = Some(msg);
+                        self.state.medical_studio.error = None;
+                    }
+                    Err(err) => self.state.medical_studio.error = Some(err),
+                }
+                Task::none()
+            }
+            MedicalMessage::ActionPoll(res) => {
+                self.state.medical_studio.action_polling = false;
+                if let Ok(val) = res {
+                    if let Some(seq) = val["latest_seq"].as_u64() {
+                        self.state.medical_studio.action_seq = seq;
+                    }
+                    if let Some(actions) = val["actions"].as_array()
+                        && !actions.is_empty()
+                    {
+                        let should_focus = actions.iter().any(|a| {
+                            a["params"]["focus"].as_bool().unwrap_or(false)
+                        });
+                        if should_focus {
+                            self.state.active_dock = ActiveDock::Medical;
+                        }
+                        return self.update_medical(MedicalMessage::RefreshState);
+                    }
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn run_medical_action(&mut self, payload: Value) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || -> Result<MedicalSnapshot, String> {
+                    client.medical_action(&payload).map_err(|e| e.to_string())?;
+                    client.medical_state().map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            |res| Message::Medical(MedicalMessage::StateLoaded(res)),
+        )
+    }
+
+    fn fetch_medical_tags(&self) -> Task<Message> {
+        let Some(client) = self.state.client.clone() else {
+            return Task::none();
+        };
+        let Some(snap) = self.state.medical_studio.snapshot.as_ref() else {
+            return Task::none();
+        };
+        let Some(vp) = snap.viewports.get(snap.active_viewport) else {
+            return Task::none();
+        };
+        let Some(series_id) = vp.series_id.clone() else {
+            return Task::none();
+        };
+        let slice = vp.slice_index;
+        let filter = self.state.medical_studio.tag_filter.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    client
+                        .medical_tags(&series_id, slice, Some(filter.as_str()))
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            |res| Message::Medical(MedicalMessage::TagsLoaded(res)),
+        )
+    }
+}
+
+fn map_norm_to_image_px(
+    norm_x: f64,
+    norm_y: f64,
+    vp: &qa_iced_kernel::MedicalViewportState,
+) -> (f64, f64) {
+    let cw = vp.cols.max(1) as f64;
+    let ch = vp.rows.max(1) as f64;
+    let zoom = vp.zoom.clamp(0.25, 16.0);
+    let max_dim = cw.max(ch);
+    let rx = (norm_x - 0.5 - vp.pan_x) * (max_dim / (cw * zoom));
+    let ry = (norm_y - 0.5 - vp.pan_y) * (max_dim / (ch * zoom));
+    let rot = ((vp.rotate_deg % 360) + 360) % 360;
+    let (mut nx, mut ny) = match rot {
+        90 => (ry, -rx),
+        180 => (-rx, -ry),
+        270 => (-ry, rx),
+        _ => (rx, ry),
+    };
+    if vp.flip_h {
+        nx = -nx;
+    }
+    if vp.flip_v {
+        ny = -ny;
+    }
+    (
+        ((nx + 0.5) * cw).clamp(0.0, cw - 1.0),
+        ((ny + 0.5) * ch).clamp(0.0, ch - 1.0),
+    )
+}

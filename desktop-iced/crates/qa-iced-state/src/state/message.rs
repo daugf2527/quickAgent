@@ -50,6 +50,7 @@ pub enum Message {
     Pdf(PdfMessage),
     Ppt(PptMessage),
     Design(DesignMessage),
+    Medical(MedicalMessage),
     SetOfficeFilter(String),
     SetOfficeSearch(String),
     TasksRefreshed(Vec<TaskItem>),

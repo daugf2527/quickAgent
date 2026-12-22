@@ -5,6 +5,7 @@ mod compact_text;
 mod db;
 mod db_diagnosis;
 mod design_studio;
+mod medical_studio;
 mod editor;
 mod event_index;
 mod excel_studio;
@@ -25,6 +26,7 @@ pub use compact_text::CompactText;
 pub use db::*;
 pub use db_diagnosis::*;
 pub use design_studio::*;
+pub use medical_studio::*;
 pub use editor::*;
 pub use event_index::EventIndex;
 pub use excel_studio::*;
@@ -214,6 +216,7 @@ pub struct AppRuntime {
     pub pdf_studio: PdfStudioState,
     pub ppt_studio: PptStudioState,
     pub design_studio: DesignStudioState,
+    pub medical_studio: MedicalStudioState,
     pub external_studio_context: Option<ExternalStudioContext>,
     pub dismissed_external_studio_ctx: Option<String>,
 
@@ -515,6 +518,7 @@ impl AppRuntime {
                 | ActiveDock::Pdf
                 | ActiveDock::Ppt
                 | ActiveDock::Design
+                | ActiveDock::Medical
         ) || (self.active_dock == ActiveDock::Workbench
             && self.workbench_mode == WorkbenchMode::Flows)
     }
@@ -940,6 +944,7 @@ impl AppRuntime {
         let prefer_chat = matches!(
             self.active_dock,
             ActiveDock::Design
+                | ActiveDock::Medical
                 | ActiveDock::Word
                 | ActiveDock::Excel
                 | ActiveDock::Pdf

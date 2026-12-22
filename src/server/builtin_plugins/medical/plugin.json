@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "medical",
+  "library": "medical",
+  "title": "医学工作台",
+  "enabled_by_default": true,
+  "skill": "SKILL.md",
+  "tools": [
+    "medical__open_study",
+    "medical__get_state",
+    "medical__set_layout",
+    "medical__load_series",
+    "medical__goto_slice",
+    "medical__set_window",
+    "medical__set_lut",
+    "medical__set_transform",
+    "medical__set_mpr",
+    "medical__set_slab",
+    "medical__set_3d",
+    "medical__probe_hu",
+    "medical__measure",
+    "medical__remove_annotation",
+    "medical__inspect_tags",
+    "medical__anonymize_export",
+    "medical__capture_viewport"
+  ]
+}

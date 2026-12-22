@@ -1,0 +1,29 @@
+[package]
+name = "qa-plugin-medical"
+version = "0.2.1"
+edition = "2024"
+authors = ["hahaliangchen"]
+license = "AGPL-3.0-only"
+description = "Pure-Rust DICOM medical imaging workbench engine (16-bit HU, WL/WW, LUTs, measurements, anonymization, Axum routes) for QuickAgent"
+
+[dependencies]
+anyhow = "1.0.102"
+axum = "0.8.9"
+base64 = "0.22.1"
+chrono = "0.4.42"
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10.1"
+dicom-object = "0.10.1"
+dicom-pixeldata = "0.10.1"
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg"] }
+rayon = "1.10"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+sha2 = "0.10.9"
+thiserror = "2.0.18"
+tokio = { version = "1.52.3", features = ["rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -171,6 +171,8 @@ static STUDIO_MARKDOWN_PNG: &[u8] = include_bytes!("../../../assets/studio-icons
 static STUDIO_EXCEL_PNG: &[u8] = include_bytes!("../../../assets/studio-icons/excel.png");
 static STUDIO_PDF_PNG: &[u8] = include_bytes!("../../../assets/studio-icons/pdf.png");
 static STUDIO_DATABASE_PNG: &[u8] = include_bytes!("../../../assets/studio-icons/database.png");
+static STUDIO_DESIGN_PNG: &[u8] = include_bytes!("../../../assets/studio-icons/design.png");
+static STUDIO_MEDICAL_PNG: &[u8] = include_bytes!("../../../assets/studio-icons/medical.png");
 
 /// Decode an embedded HD RGBA PNG, area-downsample in premultiplied space to `dst_px`,
 /// restore straight RGBA, and bleed transparent neighbor RGB so GPU bilinear sampling has zero fringe.
@@ -1655,6 +1657,10 @@ fn studio_png_bytes(slot_id: &str) -> Option<&'static [u8]> {
         || lower.contains("sql")
     {
         Some(STUDIO_DATABASE_PNG)
+    } else if lower == "design" || lower == "svg" || lower == "vector" {
+        Some(STUDIO_DESIGN_PNG)
+    } else if lower == "medical" || lower == "dicom" || lower == "dcm" {
+        Some(STUDIO_MEDICAL_PNG)
     } else {
         None
     }
@@ -1671,6 +1677,14 @@ const STUDIO_DESIGN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" vi
   <circle cx="32" cy="32" r="3.1" fill="#38BDF8"/>
 </svg>"##;
 
+const STUDIO_MEDICAL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <rect x="4" y="4" width="40" height="40" rx="12" fill="#0E7490"/>
+  <circle cx="24" cy="24" r="14" fill="none" stroke="#67E8F9" stroke-width="1.8" stroke-dasharray="4 3"/>
+  <rect x="20.5" y="13" width="7" height="22" rx="2" fill="#FFFFFF"/>
+  <rect x="13" y="20.5" width="22" height="7" rx="2" fill="#FFFFFF"/>
+  <circle cx="24" cy="24" r="2.2" fill="#0E7490"/>
+</svg>"##;
+
 /// Renders the HD flat-clay transparent PNG icon for an Office Studio slot
 /// (`ppt`, `word`, `markdown`, `excel`, `pdf`, `db`/`database`, `design`), with Material SVG fallback for custom slots.
 pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, M> {
@@ -1685,6 +1699,9 @@ pub fn material_studio_icon<'a, M: 'a>(slot_id: &str, size: f32) -> Element<'a, 
     let lower = slot_id.trim().to_ascii_lowercase();
     if lower == "design" || lower == "svg" || lower == "vector" {
         return material_icon_widget(STUDIO_DESIGN_SVG, size);
+    }
+    if lower == "medical" || lower == "dicom" || lower == "dcm" {
+        return material_icon_widget(STUDIO_MEDICAL_SVG, size);
     }
     material_icon_widget(MAT_DOCUMENT, size)
 }

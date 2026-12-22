@@ -536,6 +536,7 @@ impl AgentServices {
         #[allow(unused_mut)]
         let mut app = if addr.ip().is_loopback() {
             app.merge(crate::server::builtin_plugins::ssh::routes::router())
+                .merge(crate::server::builtin_plugins::medical::routes::router())
                 .merge(crate::server::builtin_plugins::blueprint::routes::router())
                 .merge(crate::server::builtin_plugins::blueprint::routes::observer_router(
                     agent_state.clone(),

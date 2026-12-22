@@ -102,6 +102,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 
+[profile.dev.package.qa-plugin-medical]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

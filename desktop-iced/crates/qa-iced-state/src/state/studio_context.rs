@@ -931,6 +931,7 @@ pub(super) fn derive_active_studio_context(app: &AppRuntime) -> Option<StudioCon
         ActiveDock::Ppt => ppt_context(&app.ppt_studio),
         ActiveDock::Markdown => markdown_context(&app.markdown_studio),
         ActiveDock::Design => design_context(&app.design_studio),
+        ActiveDock::Medical => medical_context(&app.medical_studio),
         _ => return None,
     };
 
@@ -938,5 +939,46 @@ pub(super) fn derive_active_studio_context(app: &AppRuntime) -> Option<StudioCon
         None
     } else {
         Some(ctx)
+    }
+}
+
+fn medical_context(st: &crate::state::MedicalStudioState) -> StudioContextTag {
+    let Some(snap) = st.snapshot.as_ref() else {
+        return StudioContextTag {
+            id: "medical:empty".into(),
+            badge: "医学工作台".into(),
+            detail: "未载入病例".into(),
+            prompt_text: "当前处于医学工作台（尚未载入病例）。可调用 `medical__open_study` 打开本地 DICOM 目录或传 `demo: true` 载入双期胸部 CT 示例。".into(),
+        };
+    };
+    let vp = snap.viewports.get(snap.active_viewport);
+    let series_desc = vp
+        .map(|v| format!("{} · {}", v.modality, v.series_description))
+        .unwrap_or_else(|| "无活动序列".into());
+    let slice_info = vp
+        .map(|v| format!("第 {}/{} 层 · W:{:.0} L:{:.0} ({})", v.slice_index + 1, v.slice_count, v.window_width, v.window_center, v.window_preset))
+        .unwrap_or_default();
+    let probe_line = snap.last_probe.as_ref().map(|p| {
+        format!(
+            "\n最近像素探针：({}, {}) = {:.1} {}，物理坐标 ({:.1}, {:.1}, {:.1}) mm。",
+            p.x, p.y, p.hu, p.unit, p.physical_mm[0], p.physical_mm[1], p.physical_mm[2]
+        )
+    }).unwrap_or_default();
+    let ann_count = snap.annotations.len();
+    StudioContextTag {
+        id: format!("medical:rev{}", snap.revision),
+        badge: "医学工作台".into(),
+        detail: format!("{} · {} 标注", slice_info, ann_count),
+        prompt_text: format!(
+            "当前处于医学工作台（辅助阅片模式，非临床诊断替代）。\n布局：{}（活动视口 VP{}，同步滚层：{}，隐私遮罩：{}）。\n当前序列：{}，{}。已有测量/标注 {} 条。{}\n可通过 `medical__*` 工具实时控制本工作台的布局、切层、窗宽窗位、伪彩、测量与多窗拼图看图。",
+            snap.layout,
+            snap.active_viewport + 1,
+            snap.sync_scroll,
+            snap.mask_identity,
+            series_desc,
+            slice_info,
+            ann_count,
+            probe_line
+        ),
     }
 }

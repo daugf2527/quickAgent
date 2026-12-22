@@ -1,0 +1,430 @@
+[
+  {
+    "name": "medical__open_study",
+    "description": "Open a local DICOM file, study folder, or DICOMDIR into the Medical Workbench (医学工作台), or load the built-in dual-timepoint Chest CT phantom (`demo: true`). Live-syncs the desktop UI.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute or workspace-relative path to a .dcm file or study directory."
+        },
+        "demo": {
+          "type": "boolean",
+          "description": "Set true to load the built-in dual-timepoint synthetic Chest CT DICOM phantom."
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__get_state",
+    "description": "Return the full live state of the Medical Workbench: loaded studies/series, layout, active viewport, slice positions, WL/WW, LUT, transforms, annotations, and last HU probe.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "medical__set_layout",
+    "description": "Change viewport hanging layout (1x1, 1x2, 2x1, 2x2), select active viewport, or toggle synchronized scrolling, identity masking, and overlays.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "enum": ["1x1", "1x2", "2x1", "2x2"]
+        },
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "sync_scroll": {
+          "type": "boolean"
+        },
+        "mask_identity": {
+          "type": "boolean",
+          "description": "Hide patient name/ID/DOB on viewport overlays and tag inspections."
+        },
+        "show_overlay": {
+          "type": "boolean"
+        },
+        "show_annotations": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__load_series",
+    "description": "Bind a loaded series (e.g. S01, S02) into a specific viewport (0..3).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["series_id"],
+      "properties": {
+        "series_id": {
+          "type": "string"
+        },
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__goto_slice",
+    "description": "Navigate to a slice in the target viewport by 1-based `slice` number, relative `delta`, or physical `z_mm` coordinate. Automatically synchronizes sibling viewports when sync_scroll is enabled.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "slice": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1-based slice index."
+        },
+        "delta": {
+          "type": "integer",
+          "description": "Relative slice offset (e.g. +1 or -5)."
+        },
+        "z_mm": {
+          "type": "number",
+          "description": "Physical Z coordinate in millimeters."
+        },
+        "no_sync": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_window",
+    "description": "Adjust Window Center (WL) and Window Width (WW) via clinical preset (lung, mediastinum, bone, brain, abdomen, soft_tissue, vessel, auto, default) or custom numeric values.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["lung", "mediastinum", "bone", "brain", "abdomen", "soft_tissue", "vessel", "auto", "default"]
+        },
+        "window_center": {
+          "type": "number"
+        },
+        "window_width": {
+          "type": "number"
+        },
+        "apply_all": {
+          "type": "boolean",
+          "description": "Apply the window setting to all visible viewports."
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_lut",
+    "description": "Set pseudo-color lookup table (LUT) on a viewport.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["lut"],
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "lut": {
+          "type": "string",
+          "enum": ["grayscale", "hot_iron", "pet", "rainbow", "cool_blue", "bone_warm"]
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_transform",
+    "description": "Apply zoom, pan, 90-degree rotation, flip, grayscale invert, or reset viewport transform.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "zoom": {
+          "type": "number"
+        },
+        "pan_x": {
+          "type": "number"
+        },
+        "pan_y": {
+          "type": "number"
+        },
+        "rotate_deg": {
+          "type": "integer"
+        },
+        "flip_h": {
+          "type": "boolean"
+        },
+        "flip_v": {
+          "type": "boolean"
+        },
+        "invert": {
+          "type": "boolean"
+        },
+        "reset": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_mpr",
+    "description": "Configure 3D Multi-Planar Reconstruction (MPR): switch a viewport between axial/coronal/sagittal/volume3d, launch the classic 2x2 Quad MPR+3D layout (`quad_mpr_3d: true`), toggle crosshairs, or sync the 3D crosshair `[nx, ny, nz]` across all orthogonal planes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "quad_mpr_3d": {
+          "type": "boolean",
+          "description": "Set true to open the classic 2x2 Axial + Coronal + Sagittal + 3D Volume Rendering hanging protocol."
+        },
+        "series_id": {
+          "type": "string"
+        },
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "view_mode": {
+          "type": "string",
+          "enum": ["axial", "coronal", "sagittal", "volume3d"]
+        },
+        "show_crosshair": {
+          "type": "boolean"
+        },
+        "crosshair_norm": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Normalized 3D crosshair coordinates [nx, ny, nz] in 0..1."
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_slab",
+    "description": "Configure Thick-Slab projection (MIP, MinIP, Average, or Off) and slab thickness in millimeters on a viewport or all viewports.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "slab_mode": {
+          "type": "string",
+          "enum": ["off", "mip", "minip", "average"]
+        },
+        "slab_thickness_mm": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "apply_all": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__set_3d",
+    "description": "Control real-time 3D ray-marched Volume Rendering (preset transfer function: bone/thorax/vessels/airways/soft_tissue/skin, camera orbit yaw_deg/pitch_deg, anterior/lateral/axial clip plane, zoom, or reset).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["bone", "thorax", "vessels", "airways", "soft_tissue", "skin"]
+        },
+        "yaw_deg": {
+          "type": "number"
+        },
+        "delta_yaw": {
+          "type": "number"
+        },
+        "pitch_deg": {
+          "type": "number"
+        },
+        "delta_pitch": {
+          "type": "number"
+        },
+        "clip": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.9,
+          "description": "Clip plane fraction (0 = off, 0.35 cuts away anterior chest wall)."
+        },
+        "clip_axis": {
+          "type": "string",
+          "enum": ["x", "y", "z"]
+        },
+        "zoom": {
+          "type": "number"
+        },
+        "reset": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__probe_hu",
+    "description": "Measure calibrated pixel attenuation (HU for CT, SI for MR) and 3D physical coordinates at image pixel (x, y).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__measure",
+    "description": "Create a quantitative measurement or clinical annotation on the active slice (ruler in mm, RECIST bidirectional axes, angle, Cobb angle, ellipse/rect/polygon ROI with Mean/Min/Max/SD HU & mm² area, arrow, text, or probe).",
+    "inputSchema": {
+      "type": "object",
+      "required": ["kind", "points"],
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["ruler", "recist", "angle", "cobb", "roi_ellipse", "roi_rect", "roi_polygon", "arrow", "text", "probe"]
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Image pixel coordinates [[x1, y1], ...]."
+        },
+        "label": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string",
+          "description": "Hex color like #34d399 or #facc15."
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__remove_annotation",
+    "description": "Remove a specific measurement/annotation by `id`, clear all annotations (`clear_all: true`), or undo/redo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "clear_all": { "type": "boolean" },
+        "undo": { "type": "boolean" },
+        "redo": { "type": "boolean" }
+      }
+    }
+  },
+  {
+    "name": "medical__inspect_tags",
+    "description": "Inspect DICOM header tags of the current slice, with optional keyword/tag filter. Honors identity masking.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "filter": {
+          "type": "string",
+          "description": "Case-insensitive substring match against tag, keyword, or value."
+        }
+      }
+    }
+  },
+  {
+    "name": "medical__anonymize_export",
+    "description": "De-identify PHI tags (PatientName, PatientID, DOB, Institution, Physicians) and export clean DICOM series or redacted PNG.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["output_dir"],
+      "properties": {
+        "output_dir": { "type": "string" },
+        "series_id": { "type": "string" },
+        "viewport": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "patient_alias": { "type": "string" },
+        "format": { "type": "string", "enum": ["dicom", "png"] }
+      }
+    }
+  },
+  {
+    "name": "medical__capture_viewport",
+    "description": "Render the active medical viewport, full multi-viewport layout, 4-window preset comparison (lung/mediastinum/bone/current), or a multi-slice contact sheet and deliver pixels directly to you for visual inspection.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["viewport", "layout", "windows", "slices"],
+          "description": "Capture mode: single viewport, full layout, 4-window comparison, or multi-slice montage."
+        },
+        "viewport": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "slices": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "description": "Optional explicit 1-based slice numbers when mode='slices' (up to 9)."
+        },
+        "tile_size": {
+          "type": "integer",
+          "minimum": 192,
+          "maximum": 768
+        }
+      }
+    }
+  }
+]

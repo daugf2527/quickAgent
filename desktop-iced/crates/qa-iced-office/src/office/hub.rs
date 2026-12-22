@@ -2,8 +2,8 @@
 
 use crate::icons::{DockIcon, UiIcon, dock_icon, material_file_icon, material_studio_icon, ui_icon};
 use crate::state::{
-    ActiveDock, AppRuntime, DbMessage, DesignMessage, ExcelMessage, MarkdownMessage, Message,
-    PdfMessage, PptMessage, WordMessage,
+    ActiveDock, AppRuntime, DbMessage, DesignMessage, ExcelMessage, MarkdownMessage,
+    MedicalMessage, Message, PdfMessage, PptMessage, WordMessage,
 };
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, ghost_button,
@@ -22,7 +22,7 @@ struct HubModuleSpec {
     formats: &'static str,
 }
 
-const HUB_MODULES: [HubModuleSpec; 7] = [
+const HUB_MODULES: [HubModuleSpec; 8] = [
     HubModuleSpec {
         slot_id: "word",
         title: "Word 文档",
@@ -65,6 +65,12 @@ const HUB_MODULES: [HubModuleSpec; 7] = [
         subtitle: "贝塞尔钢笔与 SVG 矢量、UI 画板对齐、分块位图画笔与 PNG 导出",
         formats: ".svg / .qdesign",
     },
+    HubModuleSpec {
+        slot_id: "medical",
+        title: "医学工作台",
+        subtitle: "纯 Rust DICOM 16-bit HU 阅片、多窗位多视口同步、毫米测距/ROI 与隐私脱敏",
+        formats: ".dcm / DICOM",
+    },
 ];
 
 fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
@@ -76,6 +82,7 @@ fn module_press_message(app: &AppRuntime, slot_id: &str) -> Message {
         "pdf" => Message::Pdf(PdfMessage::Enter(None)),
         "ppt" => Message::Ppt(PptMessage::Enter(None)),
         "design" => Message::Design(DesignMessage::Enter(None)),
+        "medical" => Message::Medical(MedicalMessage::Enter(None)),
         other => {
             if let Some(card) = app
                 .studio_catalog

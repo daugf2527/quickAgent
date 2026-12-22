@@ -16,6 +16,7 @@ pub enum ActiveDock {
     Pdf,
     Ppt,
     Design,
+    Medical,
 }
 
 impl ActiveDock {
@@ -30,6 +31,7 @@ impl ActiveDock {
                 | Self::Pdf
                 | Self::Ppt
                 | Self::Design
+                | Self::Medical
         )
     }
 }

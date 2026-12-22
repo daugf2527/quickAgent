@@ -130,6 +130,8 @@ impl QuickAgentApp {
                     && should_poll_studio(self.state.active_dock == ActiveDock::Ppt, "ppt__", false);
                 let poll_design = !self.state.design_studio.action_polling
                     && should_poll_studio(self.state.active_dock == ActiveDock::Design, "design__", true);
+                let poll_medical = !self.state.medical_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Medical, "medical__", false);
                 if poll_db {
                     self.state.db.action_polling = true;
                     let action_client = client.clone();
@@ -177,6 +179,14 @@ impl QuickAgentApp {
                     batch.push(Task::perform(async move {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("design", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Design(DesignMessage::ActionPoll(result))));
+                }
+                if poll_medical {
+                    self.state.medical_studio.action_polling = true;
+                    let action_client = client.clone();
+                    let after = self.state.medical_studio.action_seq;
+                    batch.push(Task::perform(async move {
+                        tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("medical", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
+                    }, |result| Message::Medical(MedicalMessage::ActionPoll(result))));
                 }
                 if !self.state.main_chat_polling
                     && let Some(tid) = self.state.active_task_id.clone()
@@ -814,6 +824,7 @@ impl QuickAgentApp {
                     ActiveDock::Pdf => self.update(Message::Pdf(PdfMessage::RefreshFiles)),
                     ActiveDock::Ppt => self.update(Message::Ppt(PptMessage::RefreshFiles)),
                     ActiveDock::Design => self.update(Message::Design(DesignMessage::RefreshFiles)),
+                    ActiveDock::Medical => self.update(Message::Medical(MedicalMessage::RefreshState)),
                     _ => Task::none(),
                 }
             }

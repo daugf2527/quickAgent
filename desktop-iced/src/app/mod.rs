@@ -25,6 +25,7 @@ mod update_excel;
 mod update_git_daily;
 mod update_import;
 mod update_markdown;
+mod update_medical;
 mod update_pdf;
 mod update_plugins;
 mod settings_sanitize;
@@ -229,6 +230,7 @@ impl QuickAgentApp {
             Message::Pdf(message) => self.update_pdf(message),
             Message::Ppt(message) => self.update_ppt(message),
             Message::Design(message) => self.update_design(message),
+            Message::Medical(message) => self.update_medical(message),
             msg @ (
                 Message::KernelConnected(..)
                 | Message::StartupSidebar(..)

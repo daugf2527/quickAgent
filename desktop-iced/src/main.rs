@@ -226,6 +226,7 @@ impl QuickAgentApp {
             pdf_studio: PdfStudioState::default(),
             ppt_studio: PptStudioState::default(),
             design_studio: DesignStudioState::default(),
+            medical_studio: MedicalStudioState::default(),
             external_studio_context: None,
             dismissed_external_studio_ctx: None,
 
@@ -745,6 +746,12 @@ impl QuickAgentApp {
                 );
             }
         }
+        if self.state.active_dock == ActiveDock::Medical && self.state.medical_studio.cine_playing {
+            subscriptions.push(
+                time::every(Duration::from_millis(160))
+                    .map(|_| Message::Medical(MedicalMessage::CineTick)),
+            );
+        }
         if self.state.resizing_side.is_some() {
             let drag_sub = event::listen_with(|ev, _status, _id| Self::panel_drag_event(&ev));
             subscriptions.push(drag_sub);
@@ -799,6 +806,7 @@ impl QuickAgentApp {
             ActiveDock::Pdf => views::office::view_pdf_studio(&self.state, p),
             ActiveDock::Ppt => views::office::view_ppt_studio(&self.state, p),
             ActiveDock::Design => views::office::view_design_studio(&self.state, p),
+            ActiveDock::Medical => views::office::view_medical_studio(&self.state, p),
         };
 
         let make_resizer = |side: ResizeSide| views::panel_resizer(&self.state, side, p);
