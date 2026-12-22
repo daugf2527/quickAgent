@@ -31,8 +31,8 @@ description: 整理工程资料和缺件、图纸与计算书核对、规范出�
 5. **方案合规审稿（`十四局工程.方案合规审稿`）**：
    - **严禁**使用 `office/crates/word-server`（`word.*`）导出、编辑或批注工程施工方案 `.docx`（`word-server` 不支持 `comments.xml` 批注、TOC 目录刷新与合并单元格表格，且已被宿主防呆拦截）。
    - 统一调用 `十四局工程.方案合规审稿`（桥接 `universal_shield_v3.py`），返回结构化缺陷清单（`findings`）、OOXML 四元核验结果（`ooxml_verification`）以及原生批注版 `.docx` 路径（`output_docx`）。
-   - **只读读取上传的 Word（`十四局工程.读取Word文档`）**：读取 `.docx` 一律先调 `十四局工程.读取Word文档`（零审批、零落盘、严禁自写 `/tmp/*.py` 提取脚本或试 `word.*` 工具），自动按接受态读取正文、合并单元格表格、页眉页脚、文本框与图片/图形/SmartArt 统计，并默认通过 `rag-go` 单一真源接口返回 `standard_ledger`（全量标准号清单与台账状态、废止红牌、换版预警、`kb_matches`、`unmatched_codes`）。
-   - **直接修订上传的 Word（`十四局工程.修订Word文档`）**：当用户上传了 `.docx` 并在对话中请求审查/修改/回复意见时，AI 在输出修改建议后**必须紧接着调用 `十四局工程.修订Word文档`**，把本次核实的修改建议直接以人工风格 Word 原生修订（`<w:del>`/`<w:ins>` 最小字符级 diff + 配对批注气泡 + `<w:trackRevisions/>`）写入新副本 `*_修订审稿版.docx`（绝不覆盖原稿），方便总工在 Word / WPS / ONLYOFFICE 里逐条点击 ✅ 接受 / ❌ 拒绝。确定性替换（废止标准号、错漏参数、明确改写句）同时传 `old`+`new`（全篇统一换标准号设 `replace_all: true`）；需总工拍板的设计争议/缺项只传 `old`+`comment` 仅挂批注。仅当用户明确要求“只读/不要生成修订文件”时才跳过调用。
+   - **只读读取上传的 Word（`十四局工程.读取Word文档`）**：读取 `.docx` 一律先调 `十四局工程.读取Word文档`（零审批、零落盘、严禁自写 `/tmp/*.py` 提取脚本、禁试 `word.*` 工具、**禁用 `read_file` 读 `.docx` 二进制**），自动按接受态读取正文、合并单元格表格、页眉页脚、文本框与图片/图形/SmartArt 统计，并默认通过 `rag-go` 单一真源接口返回 `standard_ledger`（全量标准号清单与台账状态、废止红牌、换版预警、`kb_matches`、`unmatched_codes`）。
+   - **直接修订上传的 Word（`十四局工程.修订Word文档`）**：当用户上传了 `.docx` 并在对话中请求审查/修改/回复意见时，AI 在输出修改建议后**必须紧接着调用 `十四局工程.修订Word文档`**，把本次核实的修改建议直接以人工风格 Word 原生修订（`<w:del>`/`<w:ins>` 最小字符级 diff + 配对批注气泡 + `<w:trackRevisions/>`）写入新副本 `*_修订审稿版.docx`（绝不覆盖原稿），方便总工在 Word / WPS / ONLYOFFICE 里逐条点击 ✅ 接受 / ❌ 拒绝。确定性替换（废止标准号、错漏参数、明确改写句）同时传 `old`+`new`（**全篇统一换标准号与旧书名必设 `replace_all: true`**）；需总工拍板的设计争议/缺项/**设计或验收等级冲突（如 `Sa2.5 → St3`，严禁擅自改字降级）**只传 `old`+`comment` 仅挂批注。仅当用户明确要求“只读/不要生成修订文件”时才跳过调用。
 6. **生成十章方案（`十四局工程.生成十章方案`）**：
    - 首次编制与独立审稿都需要 project_scope。请项目人员明确 industry（hydropower 水电、water_conservancy 水利、municipal 市政、transport 交通、construction 房建、oil_storage 油储）、risk_level（normal 一般、high 危大、major 超危大）和 confirmed_by（确认人）。缺项时等待确认，不能由模型代选。续办沿用本项目记录，改变行业或等级须使用新工作区重新编制。
    - review_checks 是人工核对清单，parameter_impacts 标明改参后优先复核的章节。所有参数变化后仍须再次确认、重编第四至十章。不得将审批待办写成已通过。
