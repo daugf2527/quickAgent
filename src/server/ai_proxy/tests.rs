@@ -1181,3 +1181,71 @@ use super::*;
 
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn incompatible_efforts_and_fast_mode_auto_heal_instead_of_blocking_settings_save() {
+        let root = std::env::temp_dir().join(crate::media::visual_artifacts::new_id());
+        let path = root.join("providers.yml");
+        write_yaml_atomic(&path, &json!([
+            {"id":"llm-pi-ai","config":{"providers":{
+                "ds":{"baseURL":"https://api.deepseek.com/anthropic","api":"anthropic-messages","presetVendor":"deepseek","models":[{"id":"deepseek-flash"}]}
+            }}},
+            {"id":"agent-default-model","config":{"provider":"ds","model":"deepseek-flash"}}
+        ])).unwrap();
+        let rev = disk_revision(&path).unwrap();
+        let edit = json!({
+            "revision": rev,
+            "providers": [
+                {
+                    "id": "ds",
+                    "display_name": "DeepSeek",
+                    "url": "https://api.deepseek.com/anthropic",
+                    "api_type": "anthropic-messages",
+                    "preset_vendor": "deepseek",
+                    "models": ["deepseek-flash"],
+                    "model_capabilities": {
+                        "deepseek-flash": {
+                            "reasoning_efforts": ["low", "high", "max"],
+                            "default_effort": "medium",
+                            "fast_mode": false
+                        }
+                    }
+                }
+            ],
+            "orchestrator_provider": "ds",
+            "orchestrator_model": "deepseek-flash",
+            "reasoning_effort": "medium",
+            "fast_mode": true,
+            "blueprint_archivist": {
+                "provider": "ds",
+                "model": "deepseek-flash",
+                "reasoning_effort": "medium"
+            },
+            "visual_tool": {
+                "provider": "ds",
+                "model": "deepseek-flash",
+                "reasoning_effort": "none"
+            }
+        });
+        let (saved, _) = save_settings(&path, serde_json::from_value(edit).unwrap())
+            .expect("settings save must auto-heal incompatible efforts instead of returning 400")
+            .expect("revision should match");
+        assert_eq!(saved.blueprint_archivist.reasoning_effort, None);
+        assert_eq!(saved.visual_tool.reasoning_effort, None);
+        assert!(
+            saved
+                .reasoning_effort
+                .as_deref()
+                .is_none_or(|e| ["low", "high", "max"].contains(&e)),
+            "orchestrator effort should fall back to a supported level or None: {:?}",
+            saved.reasoning_effort
+        );
+        assert!(!saved.fast_mode);
+        let cap = &saved.model_capabilities["ds"]["deepseek-flash"];
+        assert!(
+            cap.default_effort
+                .as_deref()
+                .is_none_or(|e| cap.reasoning_efforts.iter().any(|x| x == e))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }

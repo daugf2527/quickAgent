@@ -9,7 +9,7 @@ mod modal_dialogs;
 mod modal_import;
 mod modal_settings;
 mod settings_model_directory;
-mod settings_special_models;
+pub(crate) mod settings_special_models;
 mod settings_update;
 mod settings_vendors;
 mod skills_hub;

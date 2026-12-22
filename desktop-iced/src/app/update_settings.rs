@@ -1151,18 +1151,29 @@ impl QuickAgentApp {
                     .providers
                     .iter()
                     .map(|ep| {
+                        let pid = ep.id.trim();
                         let mut obj = existing_by_id
-                            .get(&ep.id)
+                            .get(pid)
                             .cloned()
                             .unwrap_or_else(|| json!({}));
 
                         if let Some(map) = obj.as_object_mut() {
-                            map.insert("id".into(), json!(ep.id.trim()));
+                            let prev_pv = map
+                                .get("preset_vendor")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_owned();
+                            map.insert("id".into(), json!(pid));
                             map.insert("display_name".into(), json!(ep.display_name.trim()));
                             map.insert("url".into(), json!(ep.url.trim()));
                             map.insert("api_type".into(), json!(ep.api_type.trim()));
                             map.insert("models".into(), json!(ep.models));
                             let pv = ep.preset_vendor.trim();
+                            if !prev_pv.eq_ignore_ascii_case(pv) {
+                                // Vendor preset alignment changed: let backend recompute official capabilities cleanly.
+                                map.remove("model_capabilities");
+                            }
                             if pv.is_empty() {
                                 map.remove("preset_vendor");
                             } else {
@@ -1204,10 +1215,12 @@ impl QuickAgentApp {
                         .to_owned();
                     root.insert("bash_path".into(), json!(draft.bash_path.trim()));
                     root.insert("pwsh_path".into(), json!(draft.pwsh_path.trim()));
-                    root.insert(
-                        "web_search_provider".into(),
-                        json!(draft.web_search_provider.trim()),
+                    let ws_provider = sanitize_web_search_provider(
+                        &draft.web_search_provider,
+                        &draft.providers,
                     );
+                    root.insert("web_search_provider".into(), json!(ws_provider));
+                    sanitize_image_generation(root, &draft.providers);
                     let (vis_p, vis_m) = sanitize_special_model_ref(
                         &draft.visual_provider,
                         &draft.visual_model,
@@ -1246,7 +1259,22 @@ impl QuickAgentApp {
                         &arch_m,
                     );
                     if let Some(obj) = archivist_json.as_object_mut() {
-                        let effort = draft.blueprint_archivist_effort.trim();
+                        let eff_p = if arch_p.is_empty() {
+                            active_orch_provider.as_str()
+                        } else {
+                            arch_p.as_str()
+                        };
+                        let eff_m = if arch_m.is_empty() {
+                            active_orch_model.as_str()
+                        } else {
+                            arch_m.as_str()
+                        };
+                        let effort = sanitize_model_effort(
+                            &draft.blueprint_archivist_effort,
+                            Some(&fs),
+                            eff_p,
+                            eff_m,
+                        );
                         if effort.is_empty() || (arch_p.is_empty() && arch_m.is_empty()) {
                             obj.remove("reasoning_effort");
                         } else {
@@ -1444,154 +1472,7 @@ impl QuickAgentApp {
     }
 }
 
-pub(super) fn is_agent_api_type(api_type: &str) -> bool {
-    matches!(
-        api_type.trim(),
-        "openai-completions" | "openai-responses" | "anthropic-messages" | "google-gemini"
-    )
-}
-
-pub(super) fn apply_orchestrator_fallback(
-    root: &mut serde_json::Map<String, serde_json::Value>,
-    current_provider: &str,
-    current_model: &str,
-    providers: &[EditableProvider],
-) {
-    let cur_p = current_provider.trim();
-    let cur_m = current_model.trim();
-    let cur_valid = !cur_p.is_empty()
-        && !cur_m.is_empty()
-        && providers.iter().any(|p| {
-            p.id.trim() == cur_p
-                && is_agent_api_type(&p.api_type)
-                && p.models.iter().any(|m| m.trim() == cur_m)
-        });
-    if cur_valid {
-        return;
-    }
-    let fallback = providers.iter().find_map(|p| {
-        let pid = p.id.trim();
-        if pid.is_empty() || !is_agent_api_type(&p.api_type) {
-            return None;
-        }
-        let model = p.models.iter().map(|m| m.trim()).find(|m| !m.is_empty())?;
-        Some((pid.to_owned(), model.to_owned()))
-    });
-    match fallback {
-        Some((provider, model)) => {
-            root.insert("orchestrator_provider".into(), json!(provider));
-            root.insert("orchestrator_model".into(), json!(model));
-        }
-        None => {
-            root.insert("orchestrator_provider".into(), serde_json::Value::Null);
-            root.insert("orchestrator_model".into(), serde_json::Value::Null);
-        }
-    }
-    root.insert("reasoning_effort".into(), json!(""));
-    root.insert("fast_mode".into(), json!(false));
-}
-
-/// Prune dangling `plugin_models` entries whose provider/model no longer exists in the
-/// saved catalog. When a plugin's previously non-empty whitelist becomes empty after pruning,
-/// remove the plugin key so it falls back to following the global/default models instead of
-/// becoming denied or deadlocking SettingsSave.
-pub(super) fn prune_stale_plugin_models(
-    root: &mut serde_json::Map<String, serde_json::Value>,
-    providers: &[EditableProvider],
-) {
-    let Some(plugin_models) = root.get_mut("plugin_models").and_then(|v| v.as_object_mut()) else {
-        return;
-    };
-    let mut keys_to_remove = Vec::new();
-    for (plugin, val) in plugin_models.iter_mut() {
-        let Some(arr) = val.as_array_mut() else {
-            continue;
-        };
-        if arr.is_empty() {
-            // Preserve explicit deny policies (`[]`).
-            continue;
-        }
-        arr.retain(|entry| {
-            let pid = entry.get("provider").and_then(|v| v.as_str()).unwrap_or("").trim();
-            let mid = entry.get("model").and_then(|v| v.as_str()).unwrap_or("").trim();
-            !pid.is_empty()
-                && !mid.is_empty()
-                && providers.iter().any(|p| {
-                    p.id.trim() == pid
-                        && is_agent_api_type(&p.api_type)
-                        && p.models.iter().any(|m| m.trim() == mid)
-                })
-        });
-        if arr.is_empty() {
-            keys_to_remove.push(plugin.clone());
-        }
-    }
-    for key in keys_to_remove {
-        plugin_models.remove(&key);
-    }
-}
-
-/// If a dedicated task model (`visual_tool`, `delegate_agent`, `blueprint_archivist`) points to
-/// a provider or model that was removed/renamed from the catalog, clear it so it falls back to
-/// following the default orchestrator model instead of blocking settings save with HTTP 400.
-pub(super) fn sanitize_special_model_ref(
-    provider: &str,
-    model: &str,
-    orch_provider: &str,
-    orch_model: &str,
-    providers: &[EditableProvider],
-) -> (String, String) {
-    let p = provider.trim();
-    let m = model.trim();
-    if p.is_empty() && m.is_empty() {
-        return (String::new(), String::new());
-    }
-    let effective_p = if p.is_empty() { orch_provider.trim() } else { p };
-    let effective_m = if m.is_empty() { orch_model.trim() } else { m };
-    let valid = !effective_p.is_empty()
-        && !effective_m.is_empty()
-        && providers.iter().any(|prov| {
-            prov.id.trim() == effective_p
-                && is_agent_api_type(&prov.api_type)
-                && prov.models.iter().any(|item| item.trim() == effective_m)
-        });
-    if valid {
-        (p.to_owned(), m.to_owned())
-    } else {
-        (String::new(), String::new())
-    }
-}
-
-pub(super) fn merge_special_model_settings(
-    existing: Option<&serde_json::Value>,
-    provider: &str,
-    model: &str,
-) -> serde_json::Value {
-    let mut obj = existing
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let prev_provider = obj
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    let prev_model = obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    let next_provider = provider.trim();
-    let next_model = model.trim();
-    if prev_provider != next_provider || prev_model != next_model {
-        obj.remove("reasoning_effort");
-    }
-    obj.insert("provider".into(), json!(next_provider));
-    obj.insert("model".into(), json!(next_model));
-    serde_json::Value::Object(obj)
-}
+pub(super) use super::settings_sanitize::*;
 
 pub(super) fn build_pricing_research_prompt(
     settings: Option<&FullSettingsData>,

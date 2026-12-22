@@ -27,6 +27,7 @@ mod update_import;
 mod update_markdown;
 mod update_pdf;
 mod update_plugins;
+mod settings_sanitize;
 mod update_settings;
 mod update_ppt;
 mod update_preview;

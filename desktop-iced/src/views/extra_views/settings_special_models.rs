@@ -8,6 +8,7 @@
 //!   `src/server/ai_proxy.rs::web_provider_route`, plus clear missing-key guidance.
 
 use crate::icons::{UiIcon, ui_icon};
+use crate::kernel::FullSettingsData;
 use crate::state::*;
 use crate::theme::*;
 use crate::views::typography::{self as typo, TitleLevel};
@@ -48,6 +49,68 @@ pub(crate) fn is_official_deepseek_url(raw: &str) -> bool {
         None => (authority, None),
     };
     host.eq_ignore_ascii_case("api.deepseek.com") && matches!(port, None | Some("443"))
+}
+
+/// Look up supported reasoning effort levels for `(provider_id, model_id)` from
+/// saved provider capabilities, falling back to built-in model presets.
+/// Returns empty vec when the model has no declared effort restrictions.
+pub(crate) fn supported_efforts_for_model(
+    fs: Option<&FullSettingsData>,
+    provider_id: &str,
+    model_id: &str,
+) -> Vec<String> {
+    let Some(fs) = fs else {
+        return Vec::new();
+    };
+    let pid = provider_id.trim();
+    let mid = model_id.trim();
+    if mid.is_empty() {
+        return Vec::new();
+    }
+    if !pid.is_empty()
+        && let Some(prov) = fs.providers.iter().find(|p| p.id.trim() == pid)
+        && let Some(cap) = prov.model_capabilities.get(mid)
+        && !cap.reasoning_efforts.is_empty()
+    {
+        return cap.reasoning_efforts.clone();
+    }
+    if let Some(preset) = fs.model_presets.get(mid)
+        && !preset.reasoning_efforts.is_empty()
+    {
+        return preset.reasoning_efforts.clone();
+    }
+    Vec::new()
+}
+
+fn effort_button_label(level: &str) -> &'static str {
+    match level {
+        "none" => "关闭",
+        "low" => "低 low",
+        "medium" => "中 medium",
+        "high" => "高 high",
+        "xhigh" => "超高 xhigh",
+        "max" => "最大 max",
+        _ => "默认",
+    }
+}
+
+fn archivist_effort_choices(
+    fs: Option<&FullSettingsData>,
+    provider_id: &str,
+    model_id: &str,
+) -> Vec<String> {
+    if !model_id.trim().is_empty() {
+        let supported = supported_efforts_for_model(fs, provider_id, model_id);
+        if !supported.is_empty() {
+            return supported;
+        }
+    }
+    vec![
+        "none".to_owned(),
+        "low".to_owned(),
+        "medium".to_owned(),
+        "high".to_owned(),
+    ]
 }
 
 fn provider_choices(providers: &[EditableProvider], current_id: &str) -> Vec<ProviderChoice> {
@@ -926,7 +989,21 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         _ => "existing_only",
     };
     let archivist_enabled = archivist_mode != "off";
-    let archivist_effort = app.settings_draft.blueprint_archivist_effort.trim();
+    let archivist_effort_choices_list = archivist_effort_choices(
+        app.full_settings.as_ref(),
+        &app.settings_draft.blueprint_archivist_provider,
+        &app.settings_draft.blueprint_archivist_model,
+    );
+    let raw_archivist_effort = app.settings_draft.blueprint_archivist_effort.trim();
+    let archivist_effort = if !raw_archivist_effort.is_empty()
+        && !archivist_effort_choices_list
+            .iter()
+            .any(|e| e == raw_archivist_effort)
+    {
+        ""
+    } else {
+        raw_archivist_effort
+    };
     let archivist_trigger_row: Element<'a, Message> = row![
         text("触发策略")
             .size(11.5)
@@ -965,6 +1042,20 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     .into();
 
     let archivist_effort_row: Option<Element<'a, Message>> = if archivist_enabled {
+        let mut effort_btns = row![make_seg_btn(
+            "默认",
+            archivist_effort.is_empty(),
+            Some(Message::SettingsSetBlueprintArchivistEffort(String::new())),
+        )]
+        .spacing(3)
+        .align_y(Alignment::Center);
+        for level in &archivist_effort_choices_list {
+            effort_btns = effort_btns.push(make_seg_btn(
+                effort_button_label(level),
+                archivist_effort == level.as_str(),
+                Some(Message::SettingsSetBlueprintArchivistEffort(level.clone())),
+            ));
+        }
         Some(
             row![
                 text("思考强度")
@@ -973,41 +1064,9 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced)
                     .color(ink2),
-                container(
-                    row![
-                        make_seg_btn(
-                            "默认",
-                            archivist_effort.is_empty(),
-                            Some(Message::SettingsSetBlueprintArchivistEffort(String::new())),
-                        ),
-                        make_seg_btn(
-                            "关闭",
-                            archivist_effort == "none",
-                            Some(Message::SettingsSetBlueprintArchivistEffort("none".into())),
-                        ),
-                        make_seg_btn(
-                            "低 low",
-                            archivist_effort == "low",
-                            Some(Message::SettingsSetBlueprintArchivistEffort("low".into())),
-                        ),
-                        make_seg_btn(
-                            "中 medium",
-                            archivist_effort == "medium",
-                            Some(Message::SettingsSetBlueprintArchivistEffort(
-                                "medium".into()
-                            )),
-                        ),
-                        make_seg_btn(
-                            "高 high",
-                            archivist_effort == "high",
-                            Some(Message::SettingsSetBlueprintArchivistEffort("high".into())),
-                        ),
-                    ]
-                    .spacing(3)
-                    .align_y(Alignment::Center),
-                )
-                .padding(3)
-                .style(move |_| flat_surface(p.bg_tint_hover, 10.5.into())),
+                container(effort_btns)
+                    .padding(3)
+                    .style(move |_| flat_surface(p.bg_tint_hover, 10.5.into())),
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -1328,6 +1387,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernel::{ModelCapSummary, ProviderEntry};
 
     #[test]
     fn official_deepseek_url_matcher_matches_backend_route_rules() {
@@ -1379,6 +1439,35 @@ mod tests {
         assert_eq!(
             first_available_pair(&providers, Some(("subapi", "gpt-6.2-sol"))),
             Some(("subapi".into(), "gpt-6.2-sol".into()))
+        );
+    }
+
+    #[test]
+    fn archivist_effort_choices_follow_selected_model_capabilities() {
+        let mut caps = std::collections::HashMap::new();
+        caps.insert(
+            "deepseek-flash".to_owned(),
+            ModelCapSummary {
+                reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
+                ..ModelCapSummary::default()
+            },
+        );
+        let fs = FullSettingsData {
+            providers: vec![ProviderEntry {
+                id: "deepseek-self".into(),
+                models: vec!["deepseek-flash".into()],
+                model_capabilities: caps,
+                ..ProviderEntry::default()
+            }],
+            ..FullSettingsData::default()
+        };
+        assert_eq!(
+            archivist_effort_choices(Some(&fs), "deepseek-self", "deepseek-flash"),
+            vec!["low", "high", "max"]
+        );
+        assert_eq!(
+            archivist_effort_choices(Some(&fs), "deepseek-self", "unknown-model"),
+            vec!["none", "low", "medium", "high"]
         );
     }
 }
