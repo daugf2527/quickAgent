@@ -69,7 +69,9 @@
         assert_eq!(preview["message"]["toolCallId"], "call");
         assert_eq!(preview["meta"]["result"]["diff"]["added"], 2);
         let prefix = preview["message"]["content"][0]["text"].as_str().unwrap();
-        assert!((4092..=4096).contains(&prefix.len()) && full.starts_with(prefix));
+        let expected_len = full.floor_char_boundary(routes::PREVIEW_BYTES);
+        assert_eq!(prefix.len(), expected_len);
+        assert!(full.starts_with(prefix));
         let detail: Value = client.get(format!("{history_url}/3")).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(detail["data"], large);
         assert_eq!(client.get(format!("{base}/other/events/3")).send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);

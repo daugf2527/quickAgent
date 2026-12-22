@@ -603,7 +603,7 @@ impl TryFrom<StoredEvent> for HttpEvent {
 }
 
 const RESULT_THRESHOLD: usize = 1024;
-const PREVIEW_BYTES: usize = 384;
+pub(super) const PREVIEW_BYTES: usize = 384;
 
 fn truncate_text(text: &mut String, remaining: &mut usize) {
     text.truncate(text.floor_char_boundary(*remaining));
