@@ -78,6 +78,7 @@ fn provider_choices(providers: &[EditableProvider], current_id: &str) -> Vec<Pro
     out
 }
 
+#[cfg(test)]
 fn models_for_provider(
     providers: &[EditableProvider],
     provider_id: &str,
@@ -94,7 +95,87 @@ fn models_for_provider(
     models
 }
 
-fn first_available_pair(providers: &[EditableProvider]) -> Option<(String, String)> {
+struct ProviderModelGroup {
+    provider_id: String,
+    provider_label: String,
+    key_ready: bool,
+    models: Vec<String>,
+}
+
+/// Collect all configured models across *every* provider so users can pick any
+/// model in one click inside `专用模型` without having to switch the provider dropdown first.
+fn all_provider_model_groups(
+    providers: &[EditableProvider],
+    cur_prov: &str,
+    cur_model: &str,
+) -> Vec<ProviderModelGroup> {
+    let mut groups: Vec<ProviderModelGroup> = Vec::new();
+    let mut matched_cur_prov = false;
+    for pr in providers {
+        if pr.id.trim().is_empty() {
+            continue;
+        }
+        let is_cur_prov = pr.id == cur_prov;
+        let mut models: Vec<String> = pr
+            .models
+            .iter()
+            .filter(|m| !m.trim().is_empty())
+            .cloned()
+            .collect();
+        if is_cur_prov {
+            matched_cur_prov = true;
+            if !cur_model.trim().is_empty() && !models.iter().any(|m| m == cur_model) {
+                models.insert(0, cur_model.to_owned());
+            }
+        }
+        if models.is_empty() {
+            continue;
+        }
+        let name = pr.display_name.trim();
+        let label = if name.is_empty() {
+            pr.id.clone()
+        } else if name.eq_ignore_ascii_case(&pr.id) {
+            name.to_owned()
+        } else {
+            format!("{name} ({})", pr.id)
+        };
+        groups.push(ProviderModelGroup {
+            provider_id: pr.id.clone(),
+            provider_label: label,
+            key_ready: pr.has_api_key || !pr.api_key_input.trim().is_empty(),
+            models,
+        });
+    }
+    if !matched_cur_prov && !cur_prov.trim().is_empty() && !cur_model.trim().is_empty() {
+        groups.insert(
+            0,
+            ProviderModelGroup {
+                provider_id: cur_prov.to_owned(),
+                provider_label: format!("{cur_prov}（未在列表）"),
+                key_ready: false,
+                models: vec![cur_model.to_owned()],
+            },
+        );
+    }
+    groups
+}
+
+fn first_available_pair(
+    providers: &[EditableProvider],
+    preferred: Option<(&str, &str)>,
+) -> Option<(String, String)> {
+    if let Some((pref_prov, pref_model)) = preferred {
+        let pp = pref_prov.trim();
+        let pm = pref_model.trim();
+        if !pp.is_empty()
+            && !pm.is_empty()
+            && providers
+                .iter()
+                .any(|pr| pr.id == pp && pr.models.iter().any(|m| m == pm))
+        {
+            return Some((pp.to_owned(), pm.to_owned()));
+        }
+    }
     providers.iter().find_map(|pr| {
         pr.models
             .first()
@@ -282,13 +363,13 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     }
 
     let providers = &app.settings_draft.providers;
-    let fallback_pair = first_available_pair(providers);
     let open_slot = app.settings_draft.special_picker_open;
     let picker_filter = &app.settings_draft.special_picker_filter;
     let main_orch = app
         .full_settings
         .as_ref()
         .map(|s| (s.orchestrator_provider.as_str(), s.orchestrator_model.as_str()));
+    let fallback_pair = first_available_pair(providers, main_orch);
 
     let has_terra_model = providers.iter().any(|pr| {
         pr.models
@@ -428,7 +509,8 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             let model_open = open_slot == Some(model_slot);
 
             let p_choices = provider_choices(providers, cur_prov);
-            let m_choices = models_for_provider(providers, cur_prov, cur_model);
+            let all_groups = all_provider_model_groups(providers, cur_prov, cur_model);
+            let total_all_models: usize = all_groups.iter().map(|g| g.models.len()).sum();
 
             let cur_prov_entry = providers.iter().find(|pr| pr.id == cur_prov);
             let prov_key_ready = cur_prov_entry
@@ -468,9 +550,9 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                 cur_model.to_owned()
             };
             let model_trigger = picker_trigger(
-                "2. 模型",
+                "2. 模型（全部提供商可选）",
                 model_label,
-                None,
+                (total_all_models > 0).then(|| format!("共 {total_all_models} 个")),
                 ui_icon(
                     UiIcon::Code,
                     13.5,
@@ -603,25 +685,42 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                 );
             } else if model_open {
                 let needle = picker_filter.trim().to_lowercase();
-                let filtered: Vec<&String> = m_choices
+                let filtered_groups: Vec<(&ProviderModelGroup, Vec<&String>)> = all_groups
                     .iter()
-                    .filter(|m| needle.is_empty() || m.to_lowercase().contains(&needle))
+                    .filter_map(|g| {
+                        let prov_matches = !needle.is_empty()
+                            && (g.provider_label.to_lowercase().contains(&needle)
+                                || g.provider_id.to_lowercase().contains(&needle));
+                        let models: Vec<&String> = g
+                            .models
+                            .iter()
+                            .filter(|m| {
+                                needle.is_empty()
+                                    || prov_matches
+                                    || m.to_lowercase().contains(&needle)
+                            })
+                            .collect();
+                        (!models.is_empty()).then_some((g, models))
+                    })
                     .collect();
+                let filtered_total: usize =
+                    filtered_groups.iter().map(|(_, ms)| ms.len()).sum();
 
                 let mut panel = column![
                     row![
+                        text("选择模型 · 全部已配置提供商")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(ink2),
                         text(format!(
-                            "选择模型 · {}",
-                            provider_display_label(providers, cur_prov)
+                            "共 {} 家 / {} 个",
+                            filtered_groups.len(),
+                            filtered_total
                         ))
-                        .size(11.5)
-                        .font(semibold_font())
-                        .shaping(text::Shaping::Advanced)
-                        .color(ink2),
-                        text(format!("共 {} 个", filtered.len()))
-                            .size(11.0)
-                            .font(mono_font())
-                            .color(ink3),
+                        .size(11.0)
+                        .font(mono_font())
+                        .color(ink3),
                         space::horizontal(),
                         button(ui_icon(UiIcon::Close, 12.5, ink3))
                             .padding(2)
@@ -633,10 +732,10 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                 ]
                 .spacing(8);
 
-                if m_choices.len() > 5 {
+                if total_all_models > 5 {
                     let mut srow = row![
                         ui_icon(UiIcon::Search, 13.0, ink3),
-                        text_input("按关键词筛选模型…", picker_filter)
+                        text_input("按模型名或提供商名筛选…", picker_filter)
                             .size(12.0)
                             .padding([5, 2])
                             .width(Length::Fill)
@@ -662,7 +761,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                 }
 
                 let mut rows = column![].spacing(2).width(Length::Fill);
-                if filtered.is_empty() {
+                if filtered_groups.is_empty() {
                     rows = rows.push(
                         container(
                             text("没有匹配的模型")
@@ -673,79 +772,111 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
                         .padding([10, 8]),
                     );
                 } else {
-                    for model in filtered {
-                        let is_cur = model == cur_model;
-                        let is_main = main_orch == Some((cur_prov, model.as_str()));
-                        let unlisted = cur_prov_entry
-                            .is_some_and(|pr| !pr.models.iter().any(|m| m == model));
-                        let mut r = row![
-                            text(model.clone())
-                                .size(12.0)
-                                .font(mono_font())
-                                .wrapping(text::Wrapping::None)
-                                .shaping(text::Shaping::Advanced)
-                                .color(if is_cur { brand_deep } else { ink1 }),
-                            space::horizontal(),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill);
+                    for (g_idx, (group, models)) in filtered_groups.into_iter().enumerate() {
+                        let prov_entry = providers.iter().find(|pr| pr.id == group.provider_id);
+                        let header_row = container(
+                            row![
+                                leaf_dot(5.5, if group.key_ready { brand } else { coral }),
+                                text(group.provider_label.clone())
+                                    .size(11.0)
+                                    .font(semibold_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(ink3),
+                                space::horizontal(),
+                                text(format!("{} 个模型", models.len()))
+                                    .size(10.0)
+                                    .font(mono_font())
+                                    .color(ink4),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        )
+                        .padding(Padding {
+                            top: if g_idx == 0 { 2.0 } else { 8.0 },
+                            right: 6.0,
+                            bottom: 2.0,
+                            left: 6.0,
+                        });
+                        rows = rows.push(header_row);
 
-                        if is_main {
-                            r = r.push(
-                                container(
-                                    text("当前主模型")
-                                        .size(10.0)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(ink3),
-                                )
-                                .padding([2, 7])
-                                .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
-                            );
-                        } else if unlisted {
-                            r = r.push(
-                                container(
-                                    text("未在列表")
-                                        .size(10.0)
-                                        .font(semibold_font())
-                                        .shaping(text::Shaping::Advanced)
-                                        .color(rgba(p.ochre)),
-                                )
-                                .padding([2, 7])
-                                .style(move |_| flat_surface(p.ochre_soft, 999.0.into())),
+                        for model in models {
+                            let is_cur =
+                                group.provider_id == cur_prov && model == cur_model;
+                            let is_main = main_orch
+                                == Some((group.provider_id.as_str(), model.as_str()));
+                            let unlisted = prov_entry
+                                .is_some_and(|pr| !pr.models.iter().any(|m| m == model));
+                            let mut r = row![
+                                text(model.clone())
+                                    .size(12.0)
+                                    .font(mono_font())
+                                    .wrapping(text::Wrapping::None)
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(if is_cur { brand_deep } else { ink1 }),
+                                space::horizontal(),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill);
+
+                            if is_main {
+                                r = r.push(
+                                    container(
+                                        text("当前主模型")
+                                            .size(10.0)
+                                            .font(semibold_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(ink3),
+                                    )
+                                    .padding([2, 7])
+                                    .style(move |_| flat_surface(p.bg_tint_solid, 999.0.into())),
+                                );
+                            } else if unlisted {
+                                r = r.push(
+                                    container(
+                                        text("未在列表")
+                                            .size(10.0)
+                                            .font(semibold_font())
+                                            .shaping(text::Shaping::Advanced)
+                                            .color(rgba(p.ochre)),
+                                    )
+                                    .padding([2, 7])
+                                    .style(move |_| flat_surface(p.ochre_soft, 999.0.into())),
+                                );
+                            }
+                            if is_cur {
+                                r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
+                            }
+
+                            rows = rows.push(
+                                button(r)
+                                    .width(Length::Fill)
+                                    .padding([7, 10])
+                                    .style(flat_button(
+                                        if is_cur {
+                                            p.brand_soft
+                                        } else {
+                                            Color::TRANSPARENT
+                                        },
+                                        p.bg_tint_hover,
+                                        ink1,
+                                        8.0.into(),
+                                    ))
+                                    .on_press(Message::SettingsSetSpecialModel(
+                                        role,
+                                        group.provider_id.clone(),
+                                        model.clone(),
+                                    )),
                             );
                         }
-                        if is_cur {
-                            r = r.push(ui_icon(UiIcon::Check, 13.5, brand));
-                        }
-
-                        rows = rows.push(
-                            button(r)
-                                .width(Length::Fill)
-                                .padding([7, 10])
-                                .style(flat_button(
-                                    if is_cur {
-                                        p.brand_soft
-                                    } else {
-                                        Color::TRANSPARENT
-                                    },
-                                    p.bg_tint_hover,
-                                    ink1,
-                                    8.0.into(),
-                                ))
-                                .on_press(Message::SettingsSetSpecialModel(
-                                    role,
-                                    cur_prov.to_owned(),
-                                    model.clone(),
-                                )),
-                        );
                     }
                 }
 
                 panel = panel.push(
                     container(paper_scroll(rows, p))
-                        .max_height(210.0)
+                        .max_height(280.0)
                         .width(Length::Fill),
                 );
 
@@ -1240,5 +1371,14 @@ mod tests {
         let sub_models = models_for_provider(&providers, "subapi", "custom-vision-v1");
         assert_eq!(sub_models[0], "custom-vision-v1");
         assert_eq!(sub_models.len(), 3);
+
+        let all_groups = all_provider_model_groups(&providers, "subapi", "gpt-6.2-sol");
+        assert_eq!(all_groups.len(), 2, "must list every configured provider");
+        assert_eq!(all_groups[0].models.len(), 15);
+        assert_eq!(all_groups[1].models.len(), 2);
+        assert_eq!(
+            first_available_pair(&providers, Some(("subapi", "gpt-6.2-sol"))),
+            Some(("subapi".into(), "gpt-6.2-sol".into()))
+        );
     }
 }
