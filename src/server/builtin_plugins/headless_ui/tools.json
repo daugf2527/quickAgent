@@ -86,7 +86,7 @@
   },
   {
     "name": "headless_ui__act",
-    "description": "Execute one JSONL protocol action (`action`) or an ordered batch (`actions`) on an open headless UI session (e.g. `state`, `dock`, `theme`, `modal`, `resize`, `scale`, `move`, `click`, `click_text`, `scroll`, `type`, `key`, `wait`, `dump_tree`, `find_text`, `screenshot`, `info`). Any `screenshot` action automatically allocates a workspace path when `out` is omitted and registers a visual artifact (`artifact_id`) for `vision.analyze_images` / `vision.view_image`.",
+    "description": "Execute one JSONL protocol action (`action`) or an ordered batch (`actions`) on an open headless UI session (e.g. `state`, `dock`, `theme`, `modal`, `resize`, `scale`, `move`, `click`, `click_text`, `scroll`, `type`, `key`, `wait`, `dump_tree`, `find_text`, `screenshot`, `info`). Any `screenshot` action automatically allocates a workspace path when `out` is omitted and registers a visual artifact (`artifact_id`) for direct inspection via `vision.view_image`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -121,7 +121,7 @@
   },
   {
     "name": "headless_ui__screenshot",
-    "description": "Capture an offscreen PNG screenshot from an open headless UI session, optionally cropping (`[x, y, width, height]`) and pixel-zooming (`zoom`). Automatically registers the PNG as a visual artifact (`artifact_id`) so it can be inspected immediately via `vision.analyze_images` or `vision.view_image`.",
+    "description": "Capture an offscreen PNG screenshot from an open headless UI session, optionally cropping (`[x, y, width, height]`) and pixel-zooming (`zoom`). Automatically registers the PNG as a visual artifact (`artifact_id`) and attaches it directly to your next turn for native inspection (or re-inspect via `vision.view_image`).",
     "inputSchema": {
       "type": "object",
       "properties": {

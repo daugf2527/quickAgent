@@ -13,7 +13,7 @@ This plugin uses **offscreen pixel rulers + local template/landmark verification
    `const win = desktop.list_windows({ query: "微信" }).windows[0];`
 2. **Capture with precision rulers** (background-safe; no need to bring the window to front first):
    `const cap = desktop.capture({ window_id: win.window_id });`
-   Inspect `cap.artifact_id` via `vision.analyze_images` / `vision.view_image`.
+   The screenshot is **attached directly to your next model turn** so you can inspect the pixels and read coordinates immediately without calling a separate vision tool (or pass any saved ID to `vision.view_image({ artifact_id })` to re-inspect).
    - Top & left dark-slate rulers label **original window-relative pixel coordinates** (even when `crop` + `zoom` are enabled for small buttons).
    - For tiny or dense icons, refine in one step with `desktop.capture({ window_id: win.window_id, crop: [x-120, y-120, 240, 240], zoom: 2 })`.
 3. **Pin reusable anchors or nearby landmarks** (sliced free from `cap.snapshot_id` — zero extra screenshot):

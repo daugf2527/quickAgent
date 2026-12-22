@@ -155,7 +155,7 @@ pub async fn execute(
         "source_width": normalization["source_width"],
         "source_height": normalization["source_height"],
         "normalization": normalization,
-        "next": "Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js to inspect it.",
+        "next": "Call vision.view_image({ artifact_id }) inside run_js to inspect it directly.",
     }))
 }
 

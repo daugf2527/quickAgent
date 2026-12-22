@@ -239,7 +239,7 @@ pub(super) async fn render_pptx_slide_artifact(
             "artifact_id": artifact["artifact_id"],
             "source_kind": "pptx_rendered_screenshot",
             "notice": format!("这是由用户上传的 PPTX 附件第 {page} 页自动渲染转化生成的整页截图，仅供查看该页的页面样式、配色、版式与视觉风格。"),
-            "next": "Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js to inspect the visual style, colors, typography and layout of this converted PPTX slide."
+            "next": "Call vision.view_image({ artifact_id }) inside run_js to inspect the visual style, colors, typography and layout of this converted PPTX slide directly."
         }))
     })
     .await?
@@ -345,7 +345,7 @@ pub(super) async fn read_pptx_with_meta(
         skipped.push(json!({"reason":format!("这一页图片超过 {MAX_PICTURES} 张，其余的用 picture 编号逐个搬运")}));
     }
     Ok(
-        json!({"attachment":reference,"pictures":moved,"skipped":skipped,"next":"Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js to inspect each picture. A connected plugin may also return a usable src. Preserve the aspect ratio when placing it."}),
+        json!({"attachment":reference,"pictures":moved,"skipped":skipped,"next":"Call vision.view_image({ artifact_ids: [...] }) inside run_js to inspect each picture directly. A connected plugin may also return a usable src. Preserve the aspect ratio when placing it."}),
     )
 }
 
@@ -442,6 +442,6 @@ pub(super) async fn read_docx_pictures(
         "format": "docx",
         "pictures": moved,
         "skipped": skipped,
-        "next": "Call await vision.analyze_images({ artifact_ids: [artifact_id], question }) inside run_js to inspect each picture. A connected plugin may also return a usable src. Preserve the aspect ratio when placing it."
+        "next": "Call vision.view_image({ artifact_ids: [...] }) inside run_js to inspect each picture directly. A connected plugin may also return a usable src. Preserve the aspect ratio when placing it."
     }))
 }

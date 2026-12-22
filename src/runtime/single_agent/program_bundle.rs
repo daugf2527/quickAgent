@@ -538,10 +538,7 @@ return { status: "succeeded", composed: "composed_page_" + pageData.page, notes:
         );
         libs.insert(
             "vision".to_owned(),
-            BTreeMap::from([
-                ("analyze_images".to_owned(), "analyze_images".to_owned()),
-                ("view_image".to_owned(), "view_image".to_owned()),
-            ]),
+            BTreeMap::from([("view_image".to_owned(), "view_image".to_owned())]),
         );
         libs.insert("host".to_owned(), BTreeMap::new());
 

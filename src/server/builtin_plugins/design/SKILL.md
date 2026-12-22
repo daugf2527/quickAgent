@@ -13,7 +13,7 @@ description: 「动态美术书」AI 原生块面绘画、美院结构拆解、S
 1. **严禁黑盒生图 / 原图滤镜贴图冒充手绘**：用户需要从你的分步创作里亲眼看懂**结构关系、黑白灰大关系、光影层次与色彩色键**；直接贴图或套滤镜毫无学习与设计掌控价值。
 2. **严禁强迫自己模仿人手一条条凑几千根零碎线段**：逐根拼接 `paint_stroke` 会严重稀释注意力、拖慢进度并导致大形/体块画崩。**你应该像美术教科书作者一样，以「结构辅助线 + 块面排线/调子/光影原语」为粒度，一块一块、一层一层地把画立起来**，只在最后焦点细节处用少量 `paint_stroke` 点睛！
 3. **严禁写 `python` / `PIL` / `numpy` 脚本做对比拼图、差分越界检查或扫灰度坐标！**
-   - 凡是要做 **三联/二联局部放大对比图**（`[reference | before | current]`）、**计算修改前后像素差分包围盒 `changed_bbox` 与保护区零越界检查 `guard_boxes`**、**扫多行/多列灰度剖面 `profiles`**、或 **输出带画布坐标刻度的 ASCII 明暗图 `ascii_map`**，**必须直接调用一次 `design.inspect_visual`**（支持直接传 `before: checkpoint_id`，内存渲染免 `export_png`，并自动注册 `artifact_ids` 供 `vision.analyze_images` 直接查看），**省去重复写 Python/PIL 样板代码的 token 与子进程耗时**！
+   - 凡是要做 **三联/二联局部放大对比图**（`[reference | before | current]`）、**计算修改前后像素差分包围盒 `changed_bbox` 与保护区零越界检查 `guard_boxes`**、**扫多行/多列灰度剖面 `profiles`**、或 **输出带画布坐标刻度的 ASCII 明暗图 `ascii_map`**，**必须直接调用一次 `design.inspect_visual`**（支持直接传 `before: checkpoint_id`，内存渲染免 `export_png`，并自动注册 `artifact_ids` 供 `vision.view_image` 直接查看），**省去重复写 Python/PIL 样板代码的 token 与子进程耗时**！
 
 ---
 

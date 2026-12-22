@@ -55,8 +55,6 @@ fn dedicated_dispatch(name: &str) -> bool {
             | "generate_image"
             | "register_image"
             | "view_image"
-            | "analyze_images"
-            | "image_analysis_results"
             | "read_tool_contracts"
             | "find_library_methods"
             | "read_program_guide"

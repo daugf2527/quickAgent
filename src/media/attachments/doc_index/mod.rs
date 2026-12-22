@@ -565,7 +565,7 @@ pub(crate) fn query_document(
                 });
                 if doc.format == "pptx" {
                     out["source_kind"] = json!("converted_from_pptx");
-                    out["notice"] = json!("以下内容及样式摘要由用户上传的 PPTX 转化提取；传 page_index（从 1 开始）可将该页渲染为整页截图以供 vision.analyze_images 查看原页面视觉样式。");
+                    out["notice"] = json!("以下内容及样式摘要由用户上传的 PPTX 转化提取；传 page_index（从 1 开始）可将该页渲染为整页截图以供 vision.view_image 直接查看原页面视觉样式。");
                 }
                 return Ok(out);
             }
@@ -611,7 +611,7 @@ pub(crate) fn query_document(
             }
             if doc.format == "pptx" {
                 out["source_kind"] = json!("converted_from_pptx");
-                out["notice"] = json!("以下内容及样式摘要由用户上传的 PPTX 转化提取；传 page_index（从 1 开始）可将该页渲染为整页截图以供 vision.analyze_images 查看原页面视觉样式。");
+                out["notice"] = json!("以下内容及样式摘要由用户上传的 PPTX 转化提取；传 page_index（从 1 开始）可将该页渲染为整页截图以供 vision.view_image 直接查看原页面视觉样式。");
             }
             Ok(out)
         }

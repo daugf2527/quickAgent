@@ -384,7 +384,7 @@ pub fn definitions() -> Vec<Value> {
         json!({"name":"browser_tabs","description":"List task-owned browser tabs and the active target.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"browser_switch_tab","description":"Activate an existing task-owned tab by target_id. Call browser_read for fresh element refs.","inputSchema":{"type":"object","required":["target_id"],"properties":{"target_id":{"type":"string"}}}}),
         json!({"name":"browser_close","description":"Explicitly close this task's controlled browser session. Completed visible sessions remain open until this is called or a replacement page is opened.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"view_image","description":"Select a host-issued visual artifact_id for the next image request; only this instance or explicitly exported upstream images are permitted. No arbitrary filesystem paths.","inputSchema":{"type":"object","required":["artifact_id"],"properties":{"artifact_id":{"type":"string"},"original":{"type":"boolean"},"checked_goal":{"type":"string"}}}}),
+        json!({"name":"view_image","description":"Attach one or more host-issued visual artifact_id(s) directly to the next model turn for native multimodal inspection (up to 4 images per call). No arbitrary filesystem paths.","inputSchema":{"type":"object","properties":{"artifact_id":{"type":"string"},"artifact_ids":{"type":"array","items":{"type":"string"},"maxItems":4},"original":{"type":"boolean"},"checked_goal":{"type":"string"}}}}),
     ];
     for definition in &mut definitions {
         if definition["name"] == "view_image" {
@@ -430,14 +430,43 @@ pub async fn execute_scoped_with_project(
     args: &Value,
 ) -> Result<Value> {
     if name == "view_image" {
+        if let Some(arr) = args["artifact_ids"].as_array() {
+            ensure!(
+                !arr.is_empty() && arr.len() <= 4,
+                "artifact_ids must contain between 1 and 4 artifact IDs"
+            );
+            let mut ids = Vec::with_capacity(arr.len());
+            let mut artifacts = Vec::with_capacity(arr.len());
+            for item in arr {
+                let id = item
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .context("each entry in artifact_ids must be a non-empty string")?;
+                let viewed = crate::media::visual_artifacts::view(workspace.root(), context, id)?;
+                ids.push(id.to_owned());
+                artifacts.push(viewed["visual_artifact"].clone());
+            }
+            return Ok(json!({
+                "captured": true,
+                "artifact_id": ids[0],
+                "artifact_ids": ids,
+                "visual_artifact": artifacts[0],
+                "visual_artifacts": artifacts,
+                "view_original": args["original"] == true,
+                "guidance": "Images are attached directly to your next model turn for native visual inspection."
+            }));
+        }
         let mut result = crate::media::visual_artifacts::view(
             workspace.root(),
             context,
             args["artifact_id"]
                 .as_str()
-                .context("artifact_id is required")?,
+                .context("artifact_id or artifact_ids is required")?,
         )?;
         result["view_original"] = json!(args["original"] == true);
+        result["guidance"] = json!(
+            "Image is attached directly to your next model turn for native visual inspection."
+        );
         return Ok(result);
     }
     ensure!(

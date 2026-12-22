@@ -19,13 +19,31 @@ async fn js_vm_generate_image_then_view_image_round_trip() {
     let ws = TestWorkspace::new("cac-v2-image-js");
     init_task_row(ws.path(), "image-js-task");
     let chat_turn = Arc::new(AtomicUsize::new(0));
+    let seen_image_on_turn2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let image = STANDARD.encode(fixture_png());
     let app = Router::new()
         .route("/v1/chat/completions", post({
             let chat_turn = chat_turn.clone();
-            move |Json(_body): Json<Value>| {
+            let seen_image_on_turn2 = seen_image_on_turn2.clone();
+            move |Json(body): Json<Value>| {
                 let index = chat_turn.fetch_add(1, Ordering::SeqCst);
+                let seen_image_on_turn2 = seen_image_on_turn2.clone();
                 async move {
+                    if index == 2 {
+                        let has_img = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| m["content"].as_array())
+                            .flatten()
+                            .any(|part| {
+                                part["type"] == "image_url"
+                                    && part["image_url"]["url"]
+                                        .as_str()
+                                        .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+                            });
+                        seen_image_on_turn2.store(has_img, Ordering::SeqCst);
+                    }
                     Json(match index {
                         0 => run_js("const generated = await vision.generate_image({ prompt: \"a test icon\" }); generated;"),
                         1 => run_js("const viewed = await vision.view_image({ artifact_id: generated.artifact_id }); viewed;"),
@@ -47,6 +65,10 @@ async fn js_vm_generate_image_then_view_image_round_trip() {
     run_task(state, "image-js-task".into(), "fake-model".into(), "Generate and inspect an image".into(), 8, CancellationToken::new(), 1, false).await.unwrap();
     server.abort();
     assert_eq!(chat_turn.load(Ordering::SeqCst), 3);
+    assert!(
+        seen_image_on_turn2.load(Ordering::SeqCst),
+        "vision.view_image MUST attach the native image_url block directly to the next model request"
+    );
     assert_eq!(super::tool_call_count(ws.path(), "image-js-task", "generate_image"), 1);
     assert_eq!(super::tool_call_count(ws.path(), "image-js-task", "view_image"), 1);
     assert_eq!(super::assistant_messages(ws.path(), "image-js-task"), vec!["generated and viewed"]);

@@ -27,10 +27,9 @@ headless_ui.act({
   ],
 });
 
-// 4. Capture screenshot (auto-registers a visual artifact for vision inspection)
+// 4. Capture screenshot (attached directly to your next turn; or re-inspect with vision.view_image)
 const shot = headless_ui.screenshot({ crop: [0, 0, 420, 420], zoom: 2 });
-// Inspect via `vision.analyze_images({ artifact_ids: [shot.artifact_id], question: "..." })`
-// or `vision.view_image({ artifact_id: shot.artifact_id })`.
+// Re-inspect anytime via `vision.view_image({ artifact_id: shot.artifact_id })`.
 
 // 5. Close when done (also cleaned up automatically on idle/unmount/cancel)
 headless_ui.close({});

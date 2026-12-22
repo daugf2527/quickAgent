@@ -293,7 +293,7 @@ def main():
             index.append({'slide': number, 'pictures': [{k: v for k, v in p.items() if k != 'part'} for p in info['pictures']]})
         if any(p['pictures'] for p in index):
             out.append('\n（要复用图片：read_attachment 带 slide=页码 或 picture=图片编号，会把图片放进项目并返回可用于 addImage 的路径。）')
-        out.append('（要查看任意页的整页视觉样式截图：read_attachment 带 page_index=页码（从 1 开始），再用 vision.analyze_images 分析返回的 artifact_id。）')
+        out.append('（要查看任意页的整页视觉样式截图：read_attachment 带 page_index=页码（从 1 开始），再用 vision.view_image 直接查看返回的 artifact_id。）')
         sys.stdout.buffer.write(json.dumps({'text': '\n'.join(out), 'warnings': warnings, 'slides': index}, ensure_ascii=True).encode('ascii'))
     elif mode == 'pictures':
         target = sys.argv[3]

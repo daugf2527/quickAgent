@@ -772,7 +772,22 @@ impl Portal {
             if matches!(action, Pointer::Move) {
                 return Ok(());
             }
-            kwin::verify(window, Some(point), true, true, cancel).await?;
+            // Give KWin a short settle window to commit the DBus pointer motion before
+            // verifying cursor position; checking at 0 ms races the compositor on Wayland.
+            let mut last_verify_err = None;
+            for attempt in 0..5 {
+                tokio::time::sleep(Duration::from_millis(if attempt == 0 { 25 } else { 35 })).await;
+                match kwin::verify(window, Some(point), true, true, cancel).await {
+                    Ok(_) => {
+                        last_verify_err = None;
+                        break;
+                    }
+                    Err(err) => last_verify_err = Some(err),
+                }
+            }
+            if let Some(err) = last_verify_err {
+                return Err(err);
+            }
             match action {
                 Pointer::Move => {}
                 Pointer::Click(button) => {

@@ -355,21 +355,30 @@ fn session_role<'a>(s: &'a Session<'_>) -> SessionRole<'a> {
     SessionRole::Standard
 }
 
-fn allows_ephemeral_inline_visuals(s: &Session<'_>, w: &Window) -> bool {
-    if w.disable_inline_visuals {
-        return false;
+fn select_inline_visuals<'a>(
+    s: &Session<'_>,
+    w: &Window,
+    previews: &'a [super::context_doc::InlineVisualPreview],
+) -> Vec<super::context_doc::InlineVisualPreview> {
+    if w.disable_inline_visuals || previews.is_empty() {
+        return Vec::new();
     }
-    // On OpenAI Responses routes, appending an ephemeral trailing `user` image
-    // message and deleting it on the next step branches the server KV-cache
-    // radix tree at `input[last]` and stalls `cached_tokens` across consecutive
-    // preview steps. Keep Responses `input[]` strictly append-only; preview
-    // `artifact_id`s remain available in tool output for `vision.analyze_images`.
+    // On OpenAI Responses routes, automatic ephemeral paint previews are skipped
+    // to keep `input[]` KV-cache append-only; explicit visual inspections
+    // (`vision.view_image` / screenshots) are always delivered directly.
     let is_responses = s
         .state
         .provider_routes
         .get(&s.state.provider_name)
         .is_some_and(|route| route.responses);
-    !is_responses
+    if !is_responses {
+        return previews.to_vec();
+    }
+    previews
+        .iter()
+        .filter(|p| p.explicit_view)
+        .cloned()
+        .collect()
 }
 
 /// Build the provider wire body: static system prompt + `.d.ts` declarations +
@@ -379,12 +388,8 @@ pub(super) fn build_request_body(
     w: &Window,
     libs: &Libraries,
 ) -> Value {
-    let previews = if allows_ephemeral_inline_visuals(s, w) {
-        w.pending_visual_previews.as_slice()
-    } else {
-        &[][..]
-    };
-    build_request_body_with_visuals(s, w, libs, previews)
+    let previews = select_inline_visuals(s, w, w.pending_visual_previews.as_slice());
+    build_request_body_with_visuals(s, w, libs, previews.as_slice())
 }
 
 fn build_request_body_with_visuals(
@@ -740,13 +745,19 @@ fn append_ephemeral_visual_tail(
             s.task,
             &preview.artifact_id,
         ) {
-            Ok((_, bytes)) if bytes.len() <= crate::media::visual_artifacts::MAX_INPUT_BYTES => {
+            Ok((meta, bytes)) if bytes.len() <= crate::media::visual_artifacts::MAX_INPUT_BYTES => {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let mime = meta["mime_type"]
+                    .as_str()
+                    .or_else(|| meta["mime"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("image/png");
                 parts.push(json!({"type": "text", "text": preview.caption}));
                 parts.push(json!({
                     "type": "image_url",
                     "image_url": {
-                        "url": format!("data:image/png;base64,{b64}"),
+                        "url": format!("data:{mime};base64,{b64}"),
                         "detail": "auto"
                     }
                 }));
@@ -921,12 +932,8 @@ pub(super) async fn call_model(
     step: usize,
 ) -> Result<ModelReply> {
     let pending_visuals = std::mem::take(&mut w.pending_visual_previews);
-    let active_visuals = if allows_ephemeral_inline_visuals(s, w) {
-        pending_visuals.as_slice()
-    } else {
-        &[][..]
-    };
-    let body = build_request_body_with_visuals(s, w, libs, active_visuals);
+    let active_visuals = select_inline_visuals(s, w, pending_visuals.as_slice());
+    let body = build_request_body_with_visuals(s, w, libs, active_visuals.as_slice());
     let node = format!("step_{}_{}", s.turn, step);
     match send_model_request(
         s,
@@ -2050,6 +2057,7 @@ mod tests {
         w.pending_visual_previews.push(super::super::context_doc::InlineVisualPreview {
             artifact_id: artifact_id.clone(),
             caption: "[Live Canvas Preview] BEFORE | AFTER".into(),
+            explicit_view: false,
         });
 
         // 1. OpenAI Responses API -> MUST omit ephemeral trailing `user` image block so

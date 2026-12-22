@@ -46,6 +46,9 @@ const CONSOLE_LIMIT_CHARS: usize = 4_096;
 pub struct InlineVisualPreview {
     pub artifact_id: String,
     pub caption: String,
+    /// Explicit visual inspections (`vision.view_image`, screenshots) must be
+    /// delivered directly on every protocol including OpenAI Responses.
+    pub explicit_view: bool,
 }
 
 #[derive(Clone, Debug, Default)]

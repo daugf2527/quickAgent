@@ -52,8 +52,87 @@ fn missing(tool: &str) -> anyhow::Error {
         format!("Install {tool} and run QuickAgent inside a supported local graphical session"),
     )
 }
+static NATIVE_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> =
+    std::sync::Mutex::new(None);
+
+fn native_clipboard_read_sync() -> Result<String> {
+    let mut guard = NATIVE_CLIPBOARD
+        .lock()
+        .map_err(|_| fault("DESKTOP_BACKEND_FAILED", "native clipboard lock poisoned"))?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| {
+            fault(
+                "DESKTOP_BACKEND_FAILED",
+                format!("native clipboard init failed: {e}"),
+            )
+        })?);
+    }
+    match guard.as_mut().unwrap().get_text() {
+        Ok(text) => Ok(text),
+        Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+        Err(err) => {
+            *guard = None;
+            Err(fault(
+                "DESKTOP_BACKEND_FAILED",
+                format!("native clipboard read failed: {err}"),
+            ))
+        }
+    }
+}
+
+fn native_clipboard_write_sync(text: String) -> Result<()> {
+    let mut guard = NATIVE_CLIPBOARD
+        .lock()
+        .map_err(|_| fault("DESKTOP_BACKEND_FAILED", "native clipboard lock poisoned"))?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| {
+            fault(
+                "DESKTOP_BACKEND_FAILED",
+                format!("native clipboard init failed: {e}"),
+            )
+        })?);
+    }
+    match guard.as_mut().unwrap().set_text(text) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            *guard = None;
+            Err(fault(
+                "DESKTOP_BACKEND_FAILED",
+                format!("native clipboard write failed: {err}"),
+            ))
+        }
+    }
+}
+
+fn resolve_linux_tool(tool: &'static str) -> std::ffi::OsString {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(tool);
+            if candidate.is_file() {
+                return candidate.into_os_string();
+            }
+        }
+    }
+    let mut fallbacks = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        fallbacks.push(home.join(".local/bin"));
+        fallbacks.push(home.join("bin"));
+    }
+    fallbacks.push(std::path::PathBuf::from("/usr/local/bin"));
+    fallbacks.push(std::path::PathBuf::from("/usr/bin"));
+    fallbacks.push(std::path::PathBuf::from("/bin"));
+    for dir in fallbacks {
+        let candidate = dir.join(tool);
+        if candidate.is_file() {
+            return candidate.into_os_string();
+        }
+    }
+    std::ffi::OsString::from(tool)
+}
+
 fn command(tool: &'static str) -> Command {
-    let mut command = Command::new(tool);
+    let mut command = Command::new(resolve_linux_tool(tool));
     command
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -516,41 +595,80 @@ impl DesktopBackend for Linux {
         }
     }
     async fn clipboard_read(&self) -> Result<String> {
+        // Pure-Rust in-process clipboard (native Wayland data-control + X11 x11rb):
+        // requires zero external `wl-paste`/`xclip` binaries and keeps selection alive.
+        if let Ok(Ok(Ok(text))) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(native_clipboard_read_sync),
+        )
+        .await
+        {
+            return Ok(text);
+        }
         let bytes = match display()? {
             Display::X11 => output("xclip", &["-selection", "clipboard", "-out"], MAX_TEXT).await?,
             Display::Wayland => {
-                output("wl-paste", &["--type", "text", "--no-newline"], MAX_TEXT).await?
+                match output("wl-paste", &["--type", "text", "--no-newline"], MAX_TEXT).await {
+                    Ok(bytes) => bytes,
+                    Err(err) if std::env::var_os("DISPLAY").is_some() => {
+                        match output("xclip", &["-selection", "clipboard", "-out"], MAX_TEXT).await {
+                            Ok(bytes) => bytes,
+                            Err(_) => return Err(err),
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         };
         Ok(String::from_utf8(bytes).context("clipboard is not UTF-8 text")?)
     }
     async fn clipboard_write(&self, text: &str, cancel: &CancellationToken) -> Result<()> {
-        match display()? {
-            Display::X11 => {
-                // Prefer `xsel --clipboard --input` because `xclip` forks a selection owner
-                // process that can keep inherited pipes open and cause `wait()` to time out.
-                match mutate("xsel", &["--clipboard", "--input"], Some(text), cancel).await {
-                    Ok(()) => Ok(()),
-                    Err(err) if err.to_string().contains("DEPENDENCY_MISSING") => {
-                        mutate(
-                            "xclip",
-                            &["-selection", "clipboard", "-in"],
-                            Some(text),
-                            cancel,
-                        )
-                        .await
-                    }
-                    Err(err) => Err(err),
+        guard::cancelled(cancel)?;
+        // Pure-Rust in-process clipboard first (native Wayland data-control + X11):
+        // no `wl-copy`/`xclip`/`xsel` install needed, and QuickAgent holds ownership in-process.
+        let owned = text.to_owned();
+        if let Ok(Ok(Ok(()))) = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || native_clipboard_write_sync(owned)),
+        )
+        .await
+        {
+            return Ok(());
+        }
+        let write_x11 = || async {
+            // Prefer `xsel --clipboard --input` because `xclip` forks a selection owner
+            // process that can keep inherited pipes open and cause `wait()` to time out.
+            match mutate("xsel", &["--clipboard", "--input"], Some(text), cancel).await {
+                Ok(()) => Ok(()),
+                Err(err) if err.to_string().contains("DEPENDENCY_MISSING") => {
+                    mutate(
+                        "xclip",
+                        &["-selection", "clipboard", "-in"],
+                        Some(text),
+                        cancel,
+                    )
+                    .await
                 }
+                Err(err) => Err(err),
             }
+        };
+        match display()? {
+            Display::X11 => write_x11().await,
             Display::Wayland => {
-                mutate(
+                match mutate(
                     "wl-copy",
                     &["--type", "text/plain;charset=utf-8"],
                     Some(text),
                     cancel,
                 )
                 .await
+                {
+                    Ok(()) => Ok(()),
+                    Err(err) if std::env::var_os("DISPLAY").is_some() => {
+                        write_x11().await.or(Err(err))
+                    }
+                    Err(err) => Err(err),
+                }
             }
         }
     }

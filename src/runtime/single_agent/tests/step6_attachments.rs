@@ -1,6 +1,6 @@
 //! Attachment injection tests for Context-as-Code v2 single Agent turns:
 //! admitted uploads must reach the frontend timeline, the model context, and the
-//! JS VM read paths (attachments.read_attachment, vision.analyze_images).
+//! JS VM read paths (attachments.read_attachment, vision.view_image).
 use super::{
     TestWorkspace, assert_single_run_js_tool, completion, init_task_row, last_tool_output, run_js,
     spawn_mock_provider, tool_call_count,
@@ -97,7 +97,7 @@ async fn png_attachment_reaches_the_timeline_and_the_model_with_a_visual_artifac
     );
     assert!(user.contains("image.png"), "{user}");
     assert!(
-        user.contains("vision.analyze_images"),
+        user.contains("vision.view_image"),
         "an image hint must name the v2 JS-VM vision call: {user}"
     );
     assert!(
@@ -189,7 +189,7 @@ async fn picture_only_turn_with_an_empty_prompt_keeps_its_attachment_context() {
     let bodies = captured.lock().unwrap();
     let user = bodies[0]["messages"][1]["content"].as_str().unwrap();
     assert!(
-        user.contains("vision.analyze_images"),
+        user.contains("vision.view_image"),
         "an image-only turn must still explain how to look at the picture: {user}"
     );
     let ids = crate::media::visual_artifacts::task_artifact_ids(ws.path(), "attach-image-only").unwrap();

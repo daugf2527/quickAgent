@@ -93,12 +93,94 @@ fn record_completed_writes(tool: &str, result: &Value, completed: &mut Vec<Strin
     }
 }
 
+fn push_inline_visual(
+    previews: &mut Vec<context_doc::InlineVisualPreview>,
+    artifact_id: &str,
+    caption: String,
+    explicit_view: bool,
+) {
+    const MAX_INLINE_PREVIEWS: usize = 4;
+    if artifact_id.trim().is_empty() {
+        return;
+    }
+    if let Some(existing) = previews.iter_mut().find(|p| p.artifact_id == artifact_id) {
+        existing.caption = caption;
+        existing.explicit_view |= explicit_view;
+        return;
+    }
+    previews.push(context_doc::InlineVisualPreview {
+        artifact_id: artifact_id.to_owned(),
+        caption,
+        explicit_view,
+    });
+    if previews.len() > MAX_INLINE_PREVIEWS {
+        let excess = previews.len() - MAX_INLINE_PREVIEWS;
+        previews.drain(0..excess);
+    }
+}
+
 fn collect_inline_visual_preview(
     tool: &str,
     result: &Value,
     previews: &mut Vec<context_doc::InlineVisualPreview>,
 ) {
-    const MAX_INLINE_PREVIEWS: usize = 2;
+    // 1. Explicit `vision.view_image` calls (single `artifact_id` or batch `artifact_ids`).
+    if tool == "view_image" {
+        if let Some(arr) = result["artifact_ids"].as_array() {
+            for id in arr.iter().filter_map(Value::as_str) {
+                let caption = format!(
+                    "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}]\nInspect these pixels directly."
+                );
+                push_inline_visual(previews, id, caption, true);
+            }
+            return;
+        }
+        if let Some(id) = result["artifact_id"].as_str() {
+            let w = result["visual_artifact"]["width"].as_u64();
+            let h = result["visual_artifact"]["height"].as_u64();
+            let dims = match (w, h) {
+                (Some(w), Some(h)) => format!(" | {w}x{h}"),
+                _ => String::new(),
+            };
+            let caption = format!(
+                "[Direct Visual Inspection via `vision.view_image` | artifact_id={id}{dims}]\nInspect these pixels directly."
+            );
+            push_inline_visual(previews, id, caption, true);
+        }
+        return;
+    }
+
+    // 2. Direct screenshots (`desktop.capture`, `headless_ui.screenshot`, `browser.screenshot`)
+    // and desktop failure diagnostic captures deliver pixels directly on the next turn so the
+    // multimodal model never needs an extra round-trip just to see its own screenshot.
+    if matches!(
+        tool,
+        "desktop__capture" | "headless_ui__screenshot" | "browser_screenshot"
+    ) && let Some(id) = result["artifact_id"].as_str()
+    {
+        let w = result["width"].as_u64().or_else(|| result["image_width"].as_u64());
+        let h = result["height"].as_u64().or_else(|| result["image_height"].as_u64());
+        let dims = match (w, h) {
+            (Some(w), Some(h)) => format!(" | {w}x{h}"),
+            _ => String::new(),
+        };
+        let caption = format!(
+            "[Direct Screenshot from `{tool}` | artifact_id={id}{dims}]\nInspect these rendered pixels directly."
+        );
+        push_inline_visual(previews, id, caption, true);
+        return;
+    }
+    if tool == "desktop__act"
+        && let Some(id) = result["failure_artifact_id"].as_str()
+    {
+        let caption = format!(
+            "[Desktop Failure Screenshot from `desktop.act` | artifact_id={id}]\nInspect this failure frame directly to recover."
+        );
+        push_inline_visual(previews, id, caption, true);
+        return;
+    }
+
+    // 3. Interactive drawing canvas previews (`design.paint_stroke(..., preview: true)`).
     let Some(preview) = result.get("preview") else {
         return;
     };
@@ -127,14 +209,7 @@ fn collect_inline_visual_preview(
     let caption = format!(
         "[Live Canvas Preview from `{tool}` on `{path}` | mode={mode} | panels={panels} | artboard_rect={rect} | artifact_id={artifact_id}]\nInspect these rendered pixels directly (alignment, proportion, tone, edge softness) and adjust your next stroke batch accordingly."
     );
-    previews.push(context_doc::InlineVisualPreview {
-        artifact_id: artifact_id.to_owned(),
-        caption,
-    });
-    if previews.len() > MAX_INLINE_PREVIEWS {
-        let excess = previews.len() - MAX_INLINE_PREVIEWS;
-        previews.drain(0..excess);
-    }
+    push_inline_visual(previews, artifact_id, caption, false);
 }
 
 fn attach_completed_writes(err: &mut Value, completed: &[String]) {

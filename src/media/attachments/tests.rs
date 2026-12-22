@@ -494,7 +494,7 @@ fn model_content_keeps_part_only_text_and_names_the_v2_js_calls() {
             .to_owned()
     };
     let image = line("image_artifact_id");
-    assert!(image.contains("vision.analyze_images"), "{image}");
+    assert!(image.contains("vision.view_image"), "{image}");
     assert!(image.contains("\"library\":\"attachments\""), "{image}");
     assert!(image.contains("\"name\":\"read_attachment\""), "{image}");
     let file = line("brief.md");

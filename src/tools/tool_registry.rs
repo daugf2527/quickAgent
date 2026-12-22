@@ -95,6 +95,7 @@ impl ToolSpec {
         self
     }
 
+    #[allow(dead_code)]
     const fn fallback_visible(mut self) -> Self {
         self.fallback_visible = true;
         self
@@ -189,9 +190,7 @@ const SPECS: &[ToolSpec] = tool_specs! {
         io.apply_edits, workspace_write, tracked;
     }
     Dedicated {
-        vision.view_image, fallback_visible;
-        vision.analyze_images;
-        vision.image_analysis_results;
+        vision.view_image;
         vision.generate_image;
         vision.register_image;
         attachments.read_attachment;

@@ -51,11 +51,64 @@ pub(crate) fn is_official_deepseek_url(raw: &str) -> bool {
     host.eq_ignore_ascii_case("api.deepseek.com") && matches!(port, None | Some("443"))
 }
 
+fn infer_vendor_hint(
+    fs: &FullSettingsData,
+    providers: &[EditableProvider],
+    provider_id: &str,
+    model_id: &str,
+) -> Option<String> {
+    let pid = provider_id.trim();
+    if !pid.is_empty() {
+        if let Some(ep) = providers.iter().find(|p| p.id.trim() == pid) {
+            let pv = ep.preset_vendor.trim();
+            if !pv.is_empty() && !pv.eq_ignore_ascii_case("custom") {
+                return Some(pv.to_ascii_lowercase());
+            }
+        }
+        if let Some(sp) = fs.providers.iter().find(|p| p.id.trim() == pid) {
+            if let Some(pv) = sp
+                .explicit_preset_vendor
+                .as_deref()
+                .or(sp.preset_vendor.as_deref())
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("custom"))
+            {
+                return Some(pv.to_ascii_lowercase());
+            }
+        }
+    }
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.starts_with("deepseek") {
+        Some("deepseek".into())
+    } else if lower.starts_with("gpt-") || lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
+        Some("openai".into())
+    } else if lower.starts_with("claude") {
+        Some("anthropic".into())
+    } else if lower.starts_with("gemini") {
+        Some("google".into())
+    } else if lower.starts_with("kimi") || lower.starts_with("moonshot") {
+        Some("kimi".into())
+    } else if lower.starts_with("qwen") {
+        Some("qwen".into())
+    } else {
+        None
+    }
+}
+
 /// Look up supported reasoning effort levels for `(provider_id, model_id)` from
-/// saved provider capabilities, falling back to built-in model presets.
-/// Returns empty vec when the model has no declared effort restrictions.
+/// saved provider capabilities, exact model presets, or vendor/family presets.
+/// Returns empty vec when the model has no declared reasoning effort options.
 pub(crate) fn supported_efforts_for_model(
     fs: Option<&FullSettingsData>,
+    provider_id: &str,
+    model_id: &str,
+) -> Vec<String> {
+    supported_efforts_for_draft_model(fs, &[], provider_id, model_id)
+}
+
+pub(crate) fn supported_efforts_for_draft_model(
+    fs: Option<&FullSettingsData>,
+    providers: &[EditableProvider],
     provider_id: &str,
     model_id: &str,
 ) -> Vec<String> {
@@ -79,6 +132,34 @@ pub(crate) fn supported_efforts_for_model(
     {
         return preset.reasoning_efforts.clone();
     }
+    // Fall back to vendor + model-family preset (handles relay aliases like
+    // `deepseek-v4.1-flash-1214` or newly selected providers before saving).
+    if let Some(vendor) = infer_vendor_hint(fs, providers, pid, mid) {
+        let mid_lower = mid.to_ascii_lowercase();
+        let mut vendor_presets: Vec<&crate::kernel::ModelPresetInfo> = fs
+            .model_presets
+            .values()
+            .filter(|p| {
+                p.vendor_id.eq_ignore_ascii_case(&vendor) && !p.reasoning_efforts.is_empty()
+            })
+            .collect();
+        vendor_presets.sort_by(|a, b| a.id.cmp(&b.id));
+        // Prefer preset sharing a distinguishing token (flash/pro/astra/sol/terra/sonnet/opus/haiku)
+        for family in [
+            "flash", "terra", "luna", "sol", "astra", "opus", "sonnet", "haiku", "pro", "mini",
+        ] {
+            if mid_lower.contains(family)
+                && let Some(p) = vendor_presets
+                    .iter()
+                    .find(|p| p.id.to_ascii_lowercase().contains(family))
+            {
+                return p.reasoning_efforts.clone();
+            }
+        }
+        if let Some(p) = vendor_presets.first() {
+            return p.reasoning_efforts.clone();
+        }
+    }
     Vec::new()
 }
 
@@ -94,23 +175,41 @@ fn effort_button_label(level: &str) -> &'static str {
     }
 }
 
+/// Returns `Some(levels)` only when the reasoning-effort selector should be shown:
+/// - Hidden initially in automatic mode unless a non-empty effort was already saved.
+/// - Shown when a specific model is selected and that model/vendor exposes reasoning levels
+///   (or when a previously saved effort needs to remain visible to reset).
 fn archivist_effort_choices(
     fs: Option<&FullSettingsData>,
+    providers: &[EditableProvider],
     provider_id: &str,
     model_id: &str,
-) -> Vec<String> {
-    if !model_id.trim().is_empty() {
-        let supported = supported_efforts_for_model(fs, provider_id, model_id);
-        if !supported.is_empty() {
-            return supported;
-        }
+    existing_effort: &str,
+) -> Option<Vec<String>> {
+    let has_saved = !existing_effort.trim().is_empty();
+    let mid = model_id.trim();
+    if mid.is_empty() {
+        return has_saved.then(|| {
+            vec![
+                "none".to_owned(),
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+            ]
+        });
     }
-    vec![
-        "none".to_owned(),
-        "low".to_owned(),
-        "medium".to_owned(),
-        "high".to_owned(),
-    ]
+    let supported = supported_efforts_for_draft_model(fs, providers, provider_id, mid);
+    if !supported.is_empty() {
+        return Some(supported);
+    }
+    has_saved.then(|| {
+        vec![
+            "none".to_owned(),
+            "low".to_owned(),
+            "medium".to_owned(),
+            "high".to_owned(),
+        ]
+    })
 }
 
 fn provider_choices(providers: &[EditableProvider], current_id: &str) -> Vec<ProviderChoice> {
@@ -407,7 +506,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         column![
             typo::title("专用模型与联网", TitleLevel::H2, p),
             typo::secondary(
-                "给看图、子代理并发与联网检索单独指定通道；不指定时默认复用当前对话的主模型。",
+                "给子代理并发、蓝图归档与联网检索单独指定通道；不指定时默认复用当前对话的主模型。",
                 p,
             ),
         ]
@@ -989,20 +1088,22 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         _ => "existing_only",
     };
     let archivist_enabled = archivist_mode != "off";
-    let archivist_effort_choices_list = archivist_effort_choices(
+    let raw_archivist_effort = app.settings_draft.blueprint_archivist_effort.trim();
+    let archivist_effort_choices_opt = archivist_effort_choices(
         app.full_settings.as_ref(),
+        providers,
         &app.settings_draft.blueprint_archivist_provider,
         &app.settings_draft.blueprint_archivist_model,
+        raw_archivist_effort,
     );
-    let raw_archivist_effort = app.settings_draft.blueprint_archivist_effort.trim();
-    let archivist_effort = if !raw_archivist_effort.is_empty()
-        && !archivist_effort_choices_list
-            .iter()
-            .any(|e| e == raw_archivist_effort)
-    {
-        ""
-    } else {
-        raw_archivist_effort
+    let archivist_effort = match &archivist_effort_choices_opt {
+        Some(list)
+            if !raw_archivist_effort.is_empty()
+                && list.iter().any(|e| e == raw_archivist_effort) =>
+        {
+            raw_archivist_effort
+        }
+        _ => "",
     };
     let archivist_trigger_row: Element<'a, Message> = row![
         text("触发策略")
@@ -1041,7 +1142,9 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     .align_y(Alignment::Center)
     .into();
 
-    let archivist_effort_row: Option<Element<'a, Message>> = if archivist_enabled {
+    let archivist_effort_row: Option<Element<'a, Message>> = if archivist_enabled
+        && let Some(levels) = &archivist_effort_choices_opt
+    {
         let mut effort_btns = row![make_seg_btn(
             "默认",
             archivist_effort.is_empty(),
@@ -1049,7 +1152,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
         )]
         .spacing(3)
         .align_y(Alignment::Center);
-        for level in &archivist_effort_choices_list {
+        for level in levels {
             effort_btns = effort_btns.push(make_seg_btn(
                 effort_button_label(level),
                 archivist_effort == level.as_str(),
@@ -1120,22 +1223,6 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     };
 
     scol = scol
-        .push(render_role_card(
-            "视觉理解模型",
-            "Agent 分析截图、UI 渲染图与图片附件时调用",
-            "提示：建议选择支持图片输入的多模态模型（如 GPT / Claude / Gemini / VL）；主对话即使选纯文本模型也能正常看图。",
-            SpecialModelRole::Visual,
-            SpecialPickerSlot::VisualProvider,
-            SpecialPickerSlot::VisualModel,
-            &app.settings_draft.visual_provider,
-            &app.settings_draft.visual_model,
-            "跟随主模型（默认）",
-            "跟随主模型".into(),
-            None,
-            true,
-            None,
-            None,
-        ))
         .push(render_role_card(
             "子代理委派模型",
             "主 Agent 通过 host.delegate / @virtual 并发派发子任务时调用",
@@ -1452,6 +1539,31 @@ mod tests {
                 ..ModelCapSummary::default()
             },
         );
+        let mut presets = std::collections::HashMap::new();
+        presets.insert(
+            "deepseek-flash".to_owned(),
+            crate::kernel::ModelPresetInfo {
+                id: "deepseek-flash".into(),
+                vendor_id: "deepseek".into(),
+                reasoning_efforts: vec!["low".into(), "high".into(), "max".into()],
+                ..Default::default()
+            },
+        );
+        presets.insert(
+            "gpt-6.3-astra".to_owned(),
+            crate::kernel::ModelPresetInfo {
+                id: "gpt-6.3-astra".into(),
+                vendor_id: "openai".into(),
+                reasoning_efforts: vec![
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                    "max".into(),
+                ],
+                ..Default::default()
+            },
+        );
         let fs = FullSettingsData {
             providers: vec![ProviderEntry {
                 id: "deepseek-self".into(),
@@ -1459,15 +1571,44 @@ mod tests {
                 model_capabilities: caps,
                 ..ProviderEntry::default()
             }],
+            model_presets: presets,
             ..FullSettingsData::default()
         };
+        let draft_providers = vec![EditableProvider {
+            id: "deepseek-relay".into(),
+            preset_vendor: "deepseek".into(),
+            models: vec!["deepseek-v4.1-flash-1214".into()],
+            ..EditableProvider::default()
+        }];
+        // Hidden initially in automatic mode when no effort was previously chosen.
+        assert_eq!(archivist_effort_choices(Some(&fs), &draft_providers, "", "", ""), None);
+        // Shown if an effort was previously saved in automatic mode so user can reset it.
+        assert!(archivist_effort_choices(Some(&fs), &draft_providers, "", "", "low").is_some());
+        // Switches dynamically per selected vendor/model (including relay aliases).
         assert_eq!(
-            archivist_effort_choices(Some(&fs), "deepseek-self", "deepseek-flash"),
-            vec!["low", "high", "max"]
+            archivist_effort_choices(
+                Some(&fs),
+                &draft_providers,
+                "deepseek-relay",
+                "deepseek-v4.1-flash-1214",
+                ""
+            ),
+            Some(vec!["low".into(), "high".into(), "max".into()])
         );
         assert_eq!(
-            archivist_effort_choices(Some(&fs), "deepseek-self", "unknown-model"),
-            vec!["none", "low", "medium", "high"]
+            archivist_effort_choices(Some(&fs), &draft_providers, "openai", "gpt-6.3-astra", ""),
+            Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+                "max".into()
+            ])
+        );
+        // Hidden for unknown model with no declared thinking levels unless previously set.
+        assert_eq!(
+            archivist_effort_choices(Some(&fs), &draft_providers, "custom", "plain-text-v1", ""),
+            None
         );
     }
 }

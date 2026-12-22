@@ -330,8 +330,8 @@ pub(super) async fn verify(
             let Some([cx, cy]) = data.cursor else {
                 return false;
             };
-            // Fractional HiDPI scaling (e.g. 1.25x) can round cursor coordinates by ±1 logical px.
-            if (cx - p.x).abs() > 1 || (cy - p.y).abs() > 1 {
+            // Fractional HiDPI scaling (e.g. 1.25x / 1.5x) can round cursor coordinates by ±2 logical px.
+            if (cx - p.x).abs() > 2 || (cy - p.y).abs() > 2 {
                 return false;
             }
         }

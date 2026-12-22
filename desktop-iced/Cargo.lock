@@ -1073,6 +1073,7 @@ version = "0.2.1"
 dependencies = [
  "aes 0.9.4",
  "anyhow",
+ "arboard",
  "axum",
  "base64 0.22.1",
  "cap-fs-ext",
