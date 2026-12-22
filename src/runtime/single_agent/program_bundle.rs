@@ -691,6 +691,7 @@ return { status: "succeeded", composed: "composed_page_" + pageData.page, notes:
             agent_service::AgentProviderRoute {
                 responses: false,
                 messages: true,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: state.provider_url.clone(),
                 api_key: "k".into(),

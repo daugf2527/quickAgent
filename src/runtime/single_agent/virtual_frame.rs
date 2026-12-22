@@ -902,6 +902,7 @@ mod tests {
             AgentProviderRoute {
                 responses: false,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "http://main.example/v1".into(),
                 api_key: "main-key".into(),
@@ -917,6 +918,7 @@ mod tests {
             AgentProviderRoute {
                 responses: false,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 url: "http://fast.example/v1".into(),
                 api_key: "fast-key".into(),

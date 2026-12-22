@@ -820,8 +820,8 @@
     {
       "id": "google",
       "name": "Google Gemini",
-      "default_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-      "default_api_type": "openai-completions",
+      "default_base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "default_api_type": "google-gemini",
       "models": {
         "gemini-3.1-pro": {
           "context_window": 1048576,

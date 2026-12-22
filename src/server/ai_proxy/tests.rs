@@ -903,3 +903,119 @@ use super::*;
         assert!(err.to_string().contains("openai-completions"));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn new_relay_reuses_agent_saved_same_vendor_official_pricing_and_gemini_route() {
+        let root = std::env::temp_dir().join(format!(
+            "qa-vendor-shared-pricing-{}",
+            crate::media::visual_artifacts::new_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("providers.yml");
+        std::fs::write(
+            &path,
+            serde_yaml::to_string(&json!([{
+                "id": "llm-pi-ai",
+                "config": {
+                    "providers": {
+                        "deepseek": {
+                            "baseURL": "https://api.deepseek.com/anthropic",
+                            "apiKey": "sk-ds-official",
+                            "api": "anthropic-messages",
+                            "presetVendor": "deepseek",
+                            "models": [{
+                                "id": "deepseek-custom-v4",
+                                "contextWindow": 524288,
+                                "maxTokens": 131072,
+                                "reasoningEfforts": {"low": {}, "high": {}},
+                                "cost": {
+                                    "input": 1.5,
+                                    "output": 6.0,
+                                    "cacheRead": 0.05,
+                                    "currency": "CNY"
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rev = disk_revision(&path).unwrap();
+        let edit = json!({
+            "revision": rev,
+            "providers": [
+                {
+                    "id": "deepseek",
+                    "display_name": "DeepSeek",
+                    "url": "https://api.deepseek.com/anthropic",
+                    "api_type": "anthropic-messages",
+                    "preset_vendor": "deepseek",
+                    "models": ["deepseek-custom-v4"]
+                },
+                {
+                    "id": "deepseek-relay",
+                    "display_name": "DeepSeek 中转站",
+                    "url": "https://relay.example.com/anthropic",
+                    "api_type": "anthropic-messages",
+                    "preset_vendor": "deepseek",
+                    "api_key": "sk-relay",
+                    "models": ["deepseek-custom-v4"]
+                },
+                {
+                    "id": "google",
+                    "display_name": "Google Gemini",
+                    "url": "https://generativelanguage.googleapis.com/v1beta",
+                    "api_type": "google-gemini",
+                    "preset_vendor": "google",
+                    "api_key": "AIza-test",
+                    "models": ["gemini-3.1-pro"]
+                }
+            ],
+            "orchestrator_provider": "deepseek-relay",
+            "orchestrator_model": "deepseek-custom-v4"
+        });
+
+        let (saved, saved_rev) = save_settings(&path, serde_json::from_value(edit).unwrap())
+            .unwrap()
+            .unwrap();
+        let view = settings_view(&saved, saved_rev);
+        let providers = view["providers"].as_array().unwrap();
+
+        let relay = providers.iter().find(|p| p["id"] == "deepseek-relay").unwrap();
+        assert_eq!(relay["preset_vendor"], "deepseek");
+        assert_eq!(relay["is_relay"], true);
+        assert_eq!(relay["model_spec_sources"]["deepseek-custom-v4"], "vendor-shared");
+        assert_eq!(relay["model_costs"]["deepseek-custom-v4"]["input"], 1.5);
+        assert_eq!(relay["model_costs"]["deepseek-custom-v4"]["output"], 6.0);
+        assert_eq!(relay["model_costs"]["deepseek-custom-v4"]["currency"], "CNY");
+        assert_eq!(
+            relay["model_capabilities"]["deepseek-custom-v4"]["context_window"],
+            524288
+        );
+
+        let gemini = providers.iter().find(|p| p["id"] == "google").unwrap();
+        assert_eq!(gemini["api_type"], "google-gemini");
+        assert_eq!(gemini["is_relay"], false);
+        assert_eq!(gemini["model_costs"]["gemini-3.1-pro"]["input"], 2.0);
+
+        let mut agent_state = crate::server::agent_service::tests::test_state(
+            &root,
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        apply_agent_config(&mut agent_state, &saved);
+        let relay_route = &agent_state.provider_routes["deepseek-relay"];
+        assert!(relay_route.messages);
+        assert!(!relay_route.gemini);
+        assert_eq!(relay_route.model_costs["deepseek-custom-v4"].input, 1.5);
+
+        let gemini_route = &agent_state.provider_routes["google"];
+        assert!(gemini_route.gemini);
+        assert!(!gemini_route.messages);
+        assert!(!gemini_route.responses);
+        assert_eq!(gemini_route.model_costs["gemini-3.1-pro"].input, 2.0);
+
+        let _ = std::fs::remove_dir_all(root);
+    }

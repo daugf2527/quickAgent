@@ -674,6 +674,7 @@
                 api_key: "k1".into(),
                 responses: true,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 models: HashMap::from([
                     ("gpt-6.3-astra".into(), "gpt-6.3-astra".into()),
@@ -692,6 +693,7 @@
                 api_key: "local".into(),
                 responses: false,
                 messages: false,
+                gemini: false,
                 messages_capabilities: Default::default(),
                 models: HashMap::from([("qwen4-35b".into(), "qwen4-35b".into())]),
                 max_output_tokens: HashMap::new(),
