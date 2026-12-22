@@ -168,6 +168,35 @@ pub(crate) fn agent_api(api_type: &str) -> bool {
     )
 }
 
+pub(crate) const DEFAULT_BLUEPRINT_ARCHIVIST_MODE: &str = "existing_only";
+
+pub(crate) fn default_blueprint_archivist_mode() -> String {
+    DEFAULT_BLUEPRINT_ARCHIVIST_MODE.to_owned()
+}
+
+pub(crate) fn effective_blueprint_archivist_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "always" => "always",
+        "off" => "off",
+        _ => DEFAULT_BLUEPRINT_ARCHIVIST_MODE,
+    }
+}
+
+pub(crate) fn normalize_blueprint_archivist_mode(raw: Option<&str>) -> anyhow::Result<String> {
+    let trimmed = raw.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return Ok(default_blueprint_archivist_mode());
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "existing_only" => Ok("existing_only".to_owned()),
+        "always" => Ok("always".to_owned()),
+        "off" => Ok("off".to_owned()),
+        other => anyhow::bail!(
+            "unsupported blueprint_archivist_mode `{other}` (expected existing_only, always, or off)"
+        ),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct AiProxyConfig {
     #[serde(default)]
@@ -193,6 +222,12 @@ pub(crate) struct AiProxyConfig {
     /// Task delegates; empty fields inherit the conversation's model.
     #[serde(default)]
     pub(super) delegate_agent: crate::model::model_settings::ModelSettings,
+    /// Background blueprint archivist model; empty fields auto-prefer `gpt-6.1-terra` or low-effort fallback.
+    #[serde(default)]
+    pub(super) blueprint_archivist: crate::model::model_settings::ModelSettings,
+    /// Trigger mode for background blueprint archiving: `"existing_only"` (default), `"always"`, or `"off"`.
+    #[serde(default = "default_blueprint_archivist_mode")]
+    pub(super) blueprint_archivist_mode: String,
     #[serde(default)]
     pub(super) plugin_models: HashMap<String, Vec<crate::model::model_catalog::ModelRef>>,
     #[serde(default)]
@@ -214,6 +249,9 @@ pub(crate) fn apply_agent_config(
     state.visual_tool_settings = config.visual_tool.clone();
     state.image_generation_settings = config.image_generation.clone();
     state.delegate_agent_settings = config.delegate_agent.clone();
+    state.blueprint_archivist_settings = config.blueprint_archivist.clone();
+    state.blueprint_archivist_mode =
+        effective_blueprint_archivist_mode(&config.blueprint_archivist_mode).to_owned();
     let main_name = config
         .orchestrator_provider
         .as_deref()
@@ -831,9 +869,21 @@ pub(crate) fn load_config(config_path: &Path) -> anyhow::Result<AiProxyConfig> {
             .cloned()
             .unwrap_or(json!({})),
     )?;
+    config.blueprint_archivist = serde_json::from_value(
+        generation
+            .get("blueprint_archivist")
+            .cloned()
+            .unwrap_or(json!({})),
+    )?;
+    config.blueprint_archivist_mode = normalize_blueprint_archivist_mode(
+        generation
+            .get("blueprint_archivist_mode")
+            .and_then(Value::as_str),
+    )?;
     config.visual_tool.normalize()?;
     config.image_generation.normalize()?;
     config.delegate_agent.normalize()?;
+    config.blueprint_archivist.normalize()?;
     config.plugin_models = serde_json::from_value(
         generation
             .get("plugin_models")
@@ -1024,6 +1074,7 @@ pub(super) fn settings_view(config: &AiProxyConfig, revision: String) -> Value {
         "reasoning_effort": config.reasoning_effort,
         "fast_mode": config.fast_mode,
                 "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,
+        "blueprint_archivist":config.blueprint_archivist,"blueprint_archivist_mode":effective_blueprint_archivist_mode(&config.blueprint_archivist_mode),
         "plugin_models":config.plugin_models,"plugin_generation":config.plugin_generation,
         "web_search_provider":config.web_search_provider,
         "model_presets": crate::model::model_presets::presets_view(),
@@ -1304,7 +1355,7 @@ pub(crate) fn scoped_catalog_view(config: &AiProxyConfig) -> Value {
     });
     json!({"version":1,"models":models,"defaults":{
         "agent":{"provider":config.orchestrator_provider,"model":config.orchestrator_model},
-        "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,"plugin_generation":config.plugin_generation,
+        "visual_tool":config.visual_tool,"image_generation":config.image_generation,"delegate_agent":config.delegate_agent,"blueprint_archivist":config.blueprint_archivist,"blueprint_archivist_mode":effective_blueprint_archivist_mode(&config.blueprint_archivist_mode),"plugin_generation":config.plugin_generation,
     }})
 }
 
@@ -1402,7 +1453,11 @@ pub(super) fn restrict_with_external(
     scoped.orchestrator_provider = Some(selected.provider.clone());
     scoped.orchestrator_model = Some(selected.model.clone());
     scoped.default_provider = Some(selected.provider.clone());
-    for role in [&mut scoped.visual_tool, &mut scoped.delegate_agent] {
+    for role in [
+        &mut scoped.visual_tool,
+        &mut scoped.delegate_agent,
+        &mut scoped.blueprint_archivist,
+    ] {
         if role.provider.is_some() || role.model.is_some() {
             let p = role
                 .provider

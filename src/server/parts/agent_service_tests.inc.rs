@@ -157,6 +157,8 @@
             visual_tool_settings: Default::default(),
             image_generation_settings: Default::default(),
             delegate_agent_settings: Default::default(),
+            blueprint_archivist_settings: Default::default(),
+            blueprint_archivist_mode: crate::server::ai_proxy::default_blueprint_archivist_mode(),
             config: None,
             config_path: None,
             tool_catalog: None,
@@ -653,5 +655,85 @@
         drop(conn);
         drop(state);
         drop(client);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn blueprint_archivist_model_resolution_prefers_explicit_then_terra_then_low_fallback() {
+        let root = std::env::temp_dir().join(format!("archivist-model-resolve-{}", uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut base = test_state(&root, "127.0.0.1:1".parse().unwrap());
+        base.provider_name = "subapi".into();
+        base.default_model = "gpt-6.3-astra".into();
+        base.reasoning_effort = Some("high".into());
+        base.fast_mode = true;
+        base.provider_routes.insert(
+            "subapi".into(),
+            AgentProviderRoute {
+                url: "https://sub.example.com/v1".into(),
+                api_key: "k1".into(),
+                responses: true,
+                messages: false,
+                messages_capabilities: Default::default(),
+                models: HashMap::from([
+                    ("gpt-6.3-astra".into(), "gpt-6.3-astra".into()),
+                    ("gpt-6.1-terra".into(), "gpt-6.1-terra".into()),
+                ]),
+                max_output_tokens: HashMap::new(),
+                context_windows: HashMap::new(),
+                long_context_thresholds: HashMap::new(),
+                model_costs: HashMap::new(),
+            },
+        );
+        base.provider_routes.insert(
+            "local_qwen".into(),
+            AgentProviderRoute {
+                url: "http://127.0.0.1:11434/v1".into(),
+                api_key: "local".into(),
+                responses: false,
+                messages: false,
+                messages_capabilities: Default::default(),
+                models: HashMap::from([("qwen4-35b".into(), "qwen4-35b".into())]),
+                max_output_tokens: HashMap::new(),
+                context_windows: HashMap::new(),
+                long_context_thresholds: HashMap::new(),
+                model_costs: HashMap::new(),
+            },
+        );
+
+        // 1. Default auto-prefer gpt-6.1-terra with medium effort & fast_mode=false
+        let auto = routes::resolve_blueprint_archivist_state(&base).unwrap();
+        assert_eq!(auto.provider_name, "subapi");
+        assert_eq!(auto.default_model, "gpt-6.1-terra");
+        assert_eq!(auto.reasoning_effort.as_deref(), Some("medium"));
+        assert!(!auto.fast_mode);
+
+        // 2. Explicit custom model (e.g. qwen4-35b) without explicit effort clears inherited "high"
+        let mut explicit = base.clone();
+        explicit.blueprint_archivist_settings = crate::model::model_settings::ModelSettings {
+            provider: Some("local_qwen".into()),
+            model: Some("qwen4-35b".into()),
+            reasoning_effort: None,
+            context_window: None,
+        };
+        let resolved_qwen = routes::resolve_blueprint_archivist_state(&explicit).unwrap();
+        assert_eq!(resolved_qwen.provider_name, "local_qwen");
+        assert_eq!(resolved_qwen.default_model, "qwen4-35b");
+        assert_eq!(resolved_qwen.reasoning_effort, None);
+        assert!(!resolved_qwen.fast_mode);
+
+        // 3. Explicit effort overrides default
+        explicit.blueprint_archivist_settings.reasoning_effort = Some("low".into());
+        let resolved_qwen_low = routes::resolve_blueprint_archivist_state(&explicit).unwrap();
+        assert_eq!(resolved_qwen_low.reasoning_effort.as_deref(), Some("low"));
+
+        // 4. Without gpt-6.1-terra anywhere, falls back to main model downgraded to low effort
+        let mut no_terra = base.clone();
+        no_terra.provider_routes.get_mut("subapi").unwrap().models.remove("gpt-6.1-terra");
+        let fallback = routes::resolve_blueprint_archivist_state(&no_terra).unwrap();
+        assert_eq!(fallback.default_model, "gpt-6.3-astra");
+        assert_eq!(fallback.reasoning_effort.as_deref(), Some("low"));
+        assert!(!fallback.fast_mode);
+
         let _ = std::fs::remove_dir_all(root);
     }

@@ -166,6 +166,10 @@ pub struct AgentServiceState {
     pub image_generation_settings: crate::model::model_settings::ModelSettings,
     /// Model for task delegates; all-empty means "same as the conversation".
     pub delegate_agent_settings: crate::model::model_settings::ModelSettings,
+    /// Model for background blueprint archivist; empty auto-prefers `gpt-6.1-terra` or low-effort fallback.
+    pub blueprint_archivist_settings: crate::model::model_settings::ModelSettings,
+    /// Trigger mode for background blueprint archivist: `"existing_only"`, `"always"`, or `"off"`.
+    pub blueprint_archivist_mode: String,
     pub config: Option<Arc<tokio::sync::RwLock<crate::server::ai_proxy::AiProxyConfig>>>,
     pub config_path: Option<std::path::PathBuf>,
     pub tool_catalog: Option<Arc<crate::server::builtin_plugins::ToolCatalog>>,

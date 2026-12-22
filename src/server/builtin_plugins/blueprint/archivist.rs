@@ -69,7 +69,11 @@ async fn run_workspace_queue(workspace: PathBuf) {
 }
 
 async fn archive_turn(job: &Job) -> Result<()> {
-    let state_root = job.state.workspace.root().to_path_buf();
+    let latest_state = job.state.clone().with_latest_config().await;
+    if !should_run_archivist(&latest_state.blueprint_archivist_mode, &job.project_workspace) {
+        return Ok(());
+    }
+    let state_root = latest_state.workspace.root().to_path_buf();
     let project_workspace = job.project_workspace.clone();
     let task = job.task_id.clone();
     let turn = job.turn;
@@ -78,22 +82,74 @@ async fn archive_turn(job: &Job) -> Result<()> {
         turn_evidence::extract_turn_evidence(&conn, &project_workspace, &task, turn)
     }).await??;
     if !card.worth_archiving {
-        return set_status(job.state.workspace.root(), &job.task_id, turn, "skipped", json!({})).await;
+        return set_status(latest_state.workspace.root(), &job.task_id, turn, "skipped", json!({})).await;
     }
-    set_status(job.state.workspace.root(), &job.task_id, turn, "summarizing", json!({})).await?;
+    set_status(latest_state.workspace.root(), &job.task_id, turn, "summarizing", json!({})).await?;
     let project_workspace = job.project_workspace.clone();
     let card_for_prompt = card.clone();
     let prompt = tokio::task::spawn_blocking(move || build_prompt(&project_workspace, &card_for_prompt)).await??;
     let (child, assistant_summary) = crate::server::agent_service::run_blueprint_archivist_child(
-        job.state.clone(), job.task_id.clone(), turn, job.project_workspace.clone(), prompt,
+        latest_state.clone(), job.task_id.clone(), turn, job.project_workspace.clone(), prompt,
     ).await?;
-    let (nodes, edges) = child_touches(job.state.workspace.root(), &child)?;
+    let (nodes, edges) = child_touches(latest_state.workspace.root(), &child)?;
     let status = if nodes.is_empty() && edges.is_empty() { "skipped" } else { "applied" };
-    set_status(job.state.workspace.root(), &job.task_id, turn, status, json!({
+    set_status(latest_state.workspace.root(), &job.task_id, turn, status, json!({
         "summary":if assistant_summary.trim().is_empty() { "本轮无需更新蓝图".to_owned() } else { clip(&assistant_summary, 280) },
         "touched_nodes":nodes, "touched_edges":edges, "undo_id":null,
         "child_task_id":child,
     })).await
+}
+
+fn dir_contains_file(dir: &Path, required_ext: Option<&str>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|s| s.starts_with('.')) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            if dir_contains_file(&path, required_ext) {
+                return true;
+            }
+        } else if meta.is_file() {
+            match required_ext {
+                Some(ext) => {
+                    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+                        return true;
+                    }
+                }
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `workspace` already has a blueprint initialized under `.quickagent/blueprint/`.
+pub(crate) fn workspace_has_blueprint(workspace: &Path) -> bool {
+    let bp_dir = workspace.join(".quickagent").join("blueprint");
+    if !bp_dir.is_dir() {
+        return false;
+    }
+    for marker in ["manifest.json", "entities.json", "relations.json"] {
+        if bp_dir.join(marker).is_file() {
+            return true;
+        }
+    }
+    dir_contains_file(&bp_dir.join("modules"), Some("js"))
+        || dir_contains_file(&bp_dir.join("graphs"), None)
+        || dir_contains_file(&bp_dir.join("playbooks"), None)
+}
+
+/// Evaluates whether the background blueprint archivist should run for `workspace`.
+pub(crate) fn should_run_archivist(mode: &str, workspace: &Path) -> bool {
+    match crate::server::ai_proxy::effective_blueprint_archivist_mode(mode) {
+        "off" => false,
+        "always" => true,
+        _ => workspace_has_blueprint(workspace),
+    }
 }
 
 fn normalize_project_workspace(path: &Path) -> PathBuf {
@@ -176,19 +232,33 @@ pub(crate) fn enforce_write_provenance(root:&Path, child:&str, tool:&str, args:&
     let conn=crate::server::agent_service::open_db(root)?;
     let (parent,turn):(String,i64)=conn.query_row("SELECT parent_task_id,turn FROM blueprint_archivist_tasks WHERE child_task_id=?1",[child],|row|Ok((row.get(0)?,row.get(1)?)))?;
     let seq:Option<i64>=conn.query_row("SELECT end_seq FROM blueprint_turn_evidence WHERE task_id=?1 AND turn=?2",rusqlite::params![parent,turn],|row|row.get(0)).optional()?;
-    let note = |value: &Value| value.as_str().map(str::trim).filter(|note| !note.is_empty())
-        .map(|note| clip(note, 160)).unwrap_or_else(|| "archivist update".to_owned());
     let provenance = |note: String| json!({"task_id":parent,"turn":turn,"seq":seq,"note":note,"updated_at":chrono::Utc::now().to_rfc3339()});
     if tool=="blueprint__patch_class_metadata" {
-        let note = note(&args["add_provenance"]["note"]);
-        args["add_provenance"] = provenance(note);
-    } else if let Some(relations)=args["relations"].as_array_mut() {
-        for relation in relations {
-            let saved_note = relation["provenance"][0]["note"].as_str()
-                .or_else(|| relation["note"].as_str()).map(str::trim)
-                .filter(|note| !note.is_empty()).map(|note| clip(note, 160))
-                .unwrap_or_else(|| "archivist update".to_owned());
-            relation["provenance"] = json!([provenance(saved_note)]);
+        let extracted = args["add_provenance"]["note"].as_str()
+            .or_else(|| args["add_provenance"].as_str())
+            .or_else(|| args["add_provenance"][0]["note"].as_str())
+            .or_else(|| args["add_provenance"][0].as_str())
+            .or_else(|| args["note"].as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| clip(n, 160))
+            .unwrap_or_else(|| "archivist update".to_owned());
+        args["add_provenance"] = provenance(extracted);
+    } else {
+        if args.get("relations").is_none_or(Value::is_null)
+            && let Some(edges) = args.as_object_mut().and_then(|m| m.remove("edges"))
+        {
+            args["relations"] = edges;
+        }
+        if let Some(relations) = args["relations"].as_array_mut() {
+            for relation in relations {
+                let saved_note = relation["provenance"][0]["note"].as_str()
+                    .or_else(|| relation["provenance"]["note"].as_str())
+                    .or_else(|| relation["note"].as_str()).map(str::trim)
+                    .filter(|note| !note.is_empty()).map(|note| clip(note, 160))
+                    .unwrap_or_else(|| "archivist update".to_owned());
+                relation["provenance"] = json!([provenance(saved_note)]);
+            }
         }
     }
     Ok(())
@@ -291,5 +361,53 @@ mod tests {
         assert!(!libs["blueprint"].contains_key("upsert_entities"));
         assert!(!libs["io"].contains_key("write"));
         assert!(!libs.contains_key("process"));
+    }
+
+    #[test]
+    fn archivist_gating_respects_mode_and_existing_blueprint() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(!workspace_has_blueprint(dir.path()));
+        assert!(!should_run_archivist("", dir.path()));
+        assert!(!should_run_archivist("existing_only", dir.path()));
+        assert!(!should_run_archivist("off", dir.path()));
+        assert!(should_run_archivist("always", dir.path()));
+
+        // Empty blueprint folder alone does not count as an existing blueprint.
+        std::fs::create_dir_all(dir.path().join(".quickagent").join("blueprint").join("modules")).unwrap();
+        assert!(!workspace_has_blueprint(dir.path()));
+
+        // Adding a blueprint module activates existing_only mode.
+        std::fs::write(
+            dir.path().join(".quickagent").join("blueprint").join("modules").join("core.js"),
+            "export class Demo {}",
+        ).unwrap();
+        assert!(workspace_has_blueprint(dir.path()));
+        assert!(should_run_archivist("existing_only", dir.path()));
+        assert!(!should_run_archivist("off", dir.path()));
+        assert!(should_run_archivist("always", dir.path()));
+    }
+
+    #[test]
+    fn write_provenance_normalizes_string_and_array_inputs_for_smaller_models() {
+        let root = std::env::temp_dir().join(format!("archivist-prov-flex-{}", crate::server::agent_service::uuid_like()));
+        std::fs::create_dir_all(&root).unwrap();
+        let conn = crate::server::agent_service::open_db(&root).unwrap();
+        turn_evidence::ensure_schema(&conn).unwrap();
+        conn.execute("INSERT INTO agent_tasks(id,prompt,model,status,created_at,updated_at) VALUES('parent','p','m','completed',0,0)", []).unwrap();
+        conn.execute("INSERT INTO blueprint_archivist_tasks(child_task_id,parent_task_id,turn) VALUES('child','parent',2)", []).unwrap();
+        conn.execute("INSERT INTO blueprint_turn_evidence(task_id,turn,workspace,start_seq,end_seq) VALUES('parent',2,'/w',1,5)", []).unwrap();
+
+        let mut str_args = json!({"namespace":"app","class_name":"A","add_provenance":"  plain note  "});
+        enforce_write_provenance(&root, "child", "mcp_blueprint__patch_class_metadata", &mut str_args).unwrap();
+        assert_eq!(str_args["add_provenance"]["note"], "plain note");
+        assert_eq!(str_args["add_provenance"]["task_id"], "parent");
+
+        let mut arr_args = json!({"namespace":"app","class_name":"A","add_provenance":[{"note":"array note"}]});
+        enforce_write_provenance(&root, "child", "mcp_blueprint__patch_class_metadata", &mut arr_args).unwrap();
+        assert_eq!(arr_args["add_provenance"]["note"], "array note");
+        assert_eq!(arr_args["add_provenance"]["seq"], 5);
+
+        drop(conn);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
