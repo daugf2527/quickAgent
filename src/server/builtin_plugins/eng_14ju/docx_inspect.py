@@ -29,6 +29,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 from docx_track_changes import (  # noqa: E402
     W,
     _para_accept_text,
+    _run_visible_text,
     parse_xml_bytes,
     read_zip_member_safe,
 )
@@ -43,6 +44,43 @@ WPS = f"{{{WPS_NS}}}"
 _HEADER_RE = re.compile(r"^word/header\d*\.xml$")
 _FOOTER_RE = re.compile(r"^word/footer\d*\.xml$")
 _COMMENTS_RE = re.compile(r"^word/comments\d*\.xml$")
+_REVISION_PREVIEW_LIMIT = 10
+_REVISION_PREVIEW_TEXT_MAX = 120
+
+
+def _build_revision_summary(
+    doc_root: etree._Element,
+    del_count: int,
+    ins_count: int,
+    comment_count: int,
+    comment_parts: list[str],
+) -> dict[str, Any]:
+    """Build a compact read-only revision digest so callers avoid inline python checks."""
+    modified_preview: list[dict[str, str]] = []
+    if del_count > 0 or ins_count > 0:
+        for el in doc_root.iter(f"{W}del", f"{W}ins"):
+            is_del = el.tag == f"{W}del"
+            txt = "".join(_run_visible_text(r, deleted=is_del) for r in el.findall(f"{W}r"))
+            if not txt:
+                continue
+            if len(txt) > _REVISION_PREVIEW_TEXT_MAX:
+                txt = txt[:_REVISION_PREVIEW_TEXT_MAX] + "..."
+            modified_preview.append({
+                "type": "del" if is_del else "ins",
+                "id": el.get(f"{W}id") or "",
+                "author": el.get(f"{W}author") or "",
+                "text": txt,
+            })
+            if len(modified_preview) >= _REVISION_PREVIEW_LIMIT:
+                break
+    return {
+        "has_track_changes": bool(del_count > 0 or ins_count > 0),
+        "del_count": del_count,
+        "ins_count": ins_count,
+        "comment_count": comment_count,
+        "comment_parts": comment_parts,
+        "modified_preview": modified_preview,
+    }
 
 
 _BLOCK_WRAPPERS = (
@@ -258,6 +296,9 @@ def inspect_docx(
             "bytes": len(raw_bytes),
             "sha256": sha256_hex,
             "stats": stats,
+            "revision_summary": _build_revision_summary(
+                doc_root, existing_del, existing_ins, existing_comments, comment_names
+            ),
             "headers": {k: v for k, v in headers.items() if v},
             "footers": {k: v for k, v in footers.items() if v},
             "media": media_entries[:40],
