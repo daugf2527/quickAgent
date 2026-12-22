@@ -418,12 +418,23 @@ fn dedupe(values: Vec<String>) -> Vec<String> {
 
 fn fit_card(card: &mut TurnEvidenceCard) {
     while serde_json::to_vec(card).map_or(usize::MAX, |json| json.len()) > CARD_LIMIT {
-        if card.assistant_summary.len() > 180 { card.assistant_summary.truncate(card.assistant_summary.len() / 2); }
-        else if !card.touched_symbols.is_empty() { card.touched_symbols.pop(); }
-        else if !card.key_errors.is_empty() { card.key_errors.pop(); }
-        else if !card.read_files.is_empty() { card.read_files.pop(); }
-        else if !card.edited_files.is_empty() { card.edited_files.pop(); }
-        else { break; }
+        if card.assistant_summary.len() > 180 {
+            let mut cut = card.assistant_summary.len() / 2;
+            while cut > 0 && !card.assistant_summary.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            card.assistant_summary.truncate(cut);
+        } else if !card.touched_symbols.is_empty() {
+            card.touched_symbols.pop();
+        } else if !card.key_errors.is_empty() {
+            card.key_errors.pop();
+        } else if !card.read_files.is_empty() {
+            card.read_files.pop();
+        } else if !card.edited_files.is_empty() {
+            card.edited_files.pop();
+        } else {
+            break;
+        }
     }
 }
 
@@ -508,5 +519,29 @@ mod tests {
         assert_eq!(normalize_path(r"\\?\UNC\server\share\a.rs"), "//server/share/a.rs");
         assert_eq!(workspace_path(Path::new(r"C:\repo"), r"c:\REPO\src\lib.rs"), "src/lib.rs");
         assert_eq!(workspace_path(Path::new("/work/repo"), "./src/lib.rs"), "src/lib.rs");
+    }
+
+    #[test]
+    fn fit_card_truncates_multibyte_chinese_summary_without_panicking() {
+        let mut card = TurnEvidenceCard {
+            task_id: "task".into(),
+            turn: 1,
+            workspace: "D:/repo".into(),
+            start_seq: 1,
+            end_seq: 10,
+            user_intent: "梳理同步链路".into(),
+            read_files: (0..40).map(|i| format!("desktop-iced/src/app/file_{i}.rs")).collect(),
+            edited_files: Vec::new(),
+            touched_symbols: (0..40).map(|i| format!("sym_{i}")).collect(),
+            touched_resources: Vec::new(),
+            key_errors: Vec::new(),
+            assistant_summary: "理清了两条链路：动作总线与界面热同步。".repeat(300),
+            touched_blueprint: Vec::new(),
+            worth_archiving: true,
+            archivist_status: "pending".into(),
+            undo_id: None,
+        };
+        fit_card(&mut card);
+        assert!(serde_json::to_vec(&card).unwrap().len() <= CARD_LIMIT);
     }
 }
