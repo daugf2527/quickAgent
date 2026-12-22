@@ -190,7 +190,9 @@ pub async fn run(client: &reqwest::Client, base: &str, args: &Value) -> Result<V
     if action == "libraries" {
         return Ok(json!({"ok":true,"action":action,"libraries":scope}));
     }
-    let libs: Vec<&str> = if action == "catalog" && args.get("selected_libraries").is_none() {
+    let libs: Vec<&str> = if matches!(action, "catalog" | "standard" | "explore")
+        && args.get("selected_libraries").is_none()
+    {
         scope.iter().copied().collect()
     } else {
         let selected = standard::list(args, "selected_libraries", scope.len(), 256)?;
@@ -201,12 +203,16 @@ pub async fn run(client: &reqwest::Client, base: &str, args: &Value) -> Result<V
         );
         selected
     };
+    let mut effective_args = args.clone();
+    if args.get("selected_libraries").is_none() {
+        effective_args["selected_libraries"] = json!(libs);
+    }
     let deadline = Duration::from_secs(budget("STANDARD_TIMEOUT_SECONDS", 60, 300) as u64);
     tokio::time::timeout(deadline, async {
         match action {
-            "standard" => standard::lookup(client, base, args).await,
-            "catalog" => catalog::search(client, base, args, &libs).await,
-            "explore" => engines::query(client, base, args, &libs).await,
+            "standard" => standard::lookup(client, base, &effective_args).await,
+            "catalog" => catalog::search(client, base, &effective_args, &libs).await,
+            "explore" => engines::query(client, base, &effective_args, &libs).await,
             _ => bail!("unknown action"),
         }
     })
@@ -298,16 +304,49 @@ mod integration {
         .to_string();
         assert!(err.contains("现行规范库"), "missing authorized list in: {err}");
 
-        // Ambiguous bare standard code returns concrete candidate editions.
-        let err = run(
+        // Ambiguous bare standard code returns structured ok=true, matched=0 with candidate editions and hint.
+        let amb = run(
             &client,
             &base,
-            &json!({"action":"standard","selected_libraries":["现行规范库"],"message":"GB/T 5224","text_top_k":5}),
+            &json!({"action":"standard","message":"GB/T 5224","text_top_k":5,"include_superseded":false}),
         )
         .await
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("GB/T 5224-2014") && err.contains("GB/T 5224-2023"), "missing candidates in: {err}");
+        .unwrap();
+        assert_eq!(amb["ok"], true);
+        assert_eq!(amb["matched"], 0);
+        assert_eq!(amb["total_candidates"], 2);
+        assert!(amb["hint"].as_str().is_some_and(|h| !h.is_empty()));
+        let amb_json = amb["candidates"].to_string();
+        assert!(
+            amb_json.contains("GB/T 5224-2014") && amb_json.contains("GB/T 5224-2023"),
+            "missing candidates in: {amb}"
+        );
+
+        // Unknown title with 0 hits also returns ok=true, matched=0 instead of erroring.
+        let zero = run(
+            &client,
+            &base,
+            &json!({"action":"standard","message":"CECS 22:2005","include_superseded":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(zero["ok"], true);
+        assert_eq!(zero["matched"], 0);
+        assert_eq!(zero["total_candidates"], 0);
+        assert_eq!(zero["candidates"], json!([]));
+        assert!(zero["hint"].as_str().is_some_and(|h| !h.is_empty()));
+
+        // Catalog accepts `limit` / `text_top_k` as page size.
+        let cat_lim = run(
+            &client,
+            &base,
+            &json!({"action":"catalog","query":"5224","limit":1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cat_lim["total"], 2);
+        assert_eq!(cat_lim["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(cat_lim["next_offset"], 1);
 
         // Unknown catalog key names the offending key.
         let err = run(
@@ -320,6 +359,69 @@ mod integration {
         .to_string();
         assert!(err.contains("bogus_filter"), "missing key name in: {err}");
         task.abort()
+    }
+
+    #[tokio::test]
+    async fn explore_rag_defaults_scope_and_forwards_top_k_filters() {
+        use axum::routing::post;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_srv = seen.clone();
+        let app = Router::new()
+            .route(
+                "/api/v1/libraries",
+                get(|| async { Json(json!({"libraries":{"libraries":["现行规范库"]}})) }),
+            )
+            .route(
+                "/api/v1/retriever",
+                post(move |Json(body): Json<Value>| {
+                    let seen_srv = seen_srv.clone();
+                    async move {
+                        seen_srv.lock().unwrap().push(body);
+                        Json(json!({"ok":true,"text_matches":[]}))
+                    }
+                }),
+            );
+        let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", sock.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        let res = run(
+            &client,
+            &base,
+            &json!({
+                "action": "explore",
+                "engine": "rag",
+                "message": "地下洞室通风",
+                "text_top_k": 6,
+                "image_top_k": 2,
+                "enable_rerank": false,
+                "include_superseded": false,
+                "tag_match": "any"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        let body = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(body["selected_libraries"], json!(["现行规范库"]));
+        assert_eq!(body["text_top_k"], 6);
+        assert_eq!(body["image_top_k"], 2);
+        assert_eq!(body["enable_rerank"], false);
+        assert_eq!(body["include_superseded"], false);
+        assert_eq!(body["tag_match"], "any");
+
+        // Non-rag engines must still reject text_top_k.
+        let err = run(
+            &client,
+            &base,
+            &json!({"action":"explore","engine":"lightrag","message":"x","text_top_k":4}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("cannot enforce text_top_k"), "{err}");
+        task.abort();
     }
 }
 

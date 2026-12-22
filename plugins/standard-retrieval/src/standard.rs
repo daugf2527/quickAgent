@@ -104,6 +104,7 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
                     | "domain"
                     | "text_top_k"
                     | "top_k"
+                    | "include_superseded"
             )
         })
         .map(String::as_str)
@@ -113,6 +114,7 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
         "standard 仅查指定原文，不支持限定词 ({})；日期、状态、标签、用途和图片等条件须用 search 并保留全部限定",
         bad_keys.join(", ")
     );
+    let include_superseded_ignored = scope.remove("include_superseded").is_some();
     let mut libs = list(args, "selected_libraries", 128, 256)?;
     let docs = list(args, "doc_ids", 100, 256)?;
     ensure!(
@@ -164,26 +166,29 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
         let data = crate::catalog::search(client, base, &req, &libs).await?;
         let candidates = data["candidates"].as_array().context("catalog missing")?;
         if data["total"] != 1 || candidates.len() != 1 {
-            let preview: Vec<String> = candidates
-                .iter()
-                .take(8)
-                .map(|c| {
-                    format!(
-                        "{} ({}, {})",
-                        c["standard_code"].as_str().unwrap_or("?"),
-                        c["library_name"].as_str().unwrap_or("?"),
-                        c["doc_id"].as_str().unwrap_or("?")
-                    )
-                })
-                .collect();
-            if preview.is_empty() {
-                anyhow::bail!("ambiguous or unknown title ({message}): 0 matching originals in selected libraries");
-            }
-            anyhow::bail!(
-                "ambiguous or unknown title ({message}): {} candidates — supply exact edition: {}",
-                data["total"],
-                preview.join("; ")
-            );
+            let total = data["total"].as_u64().unwrap_or(candidates.len() as u64);
+            let preview: Vec<Value> = candidates.iter().take(8).cloned().collect();
+            let hint = if total == 0 {
+                format!(
+                    "所选库中未收录与“{message}”匹配的规范原件（0 命中）。请改用 action=\"catalog\" 放宽关键词或库范围核实，或用 action=\"search\" 检索相关条文与替代公告；禁止猜测未核实的条号。"
+                )
+            } else {
+                format!(
+                    "“{message}”在所选库中命中 {total} 个候选版次，请从 candidates 中选定精确编号（含年份）或 doc_id 后重试 action=\"standard\"。"
+                )
+            };
+            return Ok(json!({
+                "ok": true,
+                "action": "standard",
+                "matched": 0,
+                "total_candidates": total,
+                "candidates": preview,
+                "reference_edges": [],
+                "reference_only": true,
+                "block_auto_signoff": true,
+                "needs_human_review": true,
+                "hint": hint,
+            }));
         }
         let doc = &candidates[0];
         code = first(doc["standard_code"].as_str().unwrap_or_default());
@@ -451,10 +456,15 @@ pub(super) async fn lookup(client: &reqwest::Client, base: &str, args: &Value) -
     } else {
         "对照每个子问核实上下文、适用条件和例外。逐项引用 citation，不能据关键词命中认定结论。"
     };
+    let notice = if include_superseded_ignored {
+        "仅供查阅，不能据此签审。日期空表示本次无数据，状态冲突须复核。已忽略 include_superseded：action=standard 按单版原文查阅，本就涵盖现行、替代与废止版原件。"
+    } else {
+        "仅供查阅，不能据此签审。日期空表示本次无数据，状态冲突须复核。"
+    };
     Ok(
         json!({"ok":true,"action":"standard","reference_only":true,"block_auto_signoff":true,"needs_human_review":true,
         "verification_incomplete":true,"standard_check":{"documents":documents,"verified_passages":selected.len(),"unverified_passages":rejected_chunks,"passage_limit":depth,"missing_terms":missing,"next":next,
-        "unverified_documents":rejected.len(),"trace":trace,"notice":"仅供查阅，不能据此签审。日期空表示本次无数据，状态冲突须复核。"},
+        "unverified_documents":rejected.len(),"trace":trace,"notice":notice},
         "reference_edges":selected}),
     )
 }

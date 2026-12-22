@@ -45,6 +45,8 @@ pub(super) async fn search(
                     | "standard_categories"
                     | "year"
                     | "cover"
+                    | "limit"
+                    | "text_top_k"
             )
         })
         .map(String::as_str)
@@ -132,10 +134,17 @@ pub(super) async fn search(
     }
     let total = found.len();
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let max_page = budget("STANDARD_CATALOG_PAGE", 20, 100);
+    let page_size = args
+        .get("limit")
+        .or_else(|| args.get("text_top_k"))
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 100))
+        .unwrap_or(max_page);
     let mut rows: Vec<_> = found
         .into_iter()
         .skip(offset)
-        .take(budget("STANDARD_CATALOG_PAGE", 20, 100))
+        .take(page_size)
         .collect();
     if args["cover"] == true {
         ensure!(

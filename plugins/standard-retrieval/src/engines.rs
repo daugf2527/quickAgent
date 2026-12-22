@@ -27,8 +27,13 @@ pub(super) async fn query(
         "chapter_tags",
         "domain_tags",
         "tag_value_ids",
+        "tag_match",
         "search_mode",
         "purpose",
+        "text_top_k",
+        "image_top_k",
+        "enable_rerank",
+        "include_superseded",
     ];
     let img = ["image_base64", "image_filename", "image_mime_type"];
     for k in args.as_object().unwrap().keys().map(String::as_str) {
