@@ -7,22 +7,24 @@ description: Fast ruler-guided visual desktop capture, local anchor/landmark dri
 
 This plugin uses **offscreen pixel rulers + local template/landmark verification + procedural batch execution** instead of slow single-step accessibility-tree clicking.
 
-## Fast 2-Step Workflow (Pre-Staged Action -> Locate -> Execute in 1 Line)
+## Fast General-Purpose Workflow (Discover+Capture -> Batch Execute -> Verify)
 
-Minimize LLM round-trips — every extra round-trip adds 5–15 seconds:
+Minimize LLM round-trips across any desktop application (chat apps, browsers, IDEs, office tools, dialogs) — every extra image turn costs 5–40 seconds of model latency:
 
-1. **Step 1 — Locate window, focus, capture, AND pre-stage your execution helper in ONE `run_js` turn**:
+1. **Step 1 — Discover window, focus, capture, and optionally pre-stage a helper in ONE `run_js` turn**:
    ```js
-   const win = desktop.list_windows({ query: "微信" }).windows[0];
+   const win = desktop.list_windows({ query: "<app title or keyword>" }).windows[0];
    const wid = win.window_id;
-   // Define your parameterized action right now in the persistent turn REPL so Step 2 is a 1-line call:
-   function sendAt(x, y) {
+   // Optional: pre-stage a parameterized multi-step helper in the persistent turn REPL
+   // so Step 2 fires the entire sequence in one short line once coordinates are read.
+   function applyAt(targetX, targetY, inputX, inputY, text) {
      return desktop.act({
        window_id: wid,
        actions: [
-         { op: "click", x, y },
+         { op: "click", x: targetX, y: targetY },
          { op: "wait", ms: 250 },
-         { op: "type", text: "你好，已处理完成", paste: true },
+         { op: "click", x: inputX, y: inputY },
+         { op: "type", text, paste: true },
          { op: "keys", keys: ["Enter"] },
          { op: "wait", ms: 300 },
          { op: "capture", ruler: true },
@@ -31,14 +33,14 @@ Minimize LLM round-trips — every extra round-trip adds 5–15 seconds:
    }
    desktop.act({ window_id: wid, actions: [{ op: "focus" }, { op: "capture", ruler: true }] });
    ```
+   - Never spend a separate turn only calling `desktop.list_windows`.
    - Both `desktop.capture(...)` and `{ op: "capture", ruler: true }` inside `desktop.act` **attach the screenshot directly to your next model turn** (no separate `vision.view_image` call needed).
-   - **Keyboard-first fast path**: when a desktop app supports deterministic shortcuts (e.g. WeChat/Slack/VS Code/Browser search via `["ctrl", "f"]` + `type({ text, paste: true })` + `wait(350)` + `["Enter"]`), run the entire shortcut sequence + trailing `{ op: "capture", ruler: true }` in **one single `desktop.act` call** instead of clicking search bars and taking screenshots between every keystroke!
-2. **Step 2 — Read coordinates from the attached ruler screenshot and fire your pre-staged helper in ONE line**:
-   `sendAt(150, 512);`
-   - Never split `type` and `keys: ["Enter"]` into two separate turns unless the user asked to preview before sending.
+2. **Step 2 — Batch the entire known sequence into ONE `desktop.act` call**:
+   - Once all relevant targets (or deterministic keyboard shortcuts such as `["ctrl", "f"]`, `Tab`, `Enter`, `Escape`) are visible/known, execute the **complete sequence** (select → focus field → paste/type → confirm/submit → trailing `{ op: "capture", ruler: true }`) in a single `desktop.act` call.
+   - Do **not** pause between clicking an item, typing text, and pressing Enter/submit just to take intermediate screenshots, unless the next UI element only appears dynamically after an action or the user asked to review before committing.
    - Top & left dark-slate rulers label **original window-relative pixel coordinates** (even when `crop` + `zoom` are enabled for small buttons).
-   - For repeated clicks across resized/dragged windows, pin reusable anchors/landmarks from `cap.snapshot_id` (`desktop.pin_anchor`) and target them via `anchor` / `landmark + offset_x/offset_y`.
-   - Use `paste: true` on `type` for fast, IME-proof Chinese or multi-line text (works natively on Windows Win32, Linux Wayland/X11, and macOS).
+   - For repeated clicks across resized/dragged windows, pin reusable anchors/landmarks from `snapshot_id` (`desktop.pin_anchor`) and target them via `anchor` / `landmark + offset_x/offset_y`.
+   - Use `paste: true` on `type` for fast, IME-proof Unicode or multi-line text (uses native clipboard APIs on Windows, Linux, and macOS).
 
 ## Safety & Platform Rules
 
