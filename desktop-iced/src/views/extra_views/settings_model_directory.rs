@@ -1,6 +1,6 @@
-use crate::kernel::{ModelPresetInfo, ProviderEntry, VendorPresetInfo};
+use crate::kernel::{ModelPresetInfo, ProviderEntry};
 use crate::state::{EditableProvider, Message, ModelDiscovery};
-use crate::theme::{Palette, borderless_input, flat_button, flat_surface, paper_scroll_x, rgba};
+use crate::theme::{Palette, borderless_input, flat_button, flat_surface, rgba};
 use crate::views::{mono_font, semibold_font, ui_font};
 use iced::widget::{button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Length};
@@ -13,7 +13,6 @@ pub(super) fn model_directory<'a>(
     provider: &'a EditableProvider,
     idx: usize,
     default_model: Option<&str>,
-    vendor_preset: Option<&'a VendorPresetInfo>,
     model_presets: &'a HashMap<String, ModelPresetInfo>,
     saved_provider: Option<&'a ProviderEntry>,
     saving: bool,
@@ -56,55 +55,19 @@ pub(super) fn model_directory<'a>(
             Some((format!("发现 {} 个模型", models.len()), rgba(p.ink_2)))
         }
         ModelDiscovery::Failed(error) => Some((format!("拉取失败：{error}"), rgba(p.coral))),
+        ModelDiscovery::Idle if provider.models.is_empty() => Some((
+            "填写接口地址与 API Key 后，点击右上角「从端点拉取」获取该端点实际提供的模型。".into(),
+            rgba(p.ink_3),
+        )),
         _ => None,
     };
     if let Some((message, color)) = notice {
-        content = content.push(text(message).font(ui_font()).size(12).color(color));
-    }
-
-    // Official vendor recommended quick-pick chips (works even when a relay does not implement /models).
-    if let Some(vp) = vendor_preset
-        && !vp.model_ids.is_empty()
-    {
-        let mut quick_row = row![].spacing(6).align_y(Alignment::Center);
-        for mid in vp.model_ids.iter().take(10) {
-            let active = provider.models.iter().any(|m| m == mid);
-            let is_default = default_model == Some(mid.as_str());
-            let fg = if active {
-                rgba(p.brand_deep)
-            } else {
-                rgba(p.ink_2)
-            };
-            let bg = if active { p.brand_soft } else { p.bg_tint_solid };
-            quick_row = quick_row.push(
-                button(
-                    text(if active {
-                        format!("✓ {mid}")
-                    } else {
-                        format!("+ {mid}")
-                    })
-                    .size(10.5)
-                    .font(mono_font())
-                    .color(fg),
-                )
-                .padding([4, 8])
-                .style(flat_button(bg, p.bg_tint_hover, fg, 999.0.into()))
-                .on_press_maybe(
-                    (!saving && !is_default)
-                        .then(|| Message::SettingsTogglePresetModel(idx, mid.clone())),
-                ),
-            );
-        }
         content = content.push(
-            column![
-                text(format!("{} 官方常用模型（一键勾选，自动带官方规格）", vp.name))
-                    .font(ui_font())
-                    .size(11)
-                    .shaping(text::Shaping::Advanced)
-                    .color(rgba(p.ink_3)),
-                paper_scroll_x(quick_row, p),
-            ]
-            .spacing(4),
+            text(message)
+                .font(ui_font())
+                .size(11.5)
+                .shaping(text::Shaping::Advanced)
+                .color(color),
         );
     }
 

@@ -140,6 +140,11 @@ impl QuickAgentApp {
                     draft.load_from(&fs);
                     draft.editing_provider_idx = editing.filter(|&idx| idx < draft.providers.len());
                     self.state.full_settings = Some(fs);
+                } else if let Some(existing) = self.state.full_settings.as_mut()
+                    && let Some(rev) = fs.raw.get("revision").cloned()
+                    && let Some(obj) = existing.raw.as_object_mut()
+                {
+                    obj.insert("revision".into(), rev);
                 }
                 Task::none()
             }
@@ -760,7 +765,7 @@ impl QuickAgentApp {
                     return Task::none();
                 }
 
-                let (display_name, default_url, default_api_type, starter_model) =
+                let (display_name, default_url, default_api_type, _) =
                     official_vendor_defaults(self.state.full_settings.as_ref(), &target_vid);
                 let mut candidate_id = target_vid.clone();
                 let mut suffix = 2usize;
@@ -774,7 +779,6 @@ impl QuickAgentApp {
                     candidate_id = format!("{target_vid}-{suffix}");
                     suffix += 1;
                 }
-                let models = starter_model.into_iter().collect();
                 self.state.settings_draft.providers.push(EditableProvider {
                     id: candidate_id,
                     display_name,
@@ -784,7 +788,7 @@ impl QuickAgentApp {
                     has_api_key: false,
                     preset_vendor: target_vid,
                     cost_multiplier_input: String::new(),
-                    models,
+                    models: Vec::new(),
                     ..EditableProvider::default()
                 });
                 self.state.settings_draft.editing_provider_idx =
@@ -1064,20 +1068,42 @@ impl QuickAgentApp {
                 ) else {
                     return self.notify_toast("本地内核尚未连接", true);
                 };
-                if let Some(provider) = self.state.settings_draft.providers.iter().find(|p| p.models.is_empty()) {
-                    let message = format!("请为「{}」至少选择一个模型", provider.display_name);
+                if let Some((idx, provider)) = self
+                    .state
+                    .settings_draft
+                    .providers
+                    .iter()
+                    .enumerate()
+                    .find(|(_, p)| p.models.is_empty())
+                {
+                    let name = if provider.display_name.trim().is_empty() {
+                        provider.id.as_str()
+                    } else {
+                        provider.display_name.as_str()
+                    };
+                    let message = format!(
+                        "请为「{name}」至少选择一个模型（已自动定位，不用可点击「删除此提供商」）"
+                    );
+                    self.state.settings_tab = SettingsTab::Models;
+                    self.state.settings_draft.editing_provider_idx = Some(idx);
                     return self.notify_toast(message, true);
                 }
-                for ep in &self.state.settings_draft.providers {
+                for (idx, ep) in self.state.settings_draft.providers.iter().enumerate() {
                     let raw_mult = ep.cost_multiplier_input.trim();
                     if !raw_mult.is_empty() {
                         match raw_mult.parse::<f64>() {
                             Ok(v) if v.is_finite() && v > 0.0 && v <= 100.0 => {}
                             _ => {
+                                let name = if ep.display_name.is_empty() {
+                                    ep.id.clone()
+                                } else {
+                                    ep.display_name.clone()
+                                };
+                                self.state.settings_tab = SettingsTab::Models;
+                                self.state.settings_draft.editing_provider_idx = Some(idx);
                                 return self.notify_toast(
                                     format!(
-                                        "「{}」的计费倍率格式无效，请填大于 0 的数字（例如 1.0 或 0.5）",
-                                        if ep.display_name.is_empty() { &ep.id } else { &ep.display_name }
+                                        "「{name}」的计费倍率格式无效，请填大于 0 的数字（例如 1.0 或 0.5）"
                                     ),
                                     true,
                                 );
@@ -1148,39 +1174,63 @@ impl QuickAgentApp {
                         &fs.orchestrator_model,
                         &draft.providers,
                     );
+                    prune_stale_plugin_models(root, &draft.providers);
+                    let active_orch_provider = root
+                        .get("orchestrator_provider")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&fs.orchestrator_provider)
+                        .to_owned();
+                    let active_orch_model = root
+                        .get("orchestrator_model")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&fs.orchestrator_model)
+                        .to_owned();
                     root.insert("bash_path".into(), json!(draft.bash_path.trim()));
                     root.insert("pwsh_path".into(), json!(draft.pwsh_path.trim()));
                     root.insert(
                         "web_search_provider".into(),
                         json!(draft.web_search_provider.trim()),
                     );
+                    let (vis_p, vis_m) = sanitize_special_model_ref(
+                        &draft.visual_provider,
+                        &draft.visual_model,
+                        &active_orch_provider,
+                        &active_orch_model,
+                        &draft.providers,
+                    );
                     let existing_visual = fs.raw.get("visual_tool");
                     root.insert(
                         "visual_tool".into(),
-                        merge_special_model_settings(
-                            existing_visual,
-                            &draft.visual_provider,
-                            &draft.visual_model,
-                        ),
+                        merge_special_model_settings(existing_visual, &vis_p, &vis_m),
+                    );
+                    let (del_p, del_m) = sanitize_special_model_ref(
+                        &draft.delegate_provider,
+                        &draft.delegate_model,
+                        &active_orch_provider,
+                        &active_orch_model,
+                        &draft.providers,
                     );
                     let existing_delegate = fs.raw.get("delegate_agent");
                     root.insert(
                         "delegate_agent".into(),
-                        merge_special_model_settings(
-                            existing_delegate,
-                            &draft.delegate_provider,
-                            &draft.delegate_model,
-                        ),
+                        merge_special_model_settings(existing_delegate, &del_p, &del_m),
+                    );
+                    let (arch_p, arch_m) = sanitize_special_model_ref(
+                        &draft.blueprint_archivist_provider,
+                        &draft.blueprint_archivist_model,
+                        &active_orch_provider,
+                        &active_orch_model,
+                        &draft.providers,
                     );
                     let existing_archivist = fs.raw.get("blueprint_archivist");
                     let mut archivist_json = merge_special_model_settings(
                         existing_archivist,
-                        &draft.blueprint_archivist_provider,
-                        &draft.blueprint_archivist_model,
+                        &arch_p,
+                        &arch_m,
                     );
                     if let Some(obj) = archivist_json.as_object_mut() {
                         let effort = draft.blueprint_archivist_effort.trim();
-                        if effort.is_empty() {
+                        if effort.is_empty() || (arch_p.is_empty() && arch_m.is_empty()) {
                             obj.remove("reasoning_effort");
                         } else {
                             obj.insert("reasoning_effort".into(), json!(effort));
@@ -1422,6 +1472,77 @@ pub(super) fn apply_orchestrator_fallback(
     }
     root.insert("reasoning_effort".into(), json!(""));
     root.insert("fast_mode".into(), json!(false));
+}
+
+/// Prune dangling `plugin_models` entries whose provider/model no longer exists in the
+/// saved catalog. When a plugin's previously non-empty whitelist becomes empty after pruning,
+/// remove the plugin key so it falls back to following the global/default models instead of
+/// becoming denied or deadlocking SettingsSave.
+pub(super) fn prune_stale_plugin_models(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    providers: &[EditableProvider],
+) {
+    let Some(plugin_models) = root.get_mut("plugin_models").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    let mut keys_to_remove = Vec::new();
+    for (plugin, val) in plugin_models.iter_mut() {
+        let Some(arr) = val.as_array_mut() else {
+            continue;
+        };
+        if arr.is_empty() {
+            // Preserve explicit deny policies (`[]`).
+            continue;
+        }
+        arr.retain(|entry| {
+            let pid = entry.get("provider").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let mid = entry.get("model").and_then(|v| v.as_str()).unwrap_or("").trim();
+            !pid.is_empty()
+                && !mid.is_empty()
+                && providers.iter().any(|p| {
+                    p.id.trim() == pid
+                        && is_agent_api_type(&p.api_type)
+                        && p.models.iter().any(|m| m.trim() == mid)
+                })
+        });
+        if arr.is_empty() {
+            keys_to_remove.push(plugin.clone());
+        }
+    }
+    for key in keys_to_remove {
+        plugin_models.remove(&key);
+    }
+}
+
+/// If a dedicated task model (`visual_tool`, `delegate_agent`, `blueprint_archivist`) points to
+/// a provider or model that was removed/renamed from the catalog, clear it so it falls back to
+/// following the default orchestrator model instead of blocking settings save with HTTP 400.
+pub(super) fn sanitize_special_model_ref(
+    provider: &str,
+    model: &str,
+    orch_provider: &str,
+    orch_model: &str,
+    providers: &[EditableProvider],
+) -> (String, String) {
+    let p = provider.trim();
+    let m = model.trim();
+    if p.is_empty() && m.is_empty() {
+        return (String::new(), String::new());
+    }
+    let effective_p = if p.is_empty() { orch_provider.trim() } else { p };
+    let effective_m = if m.is_empty() { orch_model.trim() } else { m };
+    let valid = !effective_p.is_empty()
+        && !effective_m.is_empty()
+        && providers.iter().any(|prov| {
+            prov.id.trim() == effective_p
+                && is_agent_api_type(&prov.api_type)
+                && prov.models.iter().any(|item| item.trim() == effective_m)
+        });
+    if valid {
+        (p.to_owned(), m.to_owned())
+    } else {
+        (String::new(), String::new())
+    }
 }
 
 pub(super) fn merge_special_model_settings(
@@ -1673,5 +1794,55 @@ mod vendor_protocol_tests {
             app.state.settings_draft.providers[idx].url,
             "https://my-relay.example.com/api"
         );
+    }
+
+    #[test]
+    fn prune_stale_plugin_models_removes_dangling_entries_so_plugins_follow_default() {
+        let providers = vec![EditableProvider {
+            id: "deepseekamr".into(),
+            display_name: "DeepSeekAmr".into(),
+            url: "http://192.168.99.122:8082/v1".into(),
+            api_type: "openai-completions".into(),
+            models: vec!["deepseek-v4.1-flash-1214".into()],
+            ..EditableProvider::default()
+        }];
+        let mut root = json!({
+            "plugin_models": {
+                "ppt-master": [
+                    { "provider": "deepseek", "model": "deepseek-flash" }
+                ],
+                "mixed": [
+                    { "provider": "deepseek", "model": "deepseek-flash" },
+                    { "provider": "deepseekamr", "model": "deepseek-v4.1-flash-1214" }
+                ],
+                "explicit-deny": []
+            }
+        });
+        let map = root.as_object_mut().unwrap();
+        prune_stale_plugin_models(map, &providers);
+        let pm = map["plugin_models"].as_object().unwrap();
+        assert!(!pm.contains_key("ppt-master"));
+        assert_eq!(pm["mixed"].as_array().unwrap().len(), 1);
+        assert_eq!(pm["mixed"][0]["provider"], "deepseekamr");
+        assert!(pm.contains_key("explicit-deny"));
+        assert!(pm["explicit-deny"].as_array().unwrap().is_empty());
+
+        let (sp, sm) = sanitize_special_model_ref(
+            "deepseek",
+            "deepseek-flash",
+            "deepseekamr",
+            "deepseek-v4.1-flash-1214",
+            &providers,
+        );
+        assert!(sp.is_empty() && sm.is_empty());
+        let (ok_p, ok_m) = sanitize_special_model_ref(
+            "deepseekamr",
+            "deepseek-v4.1-flash-1214",
+            "deepseekamr",
+            "deepseek-v4.1-flash-1214",
+            &providers,
+        );
+        assert_eq!(ok_p, "deepseekamr");
+        assert_eq!(ok_m, "deepseek-v4.1-flash-1214");
     }
 }

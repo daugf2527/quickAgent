@@ -1496,7 +1496,7 @@ mod architecture_guard_tests {
             assert_eq!(pr.preset_vendor, "openai");
             assert_eq!(pr.url, "https://api.openai.com/v1");
             assert_eq!(pr.api_type, "openai-responses");
-            assert!(pr.models.iter().any(|m| m == "gpt-6.3-astra"));
+            assert!(pr.models.is_empty());
         }
 
         // Pointing OpenAI at a relay keeps `preset_vendor == "openai"`.

@@ -1,6 +1,6 @@
 //! Fixed official vendor cards + relay-decoupled provider management for Settings -> Models.
 
-use crate::kernel::{FullSettingsData, ModelPresetInfo, ProviderEntry, VendorPresetInfo};
+use crate::kernel::{FullSettingsData, ModelPresetInfo, ProviderEntry};
 use crate::state::{AppRuntime, EditableProvider, Message, ProviderField};
 use crate::theme::{
     Palette, borderless_input, capsule_cut_radius, flat_button, flat_surface, paper_scroll,
@@ -10,7 +10,7 @@ use crate::views::typography::{self as typo, TextTone, TitleLevel};
 use crate::views::{bold_font, mono_font, semibold_font, ui_font};
 use crate::widgets::leaf_dot;
 use iced::widget::{button, column, container, row, space, text, text_input};
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 
 struct FixedVendorMeta {
     id: &'static str,
@@ -187,7 +187,11 @@ pub(super) fn view_models_tab(app: &AppRuntime, p: Palette) -> Element<'_, Messa
         .spacing(10)
         .align_y(Alignment::Center),
     ]
-    .spacing(18);
+    .spacing(if app.settings_draft.editing_provider_idx.is_some() {
+        12
+    } else {
+        18
+    });
 
     if let Some(fs) = &app.full_settings {
         // 1. Active orchestrator banner
@@ -254,7 +258,16 @@ pub(super) fn view_models_tab(app: &AppRuntime, p: Palette) -> Element<'_, Messa
         );
     }
 
-    paper_scroll(mcol, p).height(Length::Fill).into()
+    let padded = container(mcol)
+        .padding(Padding {
+            top: 4.0,
+            right: 14.0,
+            bottom: 18.0,
+            left: 10.0,
+        })
+        .width(Length::Fill);
+
+    paper_scroll(padded, p).height(Length::Fill).into()
 }
 
 fn official_vendors_grid<'a>(
@@ -421,7 +434,9 @@ fn provider_card<'a>(
     brand_deep: iced::Color,
     coral: iced::Color,
 ) -> Element<'a, Message> {
+    let any_editing = app.settings_draft.editing_provider_idx.is_some();
     let is_editing = app.settings_draft.editing_provider_idx == Some(idx);
+    let is_dimmed = any_editing && !is_editing;
     let proto = match pr.api_type.as_str() {
         "anthropic-messages" => "Anthropic",
         "openai-responses" => "Responses",
@@ -472,18 +487,33 @@ fn provider_card<'a>(
     };
 
     let has_key = pr.has_api_key || !pr.api_key_input.is_empty();
-    let mut header = row![
-        typo::title(
-            if pr.display_name.is_empty() {
-                pr.id.clone()
-            } else {
-                pr.display_name.clone()
-            },
-            TitleLevel::H4,
-            p,
-        ),
-        typo::inline_code(proto, p),
-    ]
+    let title_label = if pr.display_name.is_empty() {
+        pr.id.clone()
+    } else {
+        pr.display_name.clone()
+    };
+    let mut header = if is_editing {
+        row![
+            leaf_dot(7.5, brand),
+            typo::title(title_label, TitleLevel::H4, p),
+            typo::status_pill("正在编辑", TextTone::Success, p),
+            typo::inline_code(proto, p),
+        ]
+    } else if is_dimmed {
+        row![
+            text(title_label)
+                .size(13.0)
+                .font(semibold_font())
+                .shaping(text::Shaping::Advanced)
+                .color(ink2),
+            typo::inline_code(proto, p),
+        ]
+    } else {
+        row![
+            typo::title(title_label, TitleLevel::H4, p),
+            typo::inline_code(proto, p),
+        ]
+    }
     .spacing(7)
     .align_y(Alignment::Center);
 
@@ -540,14 +570,15 @@ fn provider_card<'a>(
             })),
         );
 
-    let mut card_col = column![
-        header,
-        text(pr.url.clone())
-            .size(11.0)
-            .font(mono_font())
-            .color(ink3),
-    ]
-    .spacing(10);
+    let mut card_col = column![header].spacing(if is_editing { 7 } else { 10 });
+    if !is_editing {
+        card_col = card_col.push(
+            text(pr.url.clone())
+                .size(11.0)
+                .font(mono_font())
+                .color(ink3),
+        );
+    }
 
     if !is_editing && !pr.models.is_empty() {
         let mut model_chips = row![].spacing(6).align_y(Alignment::Center);
@@ -675,6 +706,17 @@ fn provider_card<'a>(
     }
 
     if is_editing {
+        let dark = p.bg_paper.r < 0.5;
+        let div_c = rgba(p.brand).scale_alpha(if dark { 0.24 } else { 0.16 });
+        card_col = card_col.push(
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(div_c.into()),
+                    ..Default::default()
+                }),
+        );
         card_col = card_col.push(provider_editor(
             app,
             fs,
@@ -694,11 +736,94 @@ fn provider_card<'a>(
         ));
     }
 
-    container(card_col)
-        .padding(Padding::from([8, 2]))
-        .width(Length::Fill)
-        .style(move |_| super::modal_settings::settings_card(p, 14.0))
-        .into()
+    if is_editing {
+        container(card_col)
+            .padding(Padding::from([11, 15]))
+            .width(Length::Fill)
+            .style(move |_| elevated_editing_card(p))
+            .into()
+    } else if is_dimmed {
+        container(card_col)
+            .padding(Padding::from([9, 13]))
+            .width(Length::Fill)
+            .style(move |_| dimmed_sibling_card(p))
+            .into()
+    } else {
+        container(card_col)
+            .padding(Padding::from([11, 14]))
+            .width(Length::Fill)
+            .style(move |_| browse_provider_card(p))
+            .into()
+    }
+}
+
+fn elevated_editing_card(p: Palette) -> iced::widget::container::Style {
+    let dark = p.bg_paper.r < 0.5;
+    let bg = if dark {
+        Color::from_rgb(
+            (p.bg_paper.r + 0.045).min(1.0),
+            (p.bg_paper.g + 0.052).min(1.0),
+            (p.bg_paper.b + 0.050).min(1.0),
+        )
+    } else {
+        Color::WHITE
+    };
+    iced::widget::container::Style {
+        background: Some(bg.into()),
+        border: Border {
+            color: rgba(p.brand).scale_alpha(if dark { 0.52 } else { 0.36 }),
+            width: 1.25,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::BLACK.scale_alpha(if dark { 0.50 } else { 0.13 }),
+            offset: Vector::new(0.0, if dark { 8.0 } else { 6.0 }),
+            blur_radius: if dark { 24.0 } else { 20.0 },
+        },
+        ..Default::default()
+    }
+}
+
+fn dimmed_sibling_card(p: Palette) -> iced::widget::container::Style {
+    let dark = p.bg_paper.r < 0.5;
+    iced::widget::container::Style {
+        background: Some(
+            p.bg_tint_solid
+                .scale_alpha(if dark { 0.42 } else { 0.62 })
+                .into(),
+        ),
+        border: Border {
+            color: rgba(p.ink_4).scale_alpha(if dark { 0.14 } else { 0.16 }),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn browse_provider_card(p: Palette) -> iced::widget::container::Style {
+    let dark = p.bg_paper.r < 0.5;
+    iced::widget::container::Style {
+        background: Some(
+            if dark {
+                p.bg_tint_solid.scale_alpha(0.55)
+            } else {
+                p.bg_paper
+            }
+            .into(),
+        ),
+        border: Border {
+            color: rgba(p.ink_4).scale_alpha(if dark { 0.22 } else { 0.18 }),
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::BLACK.scale_alpha(if dark { 0.22 } else { 0.045 }),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 6.0,
+        },
+        ..Default::default()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -826,11 +951,6 @@ fn provider_editor<'a>(
         );
     }
 
-    let vendor_preset: Option<&VendorPresetInfo> = bound_vendor_id.and_then(|vid| {
-        fs.vendor_presets
-            .iter()
-            .find(|v| v.id.eq_ignore_ascii_case(vid))
-    });
     let model_presets_map: &std::collections::HashMap<String, ModelPresetInfo> = &fs.model_presets;
 
     container(
@@ -971,7 +1091,6 @@ fn provider_editor<'a>(
                     pr,
                     idx,
                     (pr.id == fs.orchestrator_provider).then_some(fs.orchestrator_model.as_str()),
-                    vendor_preset,
                     model_presets_map,
                     saved_provider,
                     app.settings_draft.saving,
@@ -1003,16 +1122,27 @@ fn provider_editor<'a>(
                     .padding([6, 12])
                     .style(flat_button(p.coral_soft, p.bg_tint_hover, coral, 999.0.into()))
                     .on_press(Message::SettingsDeleteProvider(idx)),
+                    button(
+                        text("完成收起")
+                            .size(11.5)
+                            .font(semibold_font())
+                            .shaping(text::Shaping::Advanced)
+                            .color(brand_deep),
+                    )
+                    .padding([6, 12])
+                    .style(flat_button(p.brand_soft, p.bg_tint_hover, brand_deep, 999.0.into()))
+                    .on_press(Message::SettingsEditProvider(None)),
                 ]
+                .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding(Padding { top: 6.0, ..Padding::ZERO })
+            .padding(Padding { top: 8.0, ..Padding::ZERO })
             .width(Length::Fill),
         ]
-        .spacing(16),
+        .spacing(11),
     )
     .width(Length::Fill)
-    .padding(Padding { top: 10.0, right: 2.0, bottom: 6.0, left: 2.0 })
-    .style(move |_| flat_surface(p.bg_paper, 0.0.into()))
+    .padding(Padding { top: 2.0, right: 0.0, bottom: 2.0, left: 0.0 })
+    .style(|_| iced::widget::container::Style::default())
     .into()
 }

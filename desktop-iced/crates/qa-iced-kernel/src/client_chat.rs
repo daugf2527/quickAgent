@@ -695,13 +695,34 @@ impl KernelClient {
     }
 
     pub fn save_full_settings(&self, payload: &Value) -> Result<FullSettingsData> {
-        let raw: Value = self.send_json(
+        match self.send_json::<Value>(
             reqwest::Method::PUT,
             "/agent/settings/data",
             payload,
             false,
-        )?;
-        Ok(parse_full_settings(raw))
+        ) {
+            Ok(raw) => Ok(parse_full_settings(raw)),
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let is_conflict = msg.contains("409")
+                    || msg.contains("settings changed since this page loaded");
+                if !is_conflict {
+                    return Err(err);
+                }
+                let latest: Value = self.get_json("/agent/settings/data", false)?;
+                let mut retried = payload.clone();
+                if let (Some(obj), Some(rev)) = (retried.as_object_mut(), latest.get("revision")) {
+                    obj.insert("revision".into(), rev.clone());
+                }
+                let raw: Value = self.send_json(
+                    reqwest::Method::PUT,
+                    "/agent/settings/data",
+                    &retried,
+                    false,
+                )?;
+                Ok(parse_full_settings(raw))
+            }
+        }
     }
 
     pub fn discover_provider_models(
@@ -1690,4 +1711,85 @@ pub fn decode_event(event: quickagent_bridge::TaskEvent) -> Result<AgentEventIte
         event_type: event.kind,
         data: serde_json::from_str(event.data.get())?,
     })
+}
+
+#[cfg(test)]
+mod settings_conflict_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn save_full_settings_refreshes_revision_and_retries_on_409_conflict() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body_bytes = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body_bytes).unwrap();
+                }
+                let (status, resp_body) = match step {
+                    0 => {
+                        assert!(request_line.starts_with("PUT /agent/settings/data "));
+                        let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+                        assert_eq!(body["revision"], "stale-rev");
+                        (
+                            "409 Conflict",
+                            "settings changed since this page loaded; reload before saving".to_owned(),
+                        )
+                    }
+                    1 => {
+                        assert!(request_line.starts_with("GET /agent/settings/data "));
+                        (
+                            "200 OK",
+                            json!({ "revision": "fresh-rev", "providers": [] }).to_string(),
+                        )
+                    }
+                    _ => {
+                        assert!(request_line.starts_with("PUT /agent/settings/data "));
+                        let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+                        assert_eq!(body["revision"], "fresh-rev");
+                        assert_eq!(body["providers"][0]["id"], "deepseek");
+                        ("200 OK", body.to_string())
+                    }
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let client = KernelClient::test_client_at(&format!("http://{addr}"));
+        let saved = client
+            .save_full_settings(&json!({
+                "revision": "stale-rev",
+                "providers": [{ "id": "deepseek", "models": ["deepseek-v4.1-flash-1214"] }]
+            }))
+            .unwrap();
+        assert_eq!(saved.raw["revision"], "fresh-rev");
+        assert_eq!(saved.providers.len(), 1);
+        assert_eq!(saved.providers[0].id, "deepseek");
+        server.join().unwrap();
+    }
 }

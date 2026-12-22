@@ -45,7 +45,7 @@ fn settings_model_cards_discover_and_save_only_selected_models() {
                 body
             } else {
                 assert_eq!(body, json!({
-                    "id":"example", "url":"https://changed.example.test/v1", "api_key":"test-key",
+                    "id":"example", "url":"https://changed.example.test/v1", "api_type":"openai-responses", "api_key":"test-key",
                 }));
                 response
             }.to_string();
