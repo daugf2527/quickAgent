@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeSet;
-use swc_common::{FileName, SourceMap, Span, Spanned, comments::SingleThreadedComments, sync::Lrc};
+use swc_common::{FileName, SourceMap, Span, Spanned, sync::Lrc};
 use swc_ecma_ast as ast;
 use swc_ecma_parser::{EsSyntax, Parser, StringInput, Syntax, lexer::Lexer};
 use swc_ecma_visit::{Visit, VisitWith};
@@ -14,6 +14,8 @@ mod iteration;
 mod classes;
 #[path = "compiler_generators.rs"]
 mod generators;
+#[path = "compiler_ts.rs"]
+mod ts;
 
 struct Compiler {
     map: Lrc<SourceMap>,
@@ -162,9 +164,11 @@ impl Visit for Bound {
 #[cfg(test)]
 pub fn required_libraries(source: &str) -> Vec<String> {
     let map: Lrc<SourceMap> = Default::default();
-    let file = map.new_source_file(FileName::Custom("agent-program.js".into()).into(), source.to_owned());
-    let lexer = Lexer::new(Syntax::Es(EsSyntax::default()), Default::default(), StringInput::from(&*file), None);
-    let Ok(module) = Parser::new_from(lexer).parse_module() else { return Vec::new() };
+    let file = map.new_source_file(FileName::Custom("agent-program.ts".into()).into(), source.to_owned());
+    let ts::ParseOutcome::Ok { mut module, .. } = ts::parse_module_es_or_ts(&file, true, false) else {
+        return Vec::new();
+    };
+    ts::strip_typescript(&mut module, false);
     let mut requires = Requires::default();
     module.visit_with(&mut requires);
     requires.libraries.into_iter().collect()
@@ -446,15 +450,17 @@ pub fn compile_segment(
 pub fn uncalled_functions(source: &str, entry: Option<&str>) -> Result<()> {
     let preprocessed = preprocess_raw_triple_quotes(source).unwrap_or_else(|_| source.to_owned());
     let map: Lrc<SourceMap> = Default::default();
-    let file = map.new_source_file(FileName::Custom("agent-program.js".into()).into(), preprocessed.clone());
-    let comments = SingleThreadedComments::default();
-    let mut parser = Parser::new_from(Lexer::new(
-        Syntax::Es(EsSyntax { allow_return_outside_function: true, ..Default::default() }),
-        Default::default(),
-        StringInput::from(&*file),
-        Some(&comments),
-    ));
-    let Ok(module) = parser.parse_module() else { return Ok(()) };
+    let file = map.new_source_file(FileName::Custom("agent-program.ts".into()).into(), preprocessed.clone());
+    let ts::ParseOutcome::Ok {
+        mut module,
+        comments,
+        ..
+    } = ts::parse_module_es_or_ts(&file, true, false)
+    else {
+        return Ok(());
+    };
+    let mut exported_top = ts::collect_exported_names(&module);
+    ts::strip_typescript(&mut module, false);
     /// Name, function span and body span of a declaration whose body holds no statement.
     type Empty = (String, Span, Span);
     struct Scan { declared: Vec<(String, Span)>, empty: Vec<Empty>, exported: BTreeSet<String>, uses: BTreeMap<String, usize> }
@@ -476,7 +482,12 @@ pub fn uncalled_functions(source: &str, entry: Option<&str>) -> Result<()> {
             *self.uses.entry(node.sym.to_string()).or_default() += 1;
         }
     }
-    let mut scan = Scan { declared: Vec::new(), empty: Vec::new(), exported: BTreeSet::new(), uses: BTreeMap::new() };
+    let mut scan = Scan {
+        declared: Vec::new(),
+        empty: Vec::new(),
+        exported: std::mem::take(&mut exported_top),
+        uses: BTreeMap::new(),
+    };
     module.visit_with(&mut scan);
     let (leading, trailing) = comments.take_all();
     let mut notes = leading.borrow().values().chain(trailing.borrow().values()).flat_map(|v| v.clone()).collect::<Vec<_>>();
@@ -1012,21 +1023,13 @@ fn compile_inner(
     let mut active_source = preprocessed;
     let strict_conformance = cfg!(test) && external_names.contains("__test262CheckThrown");
     let mut repairs = 0usize;
-    let (map, file, comments, module) = loop {
+    let (map, file, comments, mut module) = loop {
         let map: Lrc<SourceMap> = Default::default();
         let file = map.new_source_file(
-            FileName::Custom("agent-program.js".into()).into(),
+            FileName::Custom("agent-program.ts".into()).into(),
             active_source.clone(),
         );
         let base_pos = file.start_pos.0;
-        let comments = SingleThreadedComments::default();
-        let lexer = Lexer::new(
-            Syntax::Es(EsSyntax { allow_return_outside_function: !refinement, ..Default::default() }),
-            Default::default(),
-            StringInput::from(&*file),
-            Some(&comments),
-        );
-        let mut parser = Parser::new_from(lexer);
         // Parser errors are named, not explained; the ones a flow meets get words.
         let describe = |kind: String| -> String {
             match kind.as_str() {
@@ -1086,19 +1089,22 @@ fn compile_inner(
                 ""
             }
         };
-        let module = match parser.parse_module() {
-            Ok(module) => module,
-            Err(e) => {
+        match ts::parse_module_es_or_ts(&file, !refinement, strict_conformance) {
+            ts::ParseOutcome::Ok {
+                module, comments, ..
+            } => break (map, file, comments, module),
+            ts::ParseOutcome::Err { errors } => {
                 if !strict_conformance
                     && repairs < 64
                     && let Some(repaired) =
-                        repair_template_legacy_octals(&active_source, base_pos, std::slice::from_ref(&e))
+                        repair_template_legacy_octals(&active_source, base_pos, &errors)
                     && repaired != active_source
                 {
                     active_source = repaired;
                     repairs += 1;
                     continue;
                 }
+                let e = &errors[0];
                 let p = map.lookup_char_pos(e.span().lo);
                 let col = p.col.0 + 1;
                 let kind_str = format!("{:?}", e.kind());
@@ -1111,33 +1117,11 @@ fn compile_inner(
                     diagnostic_hint(p.line, &kind_str),
                 );
             }
-        };
-        let parse_errors = parser.take_errors();
-        if !parse_errors.is_empty() {
-            if !strict_conformance
-                && repairs < 64
-                && let Some(repaired) = repair_template_legacy_octals(&active_source, base_pos, &parse_errors)
-                && repaired != active_source
-            {
-                active_source = repaired;
-                repairs += 1;
-                continue;
-            }
-            let e = &parse_errors[0];
-            let p = map.lookup_char_pos(e.span().lo);
-            let col = p.col.0 + 1;
-            let kind_str = format!("{:?}", e.kind());
-            bail!(
-                "TS_PROGRAM {}:{}: {}{}{}",
-                p.line,
-                col,
-                describe(kind_str.clone()),
-                format_snippet(p.line, col),
-                diagnostic_hint(p.line, &kind_str),
-            );
         }
-        break (map, file, comments, module);
     };
+    if !strict_conformance {
+        ts::strip_typescript(&mut module, !internal && !segment);
+    }
     if !internal {
         struct Reserved(bool);
         impl Visit for Reserved {

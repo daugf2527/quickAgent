@@ -55,7 +55,7 @@ fn dynamic_regexp_constructor_evaluates_arguments_and_survives_suspension() {
 #[test]
 fn executable_extensions_and_unknown_data_methods_are_rejected_before_effects() {
     for expression in [
-        "x!",
+        "1n",
     ] {
         let error = compile(&format!(
             "function main(){{let x=1;io.write({{path:'never'}});\nreturn {expression};}}"
@@ -462,10 +462,6 @@ fn version_eight_rejects_javascript_extensions_at_every_source_entry() {
         "call(io.read,{});",
         "call('read_file',{});",
         "ai({instruction:'work'});",
-        "const typed: string = 'x';",
-        "const typed = value as number;",
-        "const typed = <number>value;",
-        "const typed = value!;",
         "const bigint = 1n;",
         "const infinity = 1e999;",
         "const infinity = value + 1e999;",
@@ -533,12 +529,17 @@ fn version_eight_rejects_javascript_extensions_at_every_source_entry() {
     }
     for source in [
         "import {tools} from '@agent/runtime'; function main(){return 1;}",
+        "export * from './other.ts'; function main(){return 1;}",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+    for source in [
         "export function main(){return 1;}",
         "type Result = string; function main(){return 1;}",
         "interface Result{} function main(){return 1;}",
         "function main(input: string){return input;}",
     ] {
-        assert!(compile(source).is_err(), "{source}");
+        compile(source).unwrap_or_else(|e| panic!("TS/ESM syntax should compile: {source}: {e}"));
     }
 }
 

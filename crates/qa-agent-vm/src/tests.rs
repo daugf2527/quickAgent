@@ -22,6 +22,8 @@ mod bindings;
 
 #[path = "tests_modern_builtins.rs"]
 mod modern_builtins;
+#[path = "tests_ts.rs"]
+mod ts;
 
 include!("parts/tests_core_1.inc.rs");
 include!("parts/tests_core_2.inc.rs");
