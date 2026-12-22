@@ -87,15 +87,7 @@ impl WebClient {
     }
 
     async fn search(&self, args: SearchArgs) -> Result<Value> {
-        let query = args.query.trim();
-        ensure!(
-            (1..=128).contains(&query.chars().count()),
-            "WEB_INVALID_ARGUMENT: query must contain 1–128 characters"
-        );
-        ensure!(
-            (1..=20).contains(&args.count),
-            "WEB_INVALID_ARGUMENT: count must be 1–20"
-        );
+        let query = validate_search_args(&args)?;
         let data = self
             .post(
                 "search",
@@ -240,6 +232,19 @@ fn public_url(input: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+fn validate_search_args(args: &SearchArgs) -> Result<&str> {
+    let query = args.query.trim();
+    ensure!(
+        (1..=128).contains(&query.chars().count()),
+        "WEB_INVALID_ARGUMENT: query must contain 1–128 characters"
+    );
+    ensure!(
+        (1..=20).contains(&args.count),
+        "WEB_INVALID_ARGUMENT: count must be 1–20"
+    );
+    Ok(query)
+}
+
 fn default_count() -> usize {
     5
 }
@@ -374,16 +379,24 @@ async fn execute(
     if let Some((args, url)) = fetch {
         return fetch_page(workspace.root(), &args, &url, config_path, http).await;
     }
-    let (provider, key) =
-        tokio::task::spawn_blocking(move || crate::server::ai_proxy::web_search_credentials(&config_path))
-            .await??;
-    let client = WebClient {
-        http,
-        base: API_BASE.into(),
-        provider,
-        key,
-    };
-    client.search(serde_json::from_value(args)?).await
+    let search_args: SearchArgs = serde_json::from_value(args)?;
+    let _ = validate_search_args(&search_args)?;
+    let credentials = tokio::task::spawn_blocking(move || {
+        crate::server::ai_proxy::web_search_credentials(&config_path)
+    })
+    .await?;
+    match credentials {
+        Ok((provider, key)) => {
+            let client = WebClient {
+                http,
+                base: API_BASE.into(),
+                provider,
+                key,
+            };
+            client.search(search_args).await
+        }
+        Err(_) => fallback::search(&search_args).await,
+    }
 }
 
 pub fn package() -> Result<crate::server::skill_packages::Package> {
@@ -436,6 +449,7 @@ pub fn package() -> Result<crate::server::skill_packages::Package> {
 }
 
 mod direct;
+mod fallback;
 
 #[cfg(test)]
 mod tests;

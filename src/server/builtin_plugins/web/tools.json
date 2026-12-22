@@ -1,7 +1,7 @@
 [
   {
     "name": "web__search",
-    "description": "Search the live web using the configured search service, independently of the conversation model. Returns source titles, URLs, snippets and available publication dates; fetch selected URLs to read the source. Credentials stay in the host.",
+    "description": "Search the live web independently of the conversation model. Uses the configured DeepSeek search service when a search credential is selected, and automatically falls back to keyless Bing RSS search when no credential is configured (so search works out of the box without any API key). Returns source titles, URLs, snippets, site names and available publication dates; fetch selected URLs to read the source. Credentials stay in the host.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

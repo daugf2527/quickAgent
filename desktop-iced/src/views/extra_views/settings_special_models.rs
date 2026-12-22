@@ -779,7 +779,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     let has_invalid_saved_ws = !cur_ws.is_empty() && matched_ds.is_none();
 
     let ws_pill = if cur_ws.is_empty() {
-        status_badge("已关闭".into(), ink4, ink3, p.bg_paper)
+        status_badge("内置免费搜索".into(), brand, brand_deep, p.brand_soft)
     } else if let Some(pr) = matched_ds {
         let key_ready = pr.has_api_key || !pr.api_key_input.trim().is_empty();
         if key_ready {
@@ -882,10 +882,14 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
     let mut ws_options = column![ws_option_card(
         cur_ws.is_empty(),
         if cur_ws.is_empty() { brand } else { ink4 },
-        "关闭联网搜索".into(),
-        "仅使用本地工作区与工具，不访问实时网页".into(),
+        "内置免费搜索（默认 · 免 Key）".into(),
+        "未选择 DeepSeek 凭据时，自动使用 Bing 免 Key 检索与网页直连抓取".into(),
         false,
-        None,
+        Some((
+            "免 Key",
+            brand_deep,
+            if cur_ws.is_empty() { p.bg_paper } else { p.brand_soft },
+        )),
         Message::SettingsSetWebSearch(String::new()),
     )]
     .spacing(6)
@@ -914,7 +918,7 @@ pub(super) fn view_special_models_tab<'a>(app: &'a AppRuntime, p: Palette) -> El
             column![
                 typo::title("联网搜索凭据", TitleLevel::H4, p),
                 typo::secondary(
-                    "Agent 联网检索实时网页与外部文档时，复用下方所选的官方 DeepSeek 凭据（api.deepseek.com）",
+                    "默认已启用免 Key 内置搜索（Bing）；选择下方官方 DeepSeek 凭据（api.deepseek.com）可升级为 DeepSeek 搜索与抓取服务",
                     p,
                 ),
             ]
