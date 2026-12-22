@@ -359,9 +359,37 @@ pub(super) async fn verify(
         || (require_active && !live.active)
         || point.is_some_and(|p| !hit_matches(p))
     {
+        let mut reasons = Vec::new();
+        if live.pid != window.pid || live.app_class != window.app_class {
+            reasons.push("identity changed".to_owned());
+        }
+        if live.x != window.x
+            || live.y != window.y
+            || live.width != window.width
+            || live.height != window.height
+        {
+            reasons.push(format!(
+                "geometry changed ({},{},{}x{} -> {},{},{}x{})",
+                window.x, window.y, window.width, window.height, live.x, live.y, live.width, live.height
+            ));
+        }
+        if require_active && !live.active {
+            reasons.push("window not active".to_owned());
+        }
+        if let Some(p) = point
+            && !hit_matches(p)
+        {
+            reasons.push(format!(
+                "hit mismatch at ({},{}) cursor={:?} hit_class={:?} hit_title={:?}",
+                p.x, p.y, data.cursor, data.hit_class, data.hit_title
+            ));
+        }
         return Err(fault(
             "WINDOW_CHANGED",
-            "KWin could not verify the foreground window, geometry or pointer target",
+            format!(
+                "KWin could not verify foreground/target: {}",
+                reasons.join("; ")
+            ),
         ));
     }
     Ok(data)

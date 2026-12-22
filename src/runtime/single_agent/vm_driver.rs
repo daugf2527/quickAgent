@@ -170,13 +170,28 @@ fn collect_inline_visual_preview(
         push_inline_visual(previews, id, caption, true);
         return;
     }
-    if tool == "desktop__act"
-        && let Some(id) = result["failure_artifact_id"].as_str()
-    {
-        let caption = format!(
-            "[Desktop Failure Screenshot from `desktop.act` | artifact_id={id}]\nInspect this failure frame directly to recover."
-        );
-        push_inline_visual(previews, id, caption, true);
+    if tool == "desktop__act" {
+        if let Some(id) = result["failure_artifact_id"].as_str() {
+            let caption = format!(
+                "[Desktop Failure Screenshot from `desktop.act` | artifact_id={id}]\nInspect this failure frame directly to recover."
+            );
+            push_inline_visual(previews, id, caption, true);
+            return;
+        }
+        if let Some(last_cap) = result["results"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .rev()
+                    .find(|step| step["op"] == "capture" && step["artifact_id"].is_string())
+            })
+            && let Some(id) = last_cap["artifact_id"].as_str()
+        {
+            let caption = format!(
+                "[Post-Action Screenshot from `desktop.act` | artifact_id={id}]\nInspect the final window state directly."
+            );
+            push_inline_visual(previews, id, caption, true);
+        }
         return;
     }
 

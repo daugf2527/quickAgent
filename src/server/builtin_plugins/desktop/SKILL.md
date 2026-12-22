@@ -7,34 +7,38 @@ description: Fast ruler-guided visual desktop capture, local anchor/landmark dri
 
 This plugin uses **offscreen pixel rulers + local template/landmark verification + procedural batch execution** instead of slow single-step accessibility-tree clicking.
 
-## Recommended Workflow (1 Vision Call -> Procedural Local Execution)
+## Fast 2-Step Workflow (Pre-Staged Action -> Locate -> Execute in 1 Line)
 
-1. **Find the target window**:
-   `const win = desktop.list_windows({ query: "微信" }).windows[0];`
-2. **Capture with precision rulers** (background-safe; no need to bring the window to front first):
-   `const cap = desktop.capture({ window_id: win.window_id });`
-   The screenshot is **attached directly to your next model turn** so you can inspect the pixels and read coordinates immediately without calling a separate vision tool (or pass any saved ID to `vision.view_image({ artifact_id })` to re-inspect).
-   - Top & left dark-slate rulers label **original window-relative pixel coordinates** (even when `crop` + `zoom` are enabled for small buttons).
-   - For tiny or dense icons, refine in one step with `desktop.capture({ window_id: win.window_id, crop: [x-120, y-120, 240, 240], zoom: 2 })`.
-3. **Pin reusable anchors or nearby landmarks** (sliced free from `cap.snapshot_id` — zero extra screenshot):
-   - For a visually distinct button (e.g. Send button): `desktop.pin_anchor({ snapshot_id: cap.snapshot_id, name: "send_btn", x: 820, y: 610 })`
-   - For a blank/dynamic target (e.g. empty chat input box): pin the **nearest distinctive fixed icon** (e.g. emoji/scissors toolbar icon) as a `landmark`, then target it with `offset_x` / `offset_y`.
-4. **Execute a fast procedural batch in one `desktop.act` call**:
+Minimize LLM round-trips — every extra round-trip adds 5–15 seconds:
+
+1. **Step 1 — Locate window, focus, capture, AND pre-stage your execution helper in ONE `run_js` turn**:
    ```js
-   desktop.act({
-     window_id: win.window_id,
-     restore_cursor: true,
-     actions: [
-       { op: "click", landmark: "emoji_icon", offset_x: 0, offset_y: 45 },
-       { op: "type", text: "你好，已处理完成", paste: true },
-       { op: "click", anchor: "send_btn" },
-       { op: "wait_change", rect: [280, 100, 560, 460], timeout_ms: 2500 },
-     ],
-   });
+   const win = desktop.list_windows({ query: "微信" }).windows[0];
+   const wid = win.window_id;
+   // Define your parameterized action right now in the persistent turn REPL so Step 2 is a 1-line call:
+   function sendAt(x, y) {
+     return desktop.act({
+       window_id: wid,
+       actions: [
+         { op: "click", x, y },
+         { op: "wait", ms: 250 },
+         { op: "type", text: "你好，已处理完成", paste: true },
+         { op: "keys", keys: ["Enter"] },
+         { op: "wait", ms: 300 },
+         { op: "capture", ruler: true },
+       ],
+     });
+   }
+   desktop.act({ window_id: wid, actions: [{ op: "focus" }, { op: "capture", ruler: true }] });
    ```
-   - **Drag-safe & resize-safe**: `desktop.act` re-reads live window geometry right before clicking and runs fast local RGB/luma template matching against pinned `anchor`/`landmark` (or on-the-fly `verify_snapshot`) to auto-correct `(dx, dy)` drift in milliseconds.
-   - **Fail-safe**: If a button is obscured, closed, or changed below `min_score`, `desktop.act` stops immediately and returns `failure_artifact_id` + `failure_snapshot_id` so you can inspect and recover safely.
-   - Use `paste: true` on `type` for fast, IME-proof Chinese or multi-line text.
+   - Both `desktop.capture(...)` and `{ op: "capture", ruler: true }` inside `desktop.act` **attach the screenshot directly to your next model turn** (no separate `vision.view_image` call needed).
+   - **Keyboard-first fast path**: when a desktop app supports deterministic shortcuts (e.g. WeChat/Slack/VS Code/Browser search via `["ctrl", "f"]` + `type({ text, paste: true })` + `wait(350)` + `["Enter"]`), run the entire shortcut sequence + trailing `{ op: "capture", ruler: true }` in **one single `desktop.act` call** instead of clicking search bars and taking screenshots between every keystroke!
+2. **Step 2 — Read coordinates from the attached ruler screenshot and fire your pre-staged helper in ONE line**:
+   `sendAt(150, 512);`
+   - Never split `type` and `keys: ["Enter"]` into two separate turns unless the user asked to preview before sending.
+   - Top & left dark-slate rulers label **original window-relative pixel coordinates** (even when `crop` + `zoom` are enabled for small buttons).
+   - For repeated clicks across resized/dragged windows, pin reusable anchors/landmarks from `cap.snapshot_id` (`desktop.pin_anchor`) and target them via `anchor` / `landmark + offset_x/offset_y`.
+   - Use `paste: true` on `type` for fast, IME-proof Chinese or multi-line text (works natively on Windows Win32, Linux Wayland/X11, and macOS).
 
 ## Safety & Platform Rules
 

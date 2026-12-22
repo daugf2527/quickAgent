@@ -456,10 +456,22 @@ impl<B: DesktopBackend> Desktop<B> {
         }
         let target = self.backend.focus_target(&current.window_id).await?;
         self.backend.focus(&target, cancel).await?;
-        tokio::time::sleep(Duration::from_millis(45)).await;
-        guard::cancelled(cancel)?;
-        let refreshed = self.backend.windows().await?;
-        guard::window(&refreshed, Some(&current.window_id), true)
+        let mut last_err = None;
+        for delay_ms in [40u64, 50, 60, 60] {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            guard::cancelled(cancel)?;
+            let refreshed = self.backend.windows().await?;
+            match guard::window(&refreshed, Some(&current.window_id), true) {
+                Ok(win) => return Ok(win),
+                Err(err) => last_err = Some(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            fault(
+                "WINDOW_UNAVAILABLE",
+                "target window did not become active after focus",
+            )
+        }))
     }
 
     async fn locate_stored_anchor(
@@ -989,7 +1001,39 @@ impl<B: DesktopBackend> Desktop<B> {
                             }
                             _ => unreachable!(),
                         };
-                        self.backend.mouse(&live, start, pointer, cancel).await?;
+                        if let Err(err) = self.backend.mouse(&live, start, pointer, cancel).await {
+                            if auto_focus && err.to_string().contains("WINDOW_CHANGED") {
+                                // Cross-platform single auto-retry (Windows & Linux/macOS):
+                                // re-focus and re-read live geometry if a transient focus/layout
+                                // shift happened right before the click.
+                                let live_retry =
+                                    self.ensure_focused(window_id, true, cancel).await?;
+                                let (rx2, ry2, meta2) =
+                                    self.resolve_step_point(scope, &live_retry, step).await?;
+                                let start2 = guard::rel_to_screen(&live_retry, rx2, ry2)?;
+                                let pointer2 = match op {
+                                    "drag" => {
+                                        let to_x = step["to_x"]
+                                            .as_i64()
+                                            .and_then(|n| i32::try_from(n).ok())
+                                            .ok_or_else(|| {
+                                                fault("INVALID_ARGUMENT", "drag requires integer to_x")
+                                            })?;
+                                        let to_y = step["to_y"]
+                                            .as_i64()
+                                            .and_then(|n| i32::try_from(n).ok())
+                                            .ok_or_else(|| {
+                                                fault("INVALID_ARGUMENT", "drag requires integer to_y")
+                                            })?;
+                                        Pointer::Drag(guard::rel_to_screen(&live_retry, to_x, to_y)?)
+                                    }
+                                    _ => pointer,
+                                };
+                                self.backend.mouse(&live_retry, start2, pointer2, cancel).await?;
+                                return Ok(json!({"step": idx, "op": op, "ok": true, "target": meta2, "retried": true}));
+                            }
+                            return Err(err);
+                        }
                         Ok(json!({"step": idx, "op": op, "ok": true, "target": meta}))
                     }
                     "type" => {

@@ -315,9 +315,14 @@ fn verify_point_hits_window(hwnd: HWND, expected_pid: Option<u32>, point: Point)
             return Ok(());
         }
     }
+    let obs_title = window_title(root);
+    let obs_class = window_app_class(root, None);
     Err(fault(
         "WINDOW_CHANGED",
-        "pointer is obscured by another window or overlay",
+        format!(
+            "pointer at ({},{}) is obscured by another window ({}: {})",
+            point.x, point.y, obs_class, obs_title
+        ),
     ))
 }
 
