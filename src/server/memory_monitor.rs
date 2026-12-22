@@ -45,6 +45,8 @@ pub struct BackendMemorySnapshot {
     pub handles: Option<u32>,
     pub active_tasks: usize,
     #[serde(default)]
+    pub vm_heap_bytes: u64,
+    #[serde(default)]
     pub db_bytes: u64,
     #[serde(default)]
     pub db_wal_bytes: u64,
@@ -230,6 +232,7 @@ impl MemoryMonitor {
             );
         }
 
+        let vm_heap_bytes = crate::runtime::agent_program::total_live_vm_bytes();
         let (db_bytes, db_wal_bytes) = sample_sqlite_db_sizes(state.workspace.root());
 
         MemoryDiagnosticsSnapshot {
@@ -245,6 +248,7 @@ impl MemoryMonitor {
                 threads: backend_sample.threads,
                 handles: backend_sample.handles,
                 active_tasks,
+                vm_heap_bytes,
                 db_bytes,
                 db_wal_bytes,
             },
@@ -531,6 +535,8 @@ Pss:               81920 kB\n";
         assert!(snap.backend.rss_bytes > 0);
         assert!(snap.total_peak_rss_bytes >= snap.total_rss_bytes);
         assert!(snap.alert);
+        let serialized = serde_json::to_value(&snap).unwrap();
+        assert!(serialized["backend"]["vm_heap_bytes"].is_u64());
         let _ = std::fs::remove_dir_all(root);
     }
 }
