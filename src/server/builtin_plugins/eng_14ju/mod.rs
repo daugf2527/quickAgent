@@ -96,6 +96,15 @@ fn shield_python_executable() -> String {
     python_executable()
 }
 
+fn docx_track_changes_python_executable() -> String {
+    if let Ok(py) = env::var("DOCX_TRACK_CHANGES_PYTHON")
+        && !py.trim().is_empty()
+    {
+        return py;
+    }
+    shield_python_executable()
+}
+
 fn configure_subprocess(cmd: &mut tokio::process::Command) {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -552,7 +561,7 @@ async fn execute_docx_track_changes(workspace: Arc<Workspace>, args: Value) -> R
             DOCX_TRACK_CHANGES_MAX_TIMEOUT_SECS,
         );
 
-    let mut cmd = tokio::process::Command::new(shield_python_executable());
+    let mut cmd = tokio::process::Command::new(docx_track_changes_python_executable());
     configure_subprocess(&mut cmd);
     cmd.arg(&script)
         .arg(&input_docx)
