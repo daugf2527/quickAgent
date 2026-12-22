@@ -300,26 +300,58 @@ pub fn image_block(
         bytes.len() <= MAX_INPUT_BYTES,
         "encoded visual image exceeds the 8 MiB per-image budget"
     );
-    let block = json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",STANDARD.encode(&bytes)),"detail":"auto"}});
+    let (wire_mime, wire_bytes) = encode_inline_visual_for_model("image/png", &bytes);
+    let block = json!({"type":"image_url","image_url":{"url":format!("data:{wire_mime};base64,{}",STANDARD.encode(wire_bytes.as_ref())),"detail":"auto"}});
     let mut sent = artifact;
     sent["input_width"] = json!(width);
     sent["input_height"] = json!(height);
-    sent["input_bytes"] = json!(bytes.len());
-    sent["input_hash"] = json!(hash(&bytes));
+    sent["input_bytes"] = json!(wire_bytes.len());
+    sent["input_mime"] = json!(wire_mime);
+    sent["input_hash"] = json!(hash(wire_bytes.as_ref()));
     sent["mode"] = json!(mode);
     Ok((block, sent))
+}
+
+/// Compress large opaque PNG screenshots into JPEG (quality 82) at the exact
+/// same pixel dimensions before embedding in an outgoing model request.
+/// Small images and images with transparency stay untouched as lossless PNG.
+fn encode_inline_visual_for_model<'a>(
+    mime: &str,
+    bytes: &'a [u8],
+) -> (String, std::borrow::Cow<'a, [u8]>) {
+    const REENCODE_MIN_BYTES: usize = 160 * 1024;
+    if !mime.eq_ignore_ascii_case("image/png") || bytes.len() <= REENCODE_MIN_BYTES {
+        return (mime.to_owned(), std::borrow::Cow::Borrowed(bytes));
+    }
+    let Ok(img) = image::load_from_memory_with_format(bytes, image::ImageFormat::Png) else {
+        return (mime.to_owned(), std::borrow::Cow::Borrowed(bytes));
+    };
+    if img.color().has_alpha() {
+        let rgba = img.to_rgba8();
+        if rgba.pixels().any(|p| p.0[3] < 255) {
+            return (mime.to_owned(), std::borrow::Cow::Borrowed(bytes));
+        }
+    }
+    let rgb = img.to_rgb8();
+    let mut out = Vec::with_capacity(bytes.len() / 4);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    if enc.encode_image(&rgb).is_ok() && out.len() < bytes.len() {
+        return ("image/jpeg".to_owned(), std::borrow::Cow::Owned(out));
+    }
+    (mime.to_owned(), std::borrow::Cow::Borrowed(bytes))
 }
 pub fn mcp_result(root: &Path, context: &VisualContext, result: Value) -> Result<Value> {
     let mut content = vec![json!({"type":"text","text":serde_json::to_string_pretty(&result)?})];
     if let Some(id) = result["artifact_id"].as_str() {
         let (block, sent) = image_block(root, context, id, false)?;
+        let mime_type = sent["input_mime"].as_str().unwrap_or("image/png");
         let data = block["image_url"]["url"]
             .as_str()
             .unwrap()
             .split_once(',')
             .unwrap()
             .1;
-        content.push(json!({"type":"image","mimeType":"image/png","data":data,"_meta":{"visual_artifact":sent}}));
+        content.push(json!({"type":"image","mimeType":mime_type,"data":data,"_meta":{"visual_artifact":sent}}));
     }
     Ok(json!({"content":content,"structuredContent":result}))
 }
@@ -538,5 +570,35 @@ pub async fn image_route(
             "visual read failed",
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod inline_visual_encode_tests {
+    use super::encode_inline_visual_for_model;
+
+    #[test]
+    fn encode_inline_visual_compresses_large_opaque_png_to_jpeg_and_keeps_small_or_alpha_png() {
+        let mut small_png = Vec::new();
+        image::DynamicImage::new_rgb8(16, 12)
+            .write_to(&mut std::io::Cursor::new(&mut small_png), image::ImageFormat::Png)
+            .unwrap();
+        let (mime, bytes) = encode_inline_visual_for_model("image/png", &small_png);
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes.as_ref(), small_png.as_slice());
+
+        let mut large_img = image::RgbImage::new(640, 480);
+        for (x, y, px) in large_img.enumerate_pixels_mut() {
+            let v = ((x.wrapping_mul(37) ^ y.wrapping_mul(73)) & 0xff) as u8;
+            *px = image::Rgb([v, v.wrapping_add(41), v.wrapping_mul(3)]);
+        }
+        let mut large_png = Vec::new();
+        image::DynamicImage::ImageRgb8(large_img)
+            .write_to(&mut std::io::Cursor::new(&mut large_png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(large_png.len() > 160 * 1024);
+        let (mime, jpg_bytes) = encode_inline_visual_for_model("image/png", &large_png);
+        assert_eq!(mime, "image/jpeg");
+        assert!(jpg_bytes.len() < large_png.len());
     }
 }
