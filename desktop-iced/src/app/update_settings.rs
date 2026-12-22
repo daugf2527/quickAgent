@@ -810,6 +810,9 @@ impl QuickAgentApp {
                     if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
                         if pr.url != default_url {
                             pr.url = default_url;
+                            pr.models.clear();
+                            pr.model_filter.clear();
+                            pr.model_page = 0;
                             pr.invalidate_model_discovery();
                             self.state.settings_draft.dirty = true;
                         }
@@ -865,6 +868,7 @@ impl QuickAgentApp {
                     None
                 };
                 if let Some(pr) = self.state.settings_draft.providers.get_mut(idx) {
+                    let mut url_changed = matches!(field, ProviderField::Url) && pr.url != val;
                     let mut request_changed = match field {
                         ProviderField::Id => pr.id != val,
                         ProviderField::Url => pr.url != val,
@@ -891,12 +895,18 @@ impl QuickAgentApp {
                                 if cur_url.is_empty() || is_known_official_default_url(cur_url) {
                                     if pr.url != default_url {
                                         pr.url = default_url;
+                                        url_changed = true;
                                         request_changed = true;
                                     }
                                 }
                             }
                         }
                         ProviderField::CostMultiplier => pr.cost_multiplier_input = val,
+                    }
+                    if url_changed {
+                        pr.models.clear();
+                        pr.model_filter.clear();
+                        pr.model_page = 0;
                     }
                     if request_changed {
                         pr.invalidate_model_discovery();
@@ -915,6 +925,13 @@ impl QuickAgentApp {
                             models.retain(|model| !model.trim().is_empty());
                             models.sort_unstable();
                             models.dedup();
+                            if !models.is_empty() {
+                                let before = pr.models.len();
+                                pr.models.retain(|selected| models.contains(selected));
+                                if pr.models.len() != before {
+                                    self.state.settings_draft.dirty = true;
+                                }
+                            }
                             ModelDiscovery::Ready(models)
                         }
                         Err(error) => ModelDiscovery::Failed(error),
@@ -1844,5 +1861,45 @@ mod vendor_protocol_tests {
         );
         assert_eq!(ok_p, "deepseekamr");
         assert_eq!(ok_m, "deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn changing_provider_url_clears_selected_models_and_discovery_drops_stale_ones() {
+        let mut app = QuickAgentApp::boot_headless(Size::new(1280.0, 800.0), 1.0);
+        app.state.settings_draft.providers.push(EditableProvider {
+            id: "deepseek".into(),
+            display_name: "DeepSeek".into(),
+            url: "https://api.deepseek.com/anthropic".into(),
+            api_type: "anthropic-messages".into(),
+            preset_vendor: "deepseek".into(),
+            models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()],
+            ..EditableProvider::default()
+        });
+
+        // Changing endpoint URL immediately clears previously selected models.
+        let _ = app.update(Message::SettingsProviderField(
+            0,
+            ProviderField::Url,
+            "http://192.168.99.122:8082/v1".into(),
+        ));
+        assert!(app.state.settings_draft.providers[0].models.is_empty());
+
+        // Discovery retains only models actually returned by the endpoint.
+        app.state.settings_draft.providers[0].models =
+            vec!["old-removed-model".into(), "deepseek-v4.1-flash-1214".into()];
+        app.state.settings_draft.providers[0].model_discovery = ModelDiscovery::Loading(7);
+        let _ = app.update(Message::SettingsModelsDiscovered(
+            0,
+            7,
+            Ok(vec!["deepseek-v4.1-flash-1214".into()]),
+        ));
+        assert_eq!(
+            app.state.settings_draft.providers[0].models,
+            vec!["deepseek-v4.1-flash-1214"]
+        );
+
+        // Resetting URL back to official default also clears selected models.
+        let _ = app.update(Message::SettingsResetVendorUrl(0));
+        assert!(app.state.settings_draft.providers[0].models.is_empty());
     }
 }

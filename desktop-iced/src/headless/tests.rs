@@ -40,8 +40,8 @@ fn settings_model_cards_discover_and_save_only_selected_models() {
             reader.read_exact(&mut bytes).unwrap();
             let body: Value = serde_json::from_slice(&bytes).unwrap();
             let response = if response.is_null() {
-                assert_eq!(body["providers"][0]["models"], json!(["gpt-4o", "gpt-4.1"]));
-                assert_eq!(body["orchestrator_model"], "gpt-4o");
+                assert_eq!(body["providers"][0]["models"], json!(["gpt-4.1"]));
+                assert_eq!(body["orchestrator_model"], "gpt-4.1");
                 body
             } else {
                 assert_eq!(body, json!({
@@ -61,13 +61,14 @@ fn settings_model_cards_discover_and_save_only_selected_models() {
         session.app.state.client = Some(Arc::new(client));
 
         let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::Url, "https://changed.example.test/v1".into()));
+        assert!(session.app.state.settings_draft.providers[0].models.is_empty());
         let _ = session.app.update(Message::SettingsProviderField(0, ProviderField::ApiKey, "test-key".into()));
         let _ = session.app.update(Message::SettingsModelsDiscovered(0, 0, Ok(vec!["stale".into()])));
         assert!(matches!(session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Idle));
         session.exec_action(HeadlessAction::ClickText { text: "从端点拉取".into(), index: 0, exact: true }).await.unwrap();
         assert!(matches!(&session.app.state.settings_draft.providers[0].model_discovery, ModelDiscovery::Ready(ids) if ids == &["gpt-4.1", "not-picked"]));
         session.exec_action(HeadlessAction::ClickText { text: "gpt-4.1".into(), index: 0, exact: true }).await.unwrap();
-        assert_eq!(session.app.state.settings_draft.providers[0].models, ["gpt-4o", "gpt-4.1"]);
+        assert_eq!(session.app.state.settings_draft.providers[0].models, ["gpt-4.1"]);
         session.exec_action(HeadlessAction::ClickText { text: "保存设置".into(), index: 0, exact: true }).await.unwrap();
         assert!(!session.app.state.settings_draft.dirty);
     });
