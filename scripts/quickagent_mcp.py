@@ -13,10 +13,12 @@ Windows, and macOS.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import platform
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,9 +30,12 @@ SERVER_NAME = "quickagent"
 SERVER_VERSION = "0.1.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "max_steps", "interrupted"}
+INITIAL_EVENTS_LIMIT = 240
 
 # Bypass system HTTP(S) proxies for local loopback calls.
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_KEEPALIVE_LOCK = threading.Lock()
+_KEEPALIVE_CONNS: Dict[Tuple[str, int], http.client.HTTPConnection] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +95,51 @@ def _candidate_port_files() -> List[Path]:
     return unique
 
 
+def _http_json_keepalive(
+    parsed: urllib.parse.ParseResult,
+    method: str,
+    path: str,
+    data: Optional[bytes],
+    headers: Dict[str, str],
+    timeout: float,
+) -> Optional[Tuple[int, Any]]:
+    """Reuse a persistent HTTP/1.1 connection for loopback http:// calls to avoid socket/handle churn."""
+    if parsed.scheme != "http" or not parsed.hostname:
+        return None
+    key = (parsed.hostname, parsed.port or 80)
+    full_path = (parsed.path.rstrip("/") + path) if parsed.path else path
+    req_headers = dict(headers)
+    req_headers.setdefault("Connection", "keep-alive")
+    with _KEEPALIVE_LOCK:
+        for attempt in range(2):
+            conn = _KEEPALIVE_CONNS.get(key)
+            if conn is None:
+                conn = http.client.HTTPConnection(key[0], key[1], timeout=timeout)
+                _KEEPALIVE_CONNS[key] = conn
+            else:
+                conn.timeout = timeout
+            try:
+                conn.request(method, full_path, body=data, headers=req_headers)
+                resp = conn.getresponse()
+                raw_bytes = resp.read()
+                status = resp.status
+                raw = raw_bytes.decode("utf-8", errors="replace")
+                try:
+                    body = json.loads(raw) if raw.strip() else {}
+                except Exception:
+                    body = {"error": raw} if status >= 400 else {}
+                return status, body
+            except (http.client.HTTPException, OSError):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                _KEEPALIVE_CONNS.pop(key, None)
+                if attempt == 1:
+                    raise
+    return None
+
+
 def _http_json(
     base_url: str,
     method: str,
@@ -103,6 +153,11 @@ def _http_json(
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    parsed = urllib.parse.urlparse(base_url.rstrip("/"))
+    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        res = _http_json_keepalive(parsed, method, path, data, headers, timeout)
+        if res is not None:
+            return res
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
@@ -340,104 +395,155 @@ def _extract_error_text(data: Dict[str, Any]) -> str:
     return ""
 
 
+class _TaskEventAccumulator:
+    """Incrementally folds task events using `after_seq` so polling never re-scans SQLite."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.high_water: Optional[int] = None
+        self.decided_calls: set[str] = set()
+        self.pending_approvals_by_id: Dict[str, Dict[str, Any]] = {}
+        self.pending_approval_order: List[str] = []
+        self.latest_turn: int = 0
+        self.latest_plan: List[Dict[str, Any]] = []
+        self.recent_tools: List[Dict[str, Any]] = []
+        self.tool_call_count: int = 0
+        self.assistant_messages: List[Tuple[int, str]] = []
+        self.streaming_chunks: List[str] = []
+        self.latest_error: str = ""
+        self.pending_question: Optional[Dict[str, Any]] = None
+
+    def apply_page(self, events_page: Any) -> None:
+        if not isinstance(events_page, dict):
+            return
+        if events_page.get("reset"):
+            self.reset()
+        events: List[Dict[str, Any]] = events_page.get("events", []) or []
+        hw = events_page.get("high_water")
+        if isinstance(hw, int) and (self.high_water is None or hw > self.high_water):
+            self.high_water = hw
+
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            seq = ev.get("seq")
+            if isinstance(seq, int):
+                if self.high_water is None or seq > self.high_water:
+                    self.high_water = seq
+            etype = str(ev.get("type") or "")
+            data = ev.get("data")
+            if not isinstance(data, dict):
+                data = {}
+            turn = data.get("turn")
+            if isinstance(turn, int) and turn > self.latest_turn:
+                self.latest_turn = turn
+
+            if etype == "approval/decision":
+                cid = data.get("call_id")
+                if isinstance(cid, str) and cid:
+                    self.decided_calls.add(cid)
+                    self.pending_approvals_by_id.pop(cid, None)
+            elif etype == "turn/start":
+                self.latest_plan = []
+                self.streaming_chunks = []
+                self.pending_question = None
+                self.latest_error = ""
+            elif etype in ("plan/updated", "task/plan"):
+                steps = data.get("steps")
+                if not isinstance(steps, list) and isinstance(data.get("plan"), dict):
+                    steps = data["plan"].get("steps")
+                if isinstance(steps, list):
+                    self.latest_plan = [
+                        {
+                            "title": s.get("title") or s.get("step") or s.get("label") or "",
+                            "status": s.get("status") or "pending",
+                            **({"note": s["note"]} if s.get("note") else {}),
+                        }
+                        for s in steps
+                        if isinstance(s, dict)
+                    ]
+            elif etype == "approval/request":
+                cid = data.get("call_id")
+                if isinstance(cid, str) and cid and cid not in self.decided_calls:
+                    raw_args = data.get("arguments") or ""
+                    summary = raw_args[:240] if isinstance(raw_args, str) else str(raw_args)[:240]
+                    if isinstance(raw_args, str) and raw_args.strip().startswith("{"):
+                        try:
+                            parsed = json.loads(raw_args)
+                            for k in ("cmd", "command", "program", "path", "url"):
+                                if isinstance(parsed.get(k), str) and parsed[k].strip():
+                                    summary = parsed[k].strip()
+                                    break
+                        except Exception:
+                            pass
+                    if cid not in self.pending_approvals_by_id:
+                        self.pending_approval_order.append(cid)
+                    self.pending_approvals_by_id[cid] = {
+                        "call_id": cid,
+                        "tool": data.get("tool") or "tool",
+                        "summary": summary,
+                        "review_reason": data.get("review_reason") or "",
+                        "outside_paths": data.get("outside_paths") or [],
+                        "outside_write": bool(data.get("outside_write")),
+                        "allow_project": isinstance(data.get("project"), str),
+                    }
+            elif etype in ("tool/call", "tool_call", "call/start"):
+                name = data.get("tool") or data.get("name") or (data.get("call") or {}).get("name") or "tool"
+                self.tool_call_count += 1
+                self.recent_tools.append({"seq": seq, "turn": self.latest_turn, "tool": name})
+                if len(self.recent_tools) > 30:
+                    self.recent_tools = self.recent_tools[-15:]
+            elif etype == "assistant/delta":
+                if data.get("reset"):
+                    self.streaming_chunks = []
+                delta_text = data.get("text") or data.get("content") or data.get("delta")
+                if isinstance(delta_text, str) and delta_text:
+                    self.streaming_chunks.append(delta_text)
+            elif etype in ("assistant", "assistant/message"):
+                text = _extract_message_text(data)
+                if text.strip():
+                    self.assistant_messages.append((self.latest_turn, text))
+                    if len(self.assistant_messages) > 20:
+                        self.assistant_messages = self.assistant_messages[-10:]
+                    self.streaming_chunks = []
+                uq = data.get("user_question")
+                if isinstance(uq, dict) and uq.get("options"):
+                    self.pending_question = uq
+            elif etype in ("turn/end", "task/error", "error"):
+                err = _extract_error_text(data)
+                if err:
+                    self.latest_error = err
+
+    def pending_approvals(self) -> List[Dict[str, Any]]:
+        return [
+            self.pending_approvals_by_id[cid]
+            for cid in self.pending_approval_order
+            if cid in self.pending_approvals_by_id and cid not in self.decided_calls
+        ]
+
+
 def _summarize_task(
     base_url: str,
     task_id: str,
     include_changes: bool = True,
     max_reply_chars: int = 12000,
+    acc: Optional[_TaskEventAccumulator] = None,
 ) -> Dict[str, Any]:
     encoded_id = urllib.parse.quote(task_id, safe="")
     task = _api(base_url, "GET", f"/agent/tasks/{encoded_id}")
-    events_page = _api(base_url, "GET", f"/agent/tasks/{encoded_id}/events")
-    events: List[Dict[str, Any]] = events_page.get("events", []) if isinstance(events_page, dict) else []
+    if acc is None:
+        acc = _TaskEventAccumulator()
+    if acc.high_water is not None:
+        events_path = f"/agent/tasks/{encoded_id}/events?after_seq={acc.high_water}"
+    else:
+        events_path = f"/agent/tasks/{encoded_id}/events?limit={INITIAL_EVENTS_LIMIT}"
+    events_page = _api(base_url, "GET", events_path)
+    acc.apply_page(events_page)
 
-    decided_calls = set()
-    for ev in events:
-        if ev.get("type") == "approval/decision":
-            cid = (ev.get("data") or {}).get("call_id")
-            if isinstance(cid, str) and cid:
-                decided_calls.add(cid)
-
-    pending_approvals: List[Dict[str, Any]] = []
-    latest_turn = 0
-    latest_plan: List[Dict[str, Any]] = []
-    recent_tools: List[Dict[str, Any]] = []
-    assistant_messages: List[Tuple[int, str]] = []
-    streaming_chunks: List[str] = []
-    latest_error = ""
-    pending_question: Optional[Dict[str, Any]] = None
-
-    for ev in events:
-        etype = str(ev.get("type") or "")
-        data = ev.get("data")
-        if not isinstance(data, dict):
-            data = {}
-        turn = data.get("turn")
-        if isinstance(turn, int) and turn > latest_turn:
-            latest_turn = turn
-
-        if etype == "turn/start":
-            latest_plan = []
-            streaming_chunks = []
-            pending_question = None
-            latest_error = ""
-        elif etype in ("plan/updated", "task/plan"):
-            steps = data.get("steps")
-            if not isinstance(steps, list) and isinstance(data.get("plan"), dict):
-                steps = data["plan"].get("steps")
-            if isinstance(steps, list):
-                latest_plan = [
-                    {
-                        "title": s.get("title") or s.get("step") or s.get("label") or "",
-                        "status": s.get("status") or "pending",
-                        **({"note": s["note"]} if s.get("note") else {}),
-                    }
-                    for s in steps
-                    if isinstance(s, dict)
-                ]
-        elif etype == "approval/request":
-            cid = data.get("call_id")
-            if isinstance(cid, str) and cid and cid not in decided_calls:
-                raw_args = data.get("arguments") or ""
-                summary = raw_args[:240] if isinstance(raw_args, str) else str(raw_args)[:240]
-                if isinstance(raw_args, str) and raw_args.strip().startswith("{"):
-                    try:
-                        parsed = json.loads(raw_args)
-                        for k in ("cmd", "command", "program", "path", "url"):
-                            if isinstance(parsed.get(k), str) and parsed[k].strip():
-                                summary = parsed[k].strip()
-                                break
-                    except Exception:
-                        pass
-                pending_approvals.append({
-                    "call_id": cid,
-                    "tool": data.get("tool") or "tool",
-                    "summary": summary,
-                    "review_reason": data.get("review_reason") or "",
-                    "outside_paths": data.get("outside_paths") or [],
-                    "outside_write": bool(data.get("outside_write")),
-                    "allow_project": isinstance(data.get("project"), str),
-                })
-        elif etype in ("tool/call", "tool_call", "call/start"):
-            name = data.get("tool") or data.get("name") or (data.get("call") or {}).get("name") or "tool"
-            recent_tools.append({"seq": ev.get("seq"), "turn": latest_turn, "tool": name})
-        elif etype == "assistant/delta":
-            delta_text = data.get("text") or data.get("content") or data.get("delta")
-            if isinstance(delta_text, str) and delta_text:
-                streaming_chunks.append(delta_text)
-        elif etype in ("assistant", "assistant/message"):
-            text = _extract_message_text(data)
-            if text.strip():
-                assistant_messages.append((latest_turn, text))
-                streaming_chunks = []
-            uq = data.get("user_question")
-            if isinstance(uq, dict) and uq.get("options"):
-                pending_question = uq
-        elif etype in ("turn/end", "task/error", "error"):
-            err = _extract_error_text(data)
-            if err:
-                latest_error = err
-
+    pending_approvals = acc.pending_approvals()
+    latest_turn = acc.latest_turn
     status = str(task.get("status") or "unknown")
     effective_state = status
     if status == "running" and pending_approvals:
@@ -445,12 +551,11 @@ def _summarize_task(
 
     # Latest assistant text (for current turn, or latest overall).
     latest_reply = ""
-    if assistant_messages:
-        # Prefer messages from the latest turn if available
-        turn_msgs = [txt for t, txt in assistant_messages if t == latest_turn]
-        latest_reply = "\n\n".join(turn_msgs) if turn_msgs else assistant_messages[-1][1]
-    elif streaming_chunks:
-        latest_reply = "".join(streaming_chunks)
+    if acc.assistant_messages:
+        turn_msgs = [txt for t, txt in acc.assistant_messages if t == latest_turn]
+        latest_reply = "\n\n".join(turn_msgs) if turn_msgs else acc.assistant_messages[-1][1]
+    elif acc.streaming_chunks:
+        latest_reply = "".join(acc.streaming_chunks)
 
     truncated = False
     if len(latest_reply) > max_reply_chars:
@@ -491,12 +596,12 @@ def _summarize_task(
         "permission_mode": task.get("permission_mode"),
         "workspace": task.get("workspace"),
         "prompt": task.get("prompt"),
-        "plan": latest_plan,
-        "recent_tools": recent_tools[-15:],
-        "tool_call_count": len(recent_tools),
+        "plan": acc.latest_plan,
+        "recent_tools": acc.recent_tools[-15:],
+        "tool_call_count": acc.tool_call_count,
         "pending_approvals": pending_approvals,
-        "pending_question": pending_question,
-        "error": latest_error or None,
+        "pending_question": acc.pending_question,
+        "error": acc.latest_error or None,
         "latest_reply": latest_reply,
         "reply_truncated": truncated,
         "changes": changes_summary,
@@ -507,11 +612,12 @@ def _wait_for_task(
     base_url: str,
     task_id: str,
     timeout_seconds: float,
-    poll_interval: float = 1.0,
+    poll_interval: float = 1.5,
 ) -> Dict[str, Any]:
     deadline = time.monotonic() + max(0.0, timeout_seconds)
+    acc = _TaskEventAccumulator()
     while True:
-        summary = _summarize_task(base_url, task_id, include_changes=True)
+        summary = _summarize_task(base_url, task_id, include_changes=True, acc=acc)
         if summary["status"] in TERMINAL_STATUSES:
             return summary
         if summary["pending_approvals"] or summary["pending_question"]:

@@ -99,8 +99,38 @@ impl QuickAgentApp {
                 let Some(client) = self.state.client.clone() else {
                     return Task::none();
                 };
+                self.state.refresh_tick_count = self.state.refresh_tick_count.wrapping_add(1);
+                let tick = self.state.refresh_tick_count;
+                let focused = !self.state.graphics.paused;
                 let mut batch = Vec::new();
-                if !self.state.db.action_polling {
+                let any_running = self.state.any_task_running()
+                    || self.state.is_active_running()
+                    || self.state.code_chat_is_running();
+                let should_poll_studio = |dock_active: bool, prefix: &str, allow_idle_hb: bool| {
+                    if dock_active {
+                        return true;
+                    }
+                    if !focused {
+                        return false;
+                    }
+                    if any_running && self.state.has_recent_tool_prefix(prefix) {
+                        return true;
+                    }
+                    allow_idle_hb && tick.is_multiple_of(10)
+                };
+                let poll_db = !self.state.db.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Database, "db__", true);
+                let poll_word = !self.state.word_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Word, "word__", false);
+                let poll_excel = !self.state.excel_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Excel, "excel__", false);
+                let poll_pdf = !self.state.pdf_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Pdf, "pdf__", false);
+                let poll_ppt = !self.state.ppt_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Ppt, "ppt__", false);
+                let poll_design = !self.state.design_studio.action_polling
+                    && should_poll_studio(self.state.active_dock == ActiveDock::Design, "design__", true);
+                if poll_db {
                     self.state.db.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.db.action_seq;
@@ -108,12 +138,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.db_studio_actions(after).map_err(|e|e.to_string())).await.unwrap_or_else(|e|Err(e.to_string()))
                     }, |result| Message::Db(DbMessage::ActionPoll(result))));
                 }
-                let any_running = self.state.any_task_running()
-                    || self.state.is_active_running()
-                    || self.state.code_chat_is_running();
-                if !self.state.word_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Word || any_running)
-                {
+                if poll_word {
                     self.state.word_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.word_studio.action_seq;
@@ -121,9 +146,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("word", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Word(WordMessage::ActionPoll(result))));
                 }
-                if !self.state.excel_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Excel || any_running)
-                {
+                if poll_excel {
                     self.state.excel_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.excel_studio.action_seq;
@@ -131,9 +154,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("excel", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Excel(ExcelMessage::ActionPoll(result))));
                 }
-                if !self.state.pdf_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Pdf || any_running)
-                {
+                if poll_pdf {
                     self.state.pdf_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.pdf_studio.action_seq;
@@ -141,9 +162,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("pdf", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Pdf(PdfMessage::ActionPoll(result))));
                 }
-                if !self.state.ppt_studio.action_polling
-                    && (self.state.active_dock == ActiveDock::Ppt || any_running)
-                {
+                if poll_ppt {
                     self.state.ppt_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.ppt_studio.action_seq;
@@ -151,7 +170,7 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("ppt", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Ppt(PptMessage::ActionPoll(result))));
                 }
-                if !self.state.design_studio.action_polling {
+                if poll_design {
                     self.state.design_studio.action_polling = true;
                     let action_client = client.clone();
                     let after = self.state.design_studio.action_seq;
@@ -159,8 +178,18 @@ impl QuickAgentApp {
                         tokio::task::spawn_blocking(move || action_client.plugin_studio_actions("design", after).map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string()))
                     }, |result| Message::Design(DesignMessage::ActionPoll(result))));
                 }
-                if let Some(tid) = self.state.active_task_id.clone() {
-                    if self.state.is_active_running() || self.state.visible_pending(PermissionTarget::Main).any(|p| p.receipt.is_some()) {
+                if !self.state.main_chat_polling
+                    && let Some(tid) = self.state.active_task_id.clone()
+                {
+                    let has_pending_receipt = self
+                        .state
+                        .visible_pending(PermissionTarget::Main)
+                        .any(|p| p.receipt.is_some());
+                    let sse_active = self.state.is_active_running() && !self.state.loading_task;
+                    let due_fallback_poll =
+                        has_pending_receipt || (sse_active && tick.is_multiple_of(4));
+                    if due_fallback_poll {
+                        self.state.main_chat_polling = true;
                         batch.push(self.poll_main_chat(tid));
                     }
                 }
@@ -1736,6 +1765,7 @@ impl QuickAgentApp {
         self.state.hero_mode = true;
         self.state.new_chat_permission = DEFAULT_PERMISSION_MODE.into();
         self.state.loading_task = false;
+        self.state.main_chat_polling = false;
         self.state.reset_chat_history();
         self.state.plan_expanded = None;
         self.state.chat_history_start = None;

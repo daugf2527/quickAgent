@@ -244,7 +244,33 @@ impl Runtime {
         self.heap.collect(&roots)?;
         let heap = &self.heap;
         self.throw_sites.retain(|id, _| heap.get(*id).is_ok());
+        self.sync_memory_telemetry();
         Ok(())
+    }
+
+    pub fn named_buffers_bytes(&self) -> usize {
+        self.named_buffers.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+
+    pub fn estimated_memory_bytes(&self) -> usize {
+        self.heap
+            .estimated_bytes()
+            .saturating_add(self.named_buffers_bytes())
+            .saturating_add(self.log_bytes)
+    }
+
+    pub fn sync_memory_telemetry(&mut self) {
+        let bytes = self.estimated_memory_bytes();
+        self.memory_lease.update(bytes);
+    }
+
+    /// Reclaim unreachable heap nodes before persisting a durable snapshot to SQLite.
+    pub fn compact_for_snapshot(&mut self) {
+        if self.heap.has_uncollected() {
+            let _ = self.collect_garbage();
+        } else {
+            self.sync_memory_telemetry();
+        }
     }
     fn work_site(&self) -> Option<(String, Location)> {
         self.frames.iter().rev().find_map(|frame| {
@@ -317,7 +343,23 @@ impl Runtime {
 
     /// Mount named raw text buffers (from `run_js({ code, buffers })`) into the
     /// turn-scoped in-memory buffer store and return `(id, line_count, byte_len)` receipts.
-    pub fn mount_buffers(&mut self, buffers: BTreeMap<String, String>) -> Vec<(String, usize, usize)> {
+    pub fn mount_buffers(
+        &mut self,
+        buffers: BTreeMap<String, String>,
+    ) -> Result<Vec<(String, usize, usize)>> {
+        let mut projected = self.named_buffers_bytes();
+        for (id, content) in &buffers {
+            if let Some(existing) = self.named_buffers.get(id) {
+                projected = projected.saturating_sub(id.len() + existing.len());
+            }
+            projected = projected.saturating_add(id.len() + content.len());
+        }
+        ensure!(
+            projected <= super::runtime::MAX_NAMED_BUFFERS_BYTES,
+            "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {} MiB); delete unused buffers with buf.delete(id) or write large content directly to workspace files",
+            projected as f64 / (1024.0 * 1024.0),
+            super::runtime::MAX_NAMED_BUFFERS_BYTES / (1024 * 1024),
+        );
         let mut mounted = Vec::with_capacity(buffers.len());
         for (id, content) in buffers {
             let lines = if content.is_empty() { 0 } else { content.lines().count() };
@@ -325,7 +367,8 @@ impl Runtime {
             self.named_buffers.insert(id.clone(), content);
             mounted.push((id, lines, bytes));
         }
-        mounted
+        self.sync_memory_telemetry();
+        Ok(mounted)
     }
 
     /// Synchronous native implementation of the built-in `buf.*` RAM-disk namespace.
@@ -412,12 +455,26 @@ impl Runtime {
                 let id = str_arg(0, "id")?;
                 ensure!(!id.trim().is_empty(), "buf.set() requires a non-empty buffer id");
                 let content = str_arg(1, "content")?;
+                let existing = self.named_buffers.get(&id).map_or(0, |s| id.len() + s.len());
+                let projected = self
+                    .named_buffers_bytes()
+                    .saturating_sub(existing)
+                    .saturating_add(id.len() + content.len());
+                ensure!(
+                    projected <= super::runtime::MAX_NAMED_BUFFERS_BYTES,
+                    "VM_BUFFER_LIMIT_EXCEEDED: buf.* storage would reach {:.1} MiB (limit {} MiB); call buf.delete(id) or write large content to workspace files",
+                    projected as f64 / (1024.0 * 1024.0),
+                    super::runtime::MAX_NAMED_BUFFERS_BYTES / (1024 * 1024),
+                );
                 self.named_buffers.insert(id, content);
+                self.sync_memory_telemetry();
                 Ok(VmValue::Undefined)
             }
             "delete" => {
                 let id = str_arg(0, "id")?;
-                Ok(VmValue::Boolean(self.named_buffers.remove(&id).is_some()))
+                let removed = self.named_buffers.remove(&id).is_some();
+                self.sync_memory_telemetry();
+                Ok(VmValue::Boolean(removed))
             }
             other => bail!("TypeError: buf.{other} is not a function"),
         }

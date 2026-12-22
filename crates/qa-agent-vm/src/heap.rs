@@ -63,6 +63,13 @@ const GC_MIN_PRESSURE: usize = 32 * 1024 * 1024;
 const GC_PRESSURE_PER_LIVE_NODE: usize = 64;
 /// Shorter strings are covered by the node-growth trigger.
 const GC_LARGE_VALUE_BYTES: usize = 1024;
+/// Hard JS VM heap safety guardrails (checked between instructions after GC,
+/// with a 2x hard ceiling inside `allocate`/`append`/`set_property` so a
+/// single runaway allocation can never exhaust host RAM).
+pub(super) const MAX_HEAP_NODES: usize = 2_000_000;
+pub(super) const MAX_HEAP_PAYLOAD_BYTES: usize = 256 * 1024 * 1024;
+const HARD_ALLOC_NODE_CEILING: usize = MAX_HEAP_NODES * 2;
+const HARD_ALLOC_BYTE_CEILING: usize = MAX_HEAP_PAYLOAD_BYTES * 2;
 
 /// `VM_GC_STRESS=1 cargo test agent_program` collects on every heartbeat, so
 /// a heap side table or runtime field missing from the roots fails quickly.
@@ -173,6 +180,8 @@ pub(super) struct Heap {
     gc_pressure: usize,
     #[serde(skip)]
     gc_pressure_limit: usize,
+    #[serde(skip)]
+    live_payload_bytes: usize,
     #[cfg(test)]
     #[serde(skip)]
     pub(super) gc_collections: usize,
@@ -554,12 +563,34 @@ impl Heap {
     }
 
     pub(super) fn allocate(&mut self, node: HeapNode) -> Result<HeapId> {
+        let added_bytes = node_bytes(&node);
+        ensure!(
+            self.nodes.len() < HARD_ALLOC_NODE_CEILING
+                && self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
+            "VM_MEMORY_LIMIT_EXCEEDED: JS VM heap allocation exceeded hard ceiling ({} MiB / {} nodes); clear large variables and process in smaller chunks",
+            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
+            HARD_ALLOC_NODE_CEILING,
+        );
         let id = HeapId(self.next_id);
         self.next_id = self.next_id.checked_add(1).context("heap id exhausted")?;
-        self.add_pressure(node_bytes(&node));
+        self.add_pressure(added_bytes);
         self.nodes.insert(id, node);
         self.initialize_node(id)?;
         Ok(id)
+    }
+
+    pub(super) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.live_payload_bytes
+            .saturating_add(self.gc_pressure)
+            .saturating_add(self.nodes.len().saturating_mul(std::mem::size_of::<HeapNode>()))
+    }
+
+    pub(super) fn exceeds_memory_limit(&self) -> bool {
+        self.nodes.len() > MAX_HEAP_NODES || self.estimated_bytes() > MAX_HEAP_PAYLOAD_BYTES
     }
 
     pub(super) fn get(&self, id: HeapId) -> Result<&HeapNode> {
@@ -685,6 +716,7 @@ impl Heap {
         self.deleted_properties.retain(|id,_|live.contains(id));
         self.non_extensible.retain(|id|live.contains(id));
         let live_nodes = self.nodes.len();
+        self.live_payload_bytes = self.nodes.values().map(node_bytes).sum();
         self.gc_live_nodes = live_nodes;
         self.gc_next_nodes = live_nodes + live_nodes.max(GC_MIN_NODE_GROWTH);
         self.gc_pressure = 0;
@@ -696,7 +728,13 @@ impl Heap {
 
     pub(super) fn append(&mut self, id: HeapId, items: Vec<VmValue>) -> Result<usize> {
         self.ensure_writable(id)?;
-        self.add_pressure(items_bytes(&items));
+        let added_bytes = items_bytes(&items);
+        ensure!(
+            self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
+            "VM_MEMORY_LIMIT_EXCEEDED: array append exceeded JS VM hard memory ceiling ({} MiB)",
+            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
+        );
+        self.add_pressure(added_bytes);
         match self.nodes.get_mut(&id).context("unknown heap reference")? {
             HeapNode::Array(values) => {
                 values.extend(items);
@@ -707,7 +745,13 @@ impl Heap {
     }
 
     pub(super) fn set_property(&mut self, id: HeapId, key: String, value: VmValue) -> Result<()> {
-        self.add_pressure(value_bytes(&value));
+        let added_bytes = value_bytes(&value);
+        ensure!(
+            self.estimated_bytes().saturating_add(added_bytes) <= HARD_ALLOC_BYTE_CEILING,
+            "VM_MEMORY_LIMIT_EXCEEDED: property write exceeded JS VM hard memory ceiling ({} MiB)",
+            HARD_ALLOC_BYTE_CEILING / (1024 * 1024),
+        );
+        self.add_pressure(added_bytes);
         if key == "lastIndex" {
             if let Some(descriptor) = self.regex_descriptor(id) {
                 return self.set_property(descriptor, key, value);

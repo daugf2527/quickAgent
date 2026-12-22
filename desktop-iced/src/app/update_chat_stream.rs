@@ -38,6 +38,7 @@ impl QuickAgentApp {
                 self.state.switch_main_draft(mode, Some(task_id.clone()));
                 // Instant clear + loading state (0ms UI blocking — prevents GPUI-style waterfall freeze!)
                 self.state.loading_task = true;
+                self.state.main_chat_polling = false;
                 self.state.reset_chat_history();
                 self.state.chat_history_start = None;
                 self.state.plan_expanded = None;
@@ -153,6 +154,7 @@ impl QuickAgentApp {
                 task,
                 events,
             } => {
+                self.state.main_chat_polling = false;
                 if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
                     return Task::none();
                 }
@@ -204,6 +206,7 @@ impl QuickAgentApp {
                 reset,
                 high_water,
             } => {
+                self.state.main_chat_polling = false;
                 if self.state.active_task_id.as_deref() != Some(task_id.as_str()) {
                     return Task::none();
                 }

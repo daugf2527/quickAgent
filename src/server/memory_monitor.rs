@@ -28,6 +28,8 @@ pub struct ProcessMemorySample {
     pub pss_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threads: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handles: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -39,7 +41,15 @@ pub struct BackendMemorySnapshot {
     pub pss_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threads: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handles: Option<u32>,
     pub active_tasks: usize,
+    #[serde(default)]
+    pub vm_heap_bytes: u64,
+    #[serde(default)]
+    pub db_bytes: u64,
+    #[serde(default)]
+    pub db_wal_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +64,8 @@ pub struct PluginMemorySnapshot {
     pub pss_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threads: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handles: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,6 +158,7 @@ impl MemoryMonitor {
                 peak_rss_bytes: sample.peak_rss_bytes,
                 pss_bytes: sample.pss_bytes,
                 threads: sample.threads,
+                handles: sample.handles,
             });
         }
 
@@ -219,6 +232,9 @@ impl MemoryMonitor {
             );
         }
 
+        let vm_heap_bytes = qa_agent_vm::total_live_vm_bytes();
+        let (db_bytes, db_wal_bytes) = sample_sqlite_db_sizes(state.workspace.root());
+
         MemoryDiagnosticsSnapshot {
             sampled_at_ms: now_ms,
             platform: std::env::consts::OS.to_owned(),
@@ -230,7 +246,11 @@ impl MemoryMonitor {
                 peak_rss_bytes: backend_peak_bytes,
                 pss_bytes: backend_sample.pss_bytes,
                 threads: backend_sample.threads,
+                handles: backend_sample.handles,
                 active_tasks,
+                vm_heap_bytes,
+                db_bytes,
+                db_wal_bytes,
             },
             plugins,
             plugins_total_rss_bytes,
@@ -272,6 +292,17 @@ fn bytes_to_mb_rounded(bytes: u64) -> f64 {
     ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
 }
 
+fn sample_sqlite_db_sizes(root: &std::path::Path) -> (u64, u64) {
+    let dir = root.join(".codex-workspace-mcp");
+    let db_bytes = std::fs::metadata(dir.join("codex_state.db"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let wal_bytes = std::fs::metadata(dir.join("codex_state.db-wal"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    (db_bytes, wal_bytes)
+}
+
 #[cfg(target_os = "linux")]
 pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -279,12 +310,16 @@ pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
     let pss_bytes = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))
         .ok()
         .and_then(|raw| parse_linux_smaps_rollup_pss(&raw));
+    let handles = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .ok()
+        .map(|entries| entries.count().min(u32::MAX as usize) as u32);
     Some(ProcessMemorySample {
         pid,
         rss_bytes,
         peak_rss_bytes: peak_rss_bytes.max(rss_bytes),
         pss_bytes,
         threads,
+        handles,
     })
 }
 
@@ -327,13 +362,46 @@ pub(crate) fn parse_linux_smaps_rollup_pss(raw: &str) -> Option<u64> {
 }
 
 #[cfg(windows)]
+fn windows_process_thread_count(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                if entry.th32ProcessID == pid {
+                    found = Some(entry.cntThreads);
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(windows)]
 pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        GetCurrentProcess, GetProcessHandleCount, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_VM_READ,
     };
 
     unsafe {
@@ -358,6 +426,9 @@ pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
             (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
             counters.cb,
         );
+        let mut handle_count: u32 = 0;
+        let handles = (GetProcessHandleCount(handle, &mut handle_count) != 0)
+            .then_some(handle_count);
         if !is_self {
             CloseHandle(handle);
         }
@@ -367,12 +438,14 @@ pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
         let rss_bytes = counters.WorkingSetSize as u64;
         let peak_rss_bytes = (counters.PeakWorkingSetSize as u64).max(rss_bytes);
         let pss_bytes = (counters.PrivateUsage > 0).then_some(counters.PrivateUsage as u64);
+        let threads = windows_process_thread_count(pid);
         Some(ProcessMemorySample {
             pid,
             rss_bytes,
             peak_rss_bytes,
             pss_bytes,
-            threads: None,
+            threads,
+            handles,
         })
     }
 }
@@ -401,6 +474,7 @@ pub fn sample_process_memory(pid: u32) -> Option<ProcessMemorySample> {
             peak_rss_bytes,
             pss_bytes: None,
             threads: None,
+            handles: None,
         })
     }
 }

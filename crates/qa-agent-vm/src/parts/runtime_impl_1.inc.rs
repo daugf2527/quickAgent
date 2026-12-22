@@ -549,6 +549,7 @@ impl Runtime {
             segment_started_at: None,
             loop_guard: BTreeMap::new(),
             next_segment: 0,
+            memory_lease: VmMemoryLease::default(),
         })
     }
     /// Virtual calls become durable AI task scopes; ordinary calls use frames.

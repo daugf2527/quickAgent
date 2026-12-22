@@ -15,6 +15,8 @@ pub struct SelfProcessMemory {
     pub peak_rss_bytes: u64,
     pub pss_bytes: Option<u64>,
     pub threads: Option<u32>,
+    #[serde(default)]
+    pub handles: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,7 +29,15 @@ pub struct BackendMemoryInfo {
     #[serde(default)]
     pub threads: Option<u32>,
     #[serde(default)]
+    pub handles: Option<u32>,
+    #[serde(default)]
     pub active_tasks: usize,
+    #[serde(default)]
+    pub vm_heap_bytes: u64,
+    #[serde(default)]
+    pub db_bytes: u64,
+    #[serde(default)]
+    pub db_wal_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +52,8 @@ pub struct PluginMemoryInfo {
     pub pss_bytes: Option<u64>,
     #[serde(default)]
     pub threads: Option<u32>,
+    #[serde(default)]
+    pub handles: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,12 +240,16 @@ pub fn sample_self_memory() -> Option<SelfProcessMemory> {
                     .map(|kb| kb.saturating_mul(1024))
             })
         });
+    let handles = std::fs::read_dir("/proc/self/fd")
+        .ok()
+        .map(|entries| entries.count().min(u32::MAX as usize) as u32);
     Some(SelfProcessMemory {
         pid: std::process::id(),
         rss_bytes,
         peak_rss_bytes,
         pss_bytes,
         threads,
+        handles,
     })
 }
 
@@ -242,19 +258,23 @@ pub fn sample_self_memory() -> Option<SelfProcessMemory> {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
     unsafe {
+        let process = GetCurrentProcess();
         let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
         counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         if K32GetProcessMemoryInfo(
-            GetCurrentProcess(),
+            process,
             (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
             counters.cb,
         ) == 0
         {
             return None;
         }
+        let mut handle_count: u32 = 0;
+        let handles = (GetProcessHandleCount(process, &mut handle_count) != 0)
+            .then_some(handle_count);
         let rss_bytes = counters.WorkingSetSize as u64;
         let peak_rss_bytes = (counters.PeakWorkingSetSize as u64).max(rss_bytes);
         let pss_bytes = (counters.PrivateUsage > 0).then_some(counters.PrivateUsage as u64);
@@ -264,6 +284,7 @@ pub fn sample_self_memory() -> Option<SelfProcessMemory> {
             peak_rss_bytes,
             pss_bytes,
             threads: None,
+            handles,
         })
     }
 }
@@ -292,6 +313,7 @@ pub fn sample_self_memory() -> Option<SelfProcessMemory> {
             peak_rss_bytes,
             pss_bytes: None,
             threads: None,
+            handles: None,
         })
     }
 }

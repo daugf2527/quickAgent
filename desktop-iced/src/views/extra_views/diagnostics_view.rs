@@ -114,13 +114,24 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
     .style(move |_| super::modal_settings::settings_card(p, 14.0));
 
     let frontend_card = if let Some(fe) = &diag.frontend {
+        let same_pid_backend = diag
+            .backend_report
+            .as_ref()
+            .filter(|rep| rep.backend.pid == fe.pid);
+        let fe_threads = fe
+            .threads
+            .or_else(|| same_pid_backend.and_then(|rep| rep.backend.threads));
+        let fe_handles = fe
+            .handles
+            .or_else(|| same_pid_backend.and_then(|rep| rep.backend.handles));
         process_card(
             "quickagent-iced（桌面前端）",
             fe.pid,
             fe.rss_bytes,
             fe.peak_rss_bytes.max(diag.frontend_peak_bytes),
             fe.pss_bytes,
-            fe.threads,
+            fe_threads,
+            fe_handles,
             None,
             p,
         )
@@ -129,7 +140,18 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
     };
 
     let backend_card = if let Some(rep) = &diag.backend_report {
-        let extra = format!("活跃任务/VM {}", rep.backend.active_tasks);
+        let mut extra_parts = vec![format!("活跃任务/VM {}", rep.backend.active_tasks)];
+        extra_parts.push(format!(
+            "VM 堆 {}",
+            format_bytes_detailed(rep.backend.vm_heap_bytes)
+        ));
+        if rep.backend.db_bytes > 0 || rep.backend.db_wal_bytes > 0 {
+            extra_parts.push(format!(
+                "DB {} · WAL {}",
+                format_bytes_detailed(rep.backend.db_bytes),
+                format_bytes_detailed(rep.backend.db_wal_bytes),
+            ));
+        }
         process_card(
             "codex-workspace-mcp（后端 + JS VM）",
             rep.backend.pid,
@@ -137,7 +159,8 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
             rep.backend.peak_rss_bytes,
             rep.backend.pss_bytes,
             rep.backend.threads,
-            Some(extra),
+            rep.backend.handles,
+            Some(extra_parts.join(" · ")),
             p,
         )
     } else {
@@ -189,6 +212,10 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
                     .threads
                     .map(|t| format!(" · {t} 线程"))
                     .unwrap_or_default();
+                let handles_str = pl
+                    .handles
+                    .map(|h| format!(" · {h} 句柄"))
+                    .unwrap_or_default();
                 plugin_col = plugin_col.push(
                     container(
                         row![
@@ -197,7 +224,7 @@ pub(super) fn view_memory_diagnostics_tab<'a>(
                                     .size(12.5)
                                     .font(semibold_font())
                                     .color(ink1),
-                                text(format!("PID {}{port_str}{threads_str}", pl.pid))
+                                text(format!("PID {}{port_str}{threads_str}{handles_str}", pl.pid))
                                     .size(11.0)
                                     .font(mono_font())
                                     .color(ink3),
@@ -270,6 +297,7 @@ fn process_card<'a>(
     peak_rss_bytes: u64,
     pss_bytes: Option<u64>,
     threads: Option<u32>,
+    handles: Option<u32>,
     extra: Option<String>,
     p: Palette,
 ) -> Element<'a, Message> {
@@ -283,6 +311,9 @@ fn process_card<'a>(
     }
     if let Some(t) = threads {
         meta_parts.push(format!("{t} 线程"));
+    }
+    if let Some(h) = handles {
+        meta_parts.push(format!("{h} 句柄"));
     }
     if let Some(ex) = extra {
         meta_parts.push(ex);

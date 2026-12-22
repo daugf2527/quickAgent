@@ -320,6 +320,8 @@ impl QuickAgentApp {
             chat_has_more_history: false,
             chat_oldest_seq: None,
             loading_earlier_chat: false,
+            main_chat_polling: false,
+            refresh_tick_count: 0,
             chat_scrolled_away: false,
             chat_disclosure_revision: 0,
 
@@ -665,9 +667,10 @@ impl QuickAgentApp {
             _ => None,
         });
 
-        // Adaptive refresh: fast 1.2s poll ONLY while a task is actively running;
+        // Adaptive refresh: fast 1.2s poll while focused & running; relaxed 4s poll when
+        // unfocused/minimized (reduces background Iced/wgpu DX12 wakeups while SSE streams);
         // zero-overhead gentle 8s sync when idle.
-        let poll_interval = if self.state.is_active_running()
+        let active_work = self.state.is_active_running()
             || self.state.any_task_running()
             || self.state.sending
             || self.state.code_chat_is_running()
@@ -675,9 +678,13 @@ impl QuickAgentApp {
             || [PermissionTarget::Main, PermissionTarget::CodeChat].into_iter()
                 .any(|target| self.state.visible_pending(target).next().is_some())
             || self.state.blueprint.agent.running
-            || self.state.blueprint.agent.sending
-        {
-            Duration::from_millis(1200)
+            || self.state.blueprint.agent.sending;
+        let poll_interval = if active_work {
+            if self.state.graphics.paused {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_millis(1200)
+            }
         } else {
             Duration::from_secs(8)
         };

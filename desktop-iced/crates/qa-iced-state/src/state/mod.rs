@@ -298,6 +298,8 @@ pub struct AppRuntime {
     pub chat_has_more_history: bool,
     pub chat_oldest_seq: Option<i64>,
     pub loading_earlier_chat: bool,
+    pub main_chat_polling: bool,
+    pub refresh_tick_count: u64,
     pub chat_scrolled_away: bool,
     pub chat_disclosure_revision: u64,
 
@@ -374,6 +376,19 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
+    /// Returns true if any recent tool block in the active transcript matches `prefix`
+    /// (e.g. `"design__"`, `"word__"`), allowing `RefreshTick` to skip idle studio HTTP polls.
+    pub fn has_recent_tool_prefix(&self, prefix: &str) -> bool {
+        self.transcript_blocks
+            .iter()
+            .rev()
+            .take(48)
+            .any(|blk| match blk {
+                TranscriptBlock::Tool { name, .. } => name.starts_with(prefix),
+                _ => false,
+            })
+    }
+
     pub fn daily_report_available(&self) -> bool {
         self.plugins_inventory
             .as_ref()

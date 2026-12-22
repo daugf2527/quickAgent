@@ -334,8 +334,41 @@ impl<'s, 'a> JsStepRunner<'s, 'a> {
         let buf_receipt = if buffers.is_empty() {
             None
         } else {
-            let mounted = runtime.mount_buffers(buffers);
-            model_call::format_mounted_buffers_receipt(&mounted)
+            match runtime.mount_buffers(buffers) {
+                Ok(mounted) => model_call::format_mounted_buffers_receipt(&mounted),
+                Err(buf_err) => {
+                    let msg = format!("{buf_err:#}");
+                    append_event(
+                        s,
+                        "program/source_invalid",
+                        json!({
+                            "actor": "agent",
+                            "turn": s.turn,
+                            "step": step,
+                            "code": "VM_BUFFER_LIMIT_EXCEEDED",
+                            "error": msg,
+                            "diagnostic": {"error": msg},
+                            "source": source,
+                        }),
+                        false,
+                    )
+                    .await?;
+                    w.program = Some(runtime);
+                    w.pending_visual_previews.clear();
+                    w.context_doc.record_rejection(
+                        assistant_msg,
+                        call_id,
+                        "VM_BUFFER_LIMIT_EXCEEDED",
+                        &msg,
+                    );
+                    let mut fail_obs = runtime_nudges::StepObservation::new(step);
+                    fail_obs.failed = true;
+                    fail_obs.llm_ms = llm_ms;
+                    record_step_nudge(w, &fail_obs, libs);
+                    context.save_window(w).await?;
+                    return Ok(StepFlow::Continue);
+                }
+            }
         };
         let pre_fps = runtime.user_binding_fingerprints();
         let log_start = runtime.logs_len();

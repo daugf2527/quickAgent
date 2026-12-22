@@ -634,6 +634,7 @@ mod chat_continuation_tests {
             peak_rss_bytes: 120 * 1024 * 1024,
             pss_bytes: Some(90 * 1024 * 1024),
             threads: Some(8),
+            handles: Some(140),
         });
         let report = crate::kernel::MemoryDiagnosticsReport {
             sampled_at_ms: 1_796_261_234_567,
@@ -646,7 +647,11 @@ mod chat_continuation_tests {
                 peak_rss_bytes: 60 * 1024 * 1024,
                 pss_bytes: Some(36 * 1024 * 1024),
                 threads: Some(12),
+                handles: Some(180),
                 active_tasks: 2,
+                vm_heap_bytes: 12 * 1024 * 1024,
+                db_bytes: 6 * 1024 * 1024,
+                db_wal_bytes: 512 * 1024,
             },
             plugins: vec![crate::kernel::PluginMemoryInfo {
                 id: "db".into(),
@@ -656,6 +661,7 @@ mod chat_continuation_tests {
                 peak_rss_bytes: 5 * 1024 * 1024,
                 pss_bytes: Some(4 * 1024 * 1024),
                 threads: Some(3),
+                handles: Some(32),
             }],
             plugins_total_rss_bytes: 5 * 1024 * 1024,
             plugins_peak_rss_bytes: 5 * 1024 * 1024,

@@ -25,7 +25,7 @@ pub use compiler::{
     compile, compile_body, compile_body_with_scope, compile_entry, compile_segment,
     compile_with_libraries, uncalled_functions,
 };
-pub use runtime::{Action, Runtime, State};
+pub use runtime::{Action, Runtime, State, total_live_vm_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
