@@ -190,6 +190,9 @@ pub fn is_retryable_stream_transport_error(error: &anyhow::Error) -> bool {
         return false;
     }
     for cause in error.chain() {
+        if cause.downcast_ref::<ModelTimeout>().is_some() {
+            return true;
+        }
         if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
             if matches!(
                 io_err.kind(),
@@ -737,6 +740,9 @@ mod tests {
         assert_eq!(transient(&status(503), true), None, "part of the answer already arrived");
         let timeout = anyhow::Error::new(ModelTimeout { phase: "awaiting_headers", limit_ms: 1 });
         assert_eq!(transient(&timeout, false).as_deref(), Some("no answer in time"));
+        assert!(is_retryable_stream_transport_error(&timeout));
+        let idle_timeout = anyhow::Error::new(ModelTimeout { phase: "output_idle", limit_ms: 1 });
+        assert!(is_retryable_stream_transport_error(&idle_timeout));
         assert_eq!(transient(&anyhow::anyhow!("cancelled"), false), None);
         assert_eq!(transient(&anyhow::anyhow!("model stream ended without completion"), false).as_deref(), Some("connection lost"));
         let unavailable = ModelUnavailable { reason: "could not connect".into(), attempts: 4 };
