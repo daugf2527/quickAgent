@@ -1053,3 +1053,29 @@
         cleanup(&root,context.task_id()).await;
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn user_data_dir_arg_strips_windows_verbatim_prefix() {
+        assert_eq!(
+            format_user_data_dir_arg(Path::new(r"\\?\C:\Users\Alice\.config\grow\browser-profile\work")),
+            r"--user-data-dir=C:\Users\Alice\.config\grow\browser-profile\work"
+        );
+        assert_eq!(
+            format_user_data_dir_arg(Path::new(r"\\?\UNC\fileserver\share\profile")),
+            r"--user-data-dir=\\fileserver\share\profile"
+        );
+        assert_eq!(
+            format_user_data_dir_arg(Path::new("/tmp/codex-agent-browser-123")),
+            "--user-data-dir=/tmp/codex-agent-browser-123"
+        );
+    }
+
+    #[test]
+    fn page_load_ready_accepts_complete_and_graceful_interactive_with_content() {
+        assert_eq!(page_load_required_stable(0, "complete", true, true, false, 0), Some(2));
+        assert_eq!(page_load_required_stable(5, "interactive", false, true, false, 500), None);
+        assert_eq!(page_load_required_stable(24, "interactive", false, true, false, 120), Some(3));
+        assert_eq!(page_load_required_stable(30, "interactive", false, true, false, 20), None);
+        assert_eq!(page_load_required_stable(30, "complete", true, true, true, 500), None);
+        assert_eq!(page_load_required_stable(30, "complete", true, false, false, 500), None);
+    }
