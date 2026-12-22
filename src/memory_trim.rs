@@ -53,6 +53,14 @@ pub fn reclaim_memory() {
     unsafe {
         libc::malloc_trim(0);
     }
+    #[cfg(windows)]
+    // SAFETY: K32EmptyWorkingSet on the current process trims unused working-set
+    // pages back to the OS standby list without invalidating live allocations.
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
 }
 
 pub(crate) fn collect(force: bool) {
@@ -108,7 +116,8 @@ impl Drop for TurnMemory {
 pub(crate) async fn idle_maintenance(stop: tokio_util::sync::CancellationToken) {
     let mut ticks = tokio::time::interval(std::time::Duration::from_secs(15));
     ticks.tick().await;
-    let mut idle_ticks = 0;
+    let mut idle_ticks = 0usize;
+    let mut active_ticks = 0usize;
     loop {
         tokio::select! {
             _ = stop.cancelled() => break,
@@ -116,11 +125,14 @@ pub(crate) async fn idle_maintenance(stop: tokio_util::sync::CancellationToken) 
                 let evicted = crate::tools::workspace_changes::evict_idle_snapshot_cache();
                 if ACTIVE_TURNS.is_idle() {
                     idle_ticks += 1;
+                    active_ticks = 0;
                 } else {
                     idle_ticks = 0;
+                    active_ticks += 1;
                 }
-                if evicted || idle_ticks == 4 {
+                if evicted || idle_ticks >= 4 || active_ticks >= 4 {
                     idle_ticks = 0;
+                    active_ticks = 0;
                     collect(false);
                 }
             }

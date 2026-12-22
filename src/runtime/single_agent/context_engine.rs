@@ -323,6 +323,14 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         if s.scope != "main" {
             return Ok(0);
         }
+        let task_check = s.task.to_owned();
+        let has_pending = db(s.state.workspace.root(), move |conn| {
+            crate::context::interjections::pending(conn, &task_check)
+        })
+        .await?;
+        if !has_pending {
+            return Ok(0);
+        }
         let task = s.task.to_owned();
         let scope = s.scope.clone();
         let mut draft = w.clone();

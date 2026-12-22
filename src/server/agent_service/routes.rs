@@ -853,7 +853,12 @@ pub(crate) async fn read_task_events(
             let (events, high_water) = history_events(&conn, &task_id, include_debug)?;
             (events, false, high_water)
         };
-        Ok(TaskEventsPage { events, reset, high_water })
+        let page = TaskEventsPage { events, reset, high_water };
+        drop(conn);
+        if after_seq.is_none() && page.events.len() > 64 {
+            crate::memory_trim::collect(false);
+        }
+        Ok(page)
     }).await?
 }
 
