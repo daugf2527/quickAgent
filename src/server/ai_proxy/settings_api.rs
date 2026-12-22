@@ -515,13 +515,14 @@ pub(super) fn save_settings(
                     == capability.reasoning_efforts.len(),
                 "provider {id} model {model} has duplicate reasoning efforts"
             );
-            anyhow::ensure!(
-                capability
+            if let Some(effort) = capability.default_effort.as_deref()
+                && !capability.reasoning_efforts.iter().any(|e| e == effort)
+            {
+                capability.default_effort = builtin
                     .default_effort
-                    .as_ref()
-                    .is_none_or(|effort| capability.reasoning_efforts.contains(effort)),
-                "provider {id} model {model} default effort is not in its supported levels"
-            );
+                    .clone()
+                    .filter(|e| capability.reasoning_efforts.contains(e));
+            }
             anyhow::ensure!(
                 capability
                     .context_window
@@ -679,15 +680,16 @@ pub(super) fn save_settings(
                 .model_capabilities
                 .get(provider)
                 .and_then(|m| m.get(model))
+                && !cap.reasoning_efforts.is_empty()
+                && target
+                    .reasoning_effort
+                    .as_ref()
+                    .is_some_and(|e| !cap.reasoning_efforts.contains(e))
             {
-                anyhow::ensure!(
-                    cap.reasoning_efforts.is_empty()
-                        || target
-                            .reasoning_effort
-                            .as_ref()
-                            .is_none_or(|e| cap.reasoning_efforts.contains(e)),
-                    "dedicated task model does not support this reasoning effort"
-                );
+                // Auto-clear stale/incompatible effort instead of deadlocking
+                // unrelated settings saves (e.g. switching vendor presets or
+                // picking a DeepSeek model that only supports low/high/max).
+                target.reasoning_effort = None;
             }
         }
     }
@@ -757,17 +759,19 @@ pub(super) fn save_settings(
                 .and_then(|model| models.get(model))
         });
     if let Some(capability) = selected_capability {
-        anyhow::ensure!(
-            config
-                .reasoning_effort
-                .as_ref()
-                .is_none_or(|effort| capability.reasoning_efforts.contains(effort)),
-            "selected model does not support this reasoning effort"
-        );
-        anyhow::ensure!(
-            !config.fast_mode || capability.fast_mode,
-            "selected model does not support fast mode"
-        );
+        if config
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(|effort| !capability.reasoning_efforts.contains(effort))
+        {
+            config.reasoning_effort = capability
+                .default_effort
+                .clone()
+                .filter(|effort| capability.reasoning_efforts.contains(effort));
+        }
+        if config.fast_mode && !capability.fast_mode {
+            config.fast_mode = false;
+        }
     } else {
         config.reasoning_effort = None;
         config.fast_mode = false;
