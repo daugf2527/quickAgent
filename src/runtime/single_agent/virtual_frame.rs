@@ -505,8 +505,14 @@ async fn run_virtual_loop(
         let buf_receipt = if buffers.is_empty() {
             None
         } else {
-            let mounted = runtime.mount_buffers(buffers);
-            model_call::format_mounted_buffers_receipt(&mounted)
+            match runtime.mount_buffers(buffers) {
+                Ok(mounted) => model_call::format_mounted_buffers_receipt(&mounted),
+                Err(buf_err) => {
+                    let msg = format!("{buf_err:#}");
+                    doc.record_rejection(assistant_msg, call_id, "VM_BUFFER_LIMIT_EXCEEDED", &msg);
+                    continue;
+                }
+            }
         };
         let pre_fps = runtime.user_binding_fingerprints();
         let log_start = runtime.logs_len();

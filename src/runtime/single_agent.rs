@@ -256,7 +256,7 @@ impl AgentTurnRunner<'_> {
                     .await?;
                     w.context_doc
                         .record_rejection(assistant_msg, call_id, code, &message);
-                    context.save_window(&w).await?;
+                    context.save_window(&mut w).await?;
                 }
                 NextAction::FinalReply(markdown) => {
                     if context
@@ -330,7 +330,7 @@ impl AgentTurnRunner<'_> {
         }
 
         // Reached max_rounds (mainly test cap); persist current state cleanly.
-        context.save_window(&w).await?;
+        context.save_window(&mut w).await?;
         Ok(())
     }
 }

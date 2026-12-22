@@ -13,6 +13,46 @@ pub(super) use generators::Generator;
 
 /// Capture is program memory, independent of any AI's context budget.
 pub const CONSOLE_CAPTURE_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+/// Hard ceiling for total bytes stored across all turn-scoped `buf.*` buffers.
+pub const MAX_NAMED_BUFFERS_BYTES: usize = 128 * 1024 * 1024;
+
+static TOTAL_LIVE_VM_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Best-effort total live memory (heap + `buf.*` + console logs) across all active JS VMs.
+pub fn total_live_vm_bytes() -> u64 {
+    TOTAL_LIVE_VM_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Debug, Default)]
+pub(super) struct VmMemoryLease(usize);
+
+impl VmMemoryLease {
+    pub(super) fn update(&mut self, next: usize) {
+        use std::sync::atomic::Ordering;
+        let prev = self.0;
+        if next > prev {
+            TOTAL_LIVE_VM_BYTES.fetch_add((next - prev) as u64, Ordering::Relaxed);
+        } else if prev > next {
+            let delta = (prev - next) as u64;
+            let _ = TOTAL_LIVE_VM_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(delta))
+            });
+        }
+        self.0 = next;
+    }
+}
+
+impl Clone for VmMemoryLease {
+    fn clone(&self) -> Self {
+        Self(0)
+    }
+}
+
+impl Drop for VmMemoryLease {
+    fn drop(&mut self) {
+        self.update(0);
+    }
+}
 // The recorded inventory/audit segments peak below 270k work units after
 // native mutation fast paths. Leave >7x headroom, retaining bounded loops.
 pub const INSTRUCTION_LIMIT: usize = 2_000_000;
@@ -241,6 +281,8 @@ pub struct Runtime {
     loop_guard: BTreeMap<(String, usize), LoopGuardEntry>,
     #[serde(default)]
     next_segment: u64,
+    #[serde(skip)]
+    memory_lease: VmMemoryLease,
 }
 
 #[derive(Clone, Debug, Default)]

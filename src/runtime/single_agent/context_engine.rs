@@ -261,7 +261,7 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
             None => turn_user_text,
         };
         w.context_doc.begin_turn(turn, &turn_user_text);
-        self.save_window(&w).await?;
+        self.save_window(&mut w).await?;
         Ok((w, libs))
     }
 
@@ -296,7 +296,10 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         Ok(())
     }
 
-    pub(super) async fn save_window(&self, w: &Window) -> Result<()> {
+    pub(super) async fn save_window(&self, w: &mut Window) -> Result<()> {
+        if let Some(runtime) = w.program.as_mut() {
+            runtime.compact_for_snapshot();
+        }
         let s = self.session;
         let task = s.task.to_owned();
         let scope = s.scope.clone();
@@ -330,6 +333,9 @@ impl<'s, 'a> ContextEngine<'s, 'a> {
         .await?;
         if !has_pending {
             return Ok(0);
+        }
+        if let Some(runtime) = w.program.as_mut() {
+            runtime.compact_for_snapshot();
         }
         let task = s.task.to_owned();
         let scope = s.scope.clone();

@@ -256,6 +256,30 @@ impl Runtime {
                 if self.heap.collection_due() && let Err(error) = self.collect_garbage() {
                     return self.collection_failed(error);
                 }
+                if self.heap.exceeds_memory_limit() {
+                    if let Err(error) = self.collect_garbage() {
+                        return self.collection_failed(error);
+                    }
+                    if self.heap.exceeds_memory_limit() {
+                        let bytes = self.heap.estimated_bytes();
+                        let nodes = self.heap.node_count();
+                        self.fail_capacity(json!({
+                            "name": "RangeError",
+                            "code": "VM_MEMORY_LIMIT_EXCEEDED",
+                            "message": format!(
+                                "JS VM heap exceeded memory limit ({:.1} MiB / {} nodes; limit {} MiB / {} nodes). Release large top-level variables (`x = null`), delete unused buffers (`buf.delete(id)`), and process data in smaller chunks.",
+                                bytes as f64 / (1024.0 * 1024.0),
+                                nodes,
+                                super::heap::MAX_HEAP_PAYLOAD_BYTES / (1024 * 1024),
+                                super::heap::MAX_HEAP_NODES,
+                            ),
+                            "heap_bytes": bytes,
+                            "heap_nodes": nodes,
+                        }));
+                        return State::Failed(self.error.clone().unwrap());
+                    }
+                }
+                self.sync_memory_telemetry();
             }
             let (instruction, charge, backedge_key) = {
                 let frame = self.frames.last_mut().unwrap();

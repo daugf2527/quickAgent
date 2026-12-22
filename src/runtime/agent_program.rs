@@ -29,7 +29,7 @@ pub use compiler::{compile_body_with_scope, compile_segment, uncalled_functions}
 #[cfg(test)]
 pub use compiler::compile_with_libraries;
 #[allow(unused_imports)]
-pub use runtime::{Action, Runtime, State};
+pub use runtime::{Action, Runtime, State, total_live_vm_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

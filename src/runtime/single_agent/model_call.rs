@@ -221,11 +221,18 @@ pub(super) fn retain_rejected_buffers(
     message: &mut String,
 ) {
     if let Some(runtime) = runtime.filter(|_| !buffers.is_empty()) {
-        let mounted = runtime.mount_buffers(buffers);
-        if let Some(receipt) = format_mounted_buffers_receipt(&mounted) {
-            message.push_str("\n\n");
-            message.push_str(&receipt);
-            message.push_str("\nUse buf.read(...) in the next run_js call; do not resend these buffers.");
+        match runtime.mount_buffers(buffers) {
+            Ok(mounted) => {
+                if let Some(receipt) = format_mounted_buffers_receipt(&mounted) {
+                    message.push_str("\n\n");
+                    message.push_str(&receipt);
+                    message.push_str("\nUse buf.read(...) in the next run_js call; do not resend these buffers.");
+                }
+            }
+            Err(err) => {
+                message.push_str("\n\n");
+                message.push_str(&format!("{err:#}"));
+            }
         }
     }
 }

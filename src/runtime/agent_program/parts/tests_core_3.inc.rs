@@ -1552,10 +1552,12 @@ fn named_buffers_mount_read_slice_set_delete_persist_across_steps_and_serde() {
     run.install_static_libraries(&libs).unwrap();
 
     let raw_code = "fn main() {\n    let s = `backtick ${x} \"quote\" \\n`;\n    println!(\"{s}\");\n}\n";
-    let mounted = run.mount_buffers(BTreeMap::from([
-        ("patch_main".to_owned(), raw_code.to_owned()),
-        ("notes".to_owned(), "line1\nline2\nline3".to_owned()),
-    ]));
+    let mounted = run
+        .mount_buffers(BTreeMap::from([
+            ("patch_main".to_owned(), raw_code.to_owned()),
+            ("notes".to_owned(), "line1\nline2\nline3".to_owned()),
+        ]))
+        .unwrap();
     assert_eq!(mounted.len(), 2);
     assert_eq!(mounted[0].0, "notes");
     assert_eq!(mounted[1].0, "patch_main");
@@ -1606,5 +1608,39 @@ fn named_buffers_mount_read_slice_set_delete_persist_across_steps_and_serde() {
     assert!(
         err_msg.contains("UNKNOWN_BUFFER") && err_msg.contains("patch_main"),
         "expected UNKNOWN_BUFFER with available IDs, got: {err_msg}"
+    );
+}
+
+#[test]
+fn vm_buffer_limit_and_live_memory_telemetry_are_enforced_and_reclaimed_on_drop() {
+    let libs = libraries::Libraries::new();
+    let baseline = crate::total_live_vm_bytes();
+    {
+        let mut run = Runtime::new_repl_with_scope(libs.clone(), BTreeMap::new()).unwrap();
+        run.install_static_libraries(&libs).unwrap();
+
+        let payload = "a".repeat(2 * 1024 * 1024);
+        run.mount_buffers(BTreeMap::from([("chunk".to_owned(), payload)]))
+            .unwrap();
+        assert!(
+            crate::total_live_vm_bytes() >= baseline + 2 * 1024 * 1024,
+            "live VM bytes should reflect mounted buffer"
+        );
+
+        let too_large = "x".repeat(crate::runtime::MAX_NAMED_BUFFERS_BYTES + 1024);
+        let err = run
+            .mount_buffers(BTreeMap::from([("huge".to_owned(), too_large)]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("VM_BUFFER_LIMIT_EXCEEDED"),
+            "expected VM_BUFFER_LIMIT_EXCEEDED, got: {err}"
+        );
+
+        run.compact_for_snapshot();
+    }
+    assert!(
+        crate::total_live_vm_bytes() <= baseline,
+        "dropping Runtime must release its live VM memory lease"
     );
 }
