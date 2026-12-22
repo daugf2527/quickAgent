@@ -632,8 +632,19 @@ pub(super) async fn post_studio_context(
     .into_response()
 }
 
+const STUDIO_CONTEXT_TTL_MS: u64 = 5 * 60 * 1000;
+const STUDIO_ACTION_RING_CAPACITY: usize = 256;
+
 pub(super) async fn list_studio_contexts(State(state): State<AiProxyState>) -> Json<Value> {
-    let guard = state.studio_contexts.read().await;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut guard = state.studio_contexts.write().await;
+    if now_ms > STUDIO_CONTEXT_TTL_MS {
+        let cutoff = now_ms - STUDIO_CONTEXT_TTL_MS;
+        guard.retain(|_, v| v["updated_at_ms"].as_u64().unwrap_or(now_ms) >= cutoff);
+    }
     Json(json!({ "contexts": *guard }))
 }
 
@@ -675,26 +686,36 @@ pub(crate) fn push_studio_action(plugin_id: &str, action: &str, params: Value) -
     });
     let queue = bus.queues.entry(plugin_id.to_owned()).or_default();
     queue.push_back(entry);
-    while queue.len() > 64 {
+    while queue.len() > STUDIO_ACTION_RING_CAPACITY {
         queue.pop_front();
     }
     seq
 }
 
-pub(crate) fn poll_studio_actions(plugin_id: &str, after_seq: u64) -> (u64, Vec<Value>) {
+pub(crate) fn poll_studio_actions_with_meta(
+    plugin_id: &str,
+    after_seq: u64,
+) -> (u64, Vec<Value>, bool) {
     let bus = studio_action_bus().read().unwrap_or_else(|e| e.into_inner());
     let Some(queue) = bus.queues.get(plugin_id) else {
-        return (bus.next_seq, Vec::new());
+        return (bus.next_seq, Vec::new(), false);
     };
     let latest = queue
         .back()
         .and_then(|v| v["seq"].as_u64())
         .unwrap_or(bus.next_seq);
+    let earliest = queue.front().and_then(|v| v["seq"].as_u64()).unwrap_or(latest);
+    let truncated = after_seq > 0 && queue.len() >= STUDIO_ACTION_RING_CAPACITY && earliest > after_seq + 1;
     let actions = queue
         .iter()
         .filter(|v| v["seq"].as_u64().unwrap_or(0) > after_seq)
         .cloned()
         .collect();
+    (latest, actions, truncated)
+}
+
+pub(crate) fn poll_studio_actions(plugin_id: &str, after_seq: u64) -> (u64, Vec<Value>) {
+    let (latest, actions, _) = poll_studio_actions_with_meta(plugin_id, after_seq);
     (latest, actions)
 }
 
@@ -737,10 +758,11 @@ pub(super) async fn get_studio_actions(
     axum::extract::Query(query): axum::extract::Query<StudioActionPollQuery>,
 ) -> Json<Value> {
     let after_seq = query.after_seq.unwrap_or(0);
-    let (latest_seq, actions) = poll_studio_actions(&id, after_seq);
+    let (latest_seq, actions, truncated) = poll_studio_actions_with_meta(&id, after_seq);
     Json(json!({
         "plugin_id": id,
         "latest_seq": latest_seq,
+        "truncated": truncated,
         "actions": actions,
     }))
 }

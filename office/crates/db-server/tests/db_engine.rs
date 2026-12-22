@@ -344,3 +344,62 @@ fn rpc_large_result_pages_and_fragments() {
         220000
     );
 }
+
+#[test]
+fn diagnosis_batch_statements_execute_atomically_and_present_validates_target() {
+    let f = Fixture::new();
+    f.write("CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT)");
+    f.write("INSERT INTO orders VALUES (1, 'dirty'), (2, 'dirty'), (3, 'ok')");
+
+    // Batch statements succeed atomically and report real rows_affected + statements_executed
+    let res = f.ok(
+        "execute",
+        json!({
+            "statements": [
+                "UPDATE orders SET status = 'fixed' WHERE id = 1",
+                "UPDATE orders SET status = 'fixed' WHERE id = 2"
+            ]
+        }),
+    );
+    assert_eq!(res["statements_executed"], 2);
+    assert_eq!(res["rows_affected"], 2);
+
+    // Runtime constraint failure in second statement rolls back the entire atomic batch
+    f.err(
+        "execute",
+        json!({
+            "statements": [
+                "UPDATE orders SET status = 'bad' WHERE id = 3",
+                "INSERT INTO orders VALUES (1, 'dup')"
+            ]
+        }),
+        "",
+    );
+    let check = f.ok("query", json!({"sql": "SELECT status FROM orders WHERE id = 3"}));
+    assert_eq!(check["rows"][0][0], "ok");
+
+    // Guard-rejected statement in batch fails before any write
+    f.err(
+        "execute",
+        json!({
+            "statements": [
+                "UPDATE orders SET status = 'bad' WHERE id = 3",
+                "ATTACH DATABASE 'other.db' AS other"
+            ]
+        }),
+        "",
+    );
+    let check2 = f.ok("query", json!({"sql": "SELECT status FROM orders WHERE id = 3"}));
+    assert_eq!(check2["rows"][0][0], "ok");
+
+    // present_diagnosis rejects hallucinated connection_id upfront
+    f.err(
+        "present_diagnosis",
+        json!({
+            "connection_id": "non-existent-profile",
+            "title": "脏数据诊断",
+            "nodes": [{"id": "n1", "label": "orders"}]
+        }),
+        "",
+    );
+}

@@ -49,6 +49,7 @@ struct Args {
     include_workspace_sqlite: Option<bool>,
     test_connection: bool,
     sql: String,
+    statements: Vec<String>,
     params: Vec<Value>,
     limit: Option<usize>,
     offset: usize,
@@ -464,6 +465,10 @@ impl Service {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            // Validate target connection / sqlite_path upfront so hallucinated IDs fail early
+            if args.target.connection_id.is_some() || args.target.sqlite_path.is_some() {
+                let _ = self.profile(&w, &args.target, action)?;
+            }
             return Ok(Output::Json(json!({
                 "presented": true,
                 "connection_id": obj.get("connection_id").cloned().unwrap_or(Value::Null),
@@ -720,8 +725,11 @@ impl Service {
                 }
                 if let Some(grid_patch) = &a.grid_patch {
                     ensure!(
-                        a.patch.is_empty() && a.sql.is_empty() && a.params.is_empty(),
-                        "grid_patch cannot be combined with SQL, params or legacy patch"
+                        a.patch.is_empty()
+                            && a.sql.is_empty()
+                            && a.statements.is_empty()
+                            && a.params.is_empty(),
+                        "grid_patch cannot be combined with SQL, statements, params or legacy patch"
                     );
                     let (commands, changes) = grid_patch
                         .commands(
@@ -736,6 +744,34 @@ impl Service {
                     } else {
                         let rows = d.execute_write(&commands).await?;
                         json!({"grid_patch_version":1,"operations_applied":changes,"rows_affected":rows,"elapsed_ms":start.elapsed().as_millis()})
+                    }
+                } else if !a.statements.is_empty() {
+                    ensure!(
+                        a.sql.is_empty() && a.patch.is_empty() && a.params.is_empty(),
+                        "statements cannot be combined with sql, params or legacy patch"
+                    );
+                    let mut commands = Vec::with_capacity(a.statements.len());
+                    for raw in &a.statements {
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        commands.push(Command {
+                            sql: sql_guard::write(p.driver, trimmed)?,
+                            params: Vec::new(),
+                            expect_one: false,
+                        });
+                    }
+                    ensure!(!commands.is_empty(), "statements contains no executable SQL");
+                    if a.preview {
+                        write_preview(&commands)
+                    } else {
+                        let rows = d.execute_write(&commands).await?;
+                        json!({
+                            "statements_executed": commands.len(),
+                            "rows_affected": rows,
+                            "elapsed_ms": start.elapsed().as_millis(),
+                        })
                     }
                 } else {
                     let commands = if a.patch.is_empty() {
