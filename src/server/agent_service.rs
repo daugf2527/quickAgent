@@ -43,7 +43,7 @@ pub use routes::{
 };
 pub use workspace_editor::{patch_workspace_doc, read_workspace_doc};
 pub use routes::{HttpEvent, TaskEventsPage};
-pub(crate) use routes::{cancel_message_task, dispatch_internal_turn, read_task_events, read_tasks, task_event_stream, send_message};
+pub(crate) use routes::{cancel_message_task, create_draft_session, dispatch_internal_turn, read_task_events, read_tasks, task_event_stream, send_message};
 pub(crate) use streaming::consume_model_stream_observed;
 pub(crate) use tools::{execute_tool, inject_mcp_workspace_root, local_tools};
 

@@ -115,6 +115,32 @@ impl EmbeddedKernel {
         ).await
     }
 
+    pub async fn create_session(
+        &self,
+        workspace: Option<String>,
+        kind: String,
+    ) -> anyhow::Result<String> {
+        let input = agent_service::DraftSessionInput {
+            workspace: workspace.filter(|s| !s.trim().is_empty()),
+            kind: Some(kind),
+            watched_task_id: None,
+        };
+        let (status, value) = agent_service::create_draft_session(
+            self.0.services.agent.clone(),
+            input,
+        )
+        .await;
+        anyhow::ensure!(
+            status.is_success(),
+            "{status}::{}",
+            value["error"].as_str().unwrap_or("could not create session")
+        );
+        value["task_id"]
+            .as_str()
+            .map(str::to_owned)
+            .context("missing task_id")
+    }
+
     pub async fn send_message(&self, task_id: &str, payload: Value) -> anyhow::Result<Value> {
         let request = serde_json::from_value(payload).context("invalid message request")?;
         let (status, value) = agent_service::send_message(

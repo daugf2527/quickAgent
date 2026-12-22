@@ -63,17 +63,23 @@ pub async fn create_draft_task(
     State(state): State<AgentServiceState>,
     input: Option<Json<DraftSessionInput>>,
 ) -> impl IntoResponse {
+    let (status, body) = create_draft_session(state, input.map(|Json(i)| i).unwrap_or_default()).await;
+    (status, Json(body)).into_response()
+}
+
+pub(crate) async fn create_draft_session(
+    state: AgentServiceState,
+    input: DraftSessionInput,
+) -> (StatusCode, Value) {
     let state = state.with_latest_config().await;
     if state.plugin_cancel.is_cancelled() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"agent task plugin is stopped"})),
-        )
-            .into_response();
+            json!({"error":"agent task plugin is stopped"}),
+        );
     }
     let task_id = format!("task_{}", uuid_like());
     let root = state.workspace.root().to_path_buf();
-    let input = input.map(|Json(input)| input).unwrap_or_default();
     let kind = match input.kind.as_deref() {
         Some("chat") => "chat",
         Some("observer") => "observer",
@@ -93,19 +99,18 @@ pub async fn create_draft_task(
             _ => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"项目目录不存在"})),
-                )
-                    .into_response();
+                    json!({"error":"项目目录不存在"}),
+                );
             }
         },
         None if kind == "chat" => match crate::context::session_browser::private_files(&root, &task_id) {
             Ok(dir) => dir,
-            Err(_) => {
+            Err(error) => {
+                tracing::error!(%error, "could not prepare chat assets folder");
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"could not prepare chat assets folder"})),
-                )
-                    .into_response();
+                    json!({"error": format!("could not prepare chat assets folder: {error:#}")}),
+                );
             }
         },
         None => root.clone(),
@@ -136,12 +141,21 @@ pub async fn create_draft_task(
         Ok(())
     }).await;
     match inserted {
-        Ok(Ok(())) => (StatusCode::CREATED, Json(json!({"task_id":task_id}))).into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"could not create session"})),
-        )
-            .into_response(),
+        Ok(Ok(())) => (StatusCode::CREATED, json!({"task_id":task_id})),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "could not create session");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("could not create session: {error:#}")}),
+            )
+        }
+        Err(error) => {
+            tracing::error!(%error, "create session worker failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("could not create session: {error}")}),
+            )
+        }
     }
 }
 

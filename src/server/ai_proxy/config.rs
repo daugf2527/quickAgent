@@ -1086,8 +1086,24 @@ pub(super) fn pricing_write_lock() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
-/// Sanitized read-only inventory of configured providers, models, and saved pricing metadata
-/// (never exposes API keys or credential references).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModelReferenceUpdate {
+    pub model_id: String,
+    /// `Some(Some(cost))` writes/replaces `cost`; `Some(None)` removes `cost`; `None` preserves existing `cost`.
+    pub cost: Option<Option<crate::model::model_settings::ModelCost>>,
+    /// `Some(levels)` replaces `reasoningEfforts` (canonicalized; empty clears it); `None` preserves existing levels.
+    pub reasoning_efforts: Option<Vec<String>>,
+    /// `Some(Some(effort))` sets `defaultReasoningEffort`; `Some(None)` clears it; `None` preserves existing default.
+    pub default_effort: Option<Option<String>>,
+    /// `Some(tokens)` sets `contextWindow`; `None` preserves existing value.
+    pub context_window: Option<usize>,
+    /// `Some(tokens)` sets `maxTokens`; `None` preserves existing value.
+    pub max_output_tokens: Option<usize>,
+}
+
+/// Sanitized read-only inventory of configured providers, models, saved pricing metadata,
+/// and effective capabilities (reasoning efforts, context window, max output tokens).
+/// Never exposes API keys or credential references.
 pub(crate) fn list_provider_pricing(
     config_path: &Path,
     provider_filter: Option<&str>,
@@ -1124,10 +1140,22 @@ pub(crate) fn list_provider_pricing(
                 if cost.is_some() {
                     configured_count += 1;
                 }
+                let cap = config
+                    .model_capabilities
+                    .get(id)
+                    .and_then(|m| m.get(mid))
+                    .cloned()
+                    .unwrap_or_else(|| built_in_capabilities(mid));
+                let context_window = effective_context_window(provider, Some(&cap), mid);
+                let max_output_tokens = effective_max_output_tokens(provider, Some(&cap), mid);
                 json!({
                     "id": mid,
                     "configured": cost.is_some(),
                     "cost": cost,
+                    "reasoning_efforts": cap.reasoning_efforts,
+                    "default_effort": cap.default_effort,
+                    "context_window": context_window,
+                    "max_output_tokens": max_output_tokens,
                 })
             })
             .collect();
@@ -1149,12 +1177,14 @@ pub(crate) fn list_provider_pricing(
     }))
 }
 
-/// Atomically persist validated per-model `cost` entries onto an existing provider in `config_path`,
-/// returning the reloaded `AiProxyConfig` (for immediate hot-reload) and a structured summary.
+/// Atomically persist validated per-model `cost` and capability metadata (`reasoningEfforts`,
+/// `defaultReasoningEffort`, `contextWindow`, `maxTokens`) onto an existing provider in
+/// `config_path`, syncing any explicit overrides in `agent-generation.yml` and returning the
+/// reloaded `AiProxyConfig` (for immediate hot-reload) plus a structured summary.
 pub(crate) fn update_provider_pricing(
     config_path: &Path,
     provider_id: &str,
-    updates: &[(String, Option<crate::model::model_settings::ModelCost>)],
+    updates: &[ModelReferenceUpdate],
 ) -> anyhow::Result<(AiProxyConfig, Value)> {
     let _guard = pricing_write_lock()
         .lock()
@@ -1209,12 +1239,16 @@ pub(crate) fn update_provider_pricing(
             )
         })?;
 
+    let generation_path = generation_settings_path(config_path);
+    let mut generation = read_yaml(&generation_path, json!({}))?;
+    let mut generation_dirty = false;
+
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let mut updated_models = Vec::new();
     let mut removed_models = Vec::new();
 
-    for (raw_model_id, cost_opt) in updates {
-        let model_id = raw_model_id.trim();
+    for update in updates {
+        let model_id = update.model_id.trim();
         anyhow::ensure!(!model_id.is_empty(), "model_id must not be empty");
         let target_idx = models_arr
             .iter()
@@ -1243,32 +1277,187 @@ pub(crate) fn update_provider_pricing(
             .and_then(Value::as_str)
             .unwrap_or(model_id)
             .to_owned();
-        if let Some(mut cost) = cost_opt.clone() {
-            cost.validate()?;
-            if cost
-                .updated_at
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_none()
-            {
-                cost.updated_at = Some(today.clone());
+
+        let mut summary_item = serde_json::Map::new();
+        summary_item.insert("model_id".into(), json!(canonical_id));
+        let mut modified = false;
+
+        if let Some(cost_opt) = &update.cost {
+            if let Some(mut cost) = cost_opt.clone() {
+                cost.validate()?;
+                if cost
+                    .updated_at
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+                {
+                    cost.updated_at = Some(today.clone());
+                }
+                if let Some(src) = cost.source.as_mut() {
+                    *src = src.trim().to_owned();
+                    if src.is_empty() {
+                        cost.source = None;
+                    }
+                }
+                let cost_val = serde_json::to_value(&cost)?;
+                entry.insert("cost".into(), cost_val.clone());
+                summary_item.insert("cost".into(), cost_val);
+                modified = true;
+            } else {
+                entry.remove("cost");
+                removed_models.push(canonical_id.clone());
             }
-            if let Some(src) = cost.source.as_mut() {
-                *src = src.trim().to_owned();
-                if src.is_empty() {
-                    cost.source = None;
+        }
+
+        if let Some(raw_efforts) = &update.reasoning_efforts {
+            let canonical = crate::model::model_settings::canonical_efforts(raw_efforts);
+            if canonical.is_empty() {
+                entry.remove("reasoningEfforts");
+                entry.remove("defaultReasoningEffort");
+            } else {
+                let mut map = serde_json::Map::new();
+                for level in &canonical {
+                    map.insert(level.clone(), Value::String(level.clone()));
+                }
+                entry.insert("reasoningEfforts".into(), Value::Object(map));
+                // Drop stale defaultReasoningEffort if no longer in the new set.
+                if let Some(existing_default) = entry
+                    .get("defaultReasoningEffort")
+                    .and_then(Value::as_str)
+                    .and_then(crate::model::model_settings::canonical_effort)
+                    && !canonical.iter().any(|l| l == existing_default)
+                {
+                    entry.remove("defaultReasoningEffort");
                 }
             }
-            let cost_val = serde_json::to_value(&cost)?;
-            entry.insert("cost".into(), cost_val.clone());
-            updated_models.push(json!({
-                "model_id": canonical_id,
-                "cost": cost_val,
-            }));
-        } else {
-            entry.remove("cost");
-            removed_models.push(canonical_id);
+            summary_item.insert("reasoning_efforts".into(), json!(canonical));
+            modified = true;
+
+            // Keep agent-generation.yml in sync if an explicit model_capabilities entry exists
+            // so stale overrides never shadow the newly persisted reasoning efforts.
+            if let Some(cap_obj) = generation
+                .get_mut("model_capabilities")
+                .and_then(Value::as_object_mut)
+                .and_then(|providers| providers.get_mut(&matched_provider_id))
+                .and_then(Value::as_object_mut)
+                .and_then(|models| models.get_mut(&canonical_id))
+                .and_then(Value::as_object_mut)
+            {
+                cap_obj.insert("reasoning_efforts".into(), json!(canonical));
+                if let Some(existing_default) = cap_obj
+                    .get("default_effort")
+                    .and_then(Value::as_str)
+                    .and_then(crate::model::model_settings::canonical_effort)
+                    && !canonical.iter().any(|l| l == existing_default)
+                {
+                    cap_obj.insert("default_effort".into(), Value::Null);
+                }
+                generation_dirty = true;
+            }
+        }
+
+        if let Some(default_opt) = &update.default_effort {
+            match default_opt {
+                Some(raw_default) => {
+                    let level = crate::model::model_settings::canonical_effort(raw_default)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "invalid default_effort '{}' for model '{}' (expected one of: {})",
+                                raw_default,
+                                canonical_id,
+                                crate::model::model_settings::REASONING_EFFORTS.join(", ")
+                            )
+                        })?;
+                    let declared = declared_reasoning_efforts(&Value::Object(entry.clone()));
+                    if !declared.is_empty() && !declared.iter().any(|l| l == level) {
+                        anyhow::bail!(
+                            "default_effort '{}' is not in reasoning_efforts [{}] for model '{}'",
+                            level,
+                            declared.join(", "),
+                            canonical_id
+                        );
+                    }
+                    entry.insert("defaultReasoningEffort".into(), Value::String(level.to_owned()));
+                    summary_item.insert("default_effort".into(), json!(level));
+                    if let Some(cap_obj) = generation
+                        .get_mut("model_capabilities")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|providers| providers.get_mut(&matched_provider_id))
+                        .and_then(Value::as_object_mut)
+                        .and_then(|models| models.get_mut(&canonical_id))
+                        .and_then(Value::as_object_mut)
+                    {
+                        cap_obj.insert("default_effort".into(), json!(level));
+                        generation_dirty = true;
+                    }
+                    modified = true;
+                }
+                None => {
+                    entry.remove("defaultReasoningEffort");
+                    summary_item.insert("default_effort".into(), Value::Null);
+                    if let Some(cap_obj) = generation
+                        .get_mut("model_capabilities")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|providers| providers.get_mut(&matched_provider_id))
+                        .and_then(Value::as_object_mut)
+                        .and_then(|models| models.get_mut(&canonical_id))
+                        .and_then(Value::as_object_mut)
+                    {
+                        cap_obj.insert("default_effort".into(), Value::Null);
+                        generation_dirty = true;
+                    }
+                    modified = true;
+                }
+            }
+        }
+
+        if let Some(cw) = update.context_window {
+            anyhow::ensure!(
+                (1..=crate::model::model_settings::MAX_CONTEXT_WINDOW).contains(&cw),
+                "context_window ({cw}) for model '{canonical_id}' must be in 1..={}",
+                crate::model::model_settings::MAX_CONTEXT_WINDOW
+            );
+            entry.insert("contextWindow".into(), json!(cw));
+            summary_item.insert("context_window".into(), json!(cw));
+            if let Some(cap_obj) = generation
+                .get_mut("model_capabilities")
+                .and_then(Value::as_object_mut)
+                .and_then(|providers| providers.get_mut(&matched_provider_id))
+                .and_then(Value::as_object_mut)
+                .and_then(|models| models.get_mut(&canonical_id))
+                .and_then(Value::as_object_mut)
+            {
+                cap_obj.insert("context_window".into(), json!(cw));
+                generation_dirty = true;
+            }
+            modified = true;
+        }
+
+        if let Some(mt) = update.max_output_tokens {
+            anyhow::ensure!(
+                (1..=crate::model::model_settings::MAX_CONTEXT_WINDOW).contains(&mt),
+                "max_output_tokens ({mt}) for model '{canonical_id}' must be in 1..={}",
+                crate::model::model_settings::MAX_CONTEXT_WINDOW
+            );
+            entry.insert("maxTokens".into(), json!(mt));
+            summary_item.insert("max_output_tokens".into(), json!(mt));
+            if let Some(cap_obj) = generation
+                .get_mut("model_capabilities")
+                .and_then(Value::as_object_mut)
+                .and_then(|providers| providers.get_mut(&matched_provider_id))
+                .and_then(Value::as_object_mut)
+                .and_then(|models| models.get_mut(&canonical_id))
+                .and_then(Value::as_object_mut)
+            {
+                cap_obj.insert("max_output_tokens".into(), json!(mt));
+                generation_dirty = true;
+            }
+            modified = true;
+        }
+
+        if modified {
+            updated_models.push(Value::Object(summary_item));
         }
     }
 
@@ -1277,6 +1466,9 @@ pub(crate) fn update_provider_pricing(
         std::fs::create_dir_all(parent)?;
     }
     write_yaml_atomic(config_path, &patch)?;
+    if generation_dirty {
+        write_yaml_atomic(&generation_path, &generation)?;
+    }
     let reloaded = load_config(config_path)?;
     let summary = json!({
         "ok": true,
